@@ -1,0 +1,164 @@
+// The recognized symbols on top of the image: drawing them, and finding the one at a point.
+import { centerY, ends, lineY, spacingAt, stepY } from './geometry.js';
+
+export const LAYERS = [
+  ['notes', 'Notes'],
+  ['values', 'Note values'],
+  ['rests', 'Rests'],
+  ['signatures', 'Clefs and time signature'],
+  ['accidentals', 'Accidentals'],
+  ['dynamics', 'Dynamics'],
+  ['barlines', 'Barlines'],
+  ['measures', 'Measures that do not add up'],
+  ['staves', 'Staves'],
+];
+
+export const el = (name, attributes, text) => {
+  const e = document.createElementNS('http://www.w3.org/2000/svg', name);
+  for (const [k, v] of Object.entries(attributes)) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+
+const PAD = 3;
+const box = (x, y, w, h) => el('rect', { x: x - PAD, y: y - PAD, width: w + 2 * PAD, height: h + 2 * PAD, rx: 3 });
+const centered = (r) => box(r.x - r.w, r.y - r.h, 2 * r.w, 2 * r.h);
+
+/** Shape of a symbol in its layer. */
+export const SHAPES = {
+  staves: (s) => {
+    const g = el('g', { fill: 'none', 'stroke-width': Math.max(1.5, s.s * 0.14) });
+    g.append(...s.lines.map((l) => el('polyline', { points: l.join(' ') })));
+    return g;
+  },
+  measures: ({ from: [x0, a, b], to: [x1, c, d] }) => el('polygon', { points: `${x0},${a} ${x1},${c} ${x1},${d} ${x0},${b}`, 'fill-opacity': 0.35 }),
+  barlines: (b) => el('line', { x1: b.x, x2: b.x, y1: b.y - 2.2 * b.s, y2: b.y + 2.2 * b.s, 'stroke-width': b.s * 0.4 }),
+  signatures: centered,
+  dynamics: centered,
+  rests: centered,
+  accidentals: (a) => box(a.x - a.w, a.y - a.above, 2 * a.w, a.above + a.below),
+  notes: (n) => el('ellipse', { cx: n.x, cy: n.y, rx: n.s * 0.72, ry: n.s * 0.52, transform: `rotate(-22 ${n.x} ${n.y})` }),
+};
+
+export function draw(svg, page) {
+  svg.replaceChildren();
+  if (!page) return;
+  for (const name of ['measures', 'staves', 'barlines', 'signatures', 'dynamics', 'rests', 'accidentals', 'notes']) {
+    const line = name === 'staves' || name === 'barlines';
+    const g = el('g', { id: `layer-${name}`, stroke: `var(--${name})`, fill: line ? 'none' : `var(--${name})`, 'stroke-width': 2 });
+    g.append(...page[name].map(SHAPES[name]));
+    svg.append(g);
+  }
+  svg.append(values(page), el('g', { id: 'selection' }), el('g', { id: 'ghost' }));
+}
+
+/** Notes of a chord share one label, on the side without the stem. */
+function values(page) {
+  const g = el('g', { id: 'layer-values', fill: 'var(--values)', 'font-weight': 700, 'text-anchor': 'middle', 'font-family': 'system-ui, sans-serif' });
+  const labels = new Map();
+  for (const n of page.notes) {
+    const other = labels.get(n.chord);
+    if (!other || (n.stem !== 'down' ? n.y > other.y : n.y < other.y)) labels.set(n.chord, n);
+  }
+  for (const n of labels.values()) {
+    const y = n.stem === 'down' ? n.y - 0.85 * n.s : n.y + 1.9 * n.s;
+    g.append(el('text', { x: n.x, y, 'font-size': n.s * 1.35 }, n.value + '.'.repeat(n.dots)));
+  }
+  return g;
+}
+
+/** Distance of a point from a symbol, 0 inside of it. */
+const DISTANCE = {
+  notes: (n, x, y) => Math.max(0, Math.hypot(n.x - x, (n.y - y) * 1.3) - 0.6 * n.s),
+  rests: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
+  signatures: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
+  dynamics: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
+  accidentals: (a, x, y) => outside(x, y, a.x - a.w, a.y - a.above, a.x + a.w, a.y + a.below),
+  barlines: (b, x, y) => outside(x, y, b.x, b.y - 2.2 * b.s, b.x, b.y + 2.2 * b.s),
+};
+const outside = (x, y, x0, y0, x1, y1) => Math.hypot(Math.max(x0 - x, x - x1, 0), Math.max(y0 - y, y - y1, 0));
+
+/** Closest symbol of the given layers within `reach`, as { layer, index }. */
+export function hit(page, layers, x, y, reach) {
+  let best = null;
+  for (const layer of Object.keys(DISTANCE).filter((l) => layers.includes(l))) {
+    page[layer].forEach((item, index) => {
+      const d = DISTANCE[layer](item, x, y);
+      if (d <= reach && (!best || d < best.d - 0.01)) best = { layer, index, d };
+    });
+  }
+  return best;
+}
+
+/** Corners of a staff that can be moved, as [end, line]. */
+export const CORNERS = [
+  ['left', 0],
+  ['left', 4],
+  ['right', 0],
+  ['right', 4],
+];
+export const corner = (staff, [end, line]) => {
+  const x = ends(staff)[end === 'left' ? 0 : 1];
+  return [x, lineY(staff, line, x)];
+};
+
+/** Marks the selected symbol. `radius`: size of the handles of a staff. */
+export function drawSelection(svg, page, selection, radius) {
+  const g = svg.querySelector('#selection');
+  if (!g) return;
+  g.replaceChildren();
+  if (!selection) return;
+  const item = page[selection.layer][selection.index];
+  const shape = SHAPES[selection.layer](item);
+  shape.classList.add('outline');
+  if (selection.layer !== 'staves') {
+    // A larger area is easier to grab.
+    const grip = shape.cloneNode();
+    grip.setAttribute('class', 'grip');
+    grip.setAttribute('stroke-width', radius * 2);
+    g.append(grip);
+  }
+  g.append(shape);
+  if (selection.layer === 'staves') {
+    CORNERS.forEach((c) => {
+      const [cx, cy] = corner(item, c);
+      g.append(el('circle', { cx, cy, r: radius * 0.7, class: 'handle' }));
+    });
+  }
+}
+
+/** Preview of a new or moved symbol. */
+export function ghost(svg, page, layer, place) {
+  const g = svg.querySelector('#ghost');
+  if (!g) return;
+  g.replaceChildren();
+  if (!place) return;
+  if (layer === 'staves') {
+    const { left, right } = place;
+    for (let k = 0; k < 5; k++) {
+      const y = (e) => e[1] + ((e[2] - e[1]) * k) / 4;
+      g.append(el('line', { x1: left[0], y1: y(left), x2: right[0], y2: y(right) }));
+    }
+    return;
+  }
+  const staff = page.staves[place.staff];
+  const { x, step } = place;
+  const s = spacingAt(staff, x);
+  const y = step === undefined ? place.y : stepY(staff, step, x);
+  const shapes = {
+    notes: () => SHAPES.notes({ x, y, s }),
+    rests: () => centered({ x, y, w: 0.5 * s, h: s }),
+    accidentals: () => centered({ x, y, w: 0.45 * s, h: 1.3 * s }),
+    dynamics: () => centered({ x, y, w: 1.2 * s, h: 0.9 * s }),
+    barlines: () => SHAPES.barlines({ x, y: centerY(staff, x), s }),
+  };
+  g.append(shapes[layer]());
+  if (layer === 'notes') {
+    // Ledger lines help to count the steps.
+    for (let k = 6; k <= Math.abs(step); k += 2) {
+      const ly = stepY(staff, Math.sign(step) * k, x);
+      g.append(el('line', { x1: x - 1.1 * s, x2: x + 1.1 * s, y1: ly, y2: ly }));
+    }
+  }
+  if (place.label) g.append(el('text', { x: x + 1.2 * s, y: y - 0.9 * s, 'font-size': 1.6 * s, class: 'label' }, place.label));
+}

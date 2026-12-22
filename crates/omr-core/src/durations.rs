@@ -13,7 +13,7 @@ const BEAM: f32 = 0.5;
 const BEAM_DISTANCE: f32 = 0.75;
 const MAX_BEAMS: usize = 4;
 
-/// Sets `value`, `dots` and `beam` of the heads and `dots` of the rests.
+/// Sets `value`, `dots` and `beam` of the heads and `dots` of the rests, except for those set by hand.
 pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [NoteHead]) {
     let mut rest_dots = Vec::new();
     for (i, staff) in staves.iter().enumerate() {
@@ -39,7 +39,7 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                 stem.x + 0.25 * s,
                 stem.tip.max(stem.head),
             ]);
-            for &h in &stem.heads {
+            for &h in stem.heads.iter().filter(|&&h| !heads[h].manual).collect::<Vec<_>>() {
                 let filled = heads[h].kind[0].value == HeadKind::Filled;
                 heads[h].value = if filled { 4 << count } else { 2 };
                 heads[h].beam = beams[k].next;
@@ -55,14 +55,14 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             let Some(next) = next else { continue };
             let within = |h: &&mut NoteHead| {
                 let inside = h.view.0 > stem.x && h.view.0 < next.x - 0.3 * staff.spacing;
-                h.staff == i && h.value == 4 && h.stem.is_some() && inside
+                h.staff == i && !h.manual && h.value == 4 && h.stem.is_some() && inside
             };
             heads
                 .iter_mut()
                 .filter(within)
                 .for_each(|h| h.alternative = Some(4 << beams[k].count));
         }
-        for h in heads.iter_mut().filter(|h| h.staff == i) {
+        for h in heads.iter_mut().filter(|h| h.staff == i && !h.manual) {
             if h.stem.is_none() {
                 h.value = 1;
             }
@@ -71,7 +71,12 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             let shifts: &[f32] = if h.step % 2 == 0 { &[-0.5, 0.5] } else { &[0.0] };
             h.dots = marks.dots(&occupied, x + 0.62 * h.size * staff.spacing, y, shifts);
         }
-        for (k, r) in known.rests.iter().enumerate().filter(|(_, r)| r.staff == i) {
+        for (k, r) in known
+            .rests
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.staff == i && !r.manual)
+        {
             let y = staff.step_y(r.step);
             rest_dots.push((k, marks.dots(&occupied, r.view.0 + r.view_half_width, y, &[-0.5, 0.5])));
         }

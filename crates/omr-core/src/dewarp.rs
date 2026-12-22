@@ -54,6 +54,19 @@ impl StaffImage {
         let t = v / self.spacing - self.margin_y - 2.0;
         page_point(&self.staff, &self.verticals, x, t)
     }
+
+    /// Inverse of [`Self::to_page`].
+    pub fn from_page(&self, x: f32, y: f32) -> (f32, f32) {
+        let zoom = self.staff.spacing_at(x) / self.spacing;
+        let mut u = self.page_x.partition_point(|&p| p < x) as f32;
+        let mut v = self.line_y(2) + (y - self.staff.center_y(x)) / zoom;
+        for _ in 0..4 {
+            let (px, py) = self.to_page(u, v);
+            u += (x - px) / zoom;
+            v += (y - py) / zoom;
+        }
+        (u, v)
+    }
 }
 
 /// Point `t` staff spacings below the middle line, along the direction of the vertical strokes.

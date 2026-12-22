@@ -7,11 +7,11 @@ const toolkit = createVerovioModule().then((module) => new VerovioToolkit(module
 onmessage = async ({ data: { id, musicxml } }) => {
   try {
     const tk = await toolkit;
-    tk.setOptions({ breaks: 'encoded', pageWidth: 2100, pageHeight: 60000, adjustPageHeight: true, scale: 100, header: 'none', footer: 'none', svgViewBox: true });
+    tk.setOptions({ breaks: 'encoded', pageWidth: 2100, pageHeight: 60000, adjustPageHeight: true, scale: 100, header: 'auto', footer: 'none', svgViewBox: true });
     if (!tk.loadData(musicxml)) throw new Error('Verovio could not read the notes');
     const svg = Array.from({ length: tk.getPageCount() }, (_, i) => tk.renderToSVG(i + 1));
-    postMessage({ id, svg: svg.join('') });
+    postMessage({ id, xml: musicxml, svg: svg.join('') });
   } catch (e) {
-    postMessage({ id, error: String(e.message ?? e) });
+    postMessage({ id, xml: musicxml, error: String(e.message ?? e) });
   }
 };

@@ -18,7 +18,7 @@ pub enum BarlineKind {
     RepeatBoth,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Barline {
     /// Index of the staff.
     pub staff: usize,

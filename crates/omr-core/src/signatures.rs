@@ -17,7 +17,7 @@ pub enum ClefKind {
     C,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Clef {
     pub staff: usize,
     pub kind: ClefKind,
@@ -51,7 +51,7 @@ pub enum MeterSymbol {
     Cut,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Meter {
     pub beats: u32,
     pub beat_type: u32,
@@ -166,12 +166,13 @@ pub fn detect_clefs(staves: &[CleanStaff], systems: &[System]) -> Vec<Clef> {
 }
 
 /// Key signature of each system as the number of sharps, negative for flats. The signs that belong to it are
-/// moved from `signs` to the second list.
+/// moved from `signs` to the second list. `fixed`: keys that are already known.
 pub fn detect_keys(
     staves: &[CleanStaff],
     systems: &[System],
     clefs: &[Clef],
     signs: &mut Vec<Accidental>,
+    fixed: &[Option<i32>],
 ) -> (Vec<i32>, Vec<Accidental>) {
     let chains = |gap: f32| -> Vec<Vec<Accidental>> {
         let of = |i: usize| chain(&staves[i], &clefs[i], i, signs, gap);
@@ -198,13 +199,14 @@ pub fn detect_keys(
     let keys: Vec<i32> = systems
         .iter()
         .zip(&supports)
-        .map(|(system, support)| {
+        .enumerate()
+        .map(|(n, (system, support))| {
             // Usually the key stays the same; that decides if a sign is missing.
             let rank = |k: usize| support[k] + 0.5 * page(k);
             let best = (0..support.len())
                 .max_by(|&a, &b| rank(a).total_cmp(&rank(b)))
                 .unwrap_or(7);
-            let key = best as i32 - 7;
+            let key = fixed.get(n).copied().flatten().unwrap_or(best as i32 - 7);
             for i in system.staves.clone() {
                 own.extend(matching(&all[i], &clefs[i], key));
             }

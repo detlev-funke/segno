@@ -1,0 +1,259 @@
+//! Corrections as they come from the editor: one list in the order in which they were made.
+
+use omr_core::corrections::{
+    AccidentalAt, Change, Corrections, DynamicAt, Joint, NoteAt, Point, RestAt, StaffFrame, Titles,
+};
+use omr_core::{AccidentalKind, BarlineKind, ClefKind, MeterSymbol, StemDirection};
+use serde::Deserialize;
+
+/// `at` is the center of the symbol that is replaced or removed, `on` a point on the middle line of a staff.
+#[derive(Deserialize)]
+#[serde(tag = "layer", rename_all = "lowercase")]
+pub enum Edit {
+    Staves {
+        at: Option<Point>,
+        new: Option<Frame>,
+    },
+    Joints {
+        on: Point,
+        joint: JointName,
+    },
+    Barlines {
+        at: Option<Point>,
+        new: Option<Bar>,
+    },
+    Clefs {
+        on: Point,
+        clef: String,
+    },
+    Keys {
+        on: Point,
+        key: i32,
+    },
+    /// "3/4", "C", "C|", or empty if there is none.
+    Meter {
+        meter: String,
+    },
+    Accidentals {
+        at: Option<Point>,
+        new: Option<Sign>,
+    },
+    Rests {
+        at: Option<Point>,
+        new: Option<Rest>,
+    },
+    Dynamics {
+        at: Option<Point>,
+        new: Option<Mark>,
+    },
+    Notes {
+        at: Option<Point>,
+        new: Option<Note>,
+    },
+    Titles {
+        title: String,
+        composer: String,
+        parts: Vec<String>,
+    },
+}
+
+/// Each end as (x, y of the top line, y of the bottom line).
+#[derive(Deserialize)]
+pub struct Frame {
+    left: (f32, f32, f32),
+    right: (f32, f32, f32),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JointName {
+    Separate,
+    System,
+    Part,
+}
+
+#[derive(Deserialize)]
+pub struct Bar {
+    on: Point,
+    kind: String,
+}
+
+#[derive(Deserialize)]
+pub struct Sign {
+    on: Point,
+    step: i32,
+    kind: SignName,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SignName {
+    Flat,
+    Natural,
+    Sharp,
+}
+
+#[derive(Deserialize)]
+pub struct Rest {
+    on: Point,
+    step: i32,
+    value: u32,
+    dots: u32,
+}
+
+#[derive(Deserialize)]
+pub struct Mark {
+    on: Point,
+    y: f32,
+    mark: String,
+}
+
+#[derive(Deserialize)]
+pub struct Note {
+    on: Point,
+    step: i32,
+    value: u32,
+    dots: u32,
+    stem: Option<StemName>,
+    beam: bool,
+    cue: bool,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StemName {
+    Up,
+    Down,
+}
+
+/// Marks that MusicXML knows as elements.
+const MARKS: [&str; 14] = [
+    "pppp", "ppp", "pp", "p", "mp", "mf", "f", "ff", "fff", "ffff", "sf", "sfz", "fp", "fz",
+];
+
+fn change<A, B>(at: Option<Point>, new: Option<A>, convert: impl Fn(A) -> B) -> Change<B> {
+    Change {
+        at,
+        new: new.map(convert),
+    }
+}
+
+pub fn corrections(edits: Vec<Edit>) -> Corrections {
+    let mut out = Corrections::default();
+    for edit in edits {
+        match edit {
+            Edit::Staves { at, new } => out.staves.push(change(at, new, |f| StaffFrame {
+                left: f.left,
+                right: f.right,
+            })),
+            Edit::Joints { on, joint } => {
+                let joint = match joint {
+                    JointName::Separate => Joint::Separate,
+                    JointName::System => Joint::System,
+                    JointName::Part => Joint::Part,
+                };
+                out.joints.push((on, joint));
+            }
+            Edit::Barlines { at, new } => out.barlines.push(change(at, new, |b| (b.on, bar(&b.kind)))),
+            Edit::Clefs { on, clef } => {
+                let kind = match clef.as_bytes().first() {
+                    Some(b'F') => ClefKind::F,
+                    Some(b'C') => ClefKind::C,
+                    _ => ClefKind::G,
+                };
+                let line = clef.get(1..).and_then(|l| l.parse::<i32>().ok()).unwrap_or(2);
+                out.clefs.push((on, kind, 2 * (line.clamp(1, 5) - 3)));
+            }
+            Edit::Keys { on, key } => out.keys.push((on, key)),
+            Edit::Meter { meter } => out.meter = Some(time(&meter)),
+            Edit::Accidentals { at, new } => out.accidentals.push(change(at, new, |s| AccidentalAt {
+                on: s.on,
+                step: s.step,
+                kind: match s.kind {
+                    SignName::Flat => AccidentalKind::Flat,
+                    SignName::Natural => AccidentalKind::Natural,
+                    SignName::Sharp => AccidentalKind::Sharp,
+                },
+            })),
+            Edit::Rests { at, new } => out.rests.push(change(at, new, |r| RestAt {
+                on: r.on,
+                step: r.step,
+                value: value(r.value),
+                dots: r.dots.min(2),
+            })),
+            Edit::Dynamics { at, new } => {
+                let new = new.filter(|m| MARKS.contains(&m.mark.as_str()));
+                out.dynamics.push(change(at, new, |m| DynamicAt {
+                    on: m.on,
+                    y: m.y,
+                    mark: m.mark,
+                }));
+            }
+            Edit::Notes { at, new } => out.notes.push(change(at, new, |n| NoteAt {
+                on: n.on,
+                step: n.step,
+                value: value(n.value),
+                dots: n.dots.min(2),
+                stem: n.stem.map(|s| match s {
+                    StemName::Up => StemDirection::Up,
+                    StemName::Down => StemDirection::Down,
+                }),
+                beam: n.beam,
+                cue: n.cue,
+            })),
+            Edit::Titles { title, composer, parts } => out.titles = Titles { title, composer, parts },
+        }
+    }
+    out
+}
+
+/// Note values are powers of two up to a 64th.
+fn value(v: u32) -> u32 {
+    v.clamp(1, 64).next_power_of_two()
+}
+
+fn bar(name: &str) -> BarlineKind {
+    match name {
+        "double" => BarlineKind::Double,
+        "final" => BarlineKind::Final,
+        "repeat start" => BarlineKind::RepeatStart,
+        "repeat end" => BarlineKind::RepeatEnd,
+        "repeat end and start" => BarlineKind::RepeatBoth,
+        _ => BarlineKind::Single,
+    }
+}
+
+fn time(text: &str) -> Option<(u32, u32, Option<MeterSymbol>)> {
+    match text {
+        "C" => Some((4, 4, Some(MeterSymbol::Common))),
+        "C|" => Some((2, 2, Some(MeterSymbol::Cut))),
+        _ => {
+            let (beats, beat_type) = text.split_once('/')?;
+            let beats = beats.trim().parse().ok().filter(|b| (1..=32).contains(b))?;
+            Some((beats, value(beat_type.trim().parse().ok()?), None))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edits_from_the_browser() {
+        let json = r#"[
+            {"layer":"notes","at":[10.5,20],"new":null},
+            {"layer":"notes","at":null,"new":{"on":[1,2],"step":-3,"value":8,"dots":1,"stem":"up","beam":true,"cue":false}},
+            {"layer":"clefs","on":[1,2],"clef":"C4"},
+            {"layer":"meter","meter":"6/8"},
+            {"layer":"staves","at":null,"new":{"left":[1,2,3],"right":[9,2,3]}},
+            {"layer":"titles","title":"A","composer":"","parts":[]}
+        ]"#;
+        let c = corrections(serde_json::from_str(json).unwrap());
+        assert_eq!(c.notes[0].at, Some((10.5, 20.0)));
+        assert_eq!(c.notes[1].new.unwrap().stem, Some(StemDirection::Up));
+        assert_eq!(c.clefs[0], ((1.0, 2.0), ClefKind::C, 2));
+        assert_eq!((c.meter, c.staves.len()), (Some(Some((6, 8, None))), 1));
+        assert_eq!((time("C|"), time("x")), (Some((2, 2, Some(MeterSymbol::Cut))), None));
+    }
+}

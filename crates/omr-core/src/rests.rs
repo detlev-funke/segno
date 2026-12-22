@@ -5,7 +5,7 @@ use crate::glyphs;
 use crate::shapes::{self, Match, Shapes, Symbol};
 use crate::symbols::{CleanStaff, Span};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rest {
     /// Index of the staff.
     pub staff: usize,
@@ -26,6 +26,8 @@ pub struct Rest {
     pub(crate) view_half_width: f32,
     /// Quality of the match, 0..1.
     pub score: f32,
+    /// Set by hand, see [`crate::corrections`].
+    pub manual: bool,
 }
 
 impl Rest {
@@ -121,6 +123,7 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline]) -> Vec<Rest> {
                 view,
                 view_half_width: m.half_width,
                 score: m.score,
+                manual: false,
             });
         }
     }

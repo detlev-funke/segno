@@ -1,32 +1,50 @@
-//! Recognition for the browser: gray pixels in, JSON out. See `web/worker.js` for the calling side.
+//! Recognition for the browser: gray pixels and corrections in, JSON out. See `web/worker.js` for the calling side.
+
+mod edits;
 
 use image::GrayImage;
 use omr_core::{
-    AccidentalKind, BarlineKind, ClefKind, Fit, HeadKind, Page, Staff, StemDirection, recognize, to_musicxml,
+    AccidentalKind, BarlineKind, ClefKind, Corrections, Fit, HeadKind, MeterSymbol, Page, Recognizer, Staff,
+    StemDirection, sounds, to_musicxml,
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
 
 thread_local! {
-    static PIXELS: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static INPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static PAGE: RefCell<Option<Recognizer>> = const { RefCell::new(None) };
     static RESULT: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
-/// Makes room for the gray image and returns its address.
+/// Makes room for the gray image or the corrections and returns its address.
 #[unsafe(no_mangle)]
-pub extern "C" fn pixels(len: usize) -> *mut u8 {
-    PIXELS.with_borrow_mut(|p| {
+pub extern "C" fn input(len: usize) -> *mut u8 {
+    INPUT.with_borrow_mut(|p| {
         p.clear();
         p.resize(len, 255);
         p.as_mut_ptr()
     })
 }
 
-/// Recognizes the image written to [`pixels`] and returns the length of the JSON at [`result`].
+/// Opens the image written to [`input`].
 #[unsafe(no_mangle)]
-pub extern "C" fn run(width: u32, height: u32) -> usize {
-    let raw = PIXELS.take();
-    let json = GrayImage::from_raw(width, height, raw).map_or_else(String::new, |img| to_json(&recognize(&img)));
+pub extern "C" fn open(width: u32, height: u32) {
+    let image = GrayImage::from_raw(width, height, INPUT.take());
+    PAGE.set(image.map(|i| Recognizer::new(&i)));
+}
+
+/// Recognizes the open image with the corrections written to [`input`], a JSON list of [`edits::Edit`], and returns
+/// the length of the JSON at [`result`].
+#[unsafe(no_mangle)]
+pub extern "C" fn run() -> usize {
+    let json = match serde_json::from_slice(&INPUT.take()) {
+        Ok(list) => {
+            let by_hand: Corrections = edits::corrections(list);
+            let page = PAGE.with_borrow_mut(|p| p.as_mut().map(|p| p.run(&by_hand)));
+            to_json(&page.unwrap_or_default())
+        }
+        Err(e) => json!({"error": format!("corrections: {e}")}).to_string(),
+    };
     RESULT.with_borrow_mut(|r| {
         *r = json;
         r.len()
@@ -72,7 +90,19 @@ pub fn to_json(page: &Page) -> String {
     let staves: Vec<Value> = page
         .staves
         .iter()
-        .map(|s| json!({"lines": staff_lines(s), "s": round(s.spacing_at((s.x0 + s.x1) / 2.0))}))
+        .enumerate()
+        .map(|(i, s)| {
+            let system = page.systems.iter().position(|y| y.staves.contains(&i)).unwrap_or(0);
+            let clef = &page.clefs[i];
+            let joined = |r: &std::ops::Range<usize>| r.contains(&i) && r.contains(&(i + 1));
+            let joint = match page.systems.get(system) {
+                Some(y) if y.parts.iter().any(joined) => "part",
+                Some(y) if joined(&y.staves) => "system",
+                _ => "separate",
+            };
+            json!({"lines": staff_lines(s), "s": round(s.spacing_at((s.x0 + s.x1) / 2.0)), "system": system,
+                "joint": joint, "clef": format!("{:?}{}", clef.kind, 3 + clef.step / 2), "key": page.keys[system]})
+        })
         .collect();
     let barlines: Vec<Value> = page
         .barlines
@@ -101,18 +131,20 @@ pub fn to_json(page: &Page) -> String {
         .iter()
         .map(|r| {
             json!({"staff": r.staff, "measure": r.measure, "x": round(r.x), "y": round(r.y), "w": round(r.half_width),
-                "h": round(r.half_height), "value": r.value, "dots": r.dots})
+                "h": round(r.half_height), "step": r.step, "value": r.value, "dots": r.dots})
         })
         .collect();
     let notes: Vec<Value> = page
         .heads
         .iter()
-        .map(|h| {
+        .zip(sounds(page))
+        .map(|(h, sound)| {
             let stem = h.stem.map(|s| if s == StemDirection::Up { "up" } else { "down" });
             json!({"staff": h.staff, "measure": h.measure, "x": round(h.x), "y": round(h.y),
                 "s": round(h.size * spacing(h.staff, h.x)), "step": h.step, "filled": h.kind[0].value == HeadKind::Filled,
                 "value": h.value, "dots": h.dots, "beam": h.beam, "cue": h.size < 0.9, "stem": stem,
-                "accidental": h.accidental.map(accidental)})
+                "accidental": h.accidental.map(accidental), "pitch": sound.pitch, "alter": sound.alter,
+                "chord": sound.chord})
         })
         .collect();
     let measures: Vec<Value> = page
@@ -144,8 +176,13 @@ pub fn to_json(page: &Page) -> String {
         })
     });
     let signatures: Vec<Value> = clefs.chain(meters).collect();
-    let meter = page.meter.as_ref().map(|m| format!("{}/{}", m.beats, m.beat_type));
-    json!({"musicxml": to_musicxml(page), "signatures": signatures, "keys": page.keys, "meter": meter, "measures": measures, "length": page.rhythm.length, "staves": staves, "barlines": barlines, "dynamics": dynamics, "accidentals": accidentals, "rests": rests,
+    let meter = page.meter.as_ref().map(|m| match m.symbol {
+        Some(MeterSymbol::Common) => "C".into(),
+        Some(MeterSymbol::Cut) => "C|".into(),
+        None => format!("{}/{}", m.beats, m.beat_type),
+    });
+    let parts = page.systems.iter().map(|s| s.parts.len()).max().unwrap_or(0);
+    json!({"musicxml": to_musicxml(page), "signatures": signatures, "keys": page.keys, "parts": parts, "meter": meter, "measures": measures, "length": page.rhythm.length, "staves": staves, "barlines": barlines, "dynamics": dynamics, "accidentals": accidentals, "rests": rests,
         "notes": notes})
     .to_string()
 }
@@ -156,7 +193,7 @@ mod tests {
 
     #[test]
     fn empty_page_gives_empty_lists() {
-        let page = recognize(&GrayImage::from_pixel(300, 300, image::Luma([255])));
+        let page = Recognizer::new(&GrayImage::from_pixel(300, 300, image::Luma([255]))).run(&Corrections::default());
         let json: Value = serde_json::from_str(&to_json(&page)).unwrap();
         assert_eq!(json["notes"], json!([]));
         assert_eq!(json["staves"], json!([]));

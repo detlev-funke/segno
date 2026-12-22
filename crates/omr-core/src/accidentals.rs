@@ -16,7 +16,7 @@ pub enum AccidentalKind {
     Sharp,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Accidental {
     /// Index of the staff.
     pub staff: usize,
@@ -34,6 +34,8 @@ pub struct Accidental {
     pub(crate) view: [f32; 4],
     /// Quality of the match, 0..1.
     pub score: f32,
+    /// Set by hand, see [`crate::corrections`].
+    pub manual: bool,
 }
 
 impl Accidental {
@@ -64,7 +66,7 @@ pub fn detect_accidentals(staves: &[CleanStaff], barlines: &[Barline]) -> Vec<Ac
 }
 
 /// Sets the accidentals of the heads and returns the signs that belong to a note, without those of the key
-/// signature. The others are letters of the lyrics, dots and the like.
+/// signature. The others are letters of the lyrics, dots and the like, unless they were set by hand.
 pub fn assign_accidentals(heads: &mut [NoteHead], signs: Vec<Accidental>, staves: &[CleanStaff]) -> Vec<Accidental> {
     signs
         .into_iter()
@@ -78,7 +80,7 @@ pub fn assign_accidentals(heads: &mut [NoteHead], signs: Vec<Accidental>, staves
             if let Some(h) = note {
                 h.accidental = Some(a.kind);
             }
-            own
+            own || a.manual
         })
         .collect()
 }
@@ -122,6 +124,7 @@ fn on_staff(staff: &CleanStaff, shapes: &Shapes, index: usize, bars: &[Barline])
                 below: m.below,
                 view,
                 score: m.score,
+                manual: false,
             }
         })
         .collect()

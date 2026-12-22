@@ -7,13 +7,20 @@ Turns printed sheet music into MusicXML with classic image processing and rules,
 to two voices per staff. The length of the measures is used to check and correct the note values.
 Still missing: slurs and ties, lyrics, grace notes, triplets, and changes of clef, key or time in the middle of a line.
 
+## Correcting a page
+
+On the test page, every step of the recognition can be corrected by hand: staves, barlines, clefs, key and time
+signatures, accidentals, rests, dynamics and notes. The new engraving of the result can be edited too. A correction
+refers to a place on the page and is applied right after the step it belongs to, so the later steps build on it and
+earlier corrections stay valid, see `crates/omr-core/src/corrections.rs`. They are kept in the browser.
+
 ## Layout
 
 | Path | Content |
 |---|---|
 | `crates/omr-core` | Recognition, without file I/O, meant to build for WASM too |
 | `crates/omr-cli` | Command line tool `segno`: MusicXML and debug images |
-| `crates/omr-wasm`, `web` | Test page that runs the recognition in the browser |
+| `crates/omr-wasm`, `web` | Test page that runs the recognition in the browser, with the editor |
 | `crates/omr-testkit` | Loads test pages and distorts them (rotation, curl, perspective, noise, shadow) |
 | `testdata/fixtures` | Synthetic pages: MusicXML, PNG and the true positions of lines, barlines and heads |
 | `testdata/private` | Real scans and photos, not checked in because they may be copyrighted |

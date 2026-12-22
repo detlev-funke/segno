@@ -1,0 +1,488 @@
+//! Corrections by hand for every step of the recognition.
+//!
+//! A correction refers to a place on the page, not to the number of a symbol. It is applied right after the step
+//! it belongs to, so the later steps build on it, and it stays valid when an earlier step is corrected as well.
+
+use crate::accidentals::{Accidental, AccidentalKind};
+use crate::barlines::{Barline, BarlineKind, measure_index};
+use crate::binarize::BinaryImage;
+use crate::dynamics::Dynamic;
+use crate::heads::{Candidate, HeadKind, NoteHead, StemDirection};
+use crate::rests::Rest;
+use crate::signatures::{Clef, ClefKind, Meter, MeterSymbol};
+use crate::staff::{LINES, Polyline, Staff, snap_staff};
+use crate::symbols::CleanStaff;
+use crate::systems::System;
+
+/// Point on the page. For symbols on a staff, `y` is the height of its middle line at `x`.
+pub type Point = (f32, f32);
+
+/// Removes, replaces or adds a symbol.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Change<T> {
+    /// Center of the recognized symbol that is replaced or removed.
+    pub at: Option<Point>,
+    pub new: Option<T>,
+}
+
+/// Both ends of a staff as (x, y of the top line, y of the bottom line).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StaffFrame {
+    pub left: (f32, f32, f32),
+    pub right: (f32, f32, f32),
+}
+
+/// How a staff belongs to the next one below.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Joint {
+    Separate,
+    /// Played at the same time by another instrument.
+    System,
+    /// Same instrument, such as a piano.
+    Part,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AccidentalAt {
+    pub on: Point,
+    pub step: i32,
+    pub kind: AccidentalKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RestAt {
+    pub on: Point,
+    pub step: i32,
+    pub value: u32,
+    pub dots: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DynamicAt {
+    pub on: Point,
+    /// Height of the mark itself.
+    pub y: f32,
+    pub mark: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NoteAt {
+    pub on: Point,
+    pub step: i32,
+    pub value: u32,
+    pub dots: u32,
+    pub stem: Option<StemDirection>,
+    /// Beam to the next note.
+    pub beam: bool,
+    /// Small print.
+    pub cue: bool,
+}
+
+/// Texts that are not read from the image.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Titles {
+    pub title: String,
+    pub composer: String,
+    /// Names of the instruments.
+    pub parts: Vec<String>,
+}
+
+/// All corrections of a page. Those of the same kind are applied in their order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Corrections {
+    pub staves: Vec<Change<StaffFrame>>,
+    pub joints: Vec<(Point, Joint)>,
+    pub barlines: Vec<Change<(Point, BarlineKind)>>,
+    pub clefs: Vec<(Point, ClefKind, i32)>,
+    /// Number of sharps for the system at the point, negative for flats.
+    pub keys: Vec<(Point, i32)>,
+    /// `Some(None)`: there is no time signature.
+    pub meter: Option<Option<(u32, u32, Option<MeterSymbol>)>>,
+    pub accidentals: Vec<Change<AccidentalAt>>,
+    pub rests: Vec<Change<RestAt>>,
+    pub dynamics: Vec<Change<DynamicAt>>,
+    pub notes: Vec<Change<NoteAt>>,
+    pub titles: Titles,
+}
+
+/// `distance`: from the place of a change to a symbol; at most 1 for the symbol that is meant.
+/// `make`: creates the new symbol, given the replaced one and the others.
+/// `clash`: symbols that cannot exist beside a new one.
+fn apply<S, T>(
+    items: &mut Vec<S>,
+    changes: &[Change<T>],
+    distance: impl Fn(&S, Point) -> f32,
+    make: impl Fn(Option<&S>, &T, &[S]) -> Option<S>,
+    clash: impl Fn(&S, &S) -> bool,
+) {
+    for change in changes {
+        let place = change.at.and_then(|p| {
+            let all = items.iter().map(|s| distance(s, p)).enumerate();
+            all.filter(|(_, d)| *d <= 1.0).min_by(|a, b| a.1.total_cmp(&b.1))
+        });
+        let old = place.map(|(i, _)| items.remove(i));
+        if let Some(new) = change.new.as_ref().and_then(|n| make(old.as_ref(), n, items)) {
+            items.retain(|other| !clash(&new, other));
+            items.push(new);
+        }
+    }
+}
+
+/// Staff whose middle line is closest to the point.
+fn staff_at<'a>(staves: impl Iterator<Item = &'a Staff>, (x, y): Point) -> Option<usize> {
+    let distance = |s: &Staff| (s.center_y(x) - y).abs() + (s.x0 - x).max(x - s.x1).max(0.0);
+    let all = staves.enumerate().map(|(i, s)| (i, distance(s)));
+    all.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
+}
+
+fn on_view(views: &[CleanStaff], p: Point) -> Option<usize> {
+    staff_at(views.iter().map(|v| &v.staff), p)
+}
+
+pub(crate) fn staves(staves: &mut Vec<Staff>, changes: &[Change<StaffFrame>], image: &BinaryImage) {
+    let middle = |s: &Staff| s.center_y((s.x0 + s.x1) / 2.0);
+    let distance = |s: &Staff, (x, y): Point| {
+        let beside = (s.x0 - x).max(x - s.x1).max(0.0);
+        ((s.center_y(x) - y).abs() + beside) / (2.0 * s.spacing_at(x))
+    };
+    let make = |old: Option<&Staff>, frame: &StaffFrame, _: &[Staff]| {
+        let (l, r) = (frame.left, frame.right);
+        let valid = r.0 - l.0 > 1.0 && l.2 - l.1 > 4.0 && r.2 - r.1 > 4.0;
+        // New staves are drawn roughly; the lines in the image are more exact.
+        valid.then(|| match old {
+            Some(staff) => framed(staff, frame),
+            None => snap_staff(image, frame).unwrap_or_else(|| straight(frame)),
+        })
+    };
+    let overlap = |a: &Staff, b: &Staff| {
+        let (lo, hi) = (a.x0.max(b.x0), a.x1.min(b.x1));
+        let x = (lo + hi) / 2.0;
+        lo < hi && (a.center_y(x) - b.center_y(x)).abs() < 2.0 * a.spacing_at(x)
+    };
+    apply(staves, changes, distance, make, overlap);
+    staves.sort_by(|a, b| middle(a).total_cmp(&middle(b)));
+}
+
+pub(crate) fn straight(frame: &StaffFrame) -> Staff {
+    let (l, r) = (frame.left, frame.right);
+    let line = |k: usize| {
+        let y = |end: (f32, f32, f32)| end.1 + (end.2 - end.1) * k as f32 / (LINES - 1) as f32;
+        Polyline {
+            points: vec![(l.0, y(l)), (r.0, y(r))],
+        }
+    };
+    let spacing = |end: (f32, f32, f32)| (end.0, (end.2 - end.1) / (LINES - 1) as f32);
+    Staff {
+        lines: std::array::from_fn(line),
+        spacing: vec![spacing(l), spacing(r)],
+        x0: l.0,
+        x1: r.0,
+        thickness: 0.12 * spacing(l).1,
+        confidence: 1.0,
+    }
+}
+
+/// Moves the ends of a staff, which keeps its curl.
+fn framed(staff: &Staff, frame: &StaffFrame) -> Staff {
+    let (l, r) = (frame.left, frame.right);
+    let shift = |t: f32, x: f32| {
+        let at = |end: (f32, f32, f32)| {
+            let top = end.1 - staff.lines[0].y_at(end.0);
+            let bottom = end.2 - staff.lines[LINES - 1].y_at(end.0);
+            top + (bottom - top) * t
+        };
+        at(l) + (at(r) - at(l)) * (x - l.0) / (r.0 - l.0)
+    };
+    let n = ((r.0 - l.0) / staff.spacing_at(l.0).max(4.0)).ceil().max(1.0) as usize;
+    let xs: Vec<f32> = (0..=n).map(|i| l.0 + (r.0 - l.0) * i as f32 / n as f32).collect();
+    let line = |k: usize| {
+        let t = k as f32 / (LINES - 1) as f32;
+        Polyline {
+            points: xs.iter().map(|&x| (x, staff.lines[k].y_at(x) + shift(t, x))).collect(),
+        }
+    };
+    let mut out = Staff {
+        lines: std::array::from_fn(line),
+        x0: l.0,
+        x1: r.0,
+        ..staff.clone()
+    };
+    out.spacing = xs.iter().map(|&x| (x, out.spacing_at(x))).collect();
+    out
+}
+
+pub(crate) fn systems(systems: &mut Vec<System>, joints: &[(Point, Joint)], staves: &[Staff]) {
+    if joints.is_empty() || staves.is_empty() {
+        return;
+    }
+    let mut all: Vec<Joint> = (1..staves.len())
+        .map(|i| {
+            let both = |r: &std::ops::Range<usize>| r.contains(&(i - 1)) && r.contains(&i);
+            match systems.iter().find(|s| both(&s.staves)) {
+                Some(s) if s.parts.iter().any(both) => Joint::Part,
+                Some(_) => Joint::System,
+                None => Joint::Separate,
+            }
+        })
+        .collect();
+    for (p, joint) in joints {
+        if let Some(j) = staff_at(staves.iter(), *p).and_then(|i| all.get_mut(i)) {
+            *j = *joint;
+        }
+    }
+    *systems = System::from_joints(&all);
+}
+
+/// Barlines go through all staves of a system.
+pub(crate) fn barlines(
+    barlines: &mut Vec<Barline>,
+    changes: &[Change<(Point, BarlineKind)>],
+    views: &[CleanStaff],
+    systems: &[System],
+) {
+    for change in changes {
+        let Some(on) = change.new.map(|n| n.0).or(change.at) else {
+            continue;
+        };
+        let Some(home) = on_view(views, on) else { continue };
+        let system = systems
+            .iter()
+            .find(|s| s.staves.contains(&home))
+            .map_or(home..home + 1, |s| s.staves.clone());
+        // On a tilted page, barlines are not vertical.
+        let slant = {
+            let g = &views[home].geometry;
+            let u = g.from_page(on.0, on.1).0;
+            let (a, b) = (g.to_page(u, g.line_y(0)), g.to_page(u, g.line_y(LINES - 1)));
+            (b.0 - a.0) / (b.1 - a.1)
+        };
+        let below = |(x, y): Point, i: usize| {
+            let there = views[i].staff.center_y(x);
+            let x = x + slant * (there - y);
+            (x, views[i].staff.center_y(x))
+        };
+        for i in system {
+            let s = views[i].staff.spacing_at(on.0);
+            let near = |b: &Barline, x: f32, reach: f32| b.staff == i && (b.x - x).abs() < reach * s;
+            if let Some(at) = change.at {
+                let x = below(at, i).0;
+                let distance = |b: &Barline| (b.x - x).abs();
+                let old = (0..barlines.len())
+                    .filter(|&k| near(&barlines[k], x, 1.0))
+                    .min_by(|&a, &b| distance(&barlines[a]).total_cmp(&distance(&barlines[b])));
+                old.map(|k| barlines.remove(k));
+            }
+            if let Some((p, kind)) = change.new {
+                let (x, y) = below(p, i);
+                let u = views[i].geometry.from_page(x, y).0;
+                let half = if kind == BarlineKind::Single { 0.1 } else { 0.4 } * views[i].spacing;
+                barlines.retain(|b| !near(b, x, 0.6));
+                barlines.push(Barline {
+                    staff: i,
+                    x,
+                    y,
+                    kind,
+                    u0: u - half,
+                    u1: u + half,
+                });
+            }
+        }
+    }
+    barlines.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
+}
+
+pub(crate) fn clefs(clefs: &mut [Clef], changes: &[(Point, ClefKind, i32)], views: &[CleanStaff]) {
+    for &(p, kind, step) in changes {
+        let Some(i) = on_view(views, p) else { continue };
+        let staff = &views[i].staff;
+        let clef = &mut clefs[i];
+        if clef.score == 0.0 {
+            let s = staff.spacing_at(staff.x0);
+            (clef.x, clef.half_width) = (staff.x0 + 2.0 * s, 1.3 * s);
+        }
+        (clef.kind, clef.step, clef.score) = (kind, step, 1.0);
+        clef.y = staff.y_at(-step as f32 / 2.0, clef.x);
+    }
+}
+
+/// Key of each system, if it was corrected.
+pub(crate) fn keys(changes: &[(Point, i32)], views: &[CleanStaff], systems: &[System]) -> Vec<Option<i32>> {
+    let mut out = vec![None; systems.len()];
+    for (p, key) in changes {
+        let system = on_view(views, *p).and_then(|i| systems.iter().position(|s| s.staves.contains(&i)));
+        if let Some(k) = system {
+            out[k] = Some((*key).clamp(-7, 7));
+        }
+    }
+    out
+}
+
+pub(crate) fn meter(found: Option<Meter>, change: Option<Option<(u32, u32, Option<MeterSymbol>)>>) -> Option<Meter> {
+    match change {
+        None => found,
+        Some(None) => None,
+        Some(Some((beats, beat_type, symbol))) => Some(Meter {
+            beats: beats.max(1),
+            beat_type: beat_type.max(1),
+            symbol,
+            places: found.map(|m| m.places).unwrap_or_default(),
+            score: 1.0,
+        }),
+    }
+}
+
+pub(crate) fn accidentals(signs: &mut Vec<Accidental>, changes: &[Change<AccidentalAt>], views: &[CleanStaff]) {
+    let distance = |a: &Accidental, p: Point| (a.x - p.0).hypot(a.y - p.1) / (0.45 * spacing(views, a.staff, a.x));
+    let make = |_: Option<&Accidental>, new: &AccidentalAt, _: &[Accidental]| {
+        let i = on_view(views, new.on)?;
+        let (view, s, x) = (&views[i], spacing(views, i, new.on.0), new.on.0);
+        let y = view.staff.y_at(-new.step as f32 / 2.0, x);
+        let (half, above, below) = match new.kind {
+            AccidentalKind::Flat => (0.42, 1.75, 0.7),
+            AccidentalKind::Natural => (0.35, 1.4, 1.4),
+            AccidentalKind::Sharp => (0.5, 1.4, 1.4),
+        };
+        let (u, v) = view.geometry.from_page(x, y);
+        let k = view.spacing;
+        Some(Accidental {
+            staff: i,
+            step: new.step,
+            kind: new.kind,
+            x,
+            y,
+            half_width: half * s,
+            above: above * s,
+            below: below * s,
+            view: [u - half * k, v - above * k, u + half * k, v + below * k],
+            score: 1.0,
+            manual: true,
+        })
+    };
+    let same = |a: &Accidental, b: &Accidental| {
+        a.staff == b.staff && a.step == b.step && (a.x - b.x).abs() < a.half_width + b.half_width
+    };
+    apply(signs, changes, distance, make, same);
+    signs.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
+}
+
+fn spacing(views: &[CleanStaff], staff: usize, x: f32) -> f32 {
+    views[staff].staff.spacing_at(x)
+}
+
+pub(crate) fn rests(rests: &mut Vec<Rest>, changes: &[Change<RestAt>], views: &[CleanStaff], barlines: &[Barline]) {
+    let distance = |r: &Rest, p: Point| (r.x - p.0).hypot(r.y - p.1) / (0.8 * spacing(views, r.staff, r.x));
+    let make = |_: Option<&Rest>, new: &RestAt, _: &[Rest]| {
+        let i = on_view(views, new.on)?;
+        let (view, s, x) = (&views[i], spacing(views, i, new.on.0), new.on.0);
+        // Center above the middle line, half the width and height.
+        let (up, w, h) = match new.value {
+            1 => (0.75, 0.6, 0.27),
+            2 => (0.25, 0.6, 0.27),
+            4 => (0.0, 0.5, 1.45),
+            8 => (0.0, 0.5, 0.9),
+            _ => (-0.5, 0.6, 1.4),
+        };
+        let y = view.staff.y_at(-new.step as f32 / 2.0 - up, x);
+        Some(Rest {
+            staff: i,
+            measure: measure_index(barlines, i, x),
+            step: new.step,
+            value: new.value,
+            dots: new.dots,
+            x,
+            y,
+            half_width: w * s,
+            half_height: h * s,
+            view: view.geometry.from_page(x, y),
+            view_half_width: w * view.spacing,
+            score: 1.0,
+            manual: true,
+        })
+    };
+    let same = |a: &Rest, b: &Rest| a.contains(b.x, b.y) || b.contains(a.x, a.y);
+    apply(rests, changes, distance, make, same);
+    rests.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
+}
+
+pub(crate) fn dynamics(marks: &mut Vec<Dynamic>, changes: &[Change<DynamicAt>], views: &[CleanStaff]) {
+    let distance = |d: &Dynamic, p: Point| (d.x - p.0).hypot(d.y - p.1) / spacing(views, d.staff, d.x);
+    let make = |old: Option<&Dynamic>, new: &DynamicAt, _: &[Dynamic]| {
+        let i = on_view(views, new.on)?;
+        let s = spacing(views, i, new.on.0);
+        let kept = old.filter(|o| o.mark == new.mark);
+        let size = kept.map_or((0.8 * new.mark.len() as f32 * s, s), |o| (o.half_width, o.half_height));
+        Some(Dynamic {
+            mark: new.mark.clone(),
+            staff: i,
+            x: new.on.0,
+            y: new.y,
+            half_width: size.0,
+            half_height: size.1,
+            score: 1.0,
+        })
+    };
+    let same = |a: &Dynamic, b: &Dynamic| a.contains(b.x, b.y) || b.contains(a.x, a.y);
+    apply(marks, changes, distance, make, same);
+    marks.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
+}
+
+/// Heads that were set by hand keep their value, see [`NoteHead::manual`].
+pub(crate) fn notes(heads: &mut Vec<NoteHead>, changes: &[Change<NoteAt>], views: &[CleanStaff], barlines: &[Barline]) {
+    // Notes of a chord are only half a staff spacing apart.
+    let distance = |h: &NoteHead, p: Point| (h.x - p.0).hypot(h.y - p.1) / (0.3 * spacing(views, h.staff, h.x));
+    let make = |old: Option<&NoteHead>, new: &NoteAt, others: &[NoteHead]| {
+        let i = on_view(views, new.on)?;
+        let (view, x) = (&views[i], new.on.0);
+        let y = view.staff.y_at(-new.step as f32 / 2.0, x);
+        let at = view.geometry.from_page(x, y);
+        let stem = new.stem.filter(|_| new.value > 1);
+        let size = match old {
+            Some(o) if (o.size < 0.9) == new.cue => o.size,
+            _ if new.cue => 0.75,
+            _ => 1.0,
+        };
+        // The stem that is printed still counts if neither the place nor the direction changed.
+        let kept = old.filter(|o| o.staff == i && o.stem == stem && (o.x - x).abs() < 0.5);
+        let chord = |o: &&NoteHead| {
+            let alike = o.staff == i && o.stem == stem && o.value == new.value && (o.size < 0.9) == new.cue;
+            alike && (o.x - x).abs() < 1.0 * spacing(views, i, x)
+        };
+        let tip = match kept {
+            Some(o) => o.tip,
+            None => others.iter().find(chord).and_then(|o| o.tip),
+        };
+        let kind = match new.value {
+            1 => HeadKind::Whole,
+            2 => HeadKind::Hollow,
+            _ => HeadKind::Filled,
+        };
+        Some(NoteHead {
+            staff: i,
+            measure: measure_index(barlines, i, x),
+            step: new.step,
+            x,
+            y,
+            size,
+            kind: vec![Candidate { value: kind, p: 1.0 }],
+            stem,
+            accidental: None,
+            value: new.value,
+            dots: new.dots,
+            beam: new.beam && new.value > 4,
+            alternative: None,
+            view: at,
+            tip,
+            score: 1.0,
+            manual: true,
+        })
+    };
+    let same = |a: &NoteHead, b: &NoteHead| {
+        let reach = 0.7 * spacing(views, a.staff, a.x);
+        a.staff == b.staff && a.step == b.step && (a.x - b.x).abs() < reach
+    };
+    apply(heads, changes, distance, make, same);
+    heads.sort_by(|a, b| {
+        let place = a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x));
+        place.then(a.step.cmp(&b.step))
+    });
+}

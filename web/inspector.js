@@ -1,0 +1,186 @@
+// Panel with everything that can be changed about the selected symbol.
+
+const VALUES = { 1: 'Whole', 2: 'Half', 4: 'Quarter', 8: 'Eighth', 16: 'Sixteenth', 32: 'Thirty-second', 64: 'Sixty-fourth' };
+const SIGNS = [
+  ['', '–', 'No accidental'],
+  ['flat', '♭', 'Flat'],
+  ['natural', '♮', 'Natural'],
+  ['sharp', '♯', 'Sharp'],
+];
+const BARS = ['single', 'double', 'final', 'repeat start', 'repeat end', 'repeat end and start'];
+const MARKS = ['pppp', 'ppp', 'pp', 'p', 'mp', 'mf', 'f', 'ff', 'fff', 'ffff', 'sf', 'sfz', 'fz', 'fp'];
+const CLEFS = { G2: 'Treble', F4: 'Bass', C3: 'Alto', C4: 'Tenor', C1: 'Soprano', C2: 'Mezzo-soprano', F3: 'Baritone', G1: 'French violin' };
+const METERS = ['C', 'C|', '2/2', '3/2', '4/2', '2/4', '3/4', '4/4', '5/4', '6/4', '7/4', '3/8', '6/8', '7/8', '9/8', '12/8'];
+const METER_NAMES = { C: 'C (common time)', 'C|': 'C with a stroke (cut time)' };
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+export const keyName = (key) => (key === 0 ? 'No sharps or flats' : plural(Math.abs(key), key > 0 ? 'sharp' : 'flat'));
+/** Duration in quarters, given in 256ths of a whole note. */
+const beats = (n) => plural(+(n / 64).toFixed(2), 'quarter');
+
+const make = (tag, props = {}, ...children) => {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...children);
+  return e;
+};
+const heading = (title, text) => make('p', { className: 'what' }, make('strong', { textContent: title }), text ?? '');
+const button = (text, onclick, className = '') => make('button', { type: 'button', textContent: text, className, onclick });
+const row = (...buttons) => make('div', { className: 'row' }, ...buttons);
+
+/** One choice out of a few, as a row of buttons: [value, text, spoken name]. */
+function choice(name, options, current, change) {
+  const group = make('div', { className: 'choice' });
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-label', name);
+  for (const [value, text, spoken] of options) {
+    const b = button(text, () => value !== current && change(value));
+    b.setAttribute('aria-pressed', value === current);
+    if (spoken) b.setAttribute('aria-label', spoken);
+    if (spoken) b.title = spoken;
+    group.append(b);
+  }
+  return make('div', { className: 'field' }, make('span', { textContent: name }), group);
+}
+
+function select(name, options, current, change) {
+  const s = make('select', { onchange: () => change(s.value) });
+  s.append(...options.map(([value, text]) => new Option(text, value, false, String(value) === String(current))));
+  return make('label', { className: 'field' }, make('span', { textContent: name }), s);
+}
+
+function input(name, value, change) {
+  const i = make('input', { type: 'text', value, onchange: () => change(i.value.trim()) });
+  return make('label', { className: 'field' }, make('span', { textContent: name }), i);
+}
+
+const value = (item, change) => {
+  const values = [1, 2, 4, 8, 16, 32, 64].map((v) => [v, String(v), VALUES[v]]);
+  return choice('Value', values, item.value, (v) => change({ value: v }));
+};
+const dots = (item, change) => {
+  const options = [
+    [0, '–', 'No dot'],
+    [1, '.', 'Dotted'],
+    [2, '..', 'Double dotted'],
+  ];
+  return choice('Dots', options, item.dots, (v) => change({ dots: v }));
+};
+const timed = (item, what) => `${VALUES[item.value]}${['', ', dotted', ', double dotted'][item.dots]} ${what}`;
+const place = (item) => `Staff ${item.staff + 1}${item.measure === undefined ? '' : `, measure ${item.measure + 1} of the line`}`;
+
+/** `act`: what the editor can do, see app.js. */
+export function inspector(page, selection, act) {
+  const item = page[selection.layer][selection.index];
+  const { change, remove } = act;
+  const forms = {
+    notes: () => [
+      heading(`${timed(item, 'note')} ${item.name}`, place(item)),
+      row(button('Higher', () => change({ step: item.step + 1 })), button('Lower', () => change({ step: item.step - 1 }))),
+      choice('Accidental', SIGNS, item.accidental ?? '', act.accidental),
+      value(item, change),
+      dots(item, change),
+      item.value > 1 &&
+        choice(
+          'Stem',
+          [
+            ['up', 'Up'],
+            ['down', 'Down'],
+          ],
+          item.stem,
+          (stem) => change({ stem }),
+        ),
+      item.value > 4 &&
+        choice(
+          'Beam to the next note',
+          [
+            [false, 'No'],
+            [true, 'Yes'],
+          ],
+          item.beam,
+          (beam) => change({ beam }),
+        ),
+      choice(
+        'Size',
+        [
+          [false, 'Normal'],
+          [true, 'Small print'],
+        ],
+        item.cue,
+        (cue) => change({ cue }),
+      ),
+      row(button('Add to chord', act.chord), button('Insert note after', () => act.insert('notes')), button('Insert rest after', () => act.insert('rests'))),
+      row(button('Delete note', remove, 'delete')),
+    ],
+    rests: () => [
+      heading(timed(item, 'rest'), place(item)),
+      value(item, change),
+      dots(item, change),
+      row(button('Higher', () => change({ step: item.step + 2 })), button('Lower', () => change({ step: item.step - 2 }))),
+      row(button('Insert note after', () => act.insert('notes')), button('Insert rest after', () => act.insert('rests'))),
+      row(button('Delete rest', remove, 'delete')),
+    ],
+    accidentals: () => [
+      heading('Accidental', `${place(item)}, for the note to its right or the key signature`),
+      choice('Kind', SIGNS.slice(1), item.kind, (kind) => change({ kind })),
+      row(button('Higher', () => change({ step: item.step + 1 })), button('Lower', () => change({ step: item.step - 1 }))),
+      row(button('Delete accidental', remove, 'delete')),
+    ],
+    dynamics: () => [
+      heading('Dynamics', place(item)),
+      select('Mark', (MARKS.includes(item.mark) ? MARKS : [item.mark, ...MARKS]).map((m) => [m, m]), item.mark, (mark) => change({ mark })),
+      row(button('Delete mark', remove, 'delete')),
+    ],
+    barlines: () => [
+      heading('Barline', 'Changes apply to all staves that are played together.'),
+      select('Kind', BARS.map((b) => [b, b[0].toUpperCase() + b.slice(1)]), item.kind, (kind) => change({ kind })),
+      row(button('Delete barline', remove, 'delete')),
+    ],
+    staves: () => staff(page, selection, act),
+  };
+  return forms[selection.layer]().filter(Boolean);
+}
+
+function staff(page, { index, measure }, act) {
+  const item = page.staves[index];
+  const problem = page.measures.find((m) => m.staff === index && m.measure === measure);
+  const clefs = CLEFS[item.clef] ? CLEFS : { ...CLEFS, [item.clef]: item.clef };
+  const keys = Array.from({ length: 15 }, (_, i) => [7 - i, keyName(7 - i)]);
+  const joints = [
+    ['separate', 'Not connected'],
+    ['system', 'Played together, other instrument'],
+    ['part', 'Same instrument, like a piano'],
+  ];
+  return [
+    problem &&
+      heading(
+        `Measure ${measure + 1} does not add up`,
+        `${beats(problem.sum)} instead of ${beats(page.length)}: a note or rest is missing, too much or has the wrong value.`,
+      ),
+    heading(`Staff ${index + 1}`, 'Drag its corners if the lines are not where they should be.'),
+    select('Clef', Object.entries(clefs).map(([v, name]) => [v, `${name} clef`]), item.clef, (clef) => act.clef(clef, false)),
+    select('Key signature', keys, item.key, (key) => act.key(Number(key), false)),
+    page.staves.length > 1 && row(button('Use clef and key for all lines', () => act.everywhere(item.clef, item.key))),
+    index + 1 < page.staves.length && select('Staff below', joints, item.joint, act.joint),
+    row(button('Delete staff', act.remove, 'delete')),
+  ];
+}
+
+/** Facts about the whole piece, shown while nothing is selected. */
+export function piece(page, titles, act) {
+  const meter = page.meter ?? '';
+  const meters = METERS.includes(meter) || !meter ? METERS : [meter, ...METERS];
+  const parts = Array.from({ length: page.parts }, (_, i) =>
+    input(page.parts > 1 ? `Instrument ${i + 1}` : 'Instrument', titles.parts[i] ?? '', (name) => {
+      const names = Array.from({ length: page.parts }, (_, k) => titles.parts[k] ?? '');
+      names[i] = name;
+      act.titles({ parts: names });
+    }),
+  );
+  return [
+    heading('Correct the page', 'Select a symbol to change, move or delete it, or add one that is missing.'),
+    input('Title', titles.title, (title) => act.titles({ title })),
+    input('Composer', titles.composer, (composer) => act.titles({ composer })),
+    ...parts,
+    select('Time signature', [['', 'None'], ...meters.map((m) => [m, METER_NAMES[m] ?? m])], meter, act.meter),
+  ];
+}

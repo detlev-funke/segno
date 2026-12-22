@@ -68,14 +68,20 @@ pub(crate) struct Event {
     alternative: Option<u32>,
 }
 
-/// Finds the length of the measures and corrects doubtful note values that contradict it. `printed`: length
-/// according to the time signature.
+/// Length of a measure according to the time signature. If it is certain, notes cannot contradict it.
+#[derive(Clone, Copy, Debug)]
+pub struct Printed {
+    pub length: u32,
+    pub certain: bool,
+}
+
+/// Finds the length of the measures and corrects doubtful note values that contradict it.
 pub fn check_rhythm(
     staves: &[Staff],
     barlines: &[Barline],
     heads: &mut [NoteHead],
     rests: &[Rest],
-    printed: Option<u32>,
+    printed: Option<Printed>,
 ) -> Rhythm {
     struct Measure {
         check: MeasureCheck,
@@ -112,9 +118,12 @@ pub fn check_rhythm(
     let support = |length: u32| measures.iter().filter(|m| fits(&m.events, length)).count();
     let best = LENGTHS.iter().map(|n| n * WHOLE / 16).max_by_key(|&n| support(n));
     // The time signature wins unless the notes clearly contradict it.
-    let printed = printed.filter(|&n| 2 * support(n) >= best.map_or(0, support));
+    let certain = printed.filter(|p| p.certain).map(|p| p.length);
+    let printed = printed
+        .map(|p| p.length)
+        .filter(|&n| 2 * support(n) >= best.map_or(0, support));
     let supported = |&n: &u32| support(n) as f32 >= MIN_SHARE * measures.len() as f32 && !measures.is_empty();
-    let length = printed.or(best).filter(supported);
+    let length = certain.or_else(|| printed.or(best).filter(supported));
     let checks = measures.into_iter().map(|m| {
         let fit = match length {
             Some(n) if fits(&m.events, n) => Fit::Exact,
@@ -141,6 +150,8 @@ pub(crate) fn events(staff: &Staff, index: usize, measure: usize, heads: &[NoteH
         let same = |o: &NoteHead| match (o.tip, h.tip) {
             // Notes of a chord have the same size and value.
             _ if cue(o) != cue(h) || o.value != h.value => false,
+            // Without a printed stem, which happens if the note was set by hand.
+            _ if h.stem.is_some() && (o.tip.is_none() || h.tip.is_none()) => o.stem == h.stem && (o.x - h.x).abs() < s,
             (Some(a), Some(b)) => o.stem == h.stem && (a.0 - b.0).abs() < 1.0 && (a.1 - b.1).abs() < 1.0,
             (None, None) => (o.x - h.x).abs() < 1.5 * s,
             _ => false,

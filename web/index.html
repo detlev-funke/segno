@@ -10,7 +10,7 @@
 --notes:#0a8f4a;--values:#d8432b;--rests:#a2600a;--accidentals:#c0179f;--dynamics:#087f94;--barlines:#2563eb;--measures:#e11d1d;--staves:#5b8def;--signatures:#6d4bd8}
 *{box-sizing:border-box;min-width:0}
 html,body{height:100%}
-body{margin:0;background:var(--desk);color:var(--ink);font:16px/1.5 "Avenir Next","Segoe UI",system-ui,sans-serif;display:grid;grid-template:auto minmax(0,1fr)/minmax(0,1fr) 300px}
+body{margin:0;background:var(--desk);color:var(--ink);font:16px/1.5 "Avenir Next","Segoe UI",system-ui,sans-serif;display:grid;grid-template:auto minmax(0,1fr)/minmax(0,1fr) 320px}
 header{grid-column:1/-1;background:var(--cover);color:var(--on-cover);display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding:12px max(16px,env(safe-area-inset-right)) 12px max(16px,env(safe-area-inset-left))}
 header svg{width:30px;height:38px;flex:none}
 h1{font-size:28px;line-height:1.05;margin:0;font-weight:700}
@@ -26,18 +26,48 @@ main.drag{outline:4px dashed var(--hot);outline-offset:-10px}
 #sheet{position:relative;margin:auto;background:#fff;box-shadow:0 6px 24px #0003;max-width:1500px;transition:none}
 #sheet img,#sheet svg{display:block;width:100%;height:auto}
 #sheet svg{position:absolute;inset:0;height:100%}
-#sheet [data-i]{cursor:pointer}
-#sheet .on{stroke:#ffb400!important;stroke-width:6;paint-order:stroke}
 #engraved{background:#fff;color:#000;margin:auto;max-width:1500px;box-shadow:0 6px 24px #0003;padding:2%}
 #engraved svg{display:block;width:100%;height:auto}
 [hidden]{display:none!important}
-.views{display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--line);border-radius:6px;margin:0 0 14px;padding:0;overflow:hidden}
-.views label{display:flex;align-items:center;justify-content:center;min-height:44px;cursor:pointer}
-.views input{position:absolute;opacity:0}
-.views label:has(:checked){background:var(--cover);color:var(--on-cover);font-weight:600}
-.views label:has(:focus-visible){outline:3px solid #ffc83d;outline-offset:-3px}
-#download{width:100%;justify-content:center;background:var(--cover);color:var(--on-cover);font-weight:600;margin:0 0 14px}
-#download:disabled{opacity:.45;cursor:default}
+.tabs{display:flex;flex-wrap:wrap;gap:1px;background:var(--line);border:1px solid var(--line);border-radius:6px;margin:0 0 14px;padding:0;overflow:hidden}
+.tabs legend{float:left;width:100%;background:var(--panel);padding:0 0 6px;margin:0}
+#toolList{border:0;background:none;gap:6px;border-radius:0;overflow:visible;margin-bottom:4px}
+.tabs label{flex:1 1 auto;display:flex;align-items:center;justify-content:center;min-height:44px;padding:0 10px;cursor:pointer;background:var(--panel)}
+#toolList label{border:1px solid var(--line);border-radius:6px}
+.tabs input{position:absolute;opacity:0}
+.tabs label:has(:checked){background:var(--cover);color:var(--on-cover);font-weight:600}
+.tabs label:has(:focus-visible){outline:3px solid #ffc83d;outline-offset:-3px}
+aside button{background:transparent;color:var(--ink);border-color:var(--line);justify-content:center;padding:0 12px}
+aside button:hover:not(:disabled){border-color:var(--ink)}
+aside button:disabled{opacity:.45;cursor:default}
+aside button.wide{width:100%;margin:0 0 14px}
+aside button.main{background:var(--cover);color:var(--on-cover);font-weight:600}
+aside button.delete{color:light-dark(#b3261e,#ff9d8f)}
+.row{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 10px}
+.row button{flex:1 1 auto}
+.field{display:block;margin:0 0 10px}
+.field>span{display:block;font-size:14px;color:var(--soft);margin-bottom:2px}
+.field select,.field input{width:100%;min-height:44px;font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:0 10px}
+.choice{display:flex;gap:4px}
+.choice button{flex:1 1 0;padding:0 2px}
+.choice [aria-pressed=true]{background:var(--cover);color:var(--on-cover);border-color:transparent;font-weight:600}
+.what{margin:0 0 10px;color:var(--soft)}
+.what strong{display:block;color:var(--ink);font-size:18px}
+#info{border-top:1px solid var(--line);padding-top:12px;margin:0 0 4px}
+#original{width:100%;border-radius:6px;margin:0 0 12px;background:#fff}
+#overlay{cursor:default;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+#overlay[data-tool]:not([data-tool=""]){cursor:crosshair}
+#overlay[data-tool=staves],#selection *{touch-action:none}
+#overlay g:not(#selection){pointer-events:none}
+#selection .outline{fill:none;stroke:#ffb400;stroke-width:5;paint-order:stroke}
+#selection g.outline{stroke-width:4}
+#selection .grip{fill:transparent;stroke:transparent;cursor:move;pointer-events:all}
+#selection .handle{fill:#ffb400;stroke:#10202f;stroke-width:2;cursor:move;pointer-events:all}
+#ghost{fill:#ffb400;fill-opacity:.55;stroke:#8a5a00;stroke-width:2}
+#ghost .label{fill:#10202f;fill-opacity:1;stroke:#fff;stroke-width:6;paint-order:stroke;font-family:system-ui,sans-serif;font-weight:700}
+#engraved g.note,#engraved g.rest,#engraved g.mRest{cursor:pointer;pointer-events:bounding-box}
+#engraved .doubt{fill:#d8432b;color:#d8432b}
+#engraved .on,#engraved .doubt.on{fill:#0b63d6;color:#0b63d6;stroke:#0b63d6;stroke-width:30}
 aside{background:var(--panel);overflow:auto;padding:18px 18px 28px}
 #status{font-weight:600;font-size:18px;line-height:1.3;margin:0 0 14px}
 .busy::before{content:"";display:inline-block;width:.8em;height:.8em;margin-right:.5em;border:3px solid var(--line);border-top-color:var(--hot);border-radius:50%;animation:spin 1s linear infinite}
@@ -51,11 +81,9 @@ legend,.head{font-weight:600;padding:0;margin:0 0 4px}
 .layer b{margin-left:auto;font-variant-numeric:tabular-nums}
 .range{display:grid;grid-template-columns:1fr auto;margin-bottom:10px}
 .range input{grid-column:1/-1;width:100%;height:32px;accent-color:var(--cover)}
-#info{min-height:4.6em;margin:0 0 14px;color:var(--soft)}
-#info strong{display:block;color:var(--ink);font-size:18px}
 .note{font-size:14px;color:var(--soft);margin:0 0 8px}
 a{color:inherit}
-@media(max-width:760px){html,body{height:auto}body{grid-template:auto auto auto/minmax(0,1fr)}main{padding:10px;max-height:72vh}aside{padding:16px}header p{display:none}h1{flex:1}}
+@media(max-width:760px){body{height:100dvh;grid-template:auto minmax(0,1fr) auto/minmax(0,1fr)}main{padding:10px}aside{padding:14px 16px;max-height:46dvh;border-top:1px solid var(--line)}header{padding-block:8px;gap:8px 12px}header p{display:none}h1{flex:1;font-size:24px}#status{font-size:16px;margin-bottom:10px}.selected #adding,.selected #saved,.selected #views{display:none}}
 </style>
 </head>
 <body>
@@ -69,14 +97,23 @@ a{color:inherit}
 <main id="main"><div id="sheet"><img id="image" alt="Page of sheet music"><svg id="overlay" role="img" aria-label="Recognized symbols"></svg></div><div id="engraved" hidden></div></main>
 <aside>
 <p id="status" role="status">Loading…</p>
+<fieldset class="tabs" id="views" aria-label="View"><label><input type="radio" name="view" value="image" checked>Your page</label><label><input type="radio" name="view" value="engraved">New engraving</label></fieldset>
+<div id="tools">
+<div id="history"><div class="row"><button type="button" id="undo">Undo</button><button type="button" id="redo">Redo</button><button type="button" id="reset">Undo all</button></div>
+<p class="note" id="saved"></p></div>
+<button type="button" id="problem" class="wide">Next measure that does not add up</button>
+<div id="adding"><fieldset class="tabs" id="toolList"><legend>Select or add</legend></fieldset>
+<p class="note" id="toolHint"></p></div>
+<canvas id="original" width="528" height="312" aria-label="The same place on your page" hidden></canvas>
 <div id="info"></div>
-<fieldset class="views" aria-label="View"><label><input type="radio" name="view" value="image" checked>Your page</label><label><input type="radio" name="view" value="engraved">New engraving</label></fieldset>
-<button id="download" disabled>Download MusicXML</button>
+</div>
+<button type="button" id="download" class="wide main" disabled>Download MusicXML</button>
 <div id="options">
 <fieldset id="layers"><legend>Show on the page</legend></fieldset>
 <label class="range"><span>Strength of the colors</span><output id="alphaOut"></output><input id="alpha" type="range" min="0" max="100"></label>
 </div>
-<label class="range"><span>Size of the page</span><output id="zoomOut"></output><input id="zoom" type="range" min="50" max="300" step="10"></label>
+<label class="range"><span>Size of the page</span><output id="zoomOut"></output><input id="zoom" type="range" min="50" max="400" step="10"></label>
+<p class="note">Keys for the selected symbol: arrows up and down change the pitch, left and right go to the next one, 1, 2, 4, 8, 6 and 3 set the value from whole to thirty-second, a period adds a dot, Delete removes it.</p>
 <p class="note">Test version. Not read yet: slurs and ties, lyrics, grace notes, triplets and changes of clef or time in the middle of a line.</p>
 <p class="note">Works with rules and shapes, without machine learning. Engraved with <a href="https://www.verovio.org">Verovio</a> (LGPL). <a href="https://github.com/detlev-funke/segno">Source code</a></p>
 </aside>

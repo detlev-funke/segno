@@ -18,18 +18,69 @@ pub fn to_musicxml(page: &Page) -> String {
     let parts = page.systems.iter().map(|s| s.parts.len()).max().unwrap_or(0);
     let names: String = (1..=parts)
         .map(|p| {
-            let name = if parts > 1 { format!("Part {p}") } else { String::new() };
+            let own = page.titles.parts.get(p - 1).filter(|n| !n.is_empty());
+            let name = match own {
+                Some(name) => escape(name),
+                None if parts > 1 => format!("Part {p}"),
+                None => String::new(),
+            };
             format!("<score-part id=\"P{p}\"><part-name>{name}</part-name></score-part>\n")
         })
         .collect();
     let parts: String = (0..parts)
         .map(|p| format!("<part id=\"P{}\">\n{}</part>\n", p + 1, Writer::new(page).part(p)))
         .collect();
+    let text = |s: &str, open: &str, close: &str| {
+        if s.is_empty() {
+            String::new()
+        } else {
+            format!("{open}{}{close}\n", escape(s))
+        }
+    };
+    let title = text(&page.titles.title, "<work><work-title>", "</work-title></work>");
+    let composer = text(&page.titles.composer, "<creator type=\"composer\">", "</creator>");
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<score-partwise version=\"4.0\">\n\
-         <identification><encoding><software>segno</software></encoding></identification>\n\
+         {title}<identification>{composer}<encoding><software>segno</software></encoding></identification>\n\
          <part-list>\n{names}</part-list>\n{parts}</score-partwise>\n"
     )
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// What a note sounds like, and which chord it belongs to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sound {
+    /// Diatonic number (7 * octave + step from C) and the number of semitones it is raised by.
+    pub pitch: i32,
+    pub alter: i32,
+    /// The same for all notes of a chord.
+    pub chord: usize,
+}
+
+/// Sound of each head of the page.
+pub fn sounds(page: &Page) -> Vec<Sound> {
+    let mut out = vec![Sound::default(); page.heads.len()];
+    let mut chord = 0;
+    for (system, &key) in page.systems.iter().zip(&page.keys) {
+        for staff in system.staves.clone() {
+            let last = page.heads.iter().filter(|h| h.staff == staff).map(|h| h.measure).max();
+            for measure in 0..last.map_or(0, |m| m + 1) {
+                let events = events(&page.staves[staff], staff, measure, &page.heads, &page.rests);
+                let pitches = pitches(page, &events, &page.clefs[staff], key);
+                for event in &events {
+                    chord += 1;
+                    for h in &event.heads {
+                        let (pitch, alter) = pitches[h];
+                        out[*h] = Sound { pitch, alter, chord };
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// One measure of a system.
@@ -239,7 +290,13 @@ impl<'a> Writer<'a> {
             for (v, voice) in self.placed(staff, &events).into_iter().enumerate() {
                 let mut beamed = false;
                 self.shift(&mut cursor, 0);
-                for (onset, e, duration) in voice {
+                // Beams join notes shorter than a quarter.
+                let short = |e: usize| {
+                    let mut heads = events[e].heads.iter();
+                    heads.any(|&h| page.heads[h].value > 4)
+                };
+                let order: Vec<usize> = voice.iter().map(|v| v.1).collect();
+                for (i, (onset, e, duration)) in voice.into_iter().enumerate() {
                     self.shift(&mut cursor, onset);
                     for (_, mark, above) in marks.iter().filter(|m| m.0 == e) {
                         let place = if *above { "above" } else { "below" };
@@ -253,6 +310,7 @@ impl<'a> Writer<'a> {
                         staff: k + 1,
                         voice: 4 * k + v + 1,
                         duration,
+                        beamable: short(e) && order.get(i + 1).is_some_and(|&n| short(n)),
                     };
                     self.event(&events[e], &pitches, &context, &mut beamed);
                     cursor += duration;
@@ -294,7 +352,9 @@ impl<'a> Writer<'a> {
 
     fn event(&mut self, event: &Event, pitches: &HashMap<usize, (i32, i32)>, at: &Context, beamed: &mut bool) {
         let page = self.page;
-        let &Context { staff, voice, duration } = at;
+        let &Context {
+            staff, voice, duration, ..
+        } = at;
         if let Some(r) = event.rest {
             let rest = &page.rests[r];
             let whole = event.full_rest && duration == self.length;
@@ -305,13 +365,13 @@ impl<'a> Writer<'a> {
             };
             let _ = writeln!(
                 self.out,
-                "<note>{tag}<duration>{duration}</duration><voice>{voice}</voice>{kind}<staff>{staff}</staff></note>"
+                "<note id=\"rest-{r}\">{tag}<duration>{duration}</duration><voice>{voice}</voice>{kind}<staff>{staff}</staff></note>"
             );
             return;
         }
         let mut heads: Vec<(usize, &NoteHead)> = event.heads.iter().map(|&h| (h, &page.heads[h])).collect();
         heads.sort_by_key(|h| h.1.step);
-        let leads_on = heads.iter().any(|h| h.1.beam);
+        let leads_on = at.beamable && heads.iter().any(|h| h.1.beam);
         let beam = match (*beamed, leads_on) {
             (false, true) => "<beam number=\"1\">begin</beam>",
             (true, true) => "<beam number=\"1\">continue</beam>",
@@ -339,7 +399,7 @@ impl<'a> Writer<'a> {
             };
             let _ = writeln!(
                 self.out,
-                "<note>{}<pitch><step>{letter}</step>{alter}<octave>{}</octave></pitch><duration>{duration}</duration>\
+                "<note id=\"note-{h}\">{}<pitch><step>{letter}</step>{alter}<octave>{}</octave></pitch><duration>{duration}</duration>\
                  <voice>{voice}</voice>{}{accidental}{stem}<staff>{staff}</staff>{}</note>",
                 if i > 0 { "<chord/>" } else { "" },
                 pitch.div_euclid(7),
@@ -354,6 +414,8 @@ struct Context {
     staff: usize,
     voice: usize,
     duration: u32,
+    /// Can a beam lead to the next note?
+    beamable: bool,
 }
 
 /// Type and dots of a note or rest.

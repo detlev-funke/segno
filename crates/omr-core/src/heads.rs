@@ -65,6 +65,8 @@ pub struct NoteHead {
     pub(crate) tip: Option<(f32, f32)>,
     /// Quality of the match, 0..1.
     pub score: f32,
+    /// Set by hand, so its value is not measured, see [`crate::corrections`].
+    pub manual: bool,
 }
 
 /// Half axes of a normal head in staff spacings.
@@ -77,7 +79,7 @@ const MIN_HOLE: f32 = 0.1;
 const CLEF_WIDTH: f32 = 3.6;
 
 /// Symbols that are detected before the heads. No head is searched inside of them.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Known {
     pub barlines: Vec<Barline>,
     pub dynamics: Vec<Dynamic>,
@@ -87,6 +89,18 @@ pub struct Known {
 }
 
 impl Known {
+    /// Symbols that can be in the view of a staff, which includes a part of its neighbors.
+    pub(crate) fn around(&self, staff: usize) -> Known {
+        let near = |i: usize| i.abs_diff(staff) <= 1;
+        Known {
+            barlines: self.barlines.iter().filter(|b| b.staff == staff).copied().collect(),
+            dynamics: self.dynamics.iter().filter(|d| near(d.staff)).cloned().collect(),
+            accidentals: self.accidentals.iter().filter(|a| near(a.staff)).copied().collect(),
+            rests: self.rests.iter().filter(|r| near(r.staff)).copied().collect(),
+            meter: self.meter.clone(),
+        }
+    }
+
     /// Is the point on an accidental, a rest or the time signature?
     fn on_sign(&self, (x, y): (f32, f32)) -> bool {
         self.accidentals.iter().any(|a| a.contains(x, y))
@@ -97,13 +111,20 @@ impl Known {
 
 /// Searches the heads between the symbols that are already known.
 pub fn detect_heads(staves: &[CleanStaff], known: &Known) -> Vec<NoteHead> {
-    let barlines = &known.barlines;
-    let mut all = Vec::new();
-    for (i, staff) in staves.iter().enumerate() {
-        let bars = barlines.iter().filter(|b| b.staff == i).copied().collect();
-        all.extend(StaffFinder::new(staff, i, bars, &known.dynamics).find(known));
-    }
-    all.retain(|h: &NoteHead| !known.on_sign((h.x, h.y)) && !known.dynamics.iter().any(|d| d.contains(h.x, h.y)));
+    let found = (0..staves.len()).map(|i| heads_on_staff(staves, i, &known.around(i)));
+    merge_heads(found.collect(), staves, &known.barlines)
+}
+
+/// Heads in the view of one staff. `known`: see [`Known::around`].
+pub(crate) fn heads_on_staff(staves: &[CleanStaff], i: usize, known: &Known) -> Vec<NoteHead> {
+    let bars = known.barlines.iter().filter(|b| b.staff == i).copied().collect();
+    let mut found = StaffFinder::new(&staves[i], i, bars, &known.dynamics).find(known);
+    found.retain(|h| !known.on_sign((h.x, h.y)) && !known.dynamics.iter().any(|d| d.contains(h.x, h.y)));
+    found
+}
+
+pub(crate) fn merge_heads(found: Vec<Vec<NoteHead>>, staves: &[CleanStaff], barlines: &[Barline]) -> Vec<NoteHead> {
+    let all = found.into_iter().flatten().collect();
     let mut heads = resolve_neighbours(all, staves);
     for h in &mut heads {
         h.measure = measure_index(barlines, h.staff, h.x);
@@ -614,6 +635,7 @@ impl<'a> StaffFinder<'a> {
             view: (h.x, h.y),
             tip: None,
             score: h.score.clamp(0.0, 1.0),
+            manual: false,
         }
     }
 

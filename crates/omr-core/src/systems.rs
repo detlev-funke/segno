@@ -5,6 +5,7 @@
 
 use crate::barlines::{Barline, BarlineKind};
 use crate::binarize::INK_LEVEL;
+use crate::corrections::Joint;
 use crate::staff::Staff;
 use image::GrayImage;
 use std::ops::Range;
@@ -15,6 +16,19 @@ pub struct System {
     pub staves: Range<usize>,
     /// The same, divided by instruments.
     pub parts: Vec<Range<usize>>,
+}
+
+impl System {
+    /// `joints`: how each staff belongs to the next one.
+    pub fn from_joints(joints: &[Joint]) -> Vec<System> {
+        split(0..joints.len() + 1, |i| joints[i] != Joint::Separate)
+            .into_iter()
+            .map(|staves| System {
+                parts: split(staves.clone(), |i| joints[i] == Joint::Part),
+                staves,
+            })
+            .collect()
+    }
 }
 
 /// `level`: leveled gray image, see [`crate::binarize::level`].

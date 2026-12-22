@@ -9,6 +9,7 @@
 //! Coordinates are continuous: pixel i covers [i, i+1), its center is at i + 0.5.
 
 use crate::binarize::BinaryImage;
+use crate::corrections::{StaffFrame, straight};
 use crate::runs::{ColumnRuns, Scale, estimate_scale};
 
 pub const LINES: usize = 5;
@@ -118,6 +119,29 @@ pub fn detect_staves(img: &BinaryImage) -> Vec<Staff> {
     let mid = |s: &Staff| s.center_y((s.x0 + s.x1) / 2.0);
     kept.sort_by(|a, b| mid(a).total_cmp(&mid(b)));
     kept
+}
+
+/// Exact lines of a staff that is only known roughly, if there are any.
+pub(crate) fn snap_staff(img: &BinaryImage, frame: &StaffFrame) -> Option<Staff> {
+    let rough = straight(frame);
+    let runs = ColumnRuns::new(img);
+    let spacing = rough.spacing_at((rough.x0 + rough.x1) / 2.0);
+    let thickness = estimate_scale(&runs).map_or(0.12 * spacing, |s| s.thickness);
+    let detector = Detector::new(&runs, Scale { spacing, thickness }, img.height());
+    let near = |s: &Comb, x: f32| {
+        (s.center - rough.center_y(x)).abs() < 1.2 * spacing && (s.spacing / rough.spacing_at(x) - 1.0).abs() < 0.3
+    };
+    let track: Track = (0..detector.strips())
+        .filter(|&i| (rough.x0..=rough.x1).contains(&detector.strip_center(i)))
+        .filter_map(|i| {
+            let x = detector.strip_center(i);
+            Some((i, detector.find_combs(i).into_iter().find(|c| near(c, x))?))
+        })
+        .collect();
+    let staff = (track.len() >= MIN_HITS).then(|| detector.refine(&track)).flatten()?;
+    let x = (rough.x0 + rough.x1) / 2.0;
+    let fits = (staff.center_y(x) - rough.center_y(x)).abs() < 1.5 * spacing;
+    fits.then_some(staff)
 }
 
 /// Do the two staves overlap on the page, or are they implausibly close together?

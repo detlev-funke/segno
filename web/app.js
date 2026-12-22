@@ -1,3 +1,7 @@
+import { centerY, ends, on, pitchAt, pitchName, spacingAt, staffAt, stepAt } from './geometry.js';
+import { inspector, keyName, piece } from './inspector.js';
+import { CORNERS, LAYERS, corner, draw, drawSelection, ghost, hit } from './overlay.js';
+
 const EXAMPLES = [
   ['rhythm-photo.jpg', 'Rhythms, simulated phone photo'],
   ['melody.png', 'Melody'],
@@ -7,64 +11,94 @@ const EXAMPLES = [
   ['ledger.png', 'Many ledger lines'],
   ['trio.png', 'Trio with three clefs'],
 ];
-const LAYERS = [
-  ['notes', 'Notes'],
-  ['values', 'Note values'],
-  ['rests', 'Rests'],
-  ['signatures', 'Clefs and time signature'],
-  ['accidentals', 'Accidentals'],
+const TOOLS = [
+  ['', 'Select'],
+  ['notes', 'Note'],
+  ['rests', 'Rest'],
+  ['accidentals', 'Accidental'],
+  ['barlines', 'Barline'],
   ['dynamics', 'Dynamics'],
-  ['barlines', 'Barlines'],
-  ['measures', 'Measures that do not add up'],
-  ['staves', 'Staves'],
+  ['staves', 'Staff'],
 ];
-const VALUES = { 1: 'Whole', 2: 'Half', 4: 'Quarter', 8: 'Eighth', 16: 'Sixteenth', 32: 'Thirty-second', 64: 'Sixty-fourth' };
+const HINTS = {
+  notes: 'Click where the note belongs.',
+  rests: 'Click where the rest belongs.',
+  accidentals: 'Click to the left of the note, at its height.',
+  barlines: 'Click where the measure ends.',
+  dynamics: 'Click where the mark belongs.',
+  staves: 'Drag from the left end of the top line to the right end of the bottom line.',
+};
 /** Larger images only take longer. */
 const MAX_SIDE = 3500;
 
 const $ = (id) => document.getElementById(id);
-const el = (name, attributes, text) => {
-  const e = document.createElementNS('http://www.w3.org/2000/svg', name);
-  for (const [k, v] of Object.entries(attributes)) e.setAttribute(k, v);
-  if (text !== undefined) e.textContent = text;
-  return e;
-};
-
-const stored = (() => {
+const read = (key, fallback) => {
   try {
-    return JSON.parse(localStorage.getItem('segno') ?? '{}') ?? {};
+    return JSON.parse(localStorage.getItem(key)) ?? fallback;
   } catch {
-    return {};
-  }
-})();
-const settings = { alpha: 60, zoom: 100, hidden: ['staves'], ...stored };
-const save = () => {
-  try {
-    localStorage.setItem('segno', JSON.stringify(settings));
-  } catch {
-    // Private windows may refuse storage; the settings then last until the page is closed.
+    return fallback;
   }
 };
+const write = (key, value) => {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch {
+    // Private windows may refuse storage; everything then lasts until the page is closed.
+    return false;
+  }
+};
+const settings = { alpha: 60, zoom: 100, hidden: ['staves'], ...read('segno', {}) };
+const save = () => write('segno', settings);
 
 const worker = new Worker('worker.js');
+const image = $('image');
+const svg = $('overlay');
+/** Counts opened images; answers for earlier ones are ignored. */
 let job = 0;
 let url = null;
-/** Result for the current image and its engraving. */
-let current = null;
+let size = [1, 1];
+/** Result for the current image with all corrections, and its key in the storage. */
+let page = null;
+let key = null;
+/** Corrections in steps that are undone together. */
+let steps = [];
+let undone = [];
+/** { layer, index } and, for a staff, the measure. */
+let selection = null;
+/** Where the selected symbol has to be after the next recognition. */
+let wanted = null;
+let tool = '';
 let engraver = null;
+/** The recognition is running, and corrections were made in the meantime. */
+let busy = false;
+let stale = false;
+/** Name of the open file without its extension, for the download. */
+let name = '';
+/** Settings for the next new symbol: those of the last one. */
+const last = { notes: { value: 4, dots: 0 }, rests: { value: 4, dots: 0 }, accidentals: { kind: 'sharp' }, dynamics: { mark: 'mf' }, barlines: { kind: 'single' } };
 
-function status(text, busy = false) {
+function status(text, working = false) {
   $('status').textContent = text;
-  $('status').classList.toggle('busy', busy);
+  $('status').classList.toggle('busy', working);
 }
+
+// ---- Opening and recognizing ----
+
+const fingerprint = (gray, width, height) => {
+  let h = 2166136261;
+  for (let i = 0; i < gray.length; i += 3) h = Math.imul(h ^ gray[i], 16777619);
+  return `segno:${width}x${height}:${(h >>> 0).toString(36)}`;
+};
 
 /** Shows the image and starts the recognition. */
 async function open(blob) {
   const id = ++job;
   status('Reading the page…', true);
-  show(null);
-  $('info').replaceChildren();
-  setCurrent(null);
+  [page, key, steps, undone, wanted, stale] = [null, null, [], [], null, false];
+  select(null);
+  setTool('');
+  show();
   let bitmap;
   try {
     bitmap = await createImageBitmap(blob);
@@ -85,151 +119,299 @@ async function open(blob) {
   for (let i = 0; i < gray.length; i++) gray[i] = (data[4 * i] * 54 + data[4 * i + 1] * 183 + data[4 * i + 2] * 19) >> 8;
   if (url) URL.revokeObjectURL(url);
   url = URL.createObjectURL(blob);
-  $('image').src = url;
-  $('overlay').setAttribute('viewBox', `0 0 ${width} ${height}`);
-  worker.postMessage({ id, gray, width, height }, [gray.buffer]);
+  image.src = url;
+  size = [width, height];
+  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  key = fingerprint(gray, width, height);
+  steps = read(key, []);
+  busy = true;
+  worker.postMessage({ id, gray, width, height, edits: steps.flat() }, [gray.buffer]);
+}
+
+/** Reads the page again with the current corrections. */
+function recognize() {
+  if (busy) {
+    stale = true;
+    return;
+  }
+  busy = true;
+  $('status').classList.add('busy');
+  worker.postMessage({ id: job, edits: steps.flat() });
 }
 
 worker.onerror = () => status('The recognition could not be loaded. Reload the page to try again.');
-worker.onmessage = ({ data: { id, page, ms, error } }) => {
-  if (id !== job) return;
-  if (error) {
-    status(`The recognition failed (${error}). Try another image.`);
+worker.onmessage = ({ data }) => {
+  if (data.id !== job) return;
+  busy = false;
+  if (data.error) {
+    status(`The recognition failed (${data.error}). Try another image.`);
     return;
   }
-  show(page);
-  setCurrent(page);
-  status(
-    page.staves.length
-      ? `${page.notes.length} notes on ${page.staves.length} staves, read in ${(ms / 1000).toFixed(1)} s`
-      : 'No staves found. The page should be upright, sharp and evenly lit.',
-  );
-  if (page.notes.length) hint(page);
+  const first = !page;
+  page = data.page;
+  for (const n of page.notes) n.name = pitchName(n.pitch, n.alter);
+  const time = first ? `, read in ${(data.ms / 1000).toFixed(1)} s` : '';
+  const none = 'No staves found. The page should be upright, sharp and evenly lit. You can also add the staves by hand.';
+  status(page.staves.length ? `${page.notes.length} notes on ${page.staves.length} staves${time}` : none);
+  if (stale) {
+    stale = false;
+    recognize();
+  }
+  show();
 };
 
-/** Makes the result available for the new engraving and the download. */
-function setCurrent(page) {
-  current = page?.notes.length ? page : null;
-  $('download').disabled = !current;
-  $('engraved').replaceChildren();
-  engrave();
+// ---- Corrections ----
+
+/** Edits that belong together, as one step to undo. `at`: where the selected symbol is afterwards. */
+function commit(edits, at = null) {
+  if (!edits.length) return;
+  steps.push(edits);
+  undone = [];
+  wanted = at;
+  store();
+  recognize();
+  buttons();
 }
 
-function engrave() {
-  const engraved = document.querySelector('[name=view]:checked').value === 'engraved';
-  $('sheet').hidden = engraved;
-  $('options').hidden = engraved;
-  $('engraved').hidden = !engraved || !current;
-  if (!engraved || !current || $('engraved').childElementCount) return;
-  $('engraved').textContent = 'Engraving the notes…';
-  if (!engraver) {
-    const fail = (text) => ($('engraved').textContent = `The notes could not be engraved (${text}). The MusicXML file can still be downloaded.`);
-    engraver = new Worker('engrave.js', { type: 'module' });
-    engraver.onerror = () => fail('Verovio was not loaded');
-    engraver.onmessage = ({ data: { id, svg, error } }) => {
-      if (id !== job) return;
-      if (error) fail(error);
-      else $('engraved').innerHTML = svg;
-    };
-  }
-  engraver.postMessage({ id: job, musicxml: current.musicxml });
-}
-
-const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-const keyName = (key) => (key === 0 ? 'no sharps or flats' : plural(Math.abs(key), key > 0 ? 'sharp' : 'flat'));
-
-function hint(page) {
-  const facts = [page.meter && `${page.meter} time`, `key signature with ${[...new Set(page.keys)].map(keyName).join(', then ')}`];
-  const text = facts.filter(Boolean).join(', ');
-  $('info').replaceChildren(`${text[0].toUpperCase()}${text.slice(1)}. Select a symbol on the page to see how it was read.`);
-}
-
-/** Duration in quarters, given in 256ths of a whole note. */
-const beats = (n) => `${+(n / 64).toFixed(2)} quarters`;
-
-function describe(layer, item) {
-  const value = () => `${VALUES[item.value] ?? `1/${item.value}`}${['', ', dotted', ', double dotted'][item.dots]}`;
-  const place = `Staff ${item.staff + 1}${item.measure === undefined ? '' : `, measure ${item.measure + 1} of the line`}`;
-  if (layer === 'notes') {
-    const n = Math.abs(item.step);
-    const step = n === 0 ? 'on the middle line' : `${n} ${n === 1 ? 'step' : 'steps'} ${item.step > 0 ? 'above' : 'below'} the middle line`;
-    const extra = [item.accidental && `with ${item.accidental}`, item.cue && 'small print', step].filter(Boolean).join(', ');
-    return [`${value()} note`, `${place}, ${extra}`];
-  }
-  if (layer === 'rests') return [`${value()} rest`, place];
-  if (layer === 'accidentals') return [item.kind[0].toUpperCase() + item.kind.slice(1), place];
-  if (layer === 'signatures') return [item.text, place];
-  if (layer === 'dynamics') return [item.mark, `Dynamics, ${place.toLowerCase()}`];
-  if (layer === 'measures') return [`${beats(item.sum)} instead of ${beats(item.length)}`, `${place}: a note or rest is missing, too much or has the wrong value.`];
-  return [`Barline: ${item.kind}`, place];
-}
-
-function show(page) {
-  const svg = $('overlay');
-  svg.replaceChildren();
-  for (const [name] of LAYERS) $(`n-${name}`).textContent = page && name !== 'values' ? page[name].length : '';
-  if (!page) return;
-  const color = (name) => `var(--${name})`;
-  const box = (item, x, y, w, h) => el('rect', { x, y, width: w, height: h, rx: 3 });
-  const pad = 3;
-  for (const m of page.measures) m.length = page.length;
-  const shapes = {
-    staves: (s) => {
-      const g = el('g', { fill: 'none', 'stroke-width': Math.max(1.5, s.s * 0.14) });
-      g.append(...s.lines.map((l) => el('polyline', { points: l.join(' ') })));
-      return g;
-    },
-    measures: ({ from: [x0, a, b], to: [x1, c, d] }) => el('polygon', { points: `${x0},${a} ${x1},${c} ${x1},${d} ${x0},${b}`, 'fill-opacity': 0.35 }),
-    barlines: (b) => el('line', { x1: b.x, x2: b.x, y1: b.y - 2.2 * b.s, y2: b.y + 2.2 * b.s, 'stroke-width': b.s * 0.4 }),
-    dynamics: (d) => box(d, d.x - d.w - pad, d.y - d.h - pad, 2 * (d.w + pad), 2 * (d.h + pad)),
-    signatures: (r) => box(r, r.x - r.w - pad, r.y - r.h - pad, 2 * (r.w + pad), 2 * (r.h + pad)),
-    rests: (r) => box(r, r.x - r.w - pad, r.y - r.h - pad, 2 * (r.w + pad), 2 * (r.h + pad)),
-    accidentals: (a) => box(a, a.x - a.w - pad, a.y - a.above - pad, 2 * (a.w + pad), a.above + a.below + 2 * pad),
-    notes: (n) => el('ellipse', { cx: n.x, cy: n.y, rx: n.s * 0.72, ry: n.s * 0.52, transform: `rotate(-22 ${n.x} ${n.y})` }),
-  };
-  for (const name of ['measures', 'staves', 'barlines', 'signatures', 'dynamics', 'rests', 'accidentals', 'notes']) {
-    const line = name === 'staves' || name === 'barlines';
-    const g = el('g', { id: `layer-${name}`, stroke: color(name), fill: line ? 'none' : color(name), 'stroke-width': 2 });
-    page[name].forEach((item, i) => {
-      const shape = shapes[name](item);
-      if (name !== 'staves') shape.dataset.i = i;
-      g.append(shape);
-    });
-    if (name !== 'staves') {
-      g.addEventListener('click', ({ target }) => {
-        if (target.dataset.i === undefined) return;
-        svg.querySelectorAll('.on').forEach((e) => e.classList.remove('on'));
-        target.classList.add('on');
-        const [title, text] = describe(name, page[name][target.dataset.i]);
-        $('info').replaceChildren(Object.assign(document.createElement('strong'), { textContent: title }), text);
-      });
+function store() {
+  if (!key) return;
+  const known = read('segno-pages', []).filter((k) => k !== key);
+  if (!steps.length) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      return;
     }
-    svg.append(g);
+  } else if (write(key, steps)) {
+    known.unshift(key);
   }
-  const values = el('g', { id: 'layer-values', fill: color('values'), 'font-weight': 700, 'text-anchor': 'middle', 'pointer-events': 'none' });
-  values.style.fontFamily = 'system-ui, sans-serif';
-  // Notes of a chord share one label, on the side without the stem.
-  const labels = new Map();
-  for (const n of page.notes) {
-    const key = [n.staff, n.stem, n.value, n.dots, Math.round(n.x / n.s)].join();
-    const below = n.stem !== 'down';
-    const other = labels.get(key);
-    if (!other || (below ? n.y > other.y : n.y < other.y)) labels.set(key, n);
+  // Corrections of pages that were not opened for long make room for others.
+  known.splice(40).forEach((k) => localStorage.removeItem(k));
+  write('segno-pages', known);
+}
+
+function undo() {
+  if (!steps.length) return;
+  undone.push(steps.pop());
+  afterwards();
+}
+function redo() {
+  if (!undone.length) return;
+  steps.push(undone.pop());
+  afterwards();
+}
+function afterwards() {
+  wanted = null;
+  store();
+  recognize();
+  buttons();
+}
+const titles = () => ({ title: '', composer: '', parts: [], ...steps.flat().findLast((e) => e.layer === 'titles') });
+
+const NEW = {
+  notes: (n) => ({ on: on(page, n.staff, n.x), step: n.step, value: n.value, dots: n.dots, stem: n.stem ?? null, beam: n.beam, cue: n.cue }),
+  rests: (r) => ({ on: on(page, r.staff, r.x), step: r.step, value: r.value, dots: r.dots }),
+  accidentals: (a) => ({ on: on(page, a.staff, a.x), step: a.step, kind: a.kind }),
+  dynamics: (d) => ({ on: on(page, d.staff, d.x), y: d.y, mark: d.mark }),
+  barlines: (b) => ({ on: on(page, b.staff, b.x), kind: b.kind }),
+};
+const replace = (layer, item, changes) => ({ layer, at: [item.x, item.y], new: NEW[layer]({ ...item, ...changes }) });
+const removal = (layer, item) => ({ layer, at: [item.x, item.y], new: null });
+/** Place of a symbol, to select it again. */
+const spot = (layer, item) => {
+  const staff = page.staves[item.staff];
+  const y = item.step === undefined ? item.y : centerY(staff, item.x) - (item.step * spacingAt(staff, item.x)) / 2;
+  return { layer, x: item.x, y };
+};
+
+/** Printed accidental of a note. */
+function signOf(note) {
+  const reach = 6.5 * spacingAt(page.staves[note.staff], note.x);
+  const own = page.accidentals.filter((a) => a.staff === note.staff && a.step === note.step && a.x < note.x && note.x - a.x < reach);
+  return note.accidental ? own.toSorted((a, b) => b.x - a.x)[0] : undefined;
+}
+
+function change(changes) {
+  const { layer } = selection;
+  const item = page[layer][selection.index];
+  const next = { ...item, ...changes };
+  let edits;
+  if (layer === 'notes') {
+    if (changes.value) {
+      next.stem = changes.value === 1 ? null : (next.stem ?? (item.step < 0 ? 'up' : 'down'));
+      if (changes.value < 8) next.beam = false;
+    }
+    // Notes of a chord have everything in common except for their pitch.
+    const shared = ['value', 'dots', 'stem', 'beam', 'cue'].some((k) => k in changes);
+    const { value, dots, stem, beam, cue } = next;
+    const chord = shared ? page.notes.filter((n) => n.chord === item.chord && n !== item) : [];
+    edits = [replace(layer, item, next), ...chord.map((n) => replace(layer, n, { value, dots, stem, beam, cue }))];
+    const sign = signOf(item);
+    if (sign && (next.step !== item.step || next.x !== item.x || next.staff !== item.staff)) {
+      edits.push(replace('accidentals', sign, { step: next.step, staff: next.staff, x: sign.x + next.x - item.x }));
+    }
+    last.notes = { value, dots };
+  } else {
+    edits = [replace(layer, item, next)];
+    for (const k in last[layer]) last[layer][k] = next[k];
   }
-  for (const n of labels.values()) {
-    const y = n.stem === 'down' ? n.y - 0.85 * n.s : n.y + 1.9 * n.s;
-    values.append(el('text', { x: n.x, y, 'font-size': n.s * 1.35 }, n.value + '.'.repeat(n.dots)));
+  commit(edits, spot(layer, next));
+}
+
+function remove() {
+  const { layer, index } = selection;
+  const item = page[layer][index];
+  if (layer === 'staves') {
+    const x = (ends(item)[0] + ends(item)[1]) / 2;
+    commit([{ layer, at: on(page, index, x), new: null }]);
+  } else {
+    const sign = layer === 'notes' && signOf(item);
+    commit([removal(layer, item), ...(sign ? [removal('accidentals', sign)] : [])]);
   }
-  svg.append(values);
+  select(null);
+}
+
+/** Adds a symbol. `place`: staff, x, and step or y. */
+function add(layer, place) {
+  const item = { ...last[layer], ...place };
+  if (layer === 'notes') {
+    const s = spacingAt(page.staves[item.staff], item.x);
+    const chord = page.notes.find((n) => n.staff === item.staff && Math.abs(n.x - item.x) < 0.8 * s);
+    if (chord) Object.assign(item, { x: chord.x, value: chord.value, dots: chord.dots, stem: chord.stem, beam: chord.beam, cue: chord.cue });
+    else Object.assign(item, { stem: item.value === 1 ? null : item.step < 0 ? 'up' : 'down', beam: false, cue: false });
+  }
+  item.y ??= centerY(page.staves[item.staff], item.x);
+  commit([{ layer, at: null, new: NEW[layer](item) }], spot(layer, item));
+}
+
+/** What the panel can do with the selected symbol or the whole piece. */
+const act = {
+  change,
+  remove,
+  accidental(kind) {
+    const note = page.notes[selection.index];
+    const sign = signOf(note);
+    const x = note.x - 1.35 * spacingAt(page.staves[note.staff], note.x);
+    const edits = sign ? [kind ? replace('accidentals', sign, { kind }) : removal('accidentals', sign)] : [{ layer: 'accidentals', at: null, new: NEW.accidentals({ ...note, x, kind }) }];
+    commit(edits, spot('notes', note));
+  },
+  chord() {
+    const note = page.notes[selection.index];
+    const steps = page.notes.filter((n) => n.chord === note.chord).map((n) => n.step);
+    const step = Math.max(...steps) + 2;
+    const next = { ...note, step };
+    commit([{ layer: 'notes', at: null, new: NEW.notes(next) }], spot('notes', next));
+  },
+  /** Between the selected note or rest and whatever follows on the staff. */
+  insert(layer) {
+    const item = page[selection.layer][selection.index];
+    const s = spacingAt(page.staves[item.staff], item.x);
+    const right = [...page.notes, ...page.rests, ...page.barlines].filter((o) => o.staff === item.staff && o.x > item.x + s);
+    const next = Math.min(item.x + 5 * s, ...right.map((o) => o.x));
+    const { value, dots } = item;
+    last[layer] = { value, dots };
+    add(layer, { staff: item.staff, x: (item.x + next) / 2, step: layer === 'notes' ? (item.accidental === undefined ? 0 : item.step) : 0 });
+  },
+  clef: (clef) => commit([{ layer: 'clefs', on: here(), clef }], stay()),
+  key: (value) => commit([{ layer: 'keys', on: here(), key: value }], stay()),
+  joint: (joint) => commit([{ layer: 'joints', on: here(), joint }], stay()),
+  /** The clef of the selected staff for the same place in all systems, and the key for all of them. */
+  everywhere(clef, value) {
+    const first = (system) => page.staves.findIndex((s) => s.system === system);
+    const own = selection.index - first(page.staves[selection.index].system);
+    const edits = [];
+    page.staves.forEach((s, i) => {
+      if (i === first(s.system)) edits.push({ layer: 'keys', on: here(i), key: value });
+      if (i - first(s.system) === own) edits.push({ layer: 'clefs', on: here(i), clef });
+    });
+    commit(edits, stay());
+  },
+  meter: (meter) => commit([{ layer: 'meter', meter }]),
+  titles: (changes) => commit([{ layer: 'titles', ...pick(titles()), ...changes }]),
+};
+const pick = ({ title, composer, parts }) => ({ title, composer, parts });
+/** Point in the middle of a staff, by default of the selected one. */
+const here = (index = selection.index) => {
+  const [x0, x1] = ends(page.staves[index]);
+  return on(page, index, (x0 + x1) / 2);
+};
+const stay = () => ({ layer: 'staves', x: here()[0], y: here()[1], measure: selection.measure });
+
+/** Selects the symbol at the wanted place, or the one that was selected before. */
+function reselect() {
+  const w = wanted;
+  wanted = null;
+  if (!w) {
+    select(null);
+    return;
+  }
+  if (w.layer === 'staves') {
+    const index = staffAt(page, w.x, w.y, 3);
+    select(index < 0 ? null : { layer: 'staves', index, measure: w.measure });
+    return;
+  }
+  let best = [Infinity, null];
+  page[w.layer].forEach((item, index) => {
+    const d = Math.hypot(item.x - w.x, item.y - w.y);
+    if (d < best[0]) best = [d, index];
+  });
+  const near = best[1] !== null && best[0] < 2 * spacingAt(page.staves[page[w.layer][best[1]].staff], w.x);
+  select(near ? { layer: w.layer, index: best[1] } : null);
+}
+
+// ---- Showing ----
+
+function show() {
+  draw(svg, page);
+  for (const [layer] of LAYERS) $(`n-${layer}`).textContent = page && layer !== 'values' ? page[layer].length : '';
+  $('tools').hidden = !page;
+  if (page) reselect();
+  buttons();
+  engrave();
   apply();
 }
 
+function buttons() {
+  $('download').disabled = !page?.notes.length;
+  $('undo').disabled = !steps.length;
+  $('redo').disabled = !undone.length;
+  $('reset').hidden = !steps.length;
+  $('history').hidden = !page;
+  $('saved').textContent = steps.length ? `${steps.length} ${steps.length === 1 ? 'correction' : 'corrections'}, saved in this browser` : '';
+  $('problem').hidden = !page?.measures.length;
+  if (page) $('problem').textContent = `Next measure that does not add up (${page.measures.length})`;
+}
+
+/** Size of a CSS pixel on the page. */
+const pixel = () => size[0] / (svg.getBoundingClientRect().width || size[0]);
+
+function select(next) {
+  selection = next;
+  drawSelection(svg, page, selection, 11 * pixel());
+  $('info').replaceChildren(...(!page ? [] : selection ? inspector(page, selection, act) : piece(page, titles(), act)));
+  document.body.classList.toggle('selected', Boolean(selection));
+  markEngraved();
+  original();
+}
+
+function setTool(next) {
+  tool = next;
+  svg.dataset.tool = tool;
+  ghost(svg, page, '', null);
+  document.querySelectorAll('[name=tool]').forEach((r) => (r.checked = r.value === tool));
+  $('toolHint').textContent = HINTS[tool] ?? '';
+  // What is being added has to be visible.
+  if (tool && settings.hidden.includes(tool)) {
+    $(`show-${tool}`).click();
+  }
+}
+
 function apply() {
-  for (const [name] of LAYERS) {
-    const g = $(`layer-${name}`);
+  for (const [layer] of LAYERS) {
+    const g = $(`layer-${layer}`);
     if (!g) continue;
-    g.style.display = settings.hidden.includes(name) ? 'none' : '';
-    g.style.opacity = name === 'values' ? Math.min(1, settings.alpha / 50) : settings.alpha / 100;
+    g.style.display = settings.hidden.includes(layer) ? 'none' : '';
+    g.style.opacity = layer === 'values' ? Math.min(1, settings.alpha / 50) : settings.alpha / 100;
   }
   $('alphaOut').textContent = `${settings.alpha} %`;
   $('zoomOut').textContent = `${settings.zoom} %`;
@@ -237,41 +419,348 @@ function apply() {
     $(id).style.width = `${settings.zoom}%`;
     $(id).style.maxWidth = settings.zoom > 100 ? 'none' : '';
   }
+  if (page) drawSelection(svg, page, selection, 11 * pixel());
 }
 
-for (const [name, label] of LAYERS) {
+const isEngraved = () => document.querySelector('[name=view]:checked').value === 'engraved';
+
+/** Shows either the image or the new engraving of the current result. */
+function engrave() {
+  const engraved = isEngraved();
+  const target = $('engraved');
+  $('sheet').hidden = engraved;
+  $('options').hidden = engraved;
+  $('adding').hidden = engraved;
+  target.hidden = !engraved || !page?.notes.length;
+  if (!page?.notes.length) target.replaceChildren();
+  if (!engraved || !page?.notes.length || target.xml === page.musicxml) return;
+  if (!target.childElementCount) target.textContent = 'Engraving the notes…';
+  const xml = page.musicxml;
+  if (!engraver) {
+    const fail = (text) => (target.textContent = `The notes could not be engraved (${text}). The MusicXML file can still be downloaded.`);
+    engraver = new Worker('engrave.js', { type: 'module' });
+    engraver.onerror = () => fail('Verovio was not loaded');
+    engraver.onmessage = ({ data }) => {
+      if (data.id !== job || data.xml !== page?.musicxml) return;
+      if (data.error) {
+        fail(data.error);
+        return;
+      }
+      target.innerHTML = data.svg;
+      target.xml = data.xml;
+      markEngraved();
+    };
+  }
+  engraver.postMessage({ id: job, musicxml: xml });
+}
+
+const ENGRAVED = { notes: 'note', rests: 'rest' };
+
+/** Marks the selected symbol and the notes of doubtful measures in the new engraving. */
+function markEngraved() {
+  const target = $('engraved');
+  if (!page || target.hidden || target.xml !== page.musicxml) return;
+  target.querySelectorAll('.on, .doubt').forEach((e) => e.classList.remove('on', 'doubt'));
+  for (const layer in ENGRAVED) {
+    page[layer].forEach((item, i) => {
+      const doubt = page.measures.some((m) => m.staff === item.staff && m.measure === item.measure);
+      if (doubt) target.querySelector(`#${ENGRAVED[layer]}-${i}`)?.classList.add('doubt');
+    });
+  }
+  const prefix = ENGRAVED[selection?.layer];
+  if (prefix) target.querySelector(`#${prefix}-${selection.index}`)?.classList.add('on');
+}
+
+/** Part of the image around the selected symbol, for comparison with the new engraving. */
+function original() {
+  const canvas = $('original');
+  canvas.hidden = !selection || !isEngraved() || !image.naturalWidth;
+  if (canvas.hidden) return;
+  const item = page[selection.layer][selection.index];
+  const [x, y] = selection.layer === 'staves' ? here() : [item.x, item.y];
+  const s = spacingAt(page.staves[item.staff ?? selection.index], x);
+  const [w, h] = [22 * s, 13 * s];
+  const scale = image.naturalWidth / size[0];
+  const context = canvas.getContext('2d');
+  context.fillStyle = '#fff';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(image, (x - w / 2) * scale, (y - h / 2) * scale, w * scale, h * scale, 0, 0, canvas.width, canvas.height);
+  const k = canvas.width / w;
+  context.strokeStyle = '#d8432b';
+  context.lineWidth = 4;
+  context.beginPath();
+  context.ellipse(canvas.width / 2, canvas.height / 2, 1.3 * s * k, 1.3 * s * k, 0, 0, 7);
+  context.stroke();
+}
+
+/** Scrolls a place on the page into view. */
+function reveal(x, y) {
+  const main = $('main');
+  const [m, s] = [main.getBoundingClientRect(), $('sheet').getBoundingClientRect()];
+  main.scrollBy({ left: s.left + x / pixel() - m.left - m.width / 2, top: s.top + y / pixel() - m.top - m.height / 2, behavior: 'smooth' });
+}
+
+function nextProblem() {
+  const all = page.measures;
+  const current = all.findIndex((m) => selection?.layer === 'staves' && m.staff === selection.index && m.measure === selection.measure);
+  const m = all[(current + 1) % all.length];
+  select({ layer: 'staves', index: m.staff, measure: m.measure });
+  if (isEngraved()) {
+    $('engraved').querySelector('.doubt')?.scrollIntoView({ block: 'center' });
+    const i = page.notes.findIndex((n) => n.staff === m.staff && n.measure === m.measure);
+    $('engraved').querySelector(`#note-${i}`)?.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
+  } else {
+    reveal((m.from[0] + m.to[0]) / 2, m.from[1]);
+  }
+}
+
+// ---- Pointer on the image ----
+
+/** Gesture that has started: where, on what, and how it moved. */
+let drag = null;
+
+const point = (e) => {
+  const r = svg.getBoundingClientRect();
+  return [((e.clientX - r.left) * size[0]) / r.width, ((e.clientY - r.top) * size[1]) / r.height];
+};
+const reach = (e) => (e.pointerType === 'mouse' ? 6 : 16) * pixel();
+const visible = () => LAYERS.map((l) => l[0]).filter((l) => !settings.hidden.includes(l));
+
+/** Place for a new symbol under the pointer. */
+function placeAt(layer, x, y) {
+  const staff = staffAt(page, x, y, 10);
+  if (staff < 0) return null;
+  const s = page.staves[staff];
+  const step = stepAt(s, x, y);
+  if (layer === 'barlines') return { staff, x };
+  if (layer === 'dynamics') return { staff, x, y, label: last.dynamics.mark };
+  if (layer === 'rests') return { staff, x, step: Math.abs(step) < 5 ? 0 : 2 * Math.round(step / 2) };
+  return { staff, x, step, label: pitchName(pitchAt(s, step)) };
+}
+
+/** Place of the dragged symbol. */
+function moved(d, x, y) {
+  const { layer, index } = d.target;
+  const item = page[layer][index];
+  const [px, py] = [item.x + x - d.x, item.y + y - d.y];
+  const staff = page.staves[item.staff];
+  if (layer === 'barlines') return { staff: item.staff, x: px };
+  if (layer === 'dynamics') return { staff: item.staff, x: px, y: py, label: item.mark };
+  const steps = Math.round((-2 * (y - d.y)) / spacingAt(staff, x));
+  const step = item.step + (layer === 'rests' ? 2 * Math.round(steps / 2) : steps);
+  return { staff: item.staff, x: px, step, label: layer === 'rests' ? '' : pitchName(pitchAt(staff, step)) };
+}
+
+const frameOf = (staff) => {
+  const end = (e) => [corner(staff, [e, 0])[0], corner(staff, [e, 0])[1], corner(staff, [e, 4])[1]];
+  return { left: end('left'), right: end('right') };
+};
+function framed(d, x, y) {
+  if (!d.corner) return { left: [d.x, d.y, y], right: [x, d.y, y] };
+  const frame = frameOf(page.staves[d.target.index]);
+  const [end, line] = d.corner;
+  frame[end][0] += x - d.x;
+  frame[end][line ? 2 : 1] += y - d.y;
+  return frame;
+}
+
+function target(e, x, y) {
+  if (selection?.layer === 'staves') {
+    const staff = page.staves[selection.index];
+    const c = CORNERS.find((c) => Math.hypot(corner(staff, c)[0] - x, corner(staff, c)[1] - y) < 14 * pixel());
+    if (c) return { target: selection, corner: c };
+  }
+  const found = hit(page, tool ? [tool] : visible(), x, y, reach(e));
+  return { target: found && { layer: found.layer, index: found.index } };
+}
+
+svg.addEventListener('pointerdown', (e) => {
+  if (!page || e.button) return;
+  const [x, y] = point(e);
+  const d = { x, y, ...target(e, x, y), draws: tool === 'staves' };
+  const same = d.target && d.target.layer === selection?.layer && d.target.index === selection.index;
+  // A finger scrolls the page unless it is on the selected symbol.
+  d.movable = d.draws || d.corner || (d.target && d.target.layer !== 'signatures' && (same || e.pointerType === 'mouse'));
+  drag = d;
+  if (d.movable) svg.setPointerCapture(e.pointerId);
+});
+svg.addEventListener('pointermove', (e) => {
+  if (!page) return;
+  const [x, y] = point(e);
+  if (!drag) {
+    const free = tool && tool !== 'staves' && e.pointerType === 'mouse' && !target(e, x, y).target;
+    ghost(svg, page, tool, free ? placeAt(tool, x, y) : null);
+    return;
+  }
+  drag.moving ||= drag.movable && Math.hypot(x - drag.x, y - drag.y) > 4 * pixel();
+  if (!drag.moving) return;
+  if (drag.draws || drag.corner) ghost(svg, page, 'staves', framed(drag, x, y));
+  else ghost(svg, page, drag.target.layer, moved(drag, x, y));
+});
+svg.addEventListener('pointerleave', () => drag || ghost(svg, page, '', null));
+svg.addEventListener('pointercancel', () => {
+  drag = null;
+  ghost(svg, page, '', null);
+});
+svg.addEventListener('pointerup', (e) => {
+  if (!drag || !page) return;
+  const d = drag;
+  drag = null;
+  ghost(svg, page, '', null);
+  const [x, y] = point(e);
+  if (d.moving) {
+    if (d.draws && !d.corner) drawStaff(framed(d, x, y));
+    else if (d.corner) {
+      const frame = framed(d, x, y);
+      const valid = frame.right[0] - frame.left[0] > 20 && ['left', 'right'].every((k) => frame[k][2] - frame[k][1] > 8);
+      if (valid) commit([{ layer: 'staves', at: here(), new: frame }], stay());
+    } else {
+      select(d.target);
+      const { staff, x: px, y: py, step } = moved(d, x, y);
+      change({ staff, x: px, ...(step === undefined ? {} : { step }), ...(d.target.layer === 'dynamics' ? { y: py } : {}) });
+    }
+    return;
+  }
+  click(d.target, x, y);
+});
+
+function drawStaff({ left: [x0, y0, y1], right: [x1] }) {
+  const [l, r, t, b] = [Math.min(x0, x1), Math.max(x0, x1), Math.min(y0, y1), Math.max(y0, y1)];
+  if (r - l < 40 || b - t < 12) return;
+  commit([{ layer: 'staves', at: null, new: { left: [l, t, b], right: [r, t, b] } }], { layer: 'staves', x: (l + r) / 2, y: (t + b) / 2 });
+  setTool('');
+}
+
+function click(found, x, y) {
+  if (found?.layer === 'signatures') {
+    select({ layer: 'staves', index: page.signatures[found.index].staff });
+    return;
+  }
+  if (found) {
+    select(found);
+    return;
+  }
+  if (tool && tool !== 'staves') {
+    const place = placeAt(tool, x, y);
+    if (place) add(tool, place);
+    return;
+  }
+  const index = staffAt(page, x, y, 2.6);
+  if (index < 0) {
+    select(null);
+    return;
+  }
+  const measure = page.barlines.filter((b) => b.staff === index && b.x < x).length;
+  select({ layer: 'staves', index, measure });
+}
+
+$('engraved').addEventListener('click', (e) => {
+  const found = e.target.closest('[id^="note-"], [id^="rest-"]');
+  const [kind, index] = found?.id.split('-') ?? [];
+  const layer = Object.keys(ENGRAVED).find((l) => ENGRAVED[l] === kind);
+  if (page && $('engraved').xml === page.musicxml) select(layer ? { layer, index: Number(index) } : null);
+});
+
+// ---- Keyboard ----
+
+/** Next symbol of the same kind on the page; notes and rests are taken together. */
+function neighbor(direction) {
+  const timed = selection.layer === 'notes' || selection.layer === 'rests';
+  const all = (timed ? ['notes', 'rests'] : [selection.layer]).flatMap((layer) => page[layer].map((item, index) => ({ layer, index, item })));
+  all.sort((a, b) => a.item.staff - b.item.staff || a.item.x - b.item.x || (a.item.step ?? 0) - (b.item.step ?? 0));
+  const i = all.findIndex((o) => o.layer === selection.layer && o.index === selection.index);
+  const next = all[i + direction];
+  if (next) select({ layer: next.layer, index: next.index });
+}
+
+addEventListener('keydown', (e) => {
+  if (!page || e.target.closest('input[type=text], select, input[type=range]') || e.altKey) return;
+  const command = e.ctrlKey || e.metaKey;
+  const k = e.key.toLowerCase();
+  const run = (action) => {
+    e.preventDefault();
+    action();
+  };
+  if (command) {
+    if (k === 'z') run(e.shiftKey ? redo : undo);
+    else if (k === 'y') run(redo);
+    return;
+  }
+  if (k === 'escape') {
+    if (tool) setTool('');
+    else select(null);
+    return;
+  }
+  if (!selection || e.target.closest('input[type=radio], input[type=checkbox]')) return;
+  const { layer } = selection;
+  if (k === 'delete' || k === 'backspace') {
+    run(remove);
+    return;
+  }
+  if (layer === 'staves') return;
+  const item = page[layer][selection.index];
+  if (k === 'arrowleft') run(() => neighbor(-1));
+  if (k === 'arrowright') run(() => neighbor(1));
+  const up = { arrowup: 1, arrowdown: -1 }[k];
+  if (up && item.step !== undefined) run(() => change({ step: item.step + up * (layer === 'rests' ? 2 : 1) }));
+  if (layer !== 'notes' && layer !== 'rests') return;
+  const value = { 1: 1, 2: 2, 4: 4, 8: 8, 6: 16, 3: 32 }[k];
+  if (value) run(() => change({ value }));
+  if (k === '.') run(() => change({ dots: (item.dots + 1) % 3 }));
+});
+
+// ---- Controls ----
+
+for (const [value, label] of TOOLS) {
+  const input = Object.assign(document.createElement('input'), { type: 'radio', name: 'tool', value, checked: !value });
+  input.addEventListener('change', () => setTool(value));
+  const row = document.createElement('label');
+  row.append(input, label);
+  $('toolList').append(row);
+}
+for (const [layer, label] of LAYERS) {
   const row = Object.assign(document.createElement('label'), { className: 'layer' });
-  row.style.setProperty('--c', `var(--${name})`);
-  const input = Object.assign(document.createElement('input'), { type: 'checkbox', id: `show-${name}` });
-  input.checked = !settings.hidden.includes(name);
+  row.style.setProperty('--c', `var(--${layer})`);
+  const input = Object.assign(document.createElement('input'), { type: 'checkbox', id: `show-${layer}` });
+  input.checked = !settings.hidden.includes(layer);
   input.addEventListener('change', () => {
     settings.hidden = LAYERS.map((l) => l[0]).filter((l) => !$(`show-${l}`).checked);
     save();
     apply();
   });
-  row.append(input, label, Object.assign(document.createElement('b'), { id: `n-${name}` }));
+  row.append(input, label, Object.assign(document.createElement('b'), { id: `n-${layer}` }));
   $('layers').append(row);
 }
-for (const name of ['alpha', 'zoom']) {
-  $(name).value = settings[name];
-  $(name).addEventListener('input', () => {
-    settings[name] = Number($(name).value);
+for (const id of ['alpha', 'zoom']) {
+  $(id).value = settings[id];
+  $(id).addEventListener('input', () => {
+    settings[id] = Number($(id).value);
     save();
     apply();
   });
 }
-
-document.querySelectorAll('[name=view]').forEach((input) => input.addEventListener('change', engrave));
+document.querySelectorAll('[name=view]').forEach((input) =>
+  input.addEventListener('change', () => {
+    setTool('');
+    engrave();
+    if (page) select(selection);
+  }),
+);
+$('undo').addEventListener('click', undo);
+$('redo').addEventListener('click', redo);
+$('reset').addEventListener('click', () => {
+  undone.push(...steps.reverse());
+  steps = [];
+  afterwards();
+});
+$('problem').addEventListener('click', nextProblem);
 $('download').addEventListener('click', () => {
   const link = document.createElement('a');
-  link.href = URL.createObjectURL(new Blob([current.musicxml], { type: 'application/vnd.recordare.musicxml+xml' }));
+  link.href = URL.createObjectURL(new Blob([page.musicxml], { type: 'application/vnd.recordare.musicxml+xml' }));
   link.download = `${name || 'segno'}.musicxml`;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 10000);
 });
-
-/** Name of the open file without its extension, for the download. */
-let name = '';
 
 async function example(file) {
   const id = ++job;
@@ -315,6 +804,8 @@ addEventListener('paste', (e) => {
   const file = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith('image/'));
   if (file) load(file);
 });
+addEventListener('resize', apply);
+image.addEventListener('load', apply);
 
 apply();
 $('example').value = EXAMPLES[0][0];
