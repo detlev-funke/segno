@@ -1,0 +1,168 @@
+"""Ordnet jede Note der Ground Truth ihrer Stelle auf dem Foto zu.
+
+Die Höhe folgt aus Notenlinien und Tonhöhe, nur die x-Position wird gesucht: per dynamischer
+Programmierung über alle Einsätze eines Systems, verankert an den Taktstrichen.
+Aufruf: align.py <binaer.png> <linien.json> <noten.json> <ausgabe.json>
+"""
+import json
+import sys
+
+import numpy as np
+from PIL import Image
+
+STEPS = "CDEFGAB"
+# Diatonische Stufe der Mittellinie je Schlüssel
+MIDDLE = {"G": 4 * 7 + 6, "F": 3 * 7 + 1, "C": 4 * 7 + 0}
+
+
+class Staff:
+    def __init__(self, data):
+        self.x0, self.x1 = data["x0"], data["x1"]
+        self.lines = [np.array(line) for line in data["lines"]]
+
+    def line(self, k, x):
+        return np.interp(x, self.lines[k][:, 0], self.lines[k][:, 1])
+
+    def spacing(self, x):
+        return (self.line(4, x) - self.line(0, x)) / 4
+
+    def y(self, half_steps_up, x):
+        """Höhe in halben Linienabständen über der Mittellinie."""
+        return self.line(2, x) - half_steps_up * self.spacing(x) / 2
+
+
+def head_score(ink, x, y, s, kind):
+    """1 = passt perfekt. Vergleicht Tinte in einer geneigten Ellipse mit Kopfart und Umgebung."""
+    r = int(np.ceil(s))
+    yy, xx = np.mgrid[-r : r + 1, -r : r + 1]
+    ix, iy = int(round(x - 0.5)), int(round(y - 0.5))
+    if ix - r < 0 or iy - r < 0 or ix + r >= ink.shape[1] or iy + r >= ink.shape[0]:
+        return 0.0
+    patch = ink[iy - r : iy + r + 1, ix - r : ix + r + 1]
+    a = np.radians(-22 if kind != "whole" else 0)
+    u, v = xx * np.cos(a) + yy * np.sin(a), -xx * np.sin(a) + yy * np.cos(a)
+    d = np.hypot(u / (0.66 * s), v / (0.46 * s))
+    inside, core, rim = patch[d <= 0.9].mean(), patch[d <= 0.4].mean(), patch[(d > 0.6) & (d <= 1.0)].mean()
+    # Links und rechts neben dem Kopf ist höchstens der Hals schwarz.
+    side = patch[(np.abs(xx) > 0.8 * s) & (np.abs(yy) < 0.35 * s)].mean()
+    if kind == "filled":
+        return inside - 0.5 * side
+    return rim + 0.6 * (1 - core) - 0.3 - 0.5 * side
+
+
+def rest_score(ink, x, staff, s):
+    r = int(0.5 * s)
+    ix = int(x)
+    top, bottom = int(staff.line(1, x)), int(staff.line(3, x))
+    patch = ink[top : bottom + 1, max(ix - r, 0) : ix + r + 1]
+    return min(1.0, 2.0 * patch.mean())
+
+
+def barlines(ink, top, bottom):
+    """Spalten, die von der obersten bis zur untersten Linie des Systems durchgehend schwarz sind."""
+    x0, x1 = int(max(top.x0, bottom.x0)), int(min(top.x1, bottom.x1))
+    s = top.spacing((x0 + x1) / 2)
+    full = []
+    for x in range(x0, x1 + 1):
+        ys = np.arange(int(top.line(0, x)), int(bottom.line(4, x)))
+        # Leicht schräg stehende Striche: das beste aus drei Nachbarspalten je Zeile
+        cols = ink[ys, max(x - 1, 0) : x + 2].any(axis=1)
+        if cols.mean() > 0.93:
+            full.append(x)
+    groups = []
+    for x in full:
+        if groups and x - groups[-1][-1] <= 1.2 * s:
+            groups[-1].append(x)
+        else:
+            groups.append([x])
+    return [(g[0] + g[-1]) / 2 + 0.5 for g in groups]
+
+
+def main(binary, lines, notes, out):
+    ink = np.array(Image.open(binary).convert("L")) < 128
+    staves = [Staff(s) for s in json.load(open(lines))["staves"]]
+    truth = json.load(open(notes))
+    clefs = truth["clefs"]
+    heads, bars, warnings = [], [], []
+    for si, system in enumerate(truth["systems"]):
+        group = staves[si * len(clefs) : (si + 1) * len(clefs)]
+        found = barlines(ink, group[0], group[-1])
+        need = len(system["measures"]) + 1
+        if len(found) != need:
+            warnings.append(f"System {si + 1}: {len(found)} Taktstriche gefunden, {need} erwartet")
+            continue
+        for mi, measure in enumerate(system["measures"]):
+            left, right = found[mi], found[mi + 1]
+            bars.append({"measure": measure["name"], "system": si, "x0": left, "x1": right})
+            align_measure(ink, group, clefs, measure, left, right, mi == 0, heads, warnings)
+    json.dump({"heads": heads, "measures": bars, "warnings": warnings}, open(out, "w"), indent=1)
+    scores = [h["score"] for h in heads]
+    print(f"{len(heads)} Notenköpfe zugeordnet, schwächste Übereinstimmung {min(scores):.2f}, Mittel {np.mean(scores):.2f}")
+    for w in warnings:
+        print("WARNUNG", w)
+
+
+def align_measure(ink, group, clefs, measure, left, right, first, heads, warnings):
+    s = group[0].spacing((left + right) / 2)
+    xs = np.arange(left + 1.0 * s, right - 0.6 * s, 1.0)
+    onsets = measure["onsets"]
+    tables, details = [], []
+    for onset in onsets:
+        total, parts = np.zeros(len(xs)), []
+        for item in onset["items"]:
+            staff = group[item["staff"] - 1]
+            if not item["pitches"]:
+                sc = np.array([rest_score(ink, x, staff, s) for x in xs])
+                total += sc
+                continue
+            for p in item["pitches"]:
+                up = STEPS.index(p["step"]) + 7 * p["octave"] - MIDDLE[clefs[item["staff"] - 1]]
+                sc = np.array([head_score(ink, x, staff.y(up, x), s, item["kind"]) for x in xs])
+                # Köpfe eines Akkords oder zweier Stimmen dürfen gegeneinander versetzt sein.
+                limit = int(1.9 * s) if (p["displaced"] or item["secondary"]) else int(0.35 * s)
+                best, arg = sc.copy(), np.arange(len(xs))
+                for dx in range(-int(0.35 * s), limit + 1):
+                    shifted = np.full(len(xs), -1.0)
+                    src = np.arange(len(xs)) + dx
+                    ok = (src >= 0) & (src < len(xs))
+                    shifted[ok] = sc[src[ok]] - 0.02 * abs(dx) / s
+                    better = shifted > best
+                    best[better], arg[better] = shifted[better], src[better]
+                total += best
+                parts.append((onset["t"], item, p, up, staff, sc, arg))
+        tables.append(total / len(onset["items"]))
+        details.append(parts)
+    gap = int(1.2 * s)
+    cost = tables[0].copy()
+    back = []
+    for t in tables[1:]:
+        reach = np.maximum.accumulate(cost)
+        prev = np.concatenate([np.full(gap, -1e9), reach[:-gap]])
+        where = np.zeros(len(xs), int)
+        best_i = 0
+        for i in range(len(xs)):
+            j = i - gap
+            if j >= 0 and cost[j] > cost[best_i]:
+                best_i = j
+            where[i] = best_i
+        back.append(where)
+        cost = prev + t
+    i = int(np.argmax(cost))
+    path = [i]
+    for where in reversed(back):
+        i = where[i]
+        path.append(i)
+    for parts, i in zip(details, reversed(path)):
+        for t, item, p, up, staff, sc, arg in parts:
+            x = float(xs[arg[i]])
+            score = float(sc[arg[i]])
+            heads.append({
+                "measure": measure["name"], "t": t, "staff": item["staff"], "voice": item["voice"], "kind": item["kind"],
+                "name": p["name"], "x": round(x, 1), "y": round(float(staff.y(up, x)), 1), "s": round(float(s), 2),
+                "score": round(score, 2),
+            })
+            if score < 0.45:
+                warnings.append(f"Takt {measure['name']}, {p['name']}: schwache Übereinstimmung {score:.2f} bei x={x:.0f}")
+
+
+main(*sys.argv[1:])

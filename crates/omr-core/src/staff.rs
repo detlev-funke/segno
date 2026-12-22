@@ -430,12 +430,11 @@ impl<'a> Detector<'a> {
                 .filter_map(|k| lines[k].map(|(y, w)| (k as f32 - 2.0, y, w)))
                 .collect();
             let w: f32 = pts.iter().map(|p| p.2).sum();
-            if pts.len() >= 3 {
-                if let Some([c, s, _]) = weighted_poly(&pts, 1) {
+            if pts.len() >= 3
+                && let Some([c, s, _]) = weighted_poly(&pts, 1) {
                     center.push((x, c, w));
                     spacing.push((x, s, w));
                 }
-            }
             measured.push((i, lines));
         }
         if center.len() < 3 {

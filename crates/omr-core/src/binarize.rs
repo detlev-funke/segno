@@ -191,7 +191,7 @@ mod tests {
     #[test]
     fn auto_handles_strong_shadow() {
         // Papier fällt von 240 auf 70 ab, Tinte ist überall 40 % der Papierhelligkeit.
-        let ink = |x: u32, y: u32| y % 20 < 2 && x % 7 != 0;
+        let ink = |x: u32, y: u32| y % 20 < 2 && !x.is_multiple_of(7);
         let img = GrayImage::from_fn(600, 400, |x, y| {
             let paper = 240.0 - 170.0 * x as f32 / 600.0;
             Luma([(paper * if ink(x, y) { 0.4 } else { 1.0 }) as u8])

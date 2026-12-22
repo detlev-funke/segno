@@ -1,6 +1,6 @@
 //! `segno <bild> [ausgabeordner]` – erkennt Notensysteme und schreibt Debug-Bilder.
 
-use omr_core::{Binarization, DewarpOptions, binarize, debug, detect_staves, dewarp};
+use omr_core::{Binarization, DewarpOptions, binarize, debug, detect_staves, dewarp, Staff};
 use std::error::Error;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -36,6 +36,7 @@ fn run(input: &str, out: PathBuf) -> Result<(), Box<dyn Error>> {
 
     bin.to_gray().save(out.join("1-binaer.png"))?;
     debug::draw_staves(&page, &staves).save(out.join("2-linien.png"))?;
+    std::fs::write(out.join("linien.json"), staves_json(&staves))?;
     for (i, staff) in staves.iter().enumerate() {
         let mid = (staff.x0 + staff.x1) / 2.0;
         println!(
@@ -52,4 +53,23 @@ fn run(input: &str, out: PathBuf) -> Result<(), Box<dyn Error>> {
     }
     println!("Debug-Bilder: {}", out.display());
     Ok(())
+}
+
+/// Erkannte Linien als Punktfolgen in Seitenpixeln, für Prüfansicht und Ground Truth.
+fn staves_json(staves: &[Staff]) -> String {
+    let staves: Vec<String> = staves
+        .iter()
+        .map(|s| {
+            let lines: Vec<String> = s
+                .lines
+                .iter()
+                .map(|l| {
+                    let points: Vec<String> = l.points.iter().map(|(x, y)| format!("[{x:.2},{y:.2}]")).collect();
+                    format!("[{}]", points.join(","))
+                })
+                .collect();
+            format!("{{\"x0\":{:.2},\"x1\":{:.2},\"lines\":[\n  {}\n ]}}", s.x0, s.x1, lines.join(",\n  "))
+        })
+        .collect();
+    format!("{{\"staves\":[\n {}\n]}}\n", staves.join(",\n "))
 }
