@@ -3,8 +3,8 @@
 Recognizes printed sheet music with classic image processing and rules, **without ML**. The goal is MusicXML,
 in the browser (WASM) and in an app. The concept is described in [docs/OMR-DESIGN.md](docs/OMR-DESIGN.md).
 
-**Status:** milestone 2 – staves, straightening, barlines, accidentals, dynamics, noteheads with their pitch step.
-Rests, flags, beams and dots are still missing, and so is the MusicXML output.
+**Status:** staves, straightening, barlines, accidentals, dynamics, rests and notes with pitch step, value and dots.
+Clefs, time signatures and the MusicXML output are still missing.
 
 ## Layout
 

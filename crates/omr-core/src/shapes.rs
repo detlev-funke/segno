@@ -1,0 +1,285 @@
+//! Compares symbols with shapes from a music font in the gray image, at the steps of the staff.
+//!
+//! Rows at the height of staff and ledger lines do not count. The shape is divided into fields and each of them
+//! has to fit: on average any stem would look like a flat.
+
+use crate::barlines::Barline;
+use crate::dewarp::DewarpOptions;
+use crate::glyphs;
+use crate::symbols::{CleanStaff, Span, spans};
+
+const SIZES: [f32; 4] = [0.88, 0.96, 1.05, 1.15];
+/// Minimum quality, first for the coarse search with a single size, then for the best position and size.
+const MIN_COARSE: f32 = 0.15;
+/// Minimum ink in each field of the shape.
+const MIN_FIELD: f32 = 0.2;
+/// Maximum ink where the strokes would go on.
+const MAX_CONTINUED: f32 = 0.45;
+/// A clef takes up at least this much of the start of the line.
+const CLEF_WIDTH: f32 = 2.6;
+
+/// Shape from the font.
+#[derive(Clone, Copy)]
+pub(crate) struct Symbol {
+    /// Row at the height of the step.
+    pub origin: f32,
+    pub rows: &'static [&'static str],
+    /// White in the middle.
+    pub open: bool,
+    /// Minimum quality.
+    pub min: f32,
+    /// Advantage over overlapping symbols, for shapes that contain another one.
+    pub bonus: f32,
+}
+
+/// Place where a symbol fits, in the straightened staff.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Match {
+    /// Index of the symbol.
+    pub symbol: usize,
+    pub step: i32,
+    pub x: f32,
+    pub y: f32,
+    pub half_width: f32,
+    pub above: f32,
+    pub below: f32,
+    pub score: f32,
+}
+
+impl Match {
+    /// Maps position and size to the page.
+    pub fn to_page(self, staff: &CleanStaff) -> Self {
+        let (x, y) = staff.geometry.to_page(self.x, self.y);
+        let zoom = staff.staff.spacing_at(x) / staff.spacing;
+        Self {
+            x,
+            y,
+            half_width: self.half_width * zoom,
+            above: self.above * zoom,
+            below: self.below * zoom,
+            ..self
+        }
+    }
+}
+
+/// Symbols in all sizes, prepared once for all staves of a page.
+pub(crate) struct Shapes {
+    symbols: Vec<Symbol>,
+    /// First the shape for the coarse search, then all sizes.
+    sizes: Vec<(Shape, Vec<Shape>)>,
+}
+
+impl Shapes {
+    pub fn new(symbols: &[Symbol]) -> Self {
+        let s = DewarpOptions::default().spacing;
+        let sizes = symbols
+            .iter()
+            .map(|k| (Shape::new(k, 1.0, s), SIZES.map(|size| Shape::new(k, size, s)).into()))
+            .collect();
+        Self {
+            symbols: symbols.to_vec(),
+            sizes,
+        }
+    }
+}
+
+/// Best places of the symbols at the given steps, without overlaps and away from the barlines.
+pub(crate) fn find(
+    staff: &CleanStaff,
+    shapes: &Shapes,
+    steps: impl Iterator<Item = i32>,
+    bars: &[Barline],
+) -> Vec<Match> {
+    let s = staff.spacing;
+    let symbols = &shapes.symbols;
+    let first = ((DewarpOptions::default().margin_x + CLEF_WIDTH) * s) as i32;
+    let columns: Vec<i32> = (first..staff.cover.width() as i32).step_by(2).collect();
+    let mut hits: Vec<Match> = Vec::new();
+    for step in steps {
+        let y = staff.step_y(step).round() as i32;
+        for (symbol, (coarse, fine)) in shapes.sizes.iter().enumerate() {
+            let min = symbols[symbol].min;
+            let scores: Vec<f32> = columns.iter().map(|&x| coarse.score(staff, x, y, MIN_COARSE)).collect();
+            for (i, &x) in columns.iter().enumerate() {
+                let around = &scores[i.saturating_sub(3)..(i + 4).min(scores.len())];
+                if scores[i] < MIN_COARSE || around.iter().any(|&v| v > scores[i]) {
+                    continue;
+                }
+                let mut best: Option<Match> = None;
+                for f in fine {
+                    for (dy, dx) in (-2..=2).flat_map(|dy| (-3..=3).map(move |dx| (dy, dx))) {
+                        let score = f.score(staff, x + dx, y + dy, min) - 0.004 * (dx.abs() + dy.abs()) as f32;
+                        if score >= best.map_or(min, |b| b.score) {
+                            best = Some(Match {
+                                symbol,
+                                step,
+                                x: (x + dx) as f32,
+                                y: (y + dy) as f32,
+                                half_width: f.half_width,
+                                above: f.above,
+                                below: f.below,
+                                score,
+                            });
+                        }
+                    }
+                }
+                hits.extend(best);
+            }
+        }
+    }
+    let m = 0.1 * s;
+    hits.retain(|h| {
+        !bars
+            .iter()
+            .any(|b| h.x + h.half_width > b.u0 - m && h.x - h.half_width < b.u1 + m)
+    });
+    let rank = |h: &Match| h.score + symbols[h.symbol].bonus;
+    hits.sort_by(|a, b| rank(b).total_cmp(&rank(a)));
+    let mut kept: Vec<Match> = Vec::new();
+    for h in hits {
+        let clash = |k: &Match| {
+            let vertical = (k.y + k.below).min(h.y + h.below) - (k.y - k.above).max(h.y - h.above);
+            (k.x - h.x).abs() < 0.8 * (k.half_width + h.half_width) && vertical > 0.3 * s
+        };
+        if !kept.iter().any(clash) {
+            kept.push(h);
+        }
+    }
+    kept
+}
+
+/// Shape in one size, relative to its center at the height of the step.
+struct Shape {
+    half_width: f32,
+    above: f32,
+    below: f32,
+    ink: Fields,
+    /// Paper inside and around the shape.
+    paper: Fields,
+    /// Paper in the middle: the hole of a flat, the square of a natural or sharp.
+    hole: Vec<Span>,
+    /// Continuation of the strokes above and below. Stems go on there, signs end.
+    ends: [Vec<Span>; 2],
+}
+
+/// Pixels of a shape, divided into two columns and four rows.
+struct Fields {
+    all: Vec<Span>,
+    parts: Vec<Vec<Span>>,
+}
+
+impl Fields {
+    fn new(reach: i32, above: f32, below: f32, contains: impl Fn(f32, f32) -> bool) -> Self {
+        let quarter = (above + below) / 4.0;
+        let part = |x: f32, y: f32| (x > 0.0) as usize + 2 * (((y + above) / quarter).clamp(0.0, 3.0) as usize);
+        let parts: Vec<Vec<Span>> = (0..8)
+            .map(|i| spans(reach, |x, y| contains(x, y) && part(x, y) == i))
+            .collect();
+        let size = |p: &[Span]| p.iter().map(|s| s.x1 - s.x0).sum::<i32>();
+        let all = spans(reach, contains);
+        // Fields with a few pixels only say nothing.
+        let min = size(&all) / 25;
+        Self {
+            parts: parts.into_iter().filter(|p| size(p) > min).collect(),
+            all,
+        }
+    }
+}
+
+impl Shape {
+    fn new(symbol: &Symbol, size: f32, spacing: f32) -> Self {
+        let Symbol { origin, rows, open, .. } = *symbol;
+        let k = glyphs::PER_SPACE_FINE / (size * spacing);
+        let (w, h) = (rows[0].len() as f32, rows.len() as f32);
+        let at = |x: f32, y: f32| {
+            let (col, row) = ((x * k + w / 2.0).floor(), (y * k + origin).floor());
+            col >= 0.0 && row >= 0.0 && col < w && row < h && rows[row as usize].as_bytes()[col as usize] == b'#'
+        };
+        let (half_width, above, below) = (w / 2.0 / k, origin / k, (h - origin) / k);
+        let margin = 0.15 * spacing;
+        let reach = (half_width.max(above).max(below) + margin) as i32 + 1;
+        // Fonts differ slightly, so pixels right at the outline do not count. The strokes are thin, though.
+        let e = 0.07 * spacing;
+        let near = |x: f32, y: f32| {
+            [(0.0, 0.0), (e, 0.0), (-e, 0.0), (0.0, e), (0.0, -e)]
+                .iter()
+                .any(|a| at(x + a.0, y + a.1))
+        };
+        let boxed = |x: f32, y: f32| x.abs() <= half_width + margin && y >= -above - margin && y <= below + margin;
+        let hole = |x: f32, y: f32| {
+            let e = 0.03 * spacing;
+            let free = [(0.0, 0.0), (e, 0.0), (-e, 0.0), (0.0, e), (0.0, -e)]
+                .iter()
+                .all(|a| !at(x + a.0, y + a.1));
+            free && x.abs() < 0.2 * spacing && y.abs() < 0.3 * spacing
+        };
+        // Columns with ink close to the upper and lower edge.
+        let edge = 0.25 * spacing;
+        let stroke = |x: f32, from: f32| (0..=(edge as i32)).any(|i| at(x, from + i as f32));
+        let far = (0.12 * spacing, 0.6 * spacing);
+        let reach_ends = reach + far.1 as i32 + 1;
+        Self {
+            hole: if open { spans(reach, hole) } else { Vec::new() },
+            ends: [
+                spans(reach_ends, |x, y| {
+                    (far.0..far.1).contains(&(-above - y)) && stroke(x, -above)
+                }),
+                spans(reach_ends, |x, y| {
+                    (far.0..far.1).contains(&(y - below)) && stroke(x, below - edge)
+                }),
+            ],
+            half_width,
+            above,
+            below,
+            ink: Fields::new(reach, above, below, at),
+            paper: Fields::new(reach, above, below, |x, y| boxed(x, y) && !near(x, y)),
+        }
+    }
+
+    /// Half average, half the worst fields; 0 if below `min`.
+    fn score(&self, staff: &CleanStaff, x: i32, y: i32, min: f32) -> f32 {
+        // Signs of very high and low notes are cut off at the edge of the view.
+        let h = staff.cover.height() as i32;
+        let visible = |p: &[Span]| p.partition_point(|s| y + s.dy < 0)..p.partition_point(|s| y + s.dy < h);
+        let mean = |p: &[Span]| staff.cover.mean(x as f32, y as f32, &p[visible(p)]);
+        let ink = mean(&self.ink.all);
+        if ink < min {
+            return 0.0;
+        }
+        let average = ink - mean(&self.paper.all);
+        if average < min {
+            return 0.0;
+        }
+        let shown = |p: &&Vec<Span>| visible(p).len() == p.len();
+        // Flat symbols have fields entirely at line height.
+        let known = |p: &&Vec<Span>| p.iter().any(|s| staff.cover.known((y + s.dy) as usize));
+        let missing = self
+            .ink
+            .parts
+            .iter()
+            .filter(shown)
+            .filter(known)
+            .map(|p| mean(p))
+            .fold(1.0, f32::min);
+        if missing < MIN_FIELD {
+            return 0.0;
+        }
+        let continued = self.ends.iter().map(|p| mean(p)).fold(0.0, f32::max);
+        if continued > MAX_CONTINUED {
+            return 0.0;
+        }
+        let extra = self
+            .paper
+            .parts
+            .iter()
+            .map(|p| mean(p))
+            .fold(mean(&self.hole), f32::max);
+        // What is cut off cannot speak against the sign, so the rest has to fit better.
+        let cut = if self.ink.parts.iter().all(|p| shown(&p)) {
+            0.0
+        } else {
+            0.1
+        };
+        (average + missing - extra) / 2.0 - cut
+    }
+}

@@ -1,12 +1,10 @@
 //! Draws the remaining errors onto the page: `cargo run --release -p omr-core --example errors -- <page> [case] <output.png>`
 //!
 //! Green: correct. Red: missing. Orange: spurious. Purple: right position, but half/quarter/whole mixed up.
-//! Blue: barlines. Boxes: accidentals (magenta) and dynamics (cyan).
+//! Blue: barlines. Boxes: accidentals (magenta), dynamics (cyan) and
+//! rests (brown).
 use image::{Rgb, RgbImage, imageops};
-use omr_core::{
-    Binarization, BinaryImage, HeadKind, assign_accidentals, clean_staves, detect_accidentals, detect_barlines,
-    detect_dynamics, detect_heads, detect_staves, level,
-};
+use omr_core::{HeadKind, recognize};
 use omr_testkit::{CASES, TruthKind, load, load_real};
 
 const ZOOM: u32 = 2;
@@ -18,14 +16,9 @@ fn main() {
         [name, case, _] => CASES.iter().find(|c| c.0 == case).expect("case").1(load(name)),
         _ => panic!("Usage: errors <page> [case] <output.png>"),
     };
-    let gray = level(&page.image, Binarization::Auto);
-    let staves = detect_staves(&BinaryImage::from_level(&gray));
-    let views = clean_staves(&gray, &staves);
-    let bars = detect_barlines(&views);
-    let dynamics = detect_dynamics(&views);
-    let signs = detect_accidentals(&views, &bars);
-    let mut found = detect_heads(&views, &bars, &dynamics, &signs);
-    let signs = assign_accidentals(&mut found, signs, &views);
+    let result = recognize(&page.image);
+    let (staves, bars, signs, dynamics) = (&result.staves, &result.barlines, &result.accidentals, &result.dynamics);
+    let mut found = result.heads.clone();
 
     let (w, h) = page.image.dimensions();
     let big = imageops::resize(&page.image, w * ZOOM, h * ZOOM, imageops::FilterType::Triangle);
@@ -49,7 +42,7 @@ fn main() {
         }
     };
     let s = |staff: usize, x: f32| staves[staff].spacing_at(x);
-    for b in &bars {
+    for b in bars {
         (0..60).for_each(|i| {
             ring(
                 b.x,
@@ -69,7 +62,7 @@ fn main() {
                 .for_each(|p| ring(p.0, p.1, 0.0, 1.5, color));
         }
     };
-    for a in &signs {
+    for a in signs {
         let w = a.half_width + 2.0;
         frame(
             a.x - w,
@@ -79,9 +72,13 @@ fn main() {
             [220, 0, 200],
         );
     }
-    for d in &dynamics {
+    for d in dynamics {
         let (w, h) = (d.half_width + 2.0, d.half_height + 2.0);
         frame(d.x - w, d.y - h, d.x + w, d.y + h, [0, 170, 190]);
+    }
+    for r in &result.rests {
+        let (w, h) = (r.half_width + 2.0, r.half_height + 2.0);
+        frame(r.x - w, r.y - h, r.x + w, r.y + h, [150, 90, 0]);
     }
     let mut counts = [0; 3];
     for t in &page.heads {

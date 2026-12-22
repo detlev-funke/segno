@@ -3,6 +3,7 @@
 //! The letters p, m and f are compared with their shapes from a music font, in several sizes. A mark has to
 //! explain all the ink of the spots it is made of: words, or heads with their stems, leave too much over.
 
+use crate::dewarp::DewarpOptions;
 use crate::glyphs;
 use crate::symbols::{CleanStaff, Cover, Span};
 
@@ -85,7 +86,15 @@ struct Hit {
 
 /// Dynamics of all staves, sorted from top to bottom and left to right.
 pub fn detect_dynamics(staves: &[CleanStaff]) -> Vec<Dynamic> {
-    let mut all: Vec<Dynamic> = staves.iter().enumerate().flat_map(|(i, s)| on_staff(s, i)).collect();
+    let letters: Vec<Letter> = SIZES
+        .iter()
+        .flat_map(|&size| {
+            [('p', &glyphs::P[..]), ('m', &glyphs::M[..]), ('f', &glyphs::F[..])]
+                .map(|(name, rows)| Letter::new(name, rows, size, DewarpOptions::default().spacing))
+        })
+        .collect();
+    let on_staves = staves.iter().enumerate();
+    let mut all: Vec<Dynamic> = on_staves.flat_map(|(i, s)| on_staff(s, &letters, i)).collect();
     // Marks between two staves show up in both views.
     all.sort_by(|a, b| b.score.total_cmp(&a.score));
     let mut kept: Vec<Dynamic> = Vec::new();
@@ -98,15 +107,8 @@ pub fn detect_dynamics(staves: &[CleanStaff]) -> Vec<Dynamic> {
     kept
 }
 
-fn on_staff(staff: &CleanStaff, index: usize) -> Vec<Dynamic> {
+fn on_staff(staff: &CleanStaff, letters: &[Letter], index: usize) -> Vec<Dynamic> {
     let s = staff.spacing;
-    let letters: Vec<Letter> = SIZES
-        .iter()
-        .flat_map(|&size| {
-            [('p', &glyphs::P[..]), ('m', &glyphs::M[..]), ('f', &glyphs::F[..])]
-                .map(|(name, rows)| Letter::new(name, rows, size, s))
-        })
-        .collect();
     clusters(blobs(staff), s)
         .iter()
         .filter_map(|blob| {

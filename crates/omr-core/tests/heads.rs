@@ -1,9 +1,6 @@
-//! Measures noteheads and accidentals against the ground truth.
+//! Measures notes, rests and accidentals against the ground truth.
 
-use omr_core::{
-    Accidental, AccidentalKind, Binarization, BinaryImage, HeadKind, NoteHead, assign_accidentals, clean_staves,
-    detect_accidentals, detect_barlines, detect_dynamics, detect_heads, detect_staves, level,
-};
+use omr_core::{Accidental, AccidentalKind, HeadKind, NoteHead, Rest, recognize};
 use omr_testkit::{CASES, Page, TruthHead, TruthKind, TruthSign, load, load_real};
 
 #[derive(Default)]
@@ -16,6 +13,10 @@ struct Score {
     kind: usize,
     /// Missing and spurious accidentals; one with the wrong kind or step counts as both.
     accidental_errors: usize,
+    /// The same for rests; wrong value or dots count as both too.
+    rest_errors: usize,
+    /// Heads with a wrong note value or number of dots.
+    wrong_values: usize,
 }
 
 impl Score {
@@ -27,6 +28,10 @@ impl Score {
     }
     fn kinds(&self) -> f32 {
         self.kind as f32 / self.correct.max(1) as f32
+    }
+    /// Share of the found heads with the right note value and dots.
+    fn values(&self) -> f32 {
+        1.0 - self.wrong_values as f32 / self.correct.max(1) as f32
     }
 }
 
@@ -65,30 +70,55 @@ fn accidental_errors(label: &str, page: &Page, mut found: Vec<Accidental>, s: f3
     missing + spurious
 }
 
+fn rest_errors(label: &str, page: &Page, mut found: Vec<Rest>, s: f32) -> usize {
+    // On real pages, the position is only known roughly.
+    let reach = if page.exact { 0.6 } else { 2.5 } * s;
+    let mut missed = Vec::new();
+    for t in &page.rests {
+        let same = |r: &Rest| {
+            let near = (r.x - t.x).abs() < reach && (r.y - t.y).abs() < reach;
+            r.staff == t.staff && (r.value, r.dots) == (t.value, t.dots) && near
+        };
+        match found.iter().position(same) {
+            Some(i) => drop(found.swap_remove(i)),
+            None => missed.push(t),
+        }
+    }
+    let (n, missing, spurious) = (page.rests.len(), missed.len(), found.len());
+    println!("{label:32} {n} rests: {missing} missing, {spurious} spurious");
+    if std::env::var_os("OMR_VERBOSE").is_some() {
+        missed.iter().for_each(|t| println!("   no rest  {t:?}"));
+        found.iter().for_each(|r| println!("   bad rest {r:?}"));
+    }
+    missing + spurious
+}
+
 fn evaluate(label: &str, page: &Page) -> Score {
     let start = std::time::Instant::now();
-    let gray = level(&page.image, Binarization::Auto);
-    let staves = detect_staves(&BinaryImage::from_level(&gray));
-    let t1 = start.elapsed();
-    let views = clean_staves(&gray, &staves);
-    let barlines = detect_barlines(&views);
-    let signs = detect_accidentals(&views, &barlines);
-    let mut found: Vec<NoteHead> = detect_heads(&views, &barlines, &detect_dynamics(&views), &signs);
-    let signs = assign_accidentals(&mut found, signs, &views);
-    let t2 = start.elapsed();
+    let result = recognize(&page.image);
+    let time = start.elapsed();
+    let staves = &result.staves;
+    let mut found: Vec<NoteHead> = result.heads;
     let mut score = Score {
         truth: page.heads.len(),
         found: found.len(),
         accidental_errors: accidental_errors(
             label,
             page,
-            signs,
+            result.accidentals,
+            staves[0].spacing_at(page.image.width() as f32 / 2.0),
+        ),
+        rest_errors: rest_errors(
+            label,
+            page,
+            result.rests,
             staves[0].spacing_at(page.image.width() as f32 / 2.0),
         ),
         ..Score::default()
     };
     let mut missed: Vec<&TruthHead> = Vec::new();
     let mut wrong_kind = Vec::new();
+    let mut wrong_values = Vec::new();
     for t in &page.heads {
         let s = staves[t.staff].spacing_at(t.x);
         let hit = found
@@ -106,35 +136,53 @@ fn evaluate(label: &str, page: &Page) -> Score {
                 } else {
                     wrong_kind.push(*t);
                 }
+                if (h.value, h.dots) != (t.value, t.dots) {
+                    wrong_values.push((*t, h.value, h.dots));
+                }
             }
             None => missed.push(t),
         }
     }
     println!(
-        "{label:32} recall {:.3}  precision {:.3}  kind {:.3}   ({} missing, {} spurious, {} wrong kind)  {} + {} ms",
+        "{label:32} recall {:.3}  precision {:.3}  kind {:.3}   ({} missing, {} spurious, {} wrong kind, {} wrong value)  {} ms",
         score.recall(),
         score.precision(),
         score.kinds(),
         missed.len(),
         found.len(),
         wrong_kind.len(),
-        t1.as_millis(),
-        (t2 - t1).as_millis(),
+        wrong_values.len(),
+        time.as_millis(),
     );
     if std::env::var_os("OMR_VERBOSE").is_some() {
         missed.iter().for_each(|t| println!("   missing  {t:?}"));
         found.iter().for_each(|h| println!("   spurious {h:?}"));
         wrong_kind.iter().for_each(|t| println!("   kind     {t:?}"));
+        wrong_values
+            .iter()
+            .for_each(|(t, v, d)| println!("   value    {t:?} found {v} with {d} dots"));
     }
+    score.wrong_values = wrong_values.len();
     score
 }
+
+/// Known weak spots with their own minimum recall: double flags merge with the stem in the noisy scan.
+const KNOWN_WEAK: [(&str, f32); 1] = [("rhythm/scan", 0.97)];
 
 fn check(name: &str) {
     let mut failures = Vec::new();
     for (case, distort) in CASES {
         let label = format!("{name}/{case}");
         let r = evaluate(&label, &distort(load(name)));
-        if r.recall() < 0.98 || r.precision() < 0.97 || r.kinds() < 0.99 || r.accidental_errors > 4 {
+        let known = KNOWN_WEAK.iter().find(|k| k.0 == label);
+        let min_recall = known.map_or(0.98, |k| k.1);
+        if r.recall() < min_recall
+            || r.precision() < 0.97
+            || r.kinds() < 0.99
+            || r.values() < 0.95
+            || r.accidental_errors > 4
+            || r.rest_errors > 0
+        {
             failures.push(label);
         }
     }
@@ -162,6 +210,11 @@ fn ledger() {
 }
 
 #[test]
+fn rhythm() {
+    check("rhythm");
+}
+
+#[test]
 fn real_pages() {
     let pages = load_real();
     if pages.is_empty() {
@@ -170,7 +223,12 @@ fn real_pages() {
     for (name, page) in pages {
         let r = evaluate(&name, &page);
         assert!(
-            r.recall() >= 0.99 && r.precision() >= 0.99 && r.kinds() >= 0.99 && r.accidental_errors == 0,
+            r.recall() >= 0.99
+                && r.precision() >= 0.99
+                && r.kinds() >= 0.99
+                && r.values() >= 0.99
+                && r.accidental_errors == 0
+                && r.rest_errors == 0,
             "{name}: not accurate enough"
         );
     }

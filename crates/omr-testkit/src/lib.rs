@@ -5,7 +5,7 @@ use image::{GrayImage, Luma};
 use serde::Deserialize;
 use std::path::PathBuf;
 
-pub const FIXTURES: [&str; 4] = ["melody", "lyrics", "piano", "ledger"];
+pub const FIXTURES: [&str; 5] = ["melody", "lyrics", "piano", "ledger", "rhythm"];
 
 pub type Distortion = fn(Page) -> Page;
 
@@ -32,7 +32,7 @@ pub const CASES: [(&str, Distortion); 12] = [
     }),
 ];
 
-/// Page with its true staff lines, noteheads, barlines, accidentals and dynamics.
+/// Page with its true staff lines, notes, rests, barlines, accidentals and dynamics.
 #[derive(Clone)]
 pub struct Page {
     pub image: GrayImage,
@@ -40,9 +40,21 @@ pub struct Page {
     pub heads: Vec<TruthHead>,
     pub barlines: Vec<TruthBarline>,
     pub accidentals: Vec<TruthAccidental>,
+    pub rests: Vec<TruthRest>,
     pub dynamics: Vec<TruthDynamic>,
     /// `false`: accidentals and dynamics have the position of the notes they belong to.
     pub exact: bool,
+}
+
+/// Center of a rest.
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct TruthRest {
+    pub staff: usize,
+    /// 1 = whole, 4 = quarter, ...
+    pub value: u32,
+    pub dots: u32,
+    pub x: f32,
+    pub y: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -105,6 +117,9 @@ pub struct TruthHead {
     /// Half staff spacings above the middle line.
     pub step: i32,
     pub kind: TruthKind,
+    /// Note value, 4 = quarter, and number of dots.
+    pub value: u32,
+    pub dots: u32,
     pub x: f32,
     pub y: f32,
 }
@@ -121,6 +136,7 @@ struct Json {
     heads: Vec<TruthHead>,
     barlines: Vec<JsonBarline>,
     accidentals: Vec<TruthAccidental>,
+    rests: Vec<TruthRest>,
     dynamics: Vec<TruthDynamic>,
 }
 
@@ -148,6 +164,7 @@ struct RealPositions {
     measures: Vec<RealMeasure>,
     heads: Vec<RealHead>,
     accidentals: Vec<TruthAccidental>,
+    rests: Vec<TruthRest>,
     dynamics: Vec<TruthDynamic>,
 }
 
@@ -157,6 +174,8 @@ struct RealHead {
     staff: usize,
     step: i32,
     kind: TruthKind,
+    value: u32,
+    dots: u32,
     x: f32,
     y: f32,
 }
@@ -212,6 +231,7 @@ pub fn load(name: &str) -> Page {
         heads: truth.heads,
         barlines,
         accidentals: truth.accidentals,
+        rests: truth.rests,
         dynamics: truth.dynamics,
         exact: true,
     }
@@ -237,6 +257,8 @@ pub fn load_real() -> Vec<(String, Page)> {
                     staff: h.staff,
                     step: h.step,
                     kind: h.kind,
+                    value: h.value,
+                    dots: h.dots,
                     x: h.x,
                     y: h.y,
                 })
@@ -271,6 +293,7 @@ pub fn load_real() -> Vec<(String, Page)> {
                     heads,
                     barlines,
                     accidentals: positions.accidentals,
+                    rests: positions.rests,
                     dynamics: positions.dynamics,
                     exact: false,
                 },
@@ -338,6 +361,14 @@ impl Page {
                 TruthAccidental { x, y, ..*a }
             })
             .collect();
+        let rests = self
+            .rests
+            .iter()
+            .map(|r| {
+                let (x, y) = map(&(r.x, r.y));
+                TruthRest { x, y, ..*r }
+            })
+            .collect();
         let dynamics = self
             .dynamics
             .iter()
@@ -356,6 +387,7 @@ impl Page {
             heads,
             barlines,
             accidentals,
+            rests,
             dynamics,
             exact: self.exact,
         }

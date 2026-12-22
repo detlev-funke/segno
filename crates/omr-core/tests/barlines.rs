@@ -77,6 +77,11 @@ fn ledger() {
 }
 
 #[test]
+fn rhythm() {
+    check("rhythm");
+}
+
+#[test]
 fn real_pages() {
     for (name, page) in load_real() {
         assert_eq!(errors(&name, &page), 0, "{name}: barline errors");

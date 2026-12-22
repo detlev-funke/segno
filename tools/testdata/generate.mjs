@@ -1,4 +1,4 @@
-// MusicXML -> Verovio (SVG) -> PNG + ground truth for staff lines, barlines, noteheads, accidentals and dynamics.
+// MusicXML -> Verovio (SVG) -> PNG + ground truth for staff lines, barlines, notes, rests, accidentals and dynamics.
 // Usage: npm run generate   (writes to testdata/fixtures)
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -61,6 +61,16 @@ const SCORES = [
     fifths: 0,
     parts: [{ name: 'Violin', staves: [{ clef: 'G', low: 38, high: 48, style: 'dense' }] }],
   },
+  {
+    name: 'rhythm',
+    title: 'Rests and flags',
+    seed: 5,
+    measures: 28,
+    beats: 4,
+    beatType: 4,
+    fifths: -1,
+    parts: [{ name: 'Clarinet', staves: [{ ...treble, style: 'mixed', rests: 0.35 }] }],
+  },
 ];
 
 /** Minimal SVG parser, sufficient for the regular output of Verovio. */
@@ -118,6 +128,7 @@ function pageTruth(svg, pxWidth) {
     barlines: barlineTruth(margin, staves).map((b) => ({ ...b, x: round((b.x + tx) * k) })),
     dynamics: dynamicTruth(root, margin).map((d) => ({ ...d, x: round((d.x + tx) * k), y: round((d.y + ty) * k) })),
     accidentals: accidentalTruth(margin, staves).map((a) => ({ ...a, x: round((a.x + tx) * k), y: round((a.y + ty) * k) })),
+    rests: restTruth(root, margin, staves).map((r) => ({ ...r, x: round((r.x + tx) * k), y: round((r.y + ty) * k) })),
     heads: headTruth(margin, staves).map((h) => ({ ...h, x: round((h.x + tx) * k), y: round((h.y + ty) * k) })),
   };
 }
@@ -148,39 +159,78 @@ function barlineTruth(margin, staves) {
 /** Dynamics as one SMuFL glyph each. */
 const DYNAMICS = { E520: 'p', E522: 'f', E52B: 'pp', E52C: 'mp', E52D: 'mf', E52F: 'ff' };
 
-/** Center of each dynamic mark. */
-function dynamicTruth(root, margin) {
+/** Outlines of the glyphs by id, and the center of a glyph used on the page. */
+function glyphCenters(root) {
   const outlines = Object.fromEntries([...walk(root)].filter((n) => n.tag === 'path' && n.attrs.id).map((n) => [n.attrs.id, n.attrs.d]));
-  return [...walk(margin)].filter((n) => hasClass(n, 'dynam')).map((n) => {
-    const use = n.children.find((c) => c.tag === 'use');
+  return (use) => {
     const id = use.attrs['xlink:href'].slice(1);
     const v = outlines[id].match(/-?[\d.]+/g).map(Number);
     const [x, y, scale] = use.attrs.transform.match(/-?[\d.]+/g).map(Number);
     const mid = (values) => (Math.min(...values) + Math.max(...values)) / 2;
     return {
-      mark: DYNAMICS[id.slice(0, 4)],
+      code: id.slice(0, 4),
       x: x + scale * mid(v.filter((_, i) => i % 2 === 0)),
       y: y - scale * mid(v.filter((_, i) => i % 2 === 1)),
     };
+  };
+}
+
+/** Center of each dynamic mark. */
+function dynamicTruth(root, margin) {
+  const center = glyphCenters(root);
+  return [...walk(margin)].filter((n) => hasClass(n, 'dynam')).map((n) => {
+    const { code, x, y } = center(n.children.find((c) => c.tag === 'use'));
+    return { mark: DYNAMICS[code], x, y };
   });
+}
+
+const RESTS = { E4E3: 1, E4E4: 2, E4E5: 4, E4E6: 8, E4E7: 16 };
+
+/** Center of each rest with its value (4 = quarter) and number of dots. */
+function restTruth(root, margin, staves) {
+  const center = glyphCenters(root);
+  const out = [];
+  for (const staff of [...walk(margin)].filter((n) => hasClass(n, 'staff'))) {
+    const index = staffIndex(staff, staves);
+    for (const rest of [...walk(staff)].filter((n) => hasClass(n, 'rest') || hasClass(n, 'mRest'))) {
+      const { code, x, y } = center(rest.children.find((c) => c.tag === 'use'));
+      out.push({ staff: index, value: RESTS[code], dots: Number(rest.attrs['data-dots'] ?? 0), x, y });
+    }
+  }
+  return out;
+}
+
+function staffIndex(staff, staves) {
+  const top = Number(staff.children.find((c) => c.tag === 'path').attrs.d.match(/-?[\d.]+/g)[1]);
+  return staves.findIndex((s) => s.ys[0] === top);
 }
 
 /** SMuFL noteheads with their width in staff spacings (Bravura/Leipzig). */
 const HEADS = { E0A2: ['whole', 1.69], E0A3: ['hollow', 1.18], E0A4: ['filled', 1.18] };
 
-/** Center of each notehead with its staff and step (half staff spacings above the middle line). */
+/**
+ * Center of each notehead with its staff, step (half staff spacings above the middle line), note value
+ * (4 = quarter) and number of dots.
+ */
 function headTruth(margin, staves) {
   const heads = [];
   for (const staff of [...walk(margin)].filter((n) => hasClass(n, 'staff'))) {
-    const top = Number(staff.children.find((c) => c.tag === 'path').attrs.d.match(/-?[\d.]+/g)[1]);
-    const index = staves.findIndex((s) => s.ys[0] === top);
+    const index = staffIndex(staff, staves);
     const { ys } = staves[index];
     const spacing = (ys[4] - ys[0]) / 4;
+    // The value belongs to the note or to the whole chord.
+    const values = new Map();
+    for (const kind of ['chord', 'note']) {
+      for (const n of [...walk(staff)].filter((n) => hasClass(n, kind) && n.attrs['data-dur'])) {
+        const value = { value: Number(n.attrs['data-dur']), dots: Number(n.attrs['data-dots'] ?? 0) };
+        [...walk(n)].filter((h) => hasClass(h, 'notehead')).forEach((h) => values.has(h) || values.set(h, value));
+      }
+    }
     for (const head of [...walk(staff)].filter((n) => hasClass(n, 'notehead'))) {
       for (const use of head.children.filter((c) => c.tag === 'use')) {
         const [kind, width] = HEADS[use.attrs['xlink:href'].slice(1, 5)];
         const [x, y] = use.attrs.transform.match(/-?[\d.]+/g).map(Number);
-        heads.push({ staff: index, step: Math.round((2 * (ys[2] - y)) / spacing), kind, x: x + (width * spacing) / 2, y });
+        heads.push({ staff: index, step: Math.round((2 * (ys[2] - y)) / spacing), kind, ...values.get(head), x: x + (width * spacing) / 2, y });
       }
     }
   }
@@ -194,8 +244,7 @@ const ACCIDENTALS = { E260: ['flat', 0.8], E261: ['natural', 0.7], E262: ['sharp
 function accidentalTruth(margin, staves) {
   const out = [];
   for (const staff of [...walk(margin)].filter((n) => hasClass(n, 'staff'))) {
-    const top = Number(staff.children.find((c) => c.tag === 'path').attrs.d.match(/-?[\d.]+/g)[1]);
-    const index = staves.findIndex((s) => s.ys[0] === top);
+    const index = staffIndex(staff, staves);
     const { ys } = staves[index];
     const spacing = (ys[4] - ys[0]) / 4;
     for (const sign of [...walk(staff)].filter((n) => hasClass(n, 'accid') || hasClass(n, 'keyAccid'))) {
@@ -213,7 +262,7 @@ const tk = new VerovioToolkit(await createVerovioModule());
 mkdirSync(OUT, { recursive: true });
 for (const score of SCORES) {
   const xml = makeScore(score);
-  tk.setOptions({ pageWidth: PAGE.width, pageHeight: PAGE.height, scale: 100, header: 'none', footer: 'none', staffLineWidth: 0.26, xmlIdSeed: score.seed });
+  tk.setOptions({ pageWidth: PAGE.width, pageHeight: PAGE.height, scale: 100, header: 'none', footer: 'none', staffLineWidth: 0.26, xmlIdSeed: score.seed, svgAdditionalAttribute: ['note@dur', 'note@dots', 'chord@dur', 'chord@dots', 'rest@dur', 'rest@dots'] });
   if (!tk.loadData(xml)) throw new Error(`Verovio could not load ${score.name}`);
   const svg = tk.renderToSVG(1);
   const width = Math.round((PAGE.width / 254) * DPI);
@@ -232,5 +281,5 @@ for (const score of SCORES) {
       .replace(/\[\s+([-\d.,\s]+?)\s+\]/g, (_, v) => `[${v.replace(/\s+/g, ' ')}]`)
       .replace(/\{\s+("(?:staff|mark)"[^}]*?)\s+\}/g, (_, v) => `{ ${v.replace(/\s+/g, ' ')} }`) + '\n',
   );
-  console.log(`${score.name}: ${png.width}x${png.height}, ${truth.staves.length} staves, ${truth.barlines.length} barlines, ${truth.heads.length} heads, ${truth.dynamics.length} dynamics, ${truth.accidentals.length} accidentals, ${tk.getPageCount()} page(s)`);
+  console.log(`${score.name}: ${png.width}x${png.height}, ${truth.staves.length} staves, ${truth.barlines.length} barlines, ${truth.heads.length} heads, ${truth.dynamics.length} dynamics, ${truth.accidentals.length} accidentals, ${truth.rests.length} rests, ${tk.getPageCount()} page(s)`);
 }

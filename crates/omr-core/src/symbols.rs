@@ -80,37 +80,33 @@ impl Cover {
 
     /// Mean coverage over the known rows; outside the image is paper.
     pub fn mean(&self, x: f32, y: f32, spans: &[Span]) -> f32 {
-        let (cx, cy) = (x.floor() as i32, y.floor() as i32);
+        // Rounds down; `floor` is a slow library call on some targets.
+        let floor = |v: f32| v as i32 - (v < v as i32 as f32) as i32;
+        self.sum(floor(x), floor(y), spans, |y| self.known[y])
+    }
+
+    /// Mean coverage including the rows at line height; outside the image is paper.
+    pub fn mean_all(&self, x: i32, y: i32, spans: &[Span]) -> f32 {
+        self.sum(x, y, spans, |_| true)
+    }
+
+    #[inline]
+    fn sum(&self, x: i32, y: i32, spans: &[Span], counts: impl Fn(usize) -> bool) -> f32 {
         let (mut sum, mut n) = (0.0, 0);
+        let (w, h) = (self.width as i32, self.height as i32);
         for s in spans {
-            let y = cy + s.dy;
-            if y < 0 || y >= self.height as i32 {
+            let y = y + s.dy;
+            if y < 0 || y >= h {
                 n += s.x1 - s.x0;
                 continue;
             }
-            if !self.known[y as usize] {
+            if !counts(y as usize) {
                 continue;
             }
             n += s.x1 - s.x0;
-            let at = |x: i32| self.sums[y as usize * (self.width + 1) + x.clamp(0, self.width as i32) as usize];
-            sum += at(cx + s.x1) - at(cx + s.x0);
-        }
-        if n == 0 { 0.0 } else { sum / n as f32 }
-    }
-}
-
-impl Cover {
-    /// Mean coverage including the rows at line height; outside the image is paper.
-    pub fn mean_all(&self, x: i32, y: i32, spans: &[Span]) -> f32 {
-        let (mut sum, mut n) = (0.0, 0);
-        for s in spans {
-            n += s.x1 - s.x0;
-            let y = y + s.dy;
-            if y < 0 || y >= self.height as i32 {
-                continue;
-            }
-            let at = |x: i32| self.sums[y as usize * (self.width + 1) + x.clamp(0, self.width as i32) as usize];
-            sum += at(x + s.x1) - at(x + s.x0);
+            let start = y as usize * (self.width + 1);
+            let row = &self.sums[start..=start + self.width];
+            sum += row[(x + s.x1).clamp(0, w) as usize] - row[(x + s.x0).clamp(0, w) as usize];
         }
         if n == 0 { 0.0 } else { sum / n as f32 }
     }

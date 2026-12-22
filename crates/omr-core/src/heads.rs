@@ -8,6 +8,7 @@ use crate::accidentals::{Accidental, AccidentalKind};
 use crate::barlines::{Barline, measure_index};
 use crate::dewarp::DewarpOptions;
 use crate::dynamics::Dynamic;
+use crate::rests::Rest;
 use crate::symbols::{CleanStaff, Span, spans};
 
 /// Possible value with its probability; decisions are left to the rhythm solver.
@@ -50,6 +51,14 @@ pub struct NoteHead {
     pub stem: Option<StemDirection>,
     /// Printed accidental, see [`crate::accidentals::assign_accidentals`].
     pub accidental: Option<AccidentalKind>,
+    /// Note value (4 = quarter), dots and whether a beam leads to the next note,
+    /// see [`crate::durations::detect_durations`].
+    pub value: u32,
+    pub dots: u32,
+    pub beam: bool,
+    /// Center and free end of the stem in the straightened staff.
+    pub(crate) view: (f32, f32),
+    pub(crate) tip: Option<(f32, f32)>,
     /// Quality of the match, 0..1.
     pub score: f32,
 }
@@ -61,20 +70,31 @@ const CUE_SIZE: f32 = 0.75;
 /// Clef at the start of the line; no note can come before it.
 const CLEF_WIDTH: f32 = 3.6;
 
-/// Searches the heads between the barlines and outside the dynamics and accidentals, which are already known.
-pub fn detect_heads(
-    staves: &[CleanStaff],
-    barlines: &[Barline],
-    dynamics: &[Dynamic],
-    accidentals: &[Accidental],
-) -> Vec<NoteHead> {
+/// Symbols that are detected before the heads. No head is searched inside of them.
+#[derive(Clone, Debug, Default)]
+pub struct Known {
+    pub barlines: Vec<Barline>,
+    pub dynamics: Vec<Dynamic>,
+    pub accidentals: Vec<Accidental>,
+    pub rests: Vec<Rest>,
+}
+
+impl Known {
+    /// Is the point on an accidental or rest?
+    fn on_sign(&self, (x, y): (f32, f32)) -> bool {
+        self.accidentals.iter().any(|a| a.contains(x, y)) || self.rests.iter().any(|r| r.contains(x, y))
+    }
+}
+
+/// Searches the heads between the symbols that are already known.
+pub fn detect_heads(staves: &[CleanStaff], known: &Known) -> Vec<NoteHead> {
+    let barlines = &known.barlines;
     let mut all = Vec::new();
     for (i, staff) in staves.iter().enumerate() {
         let bars = barlines.iter().filter(|b| b.staff == i).copied().collect();
-        all.extend(StaffFinder::new(staff, i, bars, dynamics).find(accidentals));
+        all.extend(StaffFinder::new(staff, i, bars, &known.dynamics).find(known));
     }
-    all.retain(|h: &NoteHead| !dynamics.iter().any(|d| d.contains(h.x, h.y)));
-    all.retain(|h: &NoteHead| !accidentals.iter().any(|a| a.contains(h.x, h.y)));
+    all.retain(|h: &NoteHead| !known.on_sign((h.x, h.y)) && !known.dynamics.iter().any(|d| d.contains(h.x, h.y)));
     let mut heads = resolve_neighbours(all, staves);
     for h in &mut heads {
         h.measure = measure_index(barlines, h.staff, h.x);
@@ -203,11 +223,11 @@ impl<'a> StaffFinder<'a> {
         }
     }
 
-    fn find(&self, accidentals: &[Accidental]) -> Vec<NoteHead> {
+    fn find(&self, known: &Known) -> Vec<NoteHead> {
         let mut found: Vec<NoteHead> = Vec::new();
         let strokes = self.strokes();
         let mut stems = without_accidentals(&strokes, self.s);
-        stems.retain(|m| !self.on_barline(m.x) && !self.in_accidental(m, accidentals));
+        stems.retain(|m| !self.on_barline(m.x) && !self.in_sign(m, known));
         for stem in &stems {
             for head in self.heads_on(stem) {
                 self.merge(&mut found, head);
@@ -217,6 +237,12 @@ impl<'a> StaffFinder<'a> {
             self.merge(&mut found, head);
         }
         found.retain(|h| !self.on_barline(h.x));
+        let flags: Vec<bool> = found
+            .iter()
+            .map(|h| found.iter().any(|n| self.between_flags(h, n)))
+            .collect();
+        let mut flags = flags.into_iter();
+        found.retain(|_| flags.next() != Some(true));
         // Map back to the page only at the end; up to here the coordinates belong to the staff image.
         for h in &mut found {
             (h.x, h.y) = self.staff.geometry.to_page(h.x, h.y);
@@ -224,20 +250,25 @@ impl<'a> StaffFinder<'a> {
         found
     }
 
-    /// Stroke of an accidental: hardly longer than the sign itself.
-    fn in_accidental(&self, stem: &Stem, accidentals: &[Accidental]) -> bool {
-        let margin = 0.4 * self.s;
-        let top = self
-            .staff
-            .geometry
-            .to_page(stem.x, (stem.top + margin).min(stem.bottom));
-        let bottom = self
-            .staff
-            .geometry
-            .to_page(stem.x, (stem.bottom - margin).max(stem.top));
-        accidentals
-            .iter()
-            .any(|a| a.contains(top.0, top.1) && a.contains(bottom.0, bottom.1))
+    /// Is the head really the gap between two flags of the note? The curve of the flag passes for its stem.
+    fn between_flags(&self, head: &NoteHead, note: &NoteHead) -> bool {
+        let (Some((_, own)), Some((x, tip))) = (head.tip, note.tip) else {
+            return false;
+        };
+        let (hy, ny) = (head.view.1, note.view.1);
+        let kinds = head.kind[0].value == HeadKind::Hollow && note.kind[0].value == HeadKind::Filled;
+        let shorter = (own - hy).abs() < (tip - ny).abs();
+        let beside = (0.0..1.3 * self.s).contains(&(head.view.0 - x));
+        let between = (hy - tip) * (hy - ny) < 0.0 && (hy - ny).abs() > 0.9 * self.s;
+        kinds && shorter && beside && between
+    }
+
+    /// Stroke of an accidental or rest: hardly longer than the sign itself.
+    fn in_sign(&self, stem: &Stem, known: &Known) -> bool {
+        // Generous, because the edge of a neighboring head can prolong the stroke.
+        let margin = 0.9 * self.s;
+        let on_sign = |y: f32| known.on_sign(self.staff.geometry.to_page(stem.x, y));
+        on_sign((stem.top + margin).min(stem.bottom)) && on_sign((stem.bottom - margin).max(stem.top))
     }
 
     fn on_barline(&self, u: f32) -> bool {
@@ -263,6 +294,8 @@ impl<'a> StaffFinder<'a> {
     fn strokes(&self) -> Vec<Stem> {
         const MIN_STROKE: f32 = 1.6;
         const MAX_GAP: usize = 4;
+        /// Thin part of the stroke. Two flags leave little of a stem.
+        const MIN_THIN: f32 = 0.6;
         let cover = &self.staff.cover;
         let (w, h) = (cover.width(), cover.height());
         struct Column {
@@ -303,7 +336,7 @@ impl<'a> StaffFinder<'a> {
                 let thin_rows = (start..=end)
                     .filter(|&y| (x - 1..=x + 1).any(|x| self.thin(x, y)))
                     .count();
-                if (end - start) as f32 >= MIN_STROKE * self.s && thin_rows as f32 >= 1.0 * self.s {
+                if (end - start) as f32 >= MIN_STROKE * self.s && thin_rows as f32 >= MIN_THIN * self.s {
                     let weight = (start..=end).filter(|&y| self.thin(x, y)).count();
                     columns.push(Column {
                         stem: Stem {
@@ -410,7 +443,21 @@ impl<'a> StaffFinder<'a> {
                 }
                 let mean = hits.iter().map(|h| h.score).sum::<f32>() / hits.len() as f32;
                 if mean > best.0 {
-                    best = (mean, hits.iter().map(|h| self.note(h, t, Some(direction))).collect());
+                    let tip = match direction {
+                        StemDirection::Up => stem.top,
+                        StemDirection::Down => stem.bottom,
+                    };
+                    let note = |h: &Hit| NoteHead {
+                        tip: Some((stem.x, tip)),
+                        ..self.note(h, t, Some(direction))
+                    };
+                    let notes: Vec<NoteHead> = hits.iter().map(note).collect();
+                    // The gap between two flags looks like a hollow head at the wrong end of the stem.
+                    let far = |h: &NoteHead| (h.view.1 - tip).abs();
+                    let main = notes.iter().max_by(|a, b| far(a).total_cmp(&far(b)));
+                    let filled = main.is_some_and(|h| h.kind[0].value == HeadKind::Filled);
+                    let fits = |h: &NoteHead| !filled || h.kind[0].value == HeadKind::Filled;
+                    best = (mean, notes.into_iter().filter(fits).collect());
                 }
             }
         }
@@ -544,6 +591,11 @@ impl<'a> StaffFinder<'a> {
             kind,
             stem,
             accidental: None,
+            value: 4,
+            dots: 0,
+            beam: false,
+            view: (h.x, h.y),
+            tip: None,
             score: h.score.clamp(0.0, 1.0),
         }
     }

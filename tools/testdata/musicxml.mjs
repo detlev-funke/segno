@@ -34,6 +34,8 @@ const CELLS = {
   simple: [[Q], [Q], [E, E], [H], [DQ, E], [E, E]],
   dense: [[E, E], [S, S, S, S], [DE, S], [E, S, S], [S, S, E], [Q]],
   long: [[H], [Q], [W], [DH], [Q]],
+  // Single short notes get flags
+  mixed: [[Q], [Q], [H], [E], [E], [S], [DQ], [DE], [W], [E, E], [DE, S], [S, S, E]],
 };
 const total = (cell) => cell.reduce((s, n) => s + n[0], 0);
 
@@ -72,7 +74,7 @@ function beamTags(cell, i) {
 const SYLLABLES = ['la', 'ri', 'do', 'sol', 'mein', 'Herz', 'und', 'Licht', 'der', 'Mai', 'ist', 'nun'];
 
 /**
- * opts: { title, seed, measures, bars: { measure: 'double' | 'repeat-start' | 'repeat-end' }, dynamics: { measure: 'mf' }, beats, beatType, fifths, parts: [{ name, staves: [{ clef, low, high, style, chords }], lyrics }] }
+ * opts: { title, seed, measures, bars: { measure: 'double' | 'repeat-start' | 'repeat-end' }, dynamics: { measure: 'mf' }, beats, beatType, fifths, parts: [{ name, staves: [{ clef, low, high, style, chords, rests: probability }], lyrics }] }
  * low/high are diatonic steps (octave * 7 + step).
  */
 export function makeScore(opts) {
@@ -105,7 +107,7 @@ export function makeScore(opts) {
             const [dur, type, dots] = note;
             const tail =
               `<duration>${dur}</duration><voice>${si + 1}</voice><type>${type}</type>` + '<dot/>'.repeat(dots);
-            if (cell.length === 1 && r.chance(0.12)) {
+            if (cell.length === 1 && r.chance(s.rests ?? 0.12)) {
               xml += `<note><rest/>${tail}<staff>${si + 1}</staff></note>`;
               return;
             }

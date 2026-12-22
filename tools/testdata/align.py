@@ -86,7 +86,7 @@ def main(binary, lines, notes, out):
     staves = [Staff(s) for s in json.load(open(lines))["staves"]]
     truth = json.load(open(notes))
     clefs = truth["clefs"]
-    heads, bars, accidentals, dynamics, warnings = [], [], [], [], []
+    heads, bars, accidentals, dynamics, rests, warnings = [], [], [], [], [], []
     for si, system in enumerate(truth["systems"]):
         group = staves[si * len(clefs) : (si + 1) * len(clefs)]
         found = barlines(ink, group[0], group[-1])
@@ -102,15 +102,15 @@ def main(binary, lines, notes, out):
         for mi, measure in enumerate(system["measures"]):
             left, right = found[mi], found[mi + 1]
             bars.append({"measure": measure["name"], "system": si, "x0": left, "x1": right, "bar": measure["bar"]})
-            align_measure(ink, group, clefs, measure, left, right, si * len(clefs), heads, accidentals, dynamics, warnings)
-    json.dump({"heads": heads, "measures": bars, "accidentals": accidentals, "dynamics": dynamics, "warnings": warnings}, open(out, "w"), indent=1)
+            align_measure(ink, group, clefs, measure, left, right, si * len(clefs), heads, accidentals, dynamics, rests, warnings)
+    json.dump({"heads": heads, "measures": bars, "accidentals": accidentals, "dynamics": dynamics, "rests": rests, "warnings": warnings}, open(out, "w"), indent=1)
     scores = [h["score"] for h in heads]
     print(f"{len(heads)} noteheads mapped, weakest match {min(scores):.2f}, mean {np.mean(scores):.2f}")
     for w in warnings:
         print("WARNING", w)
 
 
-def align_measure(ink, group, clefs, measure, left, right, first_staff, heads, accidentals, dynamics, warnings):
+def align_measure(ink, group, clefs, measure, left, right, first_staff, heads, accidentals, dynamics, rests, warnings):
     s = group[0].spacing((left + right) / 2)
     xs = np.arange(left + 1.0 * s, right - 0.6 * s, 1.0)
     onsets = measure["onsets"]
@@ -161,12 +161,18 @@ def align_measure(ink, group, clefs, measure, left, right, first_staff, heads, a
     for where in reversed(back):
         i = where[i]
         path.append(i)
-    for parts, i in zip(details, reversed(path)):
+    for onset, parts, i in zip(onsets, details, reversed(path)):
+        for item in onset["items"]:
+            if not item["pitches"]:
+                # Rests of a second voice are not at the middle line, so the height is only rough.
+                x = float(xs[i])
+                y = float(group[item["staff"] - 1].y(0, x))
+                rests.append({"staff": first_staff + item["staff"] - 1, "value": item["value"], "dots": item["dots"], "x": round(x, 1), "y": round(y, 1)})
         for t, item, p, up, staff, sc, arg in parts:
             x = float(xs[arg[i]])
             score = float(sc[arg[i]])
             heads.append({
-                "measure": measure["name"], "t": t, "staff": item["staff"], "staffIndex": first_staff + item["staff"] - 1, "step": up, "voice": item["voice"], "kind": item["kind"],
+                "measure": measure["name"], "t": t, "staff": item["staff"], "staffIndex": first_staff + item["staff"] - 1, "step": up, "voice": item["voice"], "kind": item["kind"], "value": item["value"], "dots": item["dots"],
                 "name": p["name"], "x": round(x, 1), "y": round(float(staff.y(up, x)), 1), "s": round(float(s) * (CUE if item["cue"] else 1.0), 2),
                 "score": round(score, 2),
             })

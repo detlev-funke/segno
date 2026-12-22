@@ -75,16 +75,22 @@ fn best_slope(img: &BinaryImage, staff: &Staff, from: f32, to: f32) -> Option<(f
         let slope = MAX_SLOPE * i as f32 / STEPS as f32;
         let mut score = 0.0;
         for &(x, c, s) in &columns {
-            let (mut run, mut longest) = (0, 0);
-            for j in -HALF_HEIGHT * PER_SPACING..=HALF_HEIGHT * PER_SPACING {
+            let ink = |j: i32| {
                 let dy = s * j as f32 / PER_SPACING as f32;
                 let (px, py) = (x + slope * dy, c + dy);
-                let ink = px >= 0.0
+                px >= 0.0
                     && py >= 0.0
                     && (px as usize) < img.width()
                     && (py as usize) < img.height()
-                    && img.get(px as usize, py as usize);
-                run = if ink { run + 1 } else { 0 };
+                    && img.get(px as usize, py as usize)
+            };
+            // A run of more than two staff spacings contains one of these points, which lie between the lines.
+            if !(ink(-15) || ink(-3) || ink(9)) {
+                continue;
+            }
+            let (mut run, mut longest) = (0, 0);
+            for j in -HALF_HEIGHT * PER_SPACING..=HALF_HEIGHT * PER_SPACING {
+                run = if ink(j) { run + 1 } else { 0 };
                 longest = longest.max(run);
             }
             // Only runs longer than two staff spacings are certain to be strokes and not heads.

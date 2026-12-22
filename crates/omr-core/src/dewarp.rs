@@ -112,17 +112,30 @@ pub fn dewarp(page: &GrayImage, staff: &Staff, verticals: &Verticals, opts: &Dew
 
 /// Bilinear; white outside the page.
 fn sample(img: &GrayImage, x: f32, y: f32) -> f32 {
-    let (x, y) = (x - 0.5, y - 0.5);
-    let (x0, y0) = (x.floor(), y.floor());
-    let (fx, fy) = (x - x0, y - y0);
-    let at = |x: f32, y: f32| {
-        if x < 0.0 || y < 0.0 || x >= img.width() as f32 || y >= img.height() as f32 {
+    // Shifted by one so that the cast rounds down; `floor` is a slow library call on some targets.
+    let (x, y) = ((x + 0.5).max(0.0), (y + 0.5).max(0.0));
+    let (x1, y1) = (x as usize, y as usize);
+    let (fx, fy) = (x - x1 as f32, y - y1 as f32);
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let raw = img.as_raw();
+    let mix = |a: f32, b: f32, f: f32| a + (b - a) * f;
+    // Pixels x1 - 1 and x1, rows y1 - 1 and y1
+    if x1 >= 1 && y1 >= 1 && x1 < w && y1 < h {
+        let i = y1 * w + x1;
+        let (above, below) = (&raw[i - w - 1..=i - w], &raw[i - 1..=i]);
+        let row = |r: &[u8]| mix(r[0] as f32, r[1] as f32, fx);
+        return mix(row(above), row(below), fy);
+    }
+    let at = |x: usize, y: usize| {
+        if x == 0 || y == 0 || x > w || y > h {
             255.0
         } else {
-            img.get_pixel(x as u32, y as u32)[0] as f32
+            raw[(y - 1) * w + x - 1] as f32
         }
     };
-    let top = at(x0, y0) * (1.0 - fx) + at(x0 + 1.0, y0) * fx;
-    let bottom = at(x0, y0 + 1.0) * (1.0 - fx) + at(x0 + 1.0, y0 + 1.0) * fx;
-    top * (1.0 - fy) + bottom * fy
+    mix(
+        mix(at(x1, y1), at(x1 + 1, y1), fx),
+        mix(at(x1, y1 + 1), at(x1 + 1, y1 + 1), fx),
+        fy,
+    )
 }
