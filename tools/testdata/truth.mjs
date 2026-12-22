@@ -1,14 +1,14 @@
-// Übersetzt das Ground-Truth-Textformat (siehe testdata/README.md) in MusicXML und prüft es dabei.
+// Translates the ground truth text format (see testdata/README.md) to MusicXML and validates it.
 
 const TYPES = { 1: 'whole', 2: 'half', 4: 'quarter', 8: 'eighth', 16: '16th', 32: '32nd' };
-const DIVISIONS = 8; // je Viertel
+const DIVISIONS = 8; // per quarter
 const SHARPS = ['F', 'C', 'G', 'D', 'A', 'E', 'B'];
 
 const NOTE = /^(r|[a-g](?:bb|b|##|#|n)?\d~?(?:\+[a-g](?:bb|b|##|#|n)?\d~?)*)\/(\d+)(\.*)(.*)$/;
 
 function parseNote(token) {
   const m = NOTE.exec(token);
-  if (!m || !TYPES[m[2]]) throw new Error(`Unlesbare Note: ${token}`);
+  if (!m || !TYPES[m[2]]) throw new Error(`Unreadable note: ${token}`);
   const [, head, den, dots, tail] = m;
   let duration = (4 * DIVISIONS) / Number(den);
   duration = duration * 2 - duration / 2 ** dots.length;
@@ -40,7 +40,7 @@ function parseNote(token) {
     else note.directions.push(flag);
     return '';
   });
-  if (rest) throw new Error(`Unbekannte Angabe "${rest}" in ${token}`);
+  if (rest) throw new Error(`Unknown mark "${rest}" in ${token}`);
   return note;
 }
 
@@ -77,7 +77,7 @@ export function parseTruth(text) {
       lyrics = { from: m[1], verses: [] };
       score.lyrics.push(lyrics);
     } else {
-      throw new Error(`Unlesbare Zeile: ${line}`);
+      throw new Error(`Unreadable line: ${line}`);
     }
   }
   resolveTies(score);
@@ -85,7 +85,7 @@ export function parseTruth(text) {
   return score;
 }
 
-/** Trägt das Ende jedes Haltebogens ein; die Folgenote derselben Stimme muss dieselbe Tonhöhe haben. */
+/** Sets the end of each tie; the next note of the same voice must have the same pitch. */
 function resolveTies(score) {
   const pending = new Map();
   for (const measure of score.measures) {
@@ -94,7 +94,7 @@ function resolveTies(score) {
         const open = pending.get(v.voice) ?? [];
         for (const p of open) {
           const same = note.pitches.find((q) => q.step === p.step && q.octave === p.octave && q.alter === p.alter);
-          if (!same) throw new Error(`Takt ${measure.name}: Haltebogen auf ${p.step}${p.octave} ohne Zielnote`);
+          if (!same) throw new Error(`Measure ${measure.name}: tie on ${p.step}${p.octave} without a target note`);
           same.tieStop = true;
         }
         pending.set(v.voice, note.pitches.filter((p) => p.tie));
@@ -103,11 +103,11 @@ function resolveTies(score) {
   }
 }
 
-/** Silben stehen auf den angeschlagenen Noten der ersten Stimme. */
+/** Syllables belong to the struck (not tied) notes of the first voice. */
 function attachLyrics(score) {
   for (const block of score.lyrics) {
     const start = score.measures.findIndex((m) => m.name === block.from);
-    if (start < 0) throw new Error(`Liedtext: Takt ${block.from} fehlt`);
+    if (start < 0) throw new Error(`Lyrics: measure ${block.from} is missing`);
     for (const verse of block.verses) {
       let inWord = false;
       verse.bars.forEach((syllables, i) => {
@@ -116,7 +116,7 @@ function attachLyrics(score) {
           .find((v) => v.voice === 1)
           .notes.filter((n) => n.pitches.length && !n.pitches.some((p) => p.tieStop));
         if (notes.length !== syllables.length) {
-          throw new Error(`Takt ${measure.name}, Strophe ${verse.number}: ${syllables.length} Silben auf ${notes.length} Noten`);
+          throw new Error(`Measure ${measure.name}, verse ${verse.number}: ${syllables.length} syllables for ${notes.length} notes`);
         }
         syllables.forEach((s, k) => {
           const more = s.endsWith('-');
@@ -129,7 +129,7 @@ function attachLyrics(score) {
   }
 }
 
-/** Prüft Taktsummen, Bögen und Gabeln; liefert Klartext-Meldungen. */
+/** Checks measure sums, slurs and hairpins; returns readable messages. */
 export function validate(score) {
   const problems = [];
   const full = (score.beats * 4 * DIVISIONS) / score.beatType;
@@ -137,37 +137,37 @@ export function validate(score) {
   let wedge = false;
   for (const m of score.measures) {
     const sums = m.voices.map((v) => v.notes.reduce((s, n) => s + n.duration, 0));
-    // Nebenstimmen dürfen früher aufhören (im Druck oft ohne Pause), aber nie länger sein.
-    if (sums.some((s, i) => s !== sums[0] && (m.voices[i].voice % 4 === 1 || s > sums[0]))) problems.push(`Takt ${m.name}: Stimmen unterschiedlich lang (${sums.map((s) => s / DIVISIONS)} Viertel)`);
+    // Secondary voices may end early (often printed without a rest), but must never be longer.
+    if (sums.some((s, i) => s !== sums[0] && (m.voices[i].voice % 4 === 1 || s > sums[0]))) problems.push(`Measure ${m.name}: voices differ in length (${sums.map((s) => s / DIVISIONS)} quarters)`);
     if (m.flags.includes('partial') ? sums[0] >= full : sums[0] !== full) {
-      problems.push(`Takt ${m.name}: ${sums[0] / DIVISIONS} statt ${full / DIVISIONS} Viertel`);
+      problems.push(`Measure ${m.name}: ${sums[0] / DIVISIONS} instead of ${full / DIVISIONS} quarters`);
     }
     for (const n of m.voices.flatMap((v) => v.notes.map((n) => ({ n, staff: v.staff })))) {
       for (const s of n.n.slurs.filter((s) => !s.start)) {
-        if (!slurs.delete(`${n.staff}/${s.label}`)) problems.push(`Takt ${m.name}: Bogen ${s.label} endet ohne Anfang`);
+        if (!slurs.delete(`${n.staff}/${s.label}`)) problems.push(`Measure ${m.name}: slur ${s.label} ends without a start`);
       }
       for (const s of n.n.slurs.filter((s) => s.start)) {
-        if (slurs.has(`${n.staff}/${s.label}`)) problems.push(`Takt ${m.name}: Bogen ${s.label} doppelt begonnen`);
+        if (slurs.has(`${n.staff}/${s.label}`)) problems.push(`Measure ${m.name}: slur ${s.label} started twice`);
         slurs.add(`${n.staff}/${s.label}`);
       }
     }
     for (const d of m.voices.flatMap((v) => v.notes.flatMap((n) => n.directions))) {
       if ('<>'.includes(d)) {
-        if (wedge) problems.push(`Takt ${m.name}: Gabel beginnt, bevor die vorige endet`);
+        if (wedge) problems.push(`Measure ${m.name}: hairpin starts before the previous one ends`);
         wedge = true;
       }
       if (d === '|') {
-        if (!wedge) problems.push(`Takt ${m.name}: Gabelende ohne Anfang`);
+        if (!wedge) problems.push(`Measure ${m.name}: hairpin end without a start`);
         wedge = false;
       }
     }
   }
-  if (slurs.size) problems.push(`Offene Bögen: ${[...slurs]}`);
-  if (wedge) problems.push('Offene Gabel am Ende');
+  if (slurs.size) problems.push(`Open slurs: ${[...slurs]}`);
+  if (wedge) problems.push('Open hairpin at the end');
   return problems;
 }
 
-/** Stabile Kennung, unter der eine Note auch im Neusatz wiederzufinden ist. */
+/** Stable id that also identifies the note in the re-engraving. */
 export const noteId = (measure, voice, note, pitch) => `m${measure.name}-v${voice.voice}-n${note}-${pitch}`;
 
 const esc = (s) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
@@ -178,7 +178,7 @@ function directionXml(d, staff) {
   return `<direction placement="${staff === 1 ? 'above' : 'below'}"><direction-type>${body}</direction-type><staff>${staff}</staff></direction>`;
 }
 
-/** systemBreak: 'system' für die Ground Truth, 'page' für eine Seite je System (Prüfansicht). */
+/** systemBreak: 'system' for the ground truth, 'page' for one page per system (review page). */
 export function toMusicXml(score, { systemBreak = 'system' } = {}) {
   const inKey = new Set(score.key < 0 ? SHARPS.slice(score.key) : SHARPS.slice(0, score.key));
   const keyAlter = (step) => (inKey.has(step) ? Math.sign(score.key) : 0);
@@ -217,7 +217,7 @@ export function toMusicXml(score, { systemBreak = 'system' } = {}) {
           const accidental =
             p.natural ? 'natural' : p.alter !== keyAlter(p.step) ? { '-1': 'flat', 1: 'sharp', 2: 'double-sharp', '-2': 'flat-flat' }[p.alter] : null;
           if (!p.natural && p.alter === 0 && keyAlter(p.step) !== 0) {
-            throw new Error(`Takt ${m.name}: ${p.step}${p.octave} widerspricht der Tonart, bitte ${p.step.toLowerCase()}n oder Vorzeichen angeben`);
+            throw new Error(`Measure ${m.name}: ${p.step}${p.octave} contradicts the key, please write ${p.step.toLowerCase()}n or an accidental`);
           }
           let notations = '';
           if (p.tieStop) notations += '<tied type="stop"/>';
@@ -264,10 +264,11 @@ ${xml}</part>
 `;
 }
 
-/** Einsätze je Takt in zeitlicher Reihenfolge, als Eingabe für align.py. */
+/** Onsets per measure in chronological order, the input for align.py. */
 export function toOnsets(score) {
   const systems = score.systems.map(() => ({ measures: [] }));
-  for (const m of score.measures) {
+  for (const [i, m] of score.measures.entries()) {
+    const next = score.measures[i + 1];
     const at = new Map();
     for (const v of m.voices) {
       let t = 0;
@@ -292,7 +293,11 @@ export function toOnsets(score) {
       }
     }
     const onsets = [...at.entries()].sort((a, b) => a[0] - b[0]).map(([t, items]) => ({ t, items }));
-    systems[m.system].measures.push({ name: m.name, onsets });
+    systems[m.system].measures.push({
+      name: m.name,
+      bar: m.flags.includes('repeat-end') ? 'repeat-end' : next?.flags.includes('repeat-start') ? 'repeat-start' : 'single',
+      onsets,
+    });
   }
   return { clefs: score.clefs, systems };
 }

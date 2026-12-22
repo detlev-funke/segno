@@ -1,6 +1,6 @@
 [package]
 name = "omr-core"
-description = "Heuristische Notenblatt-Erkennung (ohne ML)"
+description = "Heuristic sheet music recognition (without ML)"
 version.workspace = true
 edition.workspace = true
 
@@ -8,4 +8,5 @@ edition.workspace = true
 image.workspace = true
 
 [dev-dependencies]
+image = { workspace = true, features = ["png"] }
 omr-testkit.workspace = true

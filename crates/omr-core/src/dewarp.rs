@@ -1,31 +1,37 @@
-//! Rechnet ein erkanntes Notensystem in ein gerades Bild mit konstantem Linienabstand um.
+//! Converts a detected staff into a straight image with constant staff spacing.
 
 use crate::staff::Staff;
-use image::{GrayImage, Luma};
+use crate::verticals::Verticals;
+use image::GrayImage;
 
 #[derive(Clone, Copy, Debug)]
 pub struct DewarpOptions {
-    /// Linienabstand im Ergebnis, in Pixeln.
+    /// Staff spacing in the result, in pixels.
     pub spacing: f32,
-    /// Rand über der obersten und unter der untersten Linie, in Linienabständen.
+    /// Margin above the top line and below the bottom line, in staff spacings.
     pub margin_y: f32,
-    /// Rand links und rechts, in Linienabständen.
+    /// Margin to the left and right, in staff spacings.
     pub margin_x: f32,
 }
 
 impl Default for DewarpOptions {
     fn default() -> Self {
-        Self { spacing: 20.0, margin_y: 6.0, margin_x: 1.0 }
+        Self {
+            spacing: 20.0,
+            margin_y: 6.0,
+            margin_x: 1.0,
+        }
     }
 }
 
-/// Normiertes Bild eines Systems. Linie k (0 = oben) liegt exakt auf [`StaffImage::line_y`].
+/// Normalized image of a staff. Line k (0 = top) lies exactly at [`StaffImage::line_y`].
 pub struct StaffImage {
     pub image: GrayImage,
     pub spacing: f32,
     margin_y: f32,
     staff: Staff,
-    /// Seiten-x der Mittellinie für jede Spalte.
+    verticals: Verticals,
+    /// Page x of the middle line for each column.
     page_x: Vec<f32>,
 }
 
@@ -34,26 +40,32 @@ impl StaffImage {
         (self.margin_y + k as f32) * self.spacing
     }
 
-    /// Rechnet einen Punkt des normierten Bildes auf die Originalseite zurück.
+    /// Column where the staff lines begin.
+    pub fn left_edge(&self) -> f32 {
+        self.page_x.partition_point(|&x| x < self.staff.x0) as f32
+    }
+
+    /// Maps a point of the normalized image back to the original page.
     pub fn to_page(&self, u: f32, v: f32) -> (f32, f32) {
         let pos = (u - 0.5).clamp(0.0, (self.page_x.len() - 1) as f32);
         let i = (pos as usize).min(self.page_x.len().saturating_sub(2));
         let next = self.page_x[(i + 1).min(self.page_x.len() - 1)];
         let x = self.page_x[i] + (next - self.page_x[i]) * (pos - i as f32);
         let t = v / self.spacing - self.margin_y - 2.0;
-        page_point(&self.staff, x, t)
+        page_point(&self.staff, &self.verticals, x, t)
     }
 }
 
-/// Punkt `t` Linienabstände unter der Mittellinie, senkrecht zur lokalen Linienrichtung.
-fn page_point(staff: &Staff, xc: f32, t: f32) -> (f32, f32) {
+/// Point `t` staff spacings below the middle line, along the direction of the vertical strokes.
+fn page_point(staff: &Staff, verticals: &Verticals, xc: f32, t: f32) -> (f32, f32) {
     let m = staff.slope_at(xc);
-    let x = xc - t * staff.spacing_at(xc) * m / (1.0 + m * m);
+    let q = verticals.slope_at(xc, staff.center_y(xc));
+    let x = xc + q * t * staff.spacing_at(xc) / (1.0 - m * q);
     (x, staff.y_at(t, x))
 }
 
-pub fn dewarp(page: &GrayImage, staff: &Staff, opts: &DewarpOptions) -> StaffImage {
-    // Auch waagerecht mit dem lokalen Abstand skalieren, damit Symbole ihre Proportionen behalten.
+pub fn dewarp(page: &GrayImage, staff: &Staff, verticals: &Verticals, opts: &DewarpOptions) -> StaffImage {
+    // Scale horizontally by the local spacing too, so that symbols keep their proportions.
     let margin = |x: f32| opts.margin_x * staff.spacing_at(x);
     let end = staff.x1 + margin(staff.x1);
     let mut x = staff.x0 - margin(staff.x0);
@@ -70,27 +82,35 @@ pub fn dewarp(page: &GrayImage, staff: &Staff, opts: &DewarpOptions) -> StaffIma
         spacing: opts.spacing,
         margin_y: opts.margin_y,
         staff: staff.clone(),
+        verticals: *verticals,
         page_x,
     };
-    // Beim Verkleinern mehrere Punkte pro Pixel mitteln, sonst verschwinden dünne Linien.
+    // When shrinking, average several points per pixel, otherwise thin lines disappear.
     let shrink = staff.spacing.iter().map(|p| p.1).fold(0.0, f32::max) / opts.spacing;
     let n = shrink.ceil().clamp(1.0, 8.0) as u32;
-    let image = GrayImage::from_fn(out.image.width(), height, |u, v| {
-        let mut sum = 0.0;
-        for j in 0..n {
-            for i in 0..n {
-                let sub = |p: u32, q: u32| p as f32 + (q as f32 + 0.5) / n as f32;
-                let (x, y) = out.to_page(sub(u, i), sub(v, j));
-                sum += sample(page, x, y);
-            }
+    // Between the lines the mapping is (almost) linear: compute it only at a few knots per subcolumn.
+    let knots = (height as f32 / opts.spacing).ceil() as usize + 1;
+    let (w, h) = (out.image.width() as usize, height as usize);
+    let mut sums = vec![0.0f32; w * h];
+    let mut column = Vec::with_capacity(knots);
+    for i in 0..w * n as usize {
+        let u = (i as f32 + 0.5) / n as f32;
+        column.clear();
+        column.extend((0..knots).map(|k| out.to_page(u, k as f32 * opts.spacing)));
+        for j in 0..h * n as usize {
+            let pos = (j as f32 + 0.5) / n as f32 / opts.spacing;
+            let k = (pos as usize).min(knots - 2);
+            let f = pos - k as f32;
+            let ((xa, ya), (xb, yb)) = (column[k], column[k + 1]);
+            sums[(j / n as usize) * w + i / n as usize] += sample(page, xa + (xb - xa) * f, ya + (yb - ya) * f);
         }
-        Luma([(sum / (n * n) as f32).round() as u8])
-    });
-    out.image = image;
+    }
+    let pixels = sums.iter().map(|s| (s / (n * n) as f32).round() as u8).collect();
+    out.image = GrayImage::from_raw(w as u32, height, pixels).expect("same size");
     out
 }
 
-/// Bilinear; außerhalb der Seite weiß.
+/// Bilinear; white outside the page.
 fn sample(img: &GrayImage, x: f32, y: f32) -> f32 {
     let (x, y) = (x - 0.5, y - 0.5);
     let (x0, y0) = (x.floor(), y.floor());

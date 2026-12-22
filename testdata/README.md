@@ -1,55 +1,58 @@
-# Testdaten
+# Test data
 
-- `fixtures/`: synthetische Seiten aus `tools/testdata/generate.mjs`.
-- `private/<name>/`: echte Scans und Fotos. Sie liegen im privaten Repo `segno-testdata`, weil Notenausgaben
-  geschützt sein können. Wer Zugriff hat, klont es neben dieses Repo und verlinkt es:
+- `fixtures/`: synthetic pages from `tools/testdata/generate.mjs`.
+- `private/<name>/`: real scans and photos. They live in the private repo `segno-testdata`, because sheet music
+  editions may be copyrighted. With access, clone it next to this repo and link it:
 
 ```bash
 ln -s ../../segno-testdata testdata/private
 ```
 
-## Echte Seite aufnehmen
+## Adding a real page
 
-`page.jpg` und `truth.txt` in `private/<name>/` ablegen, dann:
+Put `page.jpg` and `truth.txt` into `private/<name>/`, then:
 
 ```bash
 cd tools/testdata && npm install && node build-truth.mjs <name>
 ```
 
-Das prüft Taktsummen, Bögen und Silbenzahl und erzeugt:
+This checks measure sums, slurs and the number of syllables, and creates:
 
-| Datei | Inhalt |
+| File | Content |
 |---|---|
-| `truth.musicxml` | Ground Truth als MusicXML |
-| `positions.json` | Lage jedes Notenkopfs und Taktstrichs auf dem Foto |
-| `review.html` | Prüfansicht: Foto mit Overlay, darunter der Neusatz, mit Abspielfunktion |
+| `truth.musicxml` | Ground truth as MusicXML |
+| `positions.json` | Position of each notehead and barline on the photo |
+| `review.html` | Review page: photo with overlay, re-engraving below, with playback |
 
-`align.py` braucht Python mit numpy und Pillow.
+`align.py` needs Python with numpy and Pillow.
 
-## Format von `truth.txt`
+Once a person has verified the page, copy `build/staves.json` next to `page.jpg`. From then on it is a reference
+page in `cargo test`, and its lines stay fixed even if the detection changes.
+
+## Format of `truth.txt`
 
 ```
-key: -1                 Vorzeichen (negativ = b)
-time: 2/2 cut           Taktart, optional Symbol
-clefs: G F              Schlüssel von oben nach unten
-system 435 715          neue Notenzeile, oberer und unterer Bildrand in Pixeln
-measure 5 partial       Takt; Zusätze: partial, repeat-start, repeat-end
-  R1: a3+f4/2u          Stimme: R = oberes, L = unteres System, dann die Nummer
+key: -1                 key signature (negative = flats)
+time: 2/2 cut           time signature, optional symbol
+clefs: G F              clefs from top to bottom
+system 435 715          new system, upper and lower edge in image pixels
+measure 5 partial       measure; options: partial, repeat-start, repeat-end
+  R1: a3+f4/2u          voice: R = upper, L = lower staff, then the number
 ```
 
-Note: `Tonhöhen/Wert`, z. B. `f4+a4/4.` (Akkord, punktierte Viertel), Pause `r/4`. Dahinter in beliebiger Reihenfolge:
+Note: `pitches/value`, e.g. `f4+a4/4.` (chord, dotted quarter), rest `r/4`. Followed by any of these, in any order:
 
-| Zeichen | Bedeutung |
+| Mark | Meaning |
 |---|---|
-| `u` `d` | Hals nach oben / unten |
-| `~` | Haltebogen zur nächsten Note, auch an einzelnen Akkordtönen (`d4+g4~/4`) |
-| `(1` `)1` | Bogen 1 beginnt / endet; ungerade oben, gerade unten |
-| `[` `]` | Balken beginnt / endet |
-| `^` | Fermate |
-| `*` | Kleinstich |
-| `&` | Kopf steht im Druck rechts neben dem gleichzeitigen Kopf der anderen Stimme |
-| `<` `>` `\|` | Crescendo-, Diminuendo-Gabel, Gabelende |
-| `@mf` | Dynamik |
+| `u` `d` | stem up / down |
+| `~` | tie to the next note, also on single chord notes (`d4+g4~/4`) |
+| `(1` `)1` | slur 1 starts / ends; odd numbers above, even numbers below |
+| `[` `]` | beam starts / ends |
+| `^` | fermata |
+| `*` | cue size |
+| `&` | the head is printed to the right of the simultaneous head of the other voice |
+| `<` `>` `\|` | crescendo hairpin, diminuendo hairpin, end of hairpin |
+| `@mf` | dynamics |
 
-Vorzeichen immer als klingender Ton angeben (`bb4` = B♭ auch bei b-Tonart); `n` steht für ein gedrucktes Auflösungszeichen.
-Handschriftliche Zusätze gehören nicht in die Ground Truth.
+Always write the sounding pitch (`bb4` = B♭, even in a flat key); `n` stands for a printed natural sign.
+Handwritten additions do not belong in the ground truth.

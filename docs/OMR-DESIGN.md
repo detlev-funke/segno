@@ -1,74 +1,74 @@
-# Notenblatt-Erkennung (OMR) – Design-Übergabe
+# Optical music recognition (OMR): design
 
-Ziel: Gedruckte Notenblätter direkt im Browser und in einer App erkennen, **ohne ML-Modelle**, rein mit klassischer Bildverarbeitung und Regeln. Ausgabe als MusicXML.
+Goal: recognize printed sheet music directly in the browser and in an app, **without ML models**, using only classic image processing and rules. The output is MusicXML.
 
-## Rahmenbedingungen
+## Constraints
 
-- **Sprache:** Rust, ein gemeinsamer Kern (`omr-core`)
-  - Browser: als WASM über `wasm-bindgen` / `wasm-pack`
-  - App: nativ, z. B. Flutter über `flutter_rust_bridge` (noch offen)
-- **Kein ML.** Erkennung über Bildverarbeitung, Template Matching und Regeln. Unsicherheit wird über Wahrscheinlichkeiten und Constraints aufgelöst.
-- **Crates (Vorschlag):** `image`, `imageproc` (Schwellwerte, Connected Components, Template Matching), `wasm-bindgen`
-- **Anzeige/Ausgabe:** MusicXML erzeugen, im Browser mit Verovio (npm-WASM-Paket) rendern
+- **Language:** Rust, one shared core (`omr-core`)
+  - Browser: as WASM via `wasm-bindgen` / `wasm-pack`
+  - App: native, e.g. Flutter via `flutter_rust_bridge` (still open)
+- **No ML.** Recognition uses image processing, template matching and rules. Uncertainty is resolved with probabilities and constraints.
+- **Crates (proposal):** `image`, `imageproc` (thresholds, connected components, template matching), `wasm-bindgen`
+- **Display/output:** generate MusicXML, render it in the browser with Verovio (npm WASM package)
 
-## Kernideen
+## Core ideas
 
-1. **Liniensysteme werden lokal erkannt**, nicht global. Der Linienabstand wird entlang des Systems gemessen (s(x)), danach wird jedes System geradegerechnet.
-2. **Die Taktsumme dient als Fehlerkorrektur.** Die Klassifikation liefert Kandidaten mit Wahrscheinlichkeiten statt fester Entscheidungen. Ein Solver wählt pro Takt die wahrscheinlichste Kombination, die zur Taktart passt.
+1. **Staves are detected locally**, not globally. The staff spacing is measured along the staff (s(x)), then each staff is straightened.
+2. **The measure sum serves as error correction.** Classification returns candidates with probabilities instead of fixed decisions. For each measure, a solver picks the most probable combination that fits the time signature.
 
 ## Pipeline
 
-### 1. Vorverarbeitung
-- Graustufen, dann Binarisierung: Otsu für Scans, Sauvola (adaptiv) für Fotos
-- Optional für Fotos: Seitenecken erkennen und per Homographie entzerren. Alternativ in der App den Dokumentenscanner des Betriebssystems vorschalten (VisionKit / ML Kit Document Scanner).
+### 1. Preprocessing
+- Grayscale, then binarization: Otsu for scans, Sauvola (adaptive) for photos
+- Optional for photos: detect the page corners and rectify with a homography. Alternatively, the app can use the document scanner of the operating system first (VisionKit / ML Kit Document Scanner).
 
-### 2. Lokale Liniensystem-Erkennung
-- Bild in schmale senkrechte Streifen teilen
-- Pro Streifen: vertikale Lauflängen / Projektionsprofil, dann Gruppen von **5 etwa gleich weit auseinanderliegenden Spitzen** suchen. Die Gleichabstands-Bedingung filtert Text, Balken und Schmutz.
-- Liniendicke = häufigste schwarze vertikale Lauflänge, Linienabstand = häufigste weiße (lokal pro Streifen)
-- Treffer benachbarter Streifen verbinden (Tracking mit Kontinuitätsbedingung). Jede Linie wird eine Polylinie/Spline, dazu kommt s(x) pro System.
+### 2. Local staff detection
+- Divide the image into narrow vertical strips
+- For each strip: vertical run lengths / projection profile, then look for groups of **5 roughly equidistant peaks**. The equal-distance condition filters out text, beams and dirt.
+- Line thickness = most frequent black vertical run length, staff spacing = most frequent white one (locally per strip)
+- Link the matches of neighboring strips (tracking with a continuity condition). Each line becomes a polyline/spline, plus s(x) per staff.
 
-### 3. Systeme geraderechnen
-- Bild entlang der Linienkurven abtasten, das ergibt ein gerades System-Bild mit konstantem Linienabstand
-- Alle weiteren Schritte arbeiten auf diesen normierten System-Bildern. Größen werden immer relativ zum Linienabstand angegeben.
+### 3. Straightening the staves
+- Sample the image along the line curves, which gives a straight staff image with constant staff spacing
+- All further steps work on these normalized staff images. Sizes are always given relative to the staff spacing.
 
-### 4. Linien entfernen
-- Nur Pixel löschen, deren vertikaler Lauf ≤ Liniendicke (+ Toleranz) ist. Symbole, die die Linie kreuzen, bleiben erhalten.
+### 4. Removing the lines
+- Delete only pixels whose vertical run is ≤ line thickness (+ tolerance). Symbols that cross the line stay intact.
 
-### 5. Symbol-Segmentierung
-- Connected Components liefern Bounding Boxes
-- Vertikales Projektionsprofil für Hälse und Taktstriche (Taktstrich = volle Systemhöhe)
+### 5. Symbol segmentation
+- Connected components give bounding boxes
+- Vertical projection profile for stems and barlines (barline = full staff height)
 
-### 6. Klassifikation → Kandidaten mit Wahrscheinlichkeiten
-- Notenkopf: Höhe ≈ 1 Linienabstand, ovales Seitenverhältnis. Voll/hohl über den Füllgrad.
-- Balken: dicke, schräge Komponenten. Anzahl = Achtel/Sechzehntel/…
-- Fähnchen, Punkte, Vorzeichen, Schlüssel, Pausen: Template Matching
-- **Templates:** Glyphen aus dem SMuFL-Font **Bravura** (SIL OFL), skaliert auf den gemessenen Linienabstand
-- Ergebnis ist **keine** feste Klasse, sondern z. B. `voll 0.7 / hohl 0.3`
+### 6. Classification → candidates with probabilities
+- Notehead: height ≈ 1 staff spacing, oval aspect ratio. Filled/hollow by fill ratio.
+- Beams: thick, slanted components. Their number = eighths/sixteenths/…
+- Flags, dots, accidentals, clefs, rests: template matching
+- **Templates:** glyphs from the SMuFL font **Bravura** (SIL OFL), scaled to the measured staff spacing
+- The result is **not** a fixed class, but e.g. `filled 0.7 / hollow 0.3`
 
-### 7. Tonhöhe
-- y-Position des Notenkopfs in halben Linienabständen, plus Schlüssel, Tonart-Vorzeichen und Versetzungszeichen (gelten bis Taktende)
+### 7. Pitch
+- y position of the notehead in half staff spacings, plus clef, key signature and accidentals (valid until the end of the measure)
 
-### 8. Rhythmus-Solver (Taktschema-Constraint)
-- Pro Takt (getrennt durch Taktstriche) und pro Stimme: Kombination der Kandidaten suchen, deren Dauern-Summe = Taktart, bei maximaler Gesamtwahrscheinlichkeit
-- Suche per Backtracking oder DP, nur über unsichere Symbole
-- Zusätzliche Constraints:
-  - Balkengruppen fallen meist auf Schlagzeiten
-  - Noten eines Akkords (gemeinsamer Hals) haben dieselbe Dauer
-- Sonderfälle:
-  - Mehrere Stimmen pro System: vorher Stimmtrennung, z. B. über Halsrichtung
-  - Triolen (die „3“ steht oft nur bei der ersten Gruppe)
-  - Auftakt- und Schlusstakt sind absichtlich unvollständig
-  - Ganze Pause = voller Takt in jeder Taktart
-  - Vorschläge zählen nicht mit
-  - Taktwechsel
-  - Zwei Fehler können sich ausgleichen. Takte mit knapper Wahrscheinlichkeit markieren.
+### 8. Rhythm solver (time signature constraint)
+- For each measure (separated by barlines) and each voice: find the combination of candidates whose durations add up to the time signature, with the highest total probability
+- Search by backtracking or DP, only over uncertain symbols
+- Additional constraints:
+  - Beam groups usually start on beats
+  - Notes of a chord (shared stem) have the same duration
+- Special cases:
+  - Several voices per staff: separate the voices first, e.g. by stem direction
+  - Triplets (the "3" is often printed only for the first group)
+  - Pickup and final measures are incomplete on purpose
+  - Whole rest = full measure in every time signature
+  - Grace notes do not count
+  - Time signature changes
+  - Two errors can cancel each other out. Flag measures whose probability is close.
 
-### 9. Ausgabe
-- MusicXML erzeugen
-- Unsichere Stellen markieren, damit die UI sie hervorheben kann
+### 9. Output
+- Generate MusicXML
+- Mark uncertain places so that the UI can highlight them
 
-## Datenmodell (Skizze)
+## Data model (sketch)
 
 ```rust
 struct Staff { lines: [Polyline; 5], spacing: Vec<(f32 /*x*/, f32 /*s*/)> }
@@ -80,30 +80,30 @@ struct Candidate<T> { value: T, p: f32 }
 struct Symbol {
     bbox: Rect,
     staff: usize,
-    kind: Vec<Candidate<Glyph>>,          // Klassifikations-Kandidaten
-    duration: Vec<Candidate<Duration>>,   // für Noten/Pausen
-    pitch_step: Option<i32>,              // halbe Linienabstände relativ zur Mittellinie
+    kind: Vec<Candidate<Glyph>>,          // classification candidates
+    duration: Vec<Candidate<Duration>>,   // for notes/rests
+    pitch_step: Option<i32>,              // half staff spacings relative to the middle line
 }
 ```
 
-## Meilensteine (Vorschlag)
+## Milestones (proposal)
 
-1. **Liniensysteme:** lokale Erkennung, Tracking, s(x), Geraderechnen. Debug-Ausgabe als Overlay-Bild.
-2. **Segmentierung & Notenköpfe:** Linien entfernen, Connected Components, Notenköpfe + Tonhöhe
-3. **Einstimmig, ein System, gedruckt:** Hälse, Balken, Fähnchen, Pausen, Taktstriche, dann MusicXML
-4. **Rhythmus-Solver** mit Wahrscheinlichkeiten und Taktsumme
-5. **WASM-Build** + kleine Web-Demo (Upload → Overlay → Verovio-Rendering)
-6. Erweiterungen: Akkorde, mehrere Stimmen, Triolen, Fotos/Entzerrung, App-Anbindung
+1. **Staves:** local detection, tracking, s(x), straightening. Debug output as an overlay image.
+2. **Segmentation & noteheads:** remove lines, connected components, noteheads + pitch
+3. **Single voice, single staff, printed:** stems, beams, flags, rests, barlines, then MusicXML
+4. **Rhythm solver** with probabilities and measure sum
+5. **WASM build** + small web demo (upload → overlay → Verovio rendering)
+6. Extensions: chords, several voices, triplets, photos/rectification, app integration
 
 ## Tests
 
-- **Synthetische Testdaten mit Ground Truth:** MusicXML-Dateien mit Verovio rendern, als Bild exportieren und optional verzerren (Rotation, Perspektive, Krümmung, Rauschen, Unschärfe). Das erkannte Ergebnis mit dem Original-MusicXML vergleichen.
-- Pro Pipeline-Schritt Debug-Overlays speichern (Linien, Bounding Boxes, Klassen)
-- Echte Scans gemeinfreier Noten (z. B. IMSLP) als zweiter Testsatz
+- **Synthetic test data with ground truth:** render MusicXML files with Verovio, export them as images and optionally distort them (rotation, perspective, curl, noise, blur). Compare the recognized result with the original MusicXML.
+- Save debug overlays for each pipeline step (lines, bounding boxes, classes)
+- Real scans of public domain sheet music (e.g. IMSLP) as a second test set
 
-## Offene Punkte
+## Open questions
 
-- Projektname
-- App-Plattform und Anbindung (Flutter + `flutter_rust_bridge`?)
-- Zielqualität für Handyfotos: nur unterstützt oder Kernfall?
-- Repo-Struktur (Workspace mit `omr-core`, `omr-wasm`, ggf. `omr-cli` für Tests)
+- Project name
+- App platform and integration (Flutter + `flutter_rust_bridge`?)
+- Target quality for phone photos: merely supported or a core use case?
+- Repo structure (workspace with `omr-core`, `omr-wasm`, possibly `omr-cli` for tests)

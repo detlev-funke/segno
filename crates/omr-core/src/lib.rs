@@ -1,14 +1,22 @@
-//! Heuristische Erkennung gedruckter Notenblätter, ohne ML.
+//! Heuristic recognition of printed sheet music, without ML.
 //!
-//! Stand: Meilenstein 1 – Binarisierung, lokale Liniensystem-Erkennung und Geraderechnen.
-//! Das Gesamtkonzept steht in `docs/OMR-DESIGN.md`.
+//! Status: milestone 2 – staves, straightening, barlines, noteheads with their pitch step.
+//! The overall concept is in `docs/OMR-DESIGN.md`.
 
+pub mod barlines;
 pub mod binarize;
 pub mod debug;
 pub mod dewarp;
+pub mod heads;
 pub mod runs;
 pub mod staff;
+pub mod symbols;
+pub mod verticals;
 
-pub use binarize::{BinaryImage, Binarization, binarize};
+pub use barlines::{Barline, BarlineKind, detect_barlines, measure_index};
+pub use binarize::{Binarization, BinaryImage, binarize, level};
 pub use dewarp::{DewarpOptions, StaffImage, dewarp};
+pub use heads::{Candidate, HeadKind, NoteHead, StemDirection, detect_heads};
 pub use staff::{Polyline, Staff, detect_staves};
+pub use symbols::clean_staves;
+pub use verticals::Verticals;

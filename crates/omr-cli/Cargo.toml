@@ -1,6 +1,6 @@
 [package]
 name = "omr-cli"
-description = "Kommandozeile zum Testen der Notenblatt-Erkennung"
+description = "Command line tool for testing sheet music recognition"
 version.workspace = true
 edition.workspace = true
 

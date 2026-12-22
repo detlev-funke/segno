@@ -1,6 +1,6 @@
-//! `segno <bild> [ausgabeordner]` – erkennt Notensysteme und schreibt Debug-Bilder.
+//! `segno <image> [output dir]`: detects the staves and writes debug images.
 
-use omr_core::{Binarization, DewarpOptions, binarize, debug, detect_staves, dewarp, Staff};
+use omr_core::{Binarization, DewarpOptions, Staff, Verticals, binarize, debug, detect_staves, dewarp};
 use std::error::Error;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -12,14 +12,14 @@ fn main() -> ExitCode {
         [input] => (input, "out"),
         [input, out] => (input, out.as_str()),
         _ => {
-            eprintln!("Aufruf: segno <bild> [ausgabeordner]");
+            eprintln!("Usage: segno <image> [output dir]");
             return ExitCode::from(2);
         }
     };
     match run(input, PathBuf::from(out)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("Fehler: {e}");
+            eprintln!("Error: {e}");
             ExitCode::FAILURE
         }
     }
@@ -32,15 +32,16 @@ fn run(input: &str, out: PathBuf) -> Result<(), Box<dyn Error>> {
     let start = Instant::now();
     let bin = binarize(&page, Binarization::Auto);
     let staves = detect_staves(&bin);
-    println!("{} Notensysteme in {} ms", staves.len(), start.elapsed().as_millis());
+    let verticals = Verticals::estimate(&bin, &staves);
+    println!("{} staves in {} ms", staves.len(), start.elapsed().as_millis());
 
-    bin.to_gray().save(out.join("1-binaer.png"))?;
-    debug::draw_staves(&page, &staves).save(out.join("2-linien.png"))?;
-    std::fs::write(out.join("linien.json"), staves_json(&staves))?;
+    bin.to_gray().save(out.join("1-binary.png"))?;
+    debug::draw_staves(&page, &staves).save(out.join("2-staves.png"))?;
+    std::fs::write(out.join("staves.json"), staves_json(&staves))?;
     for (i, staff) in staves.iter().enumerate() {
         let mid = (staff.x0 + staff.x1) / 2.0;
         println!(
-            "  {:2}: x {:.0}–{:.0}, Mitte y {:.0}, Linienabstand {:.1} px, Vertrauen {:.2}",
+            "  {:2}: x {:.0}–{:.0}, center y {:.0}, staff spacing {:.1} px, confidence {:.2}",
             i + 1,
             staff.x0,
             staff.x1,
@@ -48,14 +49,14 @@ fn run(input: &str, out: PathBuf) -> Result<(), Box<dyn Error>> {
             staff.spacing_at(mid),
             staff.confidence,
         );
-        let img = dewarp(&page, staff, &DewarpOptions::default());
+        let img = dewarp(&page, staff, &verticals, &DewarpOptions::default());
         img.image.save(out.join(format!("3-system-{:02}.png", i + 1)))?;
     }
-    println!("Debug-Bilder: {}", out.display());
+    println!("Debug images: {}", out.display());
     Ok(())
 }
 
-/// Erkannte Linien als Punktfolgen in Seitenpixeln, für Prüfansicht und Ground Truth.
+/// Detected lines as point sequences in page pixels, for the review page and the ground truth.
 fn staves_json(staves: &[Staff]) -> String {
     let staves: Vec<String> = staves
         .iter()
@@ -68,7 +69,12 @@ fn staves_json(staves: &[Staff]) -> String {
                     format!("[{}]", points.join(","))
                 })
                 .collect();
-            format!("{{\"x0\":{:.2},\"x1\":{:.2},\"lines\":[\n  {}\n ]}}", s.x0, s.x1, lines.join(",\n  "))
+            format!(
+                "{{\"x0\":{:.2},\"x1\":{:.2},\"lines\":[\n  {}\n ]}}",
+                s.x0,
+                s.x1,
+                lines.join(",\n  ")
+            )
         })
         .collect();
     format!("{{\"staves\":[\n {}\n]}}\n", staves.join(",\n "))

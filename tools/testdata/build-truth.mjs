@@ -1,7 +1,7 @@
-// Baut aus testdata/private/<name>/truth.txt alle abgeleiteten Dateien und die Prüfansicht.
-// Aufruf: node build-truth.mjs <name>
+// Builds all derived files and the review page from testdata/private/<name>/truth.txt.
+// Usage: node build-truth.mjs <name>
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseTruth, toMusicXml, toOnsets, validate } from './truth.mjs';
@@ -20,11 +20,14 @@ if (problems.length) process.exit(1);
 writeFileSync(join(dir, 'truth.musicxml'), toMusicXml(score));
 writeFileSync(join(work, 'onsets.json'), JSON.stringify(toOnsets(score)));
 run('cargo', ['run', '--release', '-q', '--bin', 'segno', '--', join(dir, 'page.jpg'), work]);
-run('python3', ['tools/testdata/align.py', join(work, '1-binaer.png'), join(work, 'linien.json'), join(work, 'onsets.json'), join(dir, 'positions.json')]);
+// Verified lines take precedence over what the current code detects.
+const verified = join(dir, 'staves.json');
+const lines = existsSync(verified) ? verified : join(work, 'staves.json');
+run('python3', ['tools/testdata/align.py', join(work, '1-binary.png'), lines, join(work, 'onsets.json'), join(dir, 'positions.json')]);
 const html = await reviewPage(score, {
   photo: readFileSync(join(dir, 'page.jpg')),
-  staves: JSON.parse(readFileSync(join(work, 'linien.json'), 'utf8')).staves,
+  staves: JSON.parse(readFileSync(lines, 'utf8')).staves,
   positions: JSON.parse(readFileSync(join(dir, 'positions.json'), 'utf8')),
 });
 writeFileSync(join(dir, 'review.html'), html);
-console.log('Prüfansicht:', join(dir, 'review.html'));
+console.log('Review page:', join(dir, 'review.html'));

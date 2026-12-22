@@ -1,4 +1,4 @@
-// Prüfansicht für die Ground Truth: je Notenzeile oben das Foto mit Overlay, darunter der Neusatz.
+// Review page for the ground truth: for each system the photo with an overlay, and below it the re-engraving.
 import createVerovioModule from 'verovio/wasm';
 import { VerovioToolkit } from 'verovio/esm';
 import { noteId, toMusicXml } from './truth.mjs';
@@ -12,10 +12,10 @@ function jpegSize(buf) {
     if (marker >= 0xc0 && marker <= 0xc3) return { height: buf.readUInt16BE(i + 5), width: buf.readUInt16BE(i + 7) };
     i += 2 + buf.readUInt16BE(i + 2);
   }
-  throw new Error('Kein JPEG');
+  throw new Error('Not a JPEG');
 }
 
-/** Töne je System zum Abspielen: [Start, Dauer, MIDI] in Vierteln; gehaltene Noten klingen durch. */
+/** Notes of each system for playback: [start, duration, MIDI] in quarters; tied notes keep sounding. */
 function playback(score, si) {
   const events = [];
   let start = 0;
@@ -40,21 +40,21 @@ function playback(score, si) {
 }
 
 /**
- * Bei zwei Stimmen auf demselben Ton setzt Verovio die Note mit Hals nach unten immer links. Steht sie im
- * Druck rechts (Zeichen & in truth.txt), wird sie hier samt Hals, Balkenanfang, Hilfslinie und Bogen verschoben.
+ * If two voices share a pitch, Verovio always puts the note with the stem down on the left. If it is printed on
+ * the right (mark & in truth.txt), it is moved here along with its stem, beam start, ledger line and slur.
  */
 function placeRight(svg, score, si) {
-  const HEAD_TO_HEAD = 290; // in Verovio-Einheiten, 180 = ein Linienabstand
+  const HEAD_TO_HEAD = 290; // in Verovio units, 180 = one staff spacing
   const DOT_LIFT = 40;
   const replaceOnce = (pattern, fn) => {
-    if (!pattern.test(svg)) throw new Error(`Neusatz: ${pattern} nicht gefunden`);
+    if (!pattern.test(svg)) throw new Error(`Re-engraving: ${pattern} not found`);
     svg = svg.replace(pattern, fn);
   };
   for (const m of score.measures.filter((m) => m.system === si)) {
     for (const v of m.voices) {
       v.notes.forEach((n, ni) => {
         if (!n.right) return;
-        if (ni !== 0) throw new Error(`Takt ${m.name}: & wird bisher nur für die erste Note im Takt unterstützt`);
+        if (ni !== 0) throw new Error(`Measure ${m.name}: & is only supported for the first note of a measure so far`);
         const other = m.voices.find((o) => o.staff === v.staff && o !== v);
         const id = noteId(m, v, 0, 0);
         const otherId = noteId(m, other, 0, 0);
@@ -62,10 +62,10 @@ function placeRight(svg, score, si) {
         const from = headX(id);
         const dx = headX(otherId) + HEAD_TO_HEAD - from;
         const shift = (x) => Number(x) + dx;
-        // Kopf und Hals
+        // Head and stem
         replaceOnce(new RegExp(`(id="${id}"[\\s\\S]*?translate\\()(\\d+)`), (_, a, x) => a + shift(x));
         replaceOnce(new RegExp(`(id="${id}"[\\s\\S]*?class="stem">\\s*<path d="M)(\\d+)( \\d+ L)(\\d+)`), (_, a, x, b, y) => a + shift(x) + b + shift(y));
-        // Balkenanfang: die Eckpunkte auf Höhe des Halses
+        // Beam start: the corners at the stem
         if (n.beam === '[') {
           replaceOnce(new RegExp(`(<polygon points=")([^"]+)("[^>]*>\\s*<g id="${id}")`), (_, a, points, b) => {
             const left = Math.min(...points.split(' ').map((p) => Number(p.split(',')[0])));
@@ -73,11 +73,11 @@ function placeRight(svg, score, si) {
             return a + moved.map((p) => p.join(',')).join(' ') + b;
           });
         }
-        // Eigene Hilfslinie; Verovio lässt sie knapp links vom Kopf beginnen
+        // Its own ledger line; Verovio starts it slightly to the left of the head
         svg = svg.replace(/(class="ledgerLines[^"]*">)([\s\S]*?)(<\/g>)/g, (_, a, body, z) =>
           a + body.replace(/M(\d+) (\d+) L(\d+)/g, (all, x0, y, x1) =>
             Math.abs(Number(x0) - from) < 60 ? `M${shift(x0)} ${y} L${shift(x1)}` : all) + z);
-        // Bogen: Anfang mitnehmen, Ende stehen lassen
+        // Slur: move the start, keep the end
         const slur = new RegExp(`(data-startid="#?${id}"[^>]*>\\s*<path d=")([^"]+)`);
         if (slur.test(svg)) {
           svg = svg.replace(slur, (_, a, d) => {
@@ -103,8 +103,8 @@ export async function reviewPage(score, { photo, staves, positions }) {
     header: 'none', footer: 'none', mnumInterval: 1, minLastJustification: 0, staffLineWidth: 0.26, ledgerLineThickness: 0.35, xmlIdSeed: 1, svgAdditionalAttribute: ['slur@startid'],
     pageMarginLeft: 50, pageMarginRight: 50, pageMarginTop: 50, pageMarginBottom: 50,
   });
-  if (!tk.loadData(toMusicXml(score, { systemBreak: 'page' }))) throw new Error('Verovio konnte die Ground Truth nicht laden');
-  if (tk.getPageCount() !== score.systems.length) throw new Error(`Neusatz hat ${tk.getPageCount()} Seiten statt ${score.systems.length}`);
+  if (!tk.loadData(toMusicXml(score, { systemBreak: 'page' }))) throw new Error('Verovio could not load the ground truth');
+  if (tk.getPageCount() !== score.systems.length) throw new Error(`Re-engraving has ${tk.getPageCount()} pages instead of ${score.systems.length}`);
 
   const perSystem = score.clefs.length;
   const sections = score.systems.map((sys, si) => {
@@ -120,17 +120,17 @@ export async function reviewPage(score, { photo, staves, positions }) {
     });
     const marks = heads.map((h) => {
       const shape = `cx="${h.x}" cy="${h.y}" rx="${(h.s * 0.7).toFixed(1)}" ry="${(h.s * 0.5).toFixed(1)}" transform="rotate(-20 ${h.x} ${h.y})"`;
-      return `<ellipse class="${h.kind}" data-m="${esc(h.measure)}" data-t="${h.t / DIVISIONS}" ${shape}><title>Takt ${esc(h.measure)}: ${h.name}</title></ellipse>`;
+      return `<ellipse class="${h.kind}" data-m="${esc(h.measure)}" data-t="${h.t / DIVISIONS}" ${shape}><title>Measure ${esc(h.measure)}: ${h.name}</title></ellipse>`;
     });
     const labels = heads.map((h) => `<text x="${h.x + h.s * 0.85}" y="${h.y + 3}">${h.name}</text>`);
     const hits = bars.map(
       (b) =>
-        `<g class="hit" data-m="${esc(b.measure)}" tabindex="0" role="button" aria-label="Takt ${esc(b.measure)} markieren">` +
+        `<g class="hit" data-m="${esc(b.measure)}" tabindex="0" role="button" aria-label="Mark measure ${esc(b.measure)}">` +
         `<rect x="${b.x0}" y="${top}" width="${b.x1 - b.x0}" height="${bottom - top}"/>` +
         `<text x="${b.x0 + 3}" y="${top + 14}">${esc(b.measure)}</text></g>`,
     );
     return `<section>
-<header><h2>Zeile ${si + 1}</h2><button class="play" data-system="${si}">▶ Abspielen</button></header>
+<header><h2>System ${si + 1}</h2><button class="play" data-system="${si}">▶ Play</button></header>
 <div class="scroll"><div class="pair">
 <svg class="photo" viewBox="0 ${top} ${width} ${bottom - top}">
 <image width="${width}" href=""/>
@@ -153,11 +153,11 @@ export async function reviewPage(score, { photo, staves, positions }) {
 }
 
 const PAGE = `<!DOCTYPE html>
-<html lang="de">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Prüfung: %TITLE%</title>
+<title>Review: %TITLE%</title>
 <style>
 :root { --bg: #f4f5f6; --card: #fff; --ink: #1c2126; --muted: #5b6670; --edge: #d5dade; --mark: #c2410c;
   --filled: #d6004a; --hollow: #0b5fe0; --whole: #8a2be2; --lines: #0a8f8f; --bars: #15803d; }
@@ -197,19 +197,19 @@ ellipse.now { fill: #ffb300; stroke: #ff6f00; fill-opacity: .9; }
 </head>
 <body><main>
 <h1>%TITLE%</h1>
-<p>Oben jeweils das Foto mit den Positionen aus der Ground Truth, darunter die Ground Truth neu gesetzt. Tippe auf einen Takt im Foto, wenn etwas nicht stimmt.</p>
+<p>Each system shows the photo with the positions from the ground truth, and below it the ground truth engraved again. Tap a measure in the photo if something is wrong.</p>
 <div class="bar">
-<label><input type="checkbox" data-toggle="heads" checked> Notenköpfe
-<span class="swatch" style="background:var(--filled)"></span>voll <span class="swatch" style="background:var(--hollow)"></span>halb <span class="swatch" style="background:var(--whole)"></span>ganz</label>
-<label><input type="checkbox" data-toggle="names"> Notennamen</label>
-<label><input type="checkbox" data-toggle="lines" checked> <span class="swatch" style="background:var(--lines)"></span>Notenlinien</label>
-<label><input type="checkbox" data-toggle="bars" checked> <span class="swatch" style="background:var(--bars)"></span>Taktstriche</label>
-<label>Deckkraft <input type="range" id="opacity" min="0" max="100" value="80"></label>
+<label><input type="checkbox" data-toggle="heads" checked> Noteheads
+<span class="swatch" style="background:var(--filled)"></span>filled <span class="swatch" style="background:var(--hollow)"></span>half <span class="swatch" style="background:var(--whole)"></span>whole</label>
+<label><input type="checkbox" data-toggle="names"> Note names</label>
+<label><input type="checkbox" data-toggle="lines" checked> <span class="swatch" style="background:var(--lines)"></span>Staff lines</label>
+<label><input type="checkbox" data-toggle="bars" checked> <span class="swatch" style="background:var(--bars)"></span>Barlines</label>
+<label>Opacity <input type="range" id="opacity" min="0" max="100" value="80"></label>
 </div>
 %SECTIONS%
-<section class="feedback"><h2>Rückmeldung</h2>
-<p id="none">Noch kein Takt markiert.</p><div id="notes"></div>
-<button id="copy">Rückmeldung kopieren</button><textarea id="out" rows="4" readonly hidden></textarea></section>
+<section class="feedback"><h2>Feedback</h2>
+<p id="none">No measure marked yet.</p><div id="notes"></div>
+<button id="copy">Copy feedback</button><textarea id="out" rows="4" readonly hidden></textarea></section>
 </main>
 <script>
 const data = %DATA%;
@@ -227,9 +227,9 @@ function mark(g) {
     const row = document.createElement('label');
     row.dataset.m = g.dataset.m;
     const b = document.createElement('b');
-    b.textContent = 'Takt ' + g.dataset.m;
+    b.textContent = 'Measure ' + g.dataset.m;
     const input = document.createElement('input');
-    input.placeholder = 'z. B. Bass, 2. Note ist ein A';
+    input.placeholder = 'e.g. bass, 2nd note is an A';
     row.append(b, input);
     const order = $$('.hit').map((m) => m.dataset.m);
     const next = $$('label', notes).find((r) => order.indexOf(r.dataset.m) > order.indexOf(row.dataset.m));
@@ -242,11 +242,11 @@ $$('.hit').forEach((g) => {
   g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); mark(g); } });
 });
 document.getElementById('copy').addEventListener('click', async (e) => {
-  const rows = $$('label', notes).map((r) => '- Takt ' + r.dataset.m + ': ' + (r.querySelector('input').value || 'stimmt nicht'));
-  const text = 'Prüfung „' + data.title + '“: ' + (rows.length ? '\\n' + rows.join('\\n') : 'alles richtig');
+  const rows = $$('label', notes).map((r) => '- Measure ' + r.dataset.m + ': ' + (r.querySelector('input').value || 'is wrong'));
+  const text = 'Review of "' + data.title + '": ' + (rows.length ? '\\n' + rows.join('\\n') : 'all correct');
   const out = document.getElementById('out');
   out.hidden = false; out.value = text; out.select();
-  try { await navigator.clipboard.writeText(text); e.target.textContent = 'Kopiert'; } catch { e.target.textContent = 'Text unten markieren und kopieren'; }
+  try { await navigator.clipboard.writeText(text); e.target.textContent = 'Copied'; } catch { e.target.textContent = 'Select and copy the text below'; }
 });
 
 const QUARTER = 0.55;
@@ -276,7 +276,7 @@ $$('.play').forEach((button) => button.addEventListener('click', () => {
   }
   const startOf = Object.fromEntries(sys.measures.map((m) => [m.name, m.start]));
   const heads = $$('ellipse', button.closest('section')).map((el) => ({ el, at: startOf[el.dataset.m] + Number(el.dataset.t) }));
-  button.textContent = '■ Stopp';
+  button.textContent = '■ Stop';
   let frame;
   const tick = () => {
     const now = (ctx.currentTime - t0) / QUARTER;
@@ -285,7 +285,7 @@ $$('.play').forEach((button) => button.addEventListener('click', () => {
     heads.forEach((h) => h.el.classList.toggle('now', h.at === current));
     frame = requestAnimationFrame(tick);
   };
-  stop = () => { cancelAnimationFrame(frame); out.disconnect(); heads.forEach((h) => h.el.classList.remove('now')); button.textContent = '▶ Abspielen'; stop = null; };
+  stop = () => { cancelAnimationFrame(frame); out.disconnect(); heads.forEach((h) => h.el.classList.remove('now')); button.textContent = '▶ Play'; stop = null; };
   stop.button = button;
   tick();
 }));

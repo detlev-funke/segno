@@ -1,13 +1,13 @@
-//! Misst die Linienerkennung gegen Ground Truth, auf sauberen und verzerrten Seiten.
+//! Measures staff detection against the ground truth, on clean and distorted pages.
 
-use omr_core::{Binarization, DewarpOptions, Staff, binarize, detect_staves, dewarp};
-use omr_testkit::{CASES, FIXTURES, Page, TruthStaff, load};
+use omr_core::{Binarization, DewarpOptions, Staff, Verticals, binarize, detect_staves, dewarp};
+use omr_testkit::{CASES, FIXTURES, Page, TruthStaff, load, load_real};
 
 struct Report {
-    /// Mittlerer / 99-Perzentil-Fehler in Linienabständen.
+    /// Mean and 99th percentile error in staff spacings.
     mean: f32,
     p99: f32,
-    /// Größte Abweichung der Systemenden in Linienabständen.
+    /// Largest deviation of the staff ends in staff spacings.
     ends: f32,
 }
 
@@ -20,18 +20,22 @@ fn truth_spacing(t: &TruthStaff) -> f32 {
     (t.lines[4][i].1 - t.lines[0][i].1) / 4.0
 }
 
-/// Verlangt genau die wahren Systeme (keine fehlenden, keine erfundenen) und misst die Abweichung.
+/// Requires exactly the true staves (none missing, none invented) and measures the deviation.
 fn compare(label: &str, page: &Page) -> Report {
     let found = detect(page);
     let mut errors = Vec::new();
     let mut ends = 0.0f32;
-    assert_eq!(found.len(), page.staves.len(), "{label}: Anzahl der Systeme");
+    assert_eq!(found.len(), page.staves.len(), "{label}: number of staves");
     for truth in &page.staves {
         let s = truth_spacing(truth);
         let mid = truth.lines[2][truth.lines[2].len() / 2];
         let staff = found
             .iter()
-            .min_by(|a, b| (a.center_y(mid.0) - mid.1).abs().total_cmp(&(b.center_y(mid.0) - mid.1).abs()))
+            .min_by(|a, b| {
+                (a.center_y(mid.0) - mid.1)
+                    .abs()
+                    .total_cmp(&(b.center_y(mid.0) - mid.1).abs())
+            })
             .unwrap();
         for (k, line) in truth.lines.iter().enumerate() {
             errors.extend(line.iter().map(|p| (staff.lines[k].y_at(p.0) - p.1).abs() / s));
@@ -45,11 +49,14 @@ fn compare(label: &str, page: &Page) -> Report {
         p99: errors[errors.len() * 99 / 100],
         ends,
     };
-    println!("{label:32} mean {:.3}  p99 {:.3}  Enden {:.2}", report.mean, report.p99, report.ends);
+    println!(
+        "{label:32} mean {:.3}  p99 {:.3}  ends {:.2}",
+        report.mean, report.p99, report.ends
+    );
     report
 }
 
-/// Ein Fehler von 0,25 Linienabständen könnte eine Note auf die Nachbarstufe schieben.
+/// An error of 0.25 staff spacings could move a note to the neighboring step.
 fn check(name: &str) {
     let mut failures = Vec::new();
     for (case, distort) in CASES {
@@ -59,10 +66,10 @@ fn check(name: &str) {
             failures.push(label);
         }
     }
-    assert!(failures.is_empty(), "zu ungenau: {failures:?}");
+    assert!(failures.is_empty(), "not accurate enough: {failures:?}");
 }
 
-// Je Seite ein Test, damit sie parallel laufen.
+// One test per page, so that they run in parallel.
 #[test]
 fn melody() {
     check("melody");
@@ -83,13 +90,15 @@ fn ledger() {
     check("ledger");
 }
 
-/// Nach dem Geraderechnen müssen die Linien exakt waagerecht an den Sollpositionen liegen.
+/// After straightening, the lines have to be exactly horizontal at their nominal positions.
 #[test]
 fn dewarped_lines_are_straight() {
     for name in FIXTURES {
         let page = load(name).curl(40.0).rotate(2.0);
-        for staff in detect(&page) {
-            let img = dewarp(&page.image, &staff, &DewarpOptions::default());
+        let staves = detect(&page);
+        let verticals = Verticals::estimate(&binarize(&page.image, Binarization::Auto), &staves);
+        for staff in staves {
+            let img = dewarp(&page.image, &staff, &verticals, &DewarpOptions::default());
             let (w, h) = img.image.dimensions();
             assert_eq!(h, 320);
             let margin = 25;
@@ -99,11 +108,20 @@ fn dewarped_lines_are_straight() {
                     .filter(|&x| (y - 2..=y + 1).any(|y| img.image.get_pixel(x, y)[0] < 150))
                     .count();
                 let share = dark as f32 / (w - 2 * margin) as f32;
-                assert!(share > 0.97, "{name}, Linie {k}: nur {share:.2} belegt");
+                assert!(share > 0.97, "{name}, line {k}: only {share:.2} covered");
             }
-            // Rückabbildung: Punkt auf Linie 0 landet auf der erkannten Linie der Seite.
+            // Inverse mapping: a point on line 0 lands on the detected line of the page.
             let (x, y) = img.to_page(w as f32 / 2.0, img.line_y(0));
             assert!((staff.lines[0].y_at(x) - y).abs() < 0.1);
         }
+    }
+}
+
+/// Verified real pages: the same staves, lines shifted only minimally at most.
+#[test]
+fn real_pages() {
+    for (name, page) in load_real() {
+        let r = compare(&name, &page);
+        assert!(r.mean < 0.03 && r.p99 < 0.1 && r.ends < 0.3, "{name}: lines deviate");
     }
 }

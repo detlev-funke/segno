@@ -1,6 +1,6 @@
-// Deterministischer Generator für pseudo-zufällige, aber taktrichtige MusicXML-Stücke.
+// Deterministic generator for pseudo-random MusicXML pieces with correct measures.
 
-/** Kleiner PRNG (mulberry32), damit die Fixtures reproduzierbar sind. */
+/** Small PRNG (mulberry32) that keeps the fixtures reproducible. */
 export function rng(seed) {
   let a = seed >>> 0;
   const next = () => {
@@ -19,9 +19,9 @@ export function rng(seed) {
 }
 
 const STEPS = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
-const DIVISIONS = 4; // Sechzehntel-Auflösung
+const DIVISIONS = 4; // Sixteenth resolution
 
-// Rhythmus-Zellen: [Dauer in Divisions, Notentyp, Punkte]
+// Rhythm cells: [duration in divisions, note type, dots]
 const Q = [4, 'quarter', 0];
 const E = [2, 'eighth', 0];
 const S = [1, '16th', 0];
@@ -52,7 +52,7 @@ function fillMeasure(r, len, style) {
 const BEAMS = { eighth: 1, '16th': 2 };
 
 function beamTags(cell, i) {
-  // Balken innerhalb einer Zelle; einzelne Achtel (z. B. nach punktierter Viertel) bekommen Fähnchen.
+  // Beams within a cell; single eighths (e.g. after a dotted quarter) get flags.
   const n = (k) => (k >= 0 && k < cell.length ? (BEAMS[cell[k][1]] ?? 0) : 0);
   let out = '';
   for (let level = 1; level <= n(i); level++) {
@@ -72,8 +72,8 @@ function beamTags(cell, i) {
 const SYLLABLES = ['la', 'ri', 'do', 'sol', 'mein', 'Herz', 'und', 'Licht', 'der', 'Mai', 'ist', 'nun'];
 
 /**
- * opts: { title, seed, measures, beats, beatType, fifths, parts: [{ name, staves: [{ clef, low, high, style, chords }], lyrics }] }
- * low/high sind diatonische Stufen (Oktave * 7 + Stufe).
+ * opts: { title, seed, measures, bars: { measure: 'double' | 'repeat-start' | 'repeat-end' }, beats, beatType, fifths, parts: [{ name, staves: [{ clef, low, high, style, chords }], lyrics }] }
+ * low/high are diatonic steps (octave * 7 + step).
  */
 export function makeScore(opts) {
   const r = rng(opts.seed);
@@ -83,6 +83,8 @@ export function makeScore(opts) {
     let xml = '';
     for (let m = 1; m <= opts.measures; m++) {
       xml += `<measure number="${m}">`;
+      const bar = opts.bars?.[m];
+      if (bar === 'repeat-start') xml += '<barline location="left"><bar-style>heavy-light</bar-style><repeat direction="forward"/></barline>';
       if (m === 1) {
         xml += `<attributes><divisions>${DIVISIONS}</divisions><key><fifths>${opts.fifths}</fifths></key>`;
         xml += `<time><beats>${opts.beats}</beats><beat-type>${opts.beatType}</beat-type></time>`;
@@ -123,6 +125,8 @@ export function makeScore(opts) {
         }
       });
       if (m === opts.measures) xml += '<barline location="right"><bar-style>light-heavy</bar-style></barline>';
+      if (bar === 'double') xml += '<barline location="right"><bar-style>light-light</bar-style></barline>';
+      if (bar === 'repeat-end') xml += '<barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward"/></barline>';
       xml += '</measure>\n';
     }
     return { id: `P${pi + 1}`, name: part.name, xml };

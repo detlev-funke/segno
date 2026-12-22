@@ -1,0 +1,239 @@
+//! Barlines and their kind, detected right after the staff lines and before the noteheads.
+//!
+//! A barline runs without a gap from the top line to the bottom line. So do some stems, but unlike
+//! those a barline never carries a notehead.
+
+use crate::heads::Template;
+use crate::symbols::{CleanStaff, Span, spans};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BarlineKind {
+    Single,
+    Double,
+    /// Thin and thick.
+    Final,
+    RepeatStart,
+    RepeatEnd,
+    /// End and new start in one.
+    RepeatBoth,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Barline {
+    /// Index of the staff.
+    pub staff: usize,
+    /// Where the center of the barline crosses the middle line, on the page.
+    pub x: f32,
+    pub y: f32,
+    pub kind: BarlineKind,
+    /// Left and right edge in the straightened staff.
+    pub(crate) u0: f32,
+    pub(crate) u1: f32,
+}
+
+/// Barlines of all staves, from left to right within each staff. The line that opens a system does not count.
+pub fn detect_barlines(staves: &[CleanStaff]) -> Vec<Barline> {
+    staves
+        .iter()
+        .enumerate()
+        .flat_map(|(i, s)| Finder::new(s, i).find())
+        .collect()
+}
+
+/// Measure of a point: the number of barlines to its left in the same staff.
+pub fn measure_index(barlines: &[Barline], staff: usize, x: f32) -> usize {
+    barlines.iter().filter(|b| b.staff == staff && b.x < x).count()
+}
+
+struct Finder<'a> {
+    staff: &'a CleanStaff,
+    index: usize,
+    s: f32,
+    head: Template,
+    dot: Vec<Span>,
+    around_dot: Vec<Span>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Stroke {
+    u0: f32,
+    u1: f32,
+}
+
+impl<'a> Finder<'a> {
+    fn new(staff: &'a CleanStaff, index: usize) -> Self {
+        let s = staff.spacing;
+        Self {
+            staff,
+            index,
+            s,
+            head: Template::normal(s),
+            dot: spans(s as i32, |x, y| x.hypot(y) <= 0.16 * s),
+            around_dot: spans(s as i32, |x, y| (0.33 * s..0.42 * s).contains(&x.hypot(y))),
+        }
+    }
+
+    fn find(&self) -> Vec<Barline> {
+        // Double and repeat barlines are printed close together.
+        const MAX_DISTANCE: f32 = 0.75;
+        let strokes = self.strokes();
+        let mut groups: Vec<Vec<Stroke>> = Vec::new();
+        for (i, stroke) in strokes.iter().enumerate() {
+            // Each stroke is judged on its own: a stem can stand right next to a barline.
+            if self.carries_head(stroke) || self.is_ragged(&strokes, i) {
+                continue;
+            }
+            match groups.last_mut() {
+                Some(g) if stroke.u0 - g[g.len() - 1].u1 <= MAX_DISTANCE * self.s => g.push(*stroke),
+                _ => groups.push(vec![*stroke]),
+            }
+        }
+        let start = self.staff.geometry.left_edge() + 1.0 * self.s;
+        groups
+            .iter()
+            .map(|g| self.classify(g))
+            .filter(|b| b.u0 > start || b.kind == BarlineKind::RepeatStart)
+            .collect()
+    }
+
+    /// Adjacent columns that are dark over the full height of the staff.
+    fn strokes(&self) -> Vec<Stroke> {
+        const MIN_SHARE: f32 = 0.93;
+        const MAX_GAP: f32 = 0.3;
+        const DARK: f32 = 0.45;
+        let (top, bottom) = (self.staff.step_y(4) as usize, self.staff.step_y(-4) as usize);
+        let cover = &self.staff.cover;
+        let full = |x: usize| {
+            let (mut dark, mut gap, mut longest) = (0, 0, 0);
+            for y in top..=bottom {
+                // Slightly slanted strokes: neighboring columns count too.
+                if (x - 1..=x + 1).any(|x| cover.at(x, y) >= DARK) {
+                    dark += 1;
+                    gap = 0;
+                } else {
+                    gap += 1;
+                    longest = longest.max(gap);
+                }
+            }
+            dark as f32 >= MIN_SHARE * (bottom + 1 - top) as f32 && longest as f32 <= MAX_GAP * self.s
+        };
+        let mut out = Vec::new();
+        let mut x = 1;
+        while x + 1 < cover.width() {
+            if !full(x) {
+                x += 1;
+                continue;
+            }
+            let from = x;
+            while x + 1 < cover.width() && full(x) {
+                x += 1;
+            }
+            // The neighboring columns widen each stroke by one pixel per side.
+            let (u0, u1) = (from as f32 + 1.0, x as f32 - 1.0);
+            out.push(if u1 > u0 {
+                Stroke { u0, u1 }
+            } else {
+                Stroke {
+                    u0: (u0 + u1) / 2.0 - 0.5,
+                    u1: (u0 + u1) / 2.0 + 0.5,
+                }
+            });
+        }
+        out
+    }
+
+    /// Digits and clefs can cover the full height too, but their edges are not straight.
+    fn is_ragged(&self, strokes: &[Stroke], i: usize) -> bool {
+        const MAX_SHARE: f32 = 0.3;
+        let Stroke { u0, u1 } = strokes[i];
+        let free_left = i == 0 || u0 - strokes[i - 1].u1 > 0.4 * self.s;
+        let free_right = i + 1 == strokes.len() || strokes[i + 1].u0 - u1 > 0.4 * self.s;
+        let share = |x: f32| {
+            let height = (4.0 * self.s) as i32;
+            let column: Vec<Span> = (0..height).map(|dy| Span { dy, x0: 0, x1: 1 }).collect();
+            self.staff.cover.mean(x, self.staff.step_y(4), &column)
+        };
+        (free_left && share(u0 - 0.2 * self.s) > MAX_SHARE) || (free_right && share(u1 + 0.2 * self.s) > MAX_SHARE)
+    }
+
+    /// Is there a notehead anywhere along the stroke, including above or below the staff?
+    fn carries_head(&self, stroke: &Stroke) -> bool {
+        const MIN_INSIDE: f32 = 0.85;
+        let Stroke { u0, u1 } = *stroke;
+        let reach = 0.55 * self.s;
+        let (cover, solid) = (&self.staff.cover, &self.staff.cover_solid);
+        let column = ((u0 + u1) / 2.0) as usize;
+        let run = |from: f32, dir: i32| {
+            let (mut y, mut last) = (from as i32, from as i32);
+            while (y - last).abs() as f32 <= 0.3 * self.s && y >= 0 && (y as usize) < cover.height() {
+                if (column.max(1) - 1..=column + 1).any(|x| x < cover.width() && cover.at(x, y as usize) >= 0.45) {
+                    last = y;
+                }
+                y += dir;
+            }
+            last as f32
+        };
+        let (line_top, line_bottom) = (self.staff.step_y(4), self.staff.step_y(-4));
+        let (top, bottom) = (run(line_top, -1), run(line_bottom, 1));
+        // Strokes leaving the view connect two staves. Whatever is printed next to them there does not count.
+        let margin = 0.7 * self.s;
+        let connects_up = top < margin;
+        let connects_down = bottom > cover.height() as f32 - margin;
+        let from = if connects_up { line_top } else { top } - margin;
+        let to = if connects_down { line_bottom } else { bottom } + margin;
+        (-16..=16).any(|step| {
+            let y = self.staff.step_y(step);
+            (from..=to).contains(&y)
+                && [(u0 - reach, &self.head.left), (u1 + reach, &self.head.right)]
+                    .into_iter()
+                    .any(|(x, far)| {
+                        (-1..=1).any(|d| {
+                            let x = x + d as f32 * 0.08 * self.s;
+                            let inside = solid.mean(x, y, &self.head.inside);
+                            // An accidental may touch the far side; then the head itself has to be clear.
+                            inside >= 0.93 || (inside >= MIN_INSIDE && solid.mean(x, y, far) < 0.3)
+                        })
+                    })
+        })
+    }
+
+    fn classify(&self, group: &[Stroke]) -> Barline {
+        const THICK: f32 = 0.3;
+        let (u0, u1) = (group[0].u0, group[group.len() - 1].u1);
+        let thick = |s: &Stroke| s.u1 - s.u0 >= THICK * self.s;
+        let (left, right) = (self.has_dots(u0, -1.0), self.has_dots(u1, 1.0));
+        let heavy = group.iter().any(thick);
+        let kind = match (left, right) {
+            (true, true) => BarlineKind::RepeatBoth,
+            (true, false) => BarlineKind::RepeatEnd,
+            (false, true) => BarlineKind::RepeatStart,
+            _ if heavy => BarlineKind::Final,
+            _ if group.len() > 1 => BarlineKind::Double,
+            _ => BarlineKind::Single,
+        };
+        let (x, y) = self.staff.geometry.to_page((u0 + u1) / 2.0, self.staff.step_y(0));
+        Barline {
+            staff: self.index,
+            x,
+            y,
+            kind,
+            u0,
+            u1,
+        }
+    }
+
+    /// Repeat dots in the two middle spaces.
+    fn has_dots(&self, edge: f32, side: f32) -> bool {
+        let steps = (0.25 * self.s) as i32..=(1.1 * self.s) as i32;
+        let dot = |x: f32, step: i32| {
+            (-2..=2).any(|dy| {
+                let y = self.staff.step_y(step) + dy as f32;
+                self.staff.cover.mean(x, y, &self.dot) >= 0.75 && self.staff.cover.mean(x, y, &self.around_dot) <= 0.3
+            })
+        };
+        steps.into_iter().any(|d| {
+            let x = edge + side * d as f32;
+            (-1..=1).any(|shift| dot(x, 1) && dot(x + shift as f32, -1))
+        })
+    }
+}

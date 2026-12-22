@@ -9,9 +9,9 @@ edition = "2024"
 [workspace.dependencies]
 omr-core = { path = "crates/omr-core" }
 omr-testkit = { path = "crates/omr-testkit" }
-# Ohne Codecs: der Kern arbeitet nur auf Pixeln, Dateiformate sind Sache der Frontends.
+# Without codecs: the core only works on pixels, file formats are up to the frontends.
 image = { version = "0.25", default-features = false }
 
-# Bildverarbeitung ist unoptimiert zu langsam für die Tests.
+# Unoptimized image processing is too slow for the tests.
 [profile.dev]
-opt-level = 2
+opt-level = 3

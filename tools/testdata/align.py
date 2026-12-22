@@ -1,8 +1,8 @@
-"""Ordnet jede Note der Ground Truth ihrer Stelle auf dem Foto zu.
+"""Maps every note of the ground truth to its place on the photo.
 
-Die Höhe folgt aus Notenlinien und Tonhöhe, nur die x-Position wird gesucht: per dynamischer
-Programmierung über alle Einsätze eines Systems, verankert an den Taktstrichen.
-Aufruf: align.py <binaer.png> <linien.json> <noten.json> <ausgabe.json>
+The height follows from staff lines and pitch, only the x position is searched: by dynamic
+programming over the onsets of each measure, anchored at the barlines.
+Usage: align.py <binary.png> <staves.json> <onsets.json> <output.json>
 """
 import json
 import sys
@@ -11,11 +11,11 @@ import numpy as np
 from PIL import Image
 
 STEPS = "CDEFGAB"
-# Diatonische Stufe der Mittellinie je Schlüssel
+# Diatonic step of the middle line for each clef
 MIDDLE = {"G": 4 * 7 + 6, "F": 3 * 7 + 1, "C": 4 * 7 + 0}
 
 
-CUE = 0.75  # Größe von Kleinstich-Köpfen gegenüber normalen
+CUE = 0.75  # Size of cue noteheads compared to normal ones
 
 
 class Staff:
@@ -30,12 +30,12 @@ class Staff:
         return (self.line(4, x) - self.line(0, x)) / 4
 
     def y(self, half_steps_up, x):
-        """Höhe in halben Linienabständen über der Mittellinie."""
+        """Height in half staff spacings above the middle line."""
         return self.line(2, x) - half_steps_up * self.spacing(x) / 2
 
 
 def head_score(ink, x, y, s, kind):
-    """1 = passt perfekt. Vergleicht Tinte in einer geneigten Ellipse mit Kopfart und Umgebung."""
+    """1 = perfect match. Compares the ink in a tilted ellipse with the kind of head and its surroundings."""
     r = int(np.ceil(s))
     yy, xx = np.mgrid[-r : r + 1, -r : r + 1]
     ix, iy = int(round(x - 0.5)), int(round(y - 0.5))
@@ -46,7 +46,7 @@ def head_score(ink, x, y, s, kind):
     u, v = xx * np.cos(a) + yy * np.sin(a), -xx * np.sin(a) + yy * np.cos(a)
     d = np.hypot(u / (0.66 * s), v / (0.46 * s))
     inside, core, rim = patch[d <= 0.9].mean(), patch[d <= 0.4].mean(), patch[(d > 0.6) & (d <= 1.0)].mean()
-    # Links und rechts neben dem Kopf ist höchstens der Hals schwarz.
+    # Next to the head there is nothing black but the stem.
     side = patch[(np.abs(xx) > 0.8 * s) & (np.abs(yy) < 0.35 * s)].mean()
     if kind == "filled":
         return inside - 0.5 * side
@@ -62,13 +62,13 @@ def rest_score(ink, x, staff, s):
 
 
 def barlines(ink, top, bottom):
-    """Spalten, die von der obersten bis zur untersten Linie des Systems durchgehend schwarz sind."""
+    """Columns that are black without a gap from the top line to the bottom line of the system."""
     x0, x1 = int(max(top.x0, bottom.x0)), int(min(top.x1, bottom.x1))
     s = top.spacing((x0 + x1) / 2)
     full = []
     for x in range(x0, x1 + 1):
         ys = np.arange(int(top.line(0, x)), int(bottom.line(4, x)))
-        # Leicht schräg stehende Striche: das beste aus drei Nachbarspalten je Zeile
+        # Slightly slanted strokes: the best of three neighboring columns per row
         cols = ink[ys, max(x - 1, 0) : x + 2].any(axis=1)
         if cols.mean() > 0.93:
             full.append(x)
@@ -92,20 +92,20 @@ def main(binary, lines, notes, out):
         found = barlines(ink, group[0], group[-1])
         need = len(system["measures"]) + 1
         if len(found) != need:
-            warnings.append(f"System {si + 1}: {len(found)} Taktstriche gefunden, {need} erwartet")
+            warnings.append(f"System {si + 1}: found {len(found)} barlines, expected {need}")
             continue
         for mi, measure in enumerate(system["measures"]):
             left, right = found[mi], found[mi + 1]
-            bars.append({"measure": measure["name"], "system": si, "x0": left, "x1": right})
-            align_measure(ink, group, clefs, measure, left, right, mi == 0, heads, warnings)
+            bars.append({"measure": measure["name"], "system": si, "x0": left, "x1": right, "bar": measure["bar"]})
+            align_measure(ink, group, clefs, measure, left, right, si * len(clefs), heads, warnings)
     json.dump({"heads": heads, "measures": bars, "warnings": warnings}, open(out, "w"), indent=1)
     scores = [h["score"] for h in heads]
-    print(f"{len(heads)} Notenköpfe zugeordnet, schwächste Übereinstimmung {min(scores):.2f}, Mittel {np.mean(scores):.2f}")
+    print(f"{len(heads)} noteheads mapped, weakest match {min(scores):.2f}, mean {np.mean(scores):.2f}")
     for w in warnings:
-        print("WARNUNG", w)
+        print("WARNING", w)
 
 
-def align_measure(ink, group, clefs, measure, left, right, first, heads, warnings):
+def align_measure(ink, group, clefs, measure, left, right, first_staff, heads, warnings):
     s = group[0].spacing((left + right) / 2)
     xs = np.arange(left + 1.0 * s, right - 0.6 * s, 1.0)
     onsets = measure["onsets"]
@@ -122,7 +122,7 @@ def align_measure(ink, group, clefs, measure, left, right, first, heads, warning
                 up = STEPS.index(p["step"]) + 7 * p["octave"] - MIDDLE[clefs[item["staff"] - 1]]
                 size = s * (CUE if item["cue"] else 1.0)
                 sc = np.array([head_score(ink, x, staff.y(up, x), size, item["kind"]) for x in xs])
-                # Köpfe eines Akkords oder zweier Stimmen dürfen gegeneinander versetzt sein.
+                # Heads of a chord or of two voices may be offset from each other.
                 limit = int(1.9 * s) if (p["displaced"] or item["secondary"]) else int(0.35 * s)
                 best, arg = sc.copy(), np.arange(len(xs))
                 for dx in range(-int(0.35 * s), limit + 1):
@@ -161,12 +161,12 @@ def align_measure(ink, group, clefs, measure, left, right, first, heads, warning
             x = float(xs[arg[i]])
             score = float(sc[arg[i]])
             heads.append({
-                "measure": measure["name"], "t": t, "staff": item["staff"], "voice": item["voice"], "kind": item["kind"],
+                "measure": measure["name"], "t": t, "staff": item["staff"], "staffIndex": first_staff + item["staff"] - 1, "step": up, "voice": item["voice"], "kind": item["kind"],
                 "name": p["name"], "x": round(x, 1), "y": round(float(staff.y(up, x)), 1), "s": round(float(s) * (CUE if item["cue"] else 1.0), 2),
                 "score": round(score, 2),
             })
             if score < 0.45:
-                warnings.append(f"Takt {measure['name']}, {p['name']}: schwache Übereinstimmung {score:.2f} bei x={x:.0f}")
+                warnings.append(f"Measure {measure['name']}, {p['name']}: weak match {score:.2f} at x={x:.0f}")
 
 
 main(*sys.argv[1:])

@@ -2,7 +2,7 @@
   "name": "segno-testdata",
   "private": true,
   "type": "module",
-  "description": "Erzeugt synthetische Notenseiten (PNG) mit Ground Truth (JSON) aus MusicXML",
+  "description": "Generates synthetic sheet music pages (PNG) with ground truth (JSON) from MusicXML",
   "scripts": { "generate": "node generate.mjs" },
   "dependencies": {
     "@resvg/resvg-js": "^2.6.2",

@@ -1,29 +1,29 @@
-//! Lokale Erkennung der Notensysteme (je fünf Linien).
+//! Local detection of the staves (five lines each).
 //!
-//! 1. Die Seite wird in schmale senkrechte Streifen geteilt. Pro Streifen werden Gruppen aus fünf
-//!    gleich weit entfernten Linien gesucht ([`Comb`]), jeweils für mehrere mögliche Neigungen.
-//! 2. Treffer benachbarter Streifen werden zu Spuren verbunden ([`Track`]).
-//! 3. Jede Spur wird zu einem glatten Kurvenmodell ([`Model`]), das wiederholt an den Linienpixeln
-//!    nachgemessen und nach links und rechts bis zum tatsächlichen Linienende verlängert wird.
+//! 1. The page is divided into narrow vertical strips. In each strip, groups of five equidistant
+//!    lines are searched ([`Comb`]), for several possible slopes.
+//! 2. Matches in neighboring strips are linked into tracks ([`Track`]).
+//! 3. Each track becomes a smooth curve model ([`Model`]), which is repeatedly refined on the line pixels
+//!    and extended to the left and right up to the actual end of the lines.
 //!
-//! Koordinaten sind kontinuierlich: Pixel i deckt [i, i+1) ab, seine Mitte liegt bei i + 0,5.
+//! Coordinates are continuous: pixel i covers [i, i+1), its center is at i + 0.5.
 
 use crate::binarize::BinaryImage;
 use crate::runs::{ColumnRuns, Scale, estimate_scale};
 
 pub const LINES: usize = 5;
 
-/// Mindestzahl an Streifen mit Treffer, damit eine Spur als System infrage kommt.
+/// Minimum number of strips with a match for a track to be considered a staff.
 const MIN_HITS: usize = 4;
 
-/// Streckenzug mit aufsteigenden x-Werten.
+/// Polyline with ascending x values.
 #[derive(Clone, Debug, Default)]
 pub struct Polyline {
     pub points: Vec<(f32, f32)>,
 }
 
 impl Polyline {
-    /// Linear interpoliert, außerhalb linear fortgesetzt.
+    /// Linear interpolation, continued linearly outside.
     pub fn y_at(&self, x: f32) -> f32 {
         let p = &self.points;
         match p.len() {
@@ -37,23 +37,23 @@ impl Polyline {
     }
 }
 
-/// Ein erkanntes Notensystem.
+/// A detected staff.
 #[derive(Clone, Debug)]
 pub struct Staff {
-    /// Linien von oben nach unten.
+    /// Lines from top to bottom.
     pub lines: [Polyline; LINES],
-    /// Lokaler (senkrecht gemessener) Linienabstand s(x) als Stützstellen (x, s).
+    /// Local staff spacing s(x), measured vertically, as knots (x, s).
     pub spacing: Vec<(f32, f32)>,
     pub x0: f32,
     pub x1: f32,
-    /// Geschätzte Liniendicke in Pixeln.
+    /// Estimated line thickness in pixels.
     pub thickness: f32,
-    /// Anteil der Spalten × Linien, an denen tatsächlich Tinte liegt (0..1).
+    /// Share of columns × lines where there actually is ink (0..1).
     pub confidence: f32,
 }
 
 impl Staff {
-    /// Höhe der mittleren Linie.
+    /// Height of the middle line.
     pub fn center_y(&self, x: f32) -> f32 {
         self.lines[LINES / 2].y_at(x)
     }
@@ -62,13 +62,13 @@ impl Staff {
         (self.lines[LINES - 1].y_at(x) - self.lines[0].y_at(x)) / (LINES - 1) as f32
     }
 
-    /// Steigung dy/dx, gemittelt über etwa einen Linienabstand.
+    /// Slope dy/dx, averaged over about one staff spacing.
     pub fn slope_at(&self, x: f32) -> f32 {
         let h = self.spacing_at(x).max(1.0);
         (self.center_y(x + h) - self.center_y(x - h)) / (2.0 * h)
     }
 
-    /// Seitenhöhe zur Lage `t` in Linienabständen unter der Mittellinie (−2..2 = auf den Linien).
+    /// Page height for position `t` in staff spacings below the middle line (−2..2 = on the lines).
     pub fn y_at(&self, t: f32, x: f32) -> f32 {
         let pos = t + (LINES / 2) as f32;
         let k = pos.floor().clamp(0.0, (LINES - 2) as f32) as usize;
@@ -83,7 +83,7 @@ impl Staff {
     }
 }
 
-/// Findet alle Notensysteme, sortiert von oben nach unten.
+/// Finds all staves, sorted from top to bottom.
 pub fn detect_staves(img: &BinaryImage) -> Vec<Staff> {
     let runs = ColumnRuns::new(img);
     let Some(scale) = estimate_scale(&runs) else {
@@ -91,8 +91,8 @@ pub fn detect_staves(img: &BinaryImage) -> Vec<Staff> {
     };
     let detector = Detector::new(&runs, scale, img.height());
     let combs: Vec<Vec<Comb>> = (0..detector.strips()).map(|i| detector.find_combs(i)).collect();
-    // Beste Spuren zuerst. Sie wachsen beim Verlängern über ihre Bruchstücke hinweg, die danach
-    // ohne teure Vermessung entfallen.
+    // Best tracks first. While being extended they grow over their own fragments, which are then
+    // dropped without expensive refinement.
     let mut tracks = track(&combs);
     let score = |t: &Track| t.iter().map(|(_, c)| c.score).sum::<f32>();
     let mut kept: Vec<Staff> = Vec::new();
@@ -104,9 +104,12 @@ pub fn detect_staves(img: &BinaryImage) -> Vec<Staff> {
         let Some(staff) = detector.refine(&t) else {
             continue;
         };
-        // Endet das System vor einer Lücke in der Spur, wird der Rest als eigenes System geprüft.
+        // If the staff ends before a gap in the track, the rest is checked as a staff of its own.
         let (left, rest): (Track, Track) = t.into_iter().partition(|(i, _)| detector.strip_center(*i) < staff.x0);
-        let right: Track = rest.into_iter().filter(|(i, _)| detector.strip_center(*i) > staff.x1).collect();
+        let right: Track = rest
+            .into_iter()
+            .filter(|(i, _)| detector.strip_center(*i) > staff.x1)
+            .collect();
         tracks.extend([left, right].into_iter().filter(|t| t.len() >= MIN_HITS));
         if !kept.iter().any(|k| collides(k, &staff)) {
             kept.push(staff);
@@ -117,10 +120,10 @@ pub fn detect_staves(img: &BinaryImage) -> Vec<Staff> {
     kept
 }
 
-/// Überlappen sich die beiden Systeme auf der Seite, oder liegen sie unplausibel dicht beieinander?
-/// Letzteres passiert bei dichten Hilfslinien, die mit der äußersten Notenlinie ein falsches System bilden.
+/// Do the two staves overlap on the page, or are they implausibly close together?
+/// The latter happens with dense ledger lines that form a false staff together with the outermost staff line.
 fn collides(a: &Staff, b: &Staff) -> bool {
-    const MIN_DISTANCE: f32 = 5.5; // Mitte zu Mitte, in Linienabständen; 4 = gemeinsame Linie
+    const MIN_DISTANCE: f32 = 5.5; // Center to center, in staff spacings; 4 = shared line
     let (lo, hi) = (a.x0.max(b.x0), a.x1.min(b.x1));
     if lo >= hi {
         return false;
@@ -129,17 +132,17 @@ fn collides(a: &Staff, b: &Staff) -> bool {
     (a.center_y(x) - b.center_y(x)).abs() < MIN_DISTANCE * a.spacing_at(x).max(b.spacing_at(x))
 }
 
-/// Fünf gleichabständige Linien in einem Streifen.
+/// Five equidistant lines in a strip.
 #[derive(Clone, Copy, Debug)]
 struct Comb {
     center: f32,
     spacing: f32,
     slope: f32,
-    /// Summe der Linien-Abdeckungen (max. 5) minus Abzug für ungleiche Abstände.
+    /// Sum of the line coverages (at most 5) minus a penalty for uneven distances.
     score: f32,
 }
 
-/// Verkettete Treffer: (Streifennummer, Treffer).
+/// Linked matches: (strip number, match).
 type Track = Vec<(usize, Comb)>;
 
 struct Detector<'a> {
@@ -147,7 +150,7 @@ struct Detector<'a> {
     scale: Scale,
     height: usize,
     strip_width: usize,
-    /// Längere Läufe gehören zu Symbolen, nicht zu einer Notenlinie.
+    /// Longer runs belong to symbols, not to a staff line.
     max_line_run: u32,
 }
 
@@ -170,7 +173,7 @@ impl<'a> Detector<'a> {
         (strip as f32 + 0.5) * self.strip_width as f32
     }
 
-    /// Liegt die Spur überwiegend auf einem bereits erkannten System?
+    /// Is most of the track on a staff that has already been detected?
     fn belongs_to(&self, track: &Track, staff: &Staff) -> bool {
         let inside = track
             .iter()
@@ -184,7 +187,7 @@ impl<'a> Detector<'a> {
 
     fn find_combs(&self, strip: usize) -> Vec<Comb> {
         const MAX_SLOPE: f32 = 0.2;
-        // Innerhalb eines Streifens darf eine Linie höchstens um ihre halbe Dicke verschmieren.
+        // Within a strip, a line may smear by half its thickness at most.
         let step = (self.scale.thickness / self.strip_width as f32).clamp(0.02, 0.1);
         let n = (MAX_SLOPE / step).ceil() as i32;
         let mut all: Vec<Comb> = (-n..=n)
@@ -193,8 +196,12 @@ impl<'a> Detector<'a> {
                 self.combs_from_peaks(&self.line_peaks(strip, slope), slope)
             })
             .collect();
-        // Bei Gleichstand die flachere Neigung bevorzugen.
-        all.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.slope.abs().total_cmp(&b.slope.abs())));
+        // On a tie, prefer the flatter slope.
+        all.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then(a.slope.abs().total_cmp(&b.slope.abs()))
+        });
         let mut best: Vec<Comb> = Vec::new();
         for c in all {
             if best.iter().all(|b| (b.center - c.center).abs() > 0.5 * c.spacing) {
@@ -204,7 +211,7 @@ impl<'a> Detector<'a> {
         best
     }
 
-    /// Projektionsprofil dünner Läufe entlang der Neigung `slope`; liefert (y, Abdeckung) der Spitzen.
+    /// Projection profile of thin runs along `slope`; returns (y, coverage) of the peaks.
     fn line_peaks(&self, strip: usize, slope: f32) -> Vec<(f32, f32)> {
         const MIN_COVERAGE: f32 = 0.3;
         let x0 = strip * self.strip_width;
@@ -235,7 +242,7 @@ impl<'a> Detector<'a> {
             if before.iter().any(|&b| b >= v) || after.iter().any(|&a| a > v) {
                 continue;
             }
-            // Bins sind auf ganze Pixel abgerundet, daher + 0,5.
+            // Bins are rounded down to whole pixels, hence + 0.5.
             let mean = window(y).map(|i| (i as f32 + 0.5) * hist[i] as f32).sum::<f32>() / v as f32;
             peaks.push((mean, (v as f32 / self.strip_width as f32).min(1.0)));
         }
@@ -243,7 +250,7 @@ impl<'a> Detector<'a> {
     }
 
     fn combs_from_peaks(&self, peaks: &[(f32, f32)], slope: f32) -> Vec<Comb> {
-        // Der lokale Abstand darf deutlich vom Seitenmittel abweichen (Perspektive, kleine Systeme).
+        // The local spacing may differ clearly from the page average (perspective, small staves).
         let (min_s, max_s) = (0.6 * self.scale.spacing, 1.6 * self.scale.spacing);
         const MIN_SCORE: f32 = 2.5;
         let mut combs = Vec::new();
@@ -275,28 +282,33 @@ impl<'a> Detector<'a> {
                 }
                 score -= error;
                 if missing <= 1 && score >= MIN_SCORE {
-                    combs.push(Comb { center: (top.0 + bottom.0) / 2.0, spacing: s, slope, score });
+                    combs.push(Comb {
+                        center: (top.0 + bottom.0) / 2.0,
+                        spacing: s,
+                        slope,
+                        score,
+                    });
                 }
             }
         }
         combs
     }
 
-    /// Macht aus einer Spur ein vermessenes Notensystem oder verwirft sie.
+    /// Turns a track into a measured staff or rejects it.
     fn refine(&self, track: &Track) -> Option<Staff> {
-        const MIN_LENGTH: f32 = 8.0; // in Linienabständen
+        const MIN_LENGTH: f32 = 8.0; // in staff spacings
         const MIN_CONFIDENCE: f32 = 0.8;
         let mut model = Model::from_track(track, |i| self.strip_center(i));
         model = self.fit(&model);
-        // Von der sichersten Stelle nach außen messen: Die Spur kann echte Lücken übersprungen haben.
+        // Measure outwards from the most reliable position: the track may have skipped real gaps.
         let anchor = track.iter().max_by(|a, b| a.1.score.total_cmp(&b.1.score))?.0;
         let anchor = self.strip_center(anchor);
         let mut x0 = self.walk(&model, anchor, model.x[0], -1.0);
         let mut x1 = self.walk(&model, anchor, *model.x.last()?, 1.0);
-        // Schrittweise verlängern: nach jedem Stück neu messen, damit sich kein Fehler aufschaukelt.
+        // Extend step by step and measure again after each piece, so that no error builds up.
         let mut shifts = 0;
         for _ in 0..200 {
-            // Etwas weiter innen beginnen, damit zu lang geratene Enden auch gekürzt werden.
+            // Start a bit further inside, so that ends guessed too long get shortened too.
             let left = self.walk(&model, x0 + 2.0 * model.at(x0).1, x0, -1.0);
             let right = self.walk(&model, x1 - 2.0 * model.at(x1).1, x1, 1.0);
             let done = (left - x0).abs() < 0.5 && (right - x1).abs() < 0.5;
@@ -322,9 +334,9 @@ impl<'a> Detector<'a> {
         (confidence >= MIN_CONFIDENCE).then_some(Staff { confidence, ..staff })
     }
 
-    /// Dichte Hilfslinien können eine Notenlinie vortäuschen, das System liegt dann um eine Linie zu hoch
-    /// oder zu tief. Echte Linien laufen aber durch: Ist die nächste Linie jenseits des einen Randes
-    /// besser belegt als die äußerste am anderen, muss das Modell um einen Abstand verschoben werden.
+    /// Dense ledger lines can pass for a staff line, which puts the staff one line too high or too low.
+    /// Real lines run through, though: if the next line beyond one edge has more ink than the outermost
+    /// line at the other edge, the model has to be shifted by one spacing.
     fn line_shift(&self, model: &Model, x0: f32, x1: f32) -> f32 {
         const MARGIN: f32 = 0.05;
         let coverage = |line: f32| {
@@ -347,14 +359,14 @@ impl<'a> Detector<'a> {
         }
     }
 
-    /// Liegt in Spalte `x` nahe der Höhe `y` Tinte (egal ob Linie oder Symbol)?
+    /// Is there ink in column `x` near height `y` (no matter whether line or symbol)?
     fn ink_near(&self, x: usize, y: f32, tol: f32) -> bool {
         let runs = self.runs.column(x);
         let below = runs.partition_point(|r| ((r.start + r.len) as f32) < y - tol);
         runs.get(below).is_some_and(|r| r.start as f32 <= y + tol)
     }
 
-    /// Reicht ein einziger schwarzer Lauf von `top` bis `bottom`?
+    /// Does a single black run reach from `top` to `bottom`?
     fn is_solid(&self, x: f32, top: f32, bottom: f32) -> bool {
         let runs = self.runs.column(x as usize);
         let below = runs.partition_point(|r| ((r.start + r.len) as f32) < bottom - 1.0);
@@ -370,10 +382,10 @@ impl<'a> Detector<'a> {
         (0..LINES).filter(|&k| self.ink_near(x as usize, y(k), tol)).count()
     }
 
-    /// Läuft von `from` nach außen, solange die Linien weitergehen, höchstens etwas über das bisherige
-    /// Ende `known` hinaus, und gibt das neue Ende zurück.
+    /// Walks outwards from `from` as long as the lines continue, at most slightly beyond the previous end
+    /// `known`, and returns the new end.
     fn walk(&self, model: &Model, from: f32, known: f32, dir: f32) -> f32 {
-        const MAX_GAP: f32 = 1.0; // in Linienabständen
+        const MAX_GAP: f32 = 1.0; // in staff spacings
         const MAX_STEP: f32 = 4.0;
         const MAX_BLANK: f32 = 0.15;
         const MAX_SOLID: f32 = 1.0;
@@ -386,8 +398,12 @@ impl<'a> Detector<'a> {
             && (x - known) * dir <= MAX_STEP * s
         {
             let hits = self.lines_hit(x, |k| model.line(k, x), s);
-            // Durchgehend schwarz ist höchstens ein dicker Schlusstaktstrich, sonst der Tisch neben dem Blatt.
-            solid = if self.is_solid(x, model.line(0, x), model.line(LINES - 1, x)) { solid + 1.0 } else { 0.0 };
+            // Solid black is a thick final barline at most, otherwise it is the table next to the sheet.
+            solid = if self.is_solid(x, model.line(0, x), model.line(LINES - 1, x)) {
+                solid + 1.0
+            } else {
+                0.0
+            };
             if solid > MAX_SOLID * s {
                 end = x - dir * solid;
                 break;
@@ -395,15 +411,15 @@ impl<'a> Detector<'a> {
             if hits >= LINES - 1 {
                 end = x;
             }
-            // Druckfehler unterbrechen einzelne Linien. Fehlen fast alle zugleich, ist das System zu
-            // Ende, auch wenn dahinter eine Klammer steht, die alle fünf Höhen berührt.
+            // Printing defects interrupt single lines. If almost all are missing at once, the staff has
+            // ended, even if a brace follows that touches all five heights.
             blank = if hits <= 1 { blank + 1.0 } else { 0.0 };
             if blank > (MAX_BLANK * s).max(1.0) {
                 break;
             }
             x += dir;
         }
-        // Von der Spaltenmitte zur Außenkante.
+        // From the column center to the outer edge.
         end + dir * 0.5
     }
 
@@ -416,33 +432,42 @@ impl<'a> Detector<'a> {
         hits as f32 / (n * LINES) as f32
     }
 
-    /// Misst die Linien rund um das Modell nach und glättet das Ergebnis.
+    /// Refines the lines around the model and smooths the result.
     fn fit(&self, model: &Model) -> Model {
-        const REACH: f32 = 5.0; // Glättungsfenster in Stützstellen
+        const REACH: f32 = 5.0; // Smoothing window in knots
         let step = self.strip_width as f32;
         let mut center = Vec::new();
         let mut spacing = Vec::new();
         let mut measured = Vec::new();
         for (i, &x) in model.x.iter().enumerate() {
             let lines = self.measure(model, x);
-            // Ausgleichsgerade über die gefundenen Linien: y = c + (k − 2) · s
+            // Best-fit line through the detected lines: y = c + (k − 2) · s
             let pts: Vec<(f32, f32, f32)> = (0..LINES)
                 .filter_map(|k| lines[k].map(|(y, w)| (k as f32 - 2.0, y, w)))
                 .collect();
             let w: f32 = pts.iter().map(|p| p.2).sum();
             if pts.len() >= 3
-                && let Some([c, s, _]) = weighted_poly(&pts, 1) {
-                    center.push((x, c, w));
-                    spacing.push((x, s, w));
-                }
+                && let Some([c, s, _]) = weighted_poly(&pts, 1)
+            {
+                center.push((x, c, w));
+                spacing.push((x, s, w));
+            }
             measured.push((i, lines));
         }
         if center.len() < 3 {
             return model.clone();
         }
-        let c: Vec<f32> = model.x.iter().map(|&x| local_regression(&center, x, REACH * step, 2)).collect();
-        let s: Vec<f32> = model.x.iter().map(|&x| local_regression(&spacing, x, 2.0 * REACH * step, 1)).collect();
-        // Verbleibende systematische Abweichung einzelner Linien vom Gleichabstand (z. B. Perspektive).
+        let c: Vec<f32> = model
+            .x
+            .iter()
+            .map(|&x| local_regression(&center, x, REACH * step, 2))
+            .collect();
+        let s: Vec<f32> = model
+            .x
+            .iter()
+            .map(|&x| local_regression(&spacing, x, 2.0 * REACH * step, 1))
+            .collect();
+        // Remaining systematic deviation of single lines from equal spacing (e.g. perspective).
         let deviation = std::array::from_fn(|k| {
             let pts: Vec<(f32, f32, f32)> = measured
                 .iter()
@@ -455,10 +480,15 @@ impl<'a> Detector<'a> {
                 })
                 .collect()
         });
-        Model { x: model.x.clone(), center: c, spacing: s, deviation }
+        Model {
+            x: model.x.clone(),
+            center: c,
+            spacing: s,
+            deviation,
+        }
     }
 
-    /// Median-Lage jeder Linie rund um `x` mit Gewicht (Anteil belegter Spalten).
+    /// Median position of each line around `x` with its weight (share of columns with ink).
     fn measure(&self, model: &Model, x: f32) -> [Option<(f32, f32)>; LINES] {
         const MIN_COVERAGE: f32 = 0.25;
         let half = self.strip_width as f32 / 2.0;
@@ -487,19 +517,22 @@ impl<'a> Detector<'a> {
             let coverage = res.len() as f32 / (to.saturating_sub(from)).max(1) as f32;
             (coverage >= MIN_COVERAGE).then(|| {
                 res.sort_by(f32::total_cmp);
-                // Getrimmtes Mittel: robust wie der Median, aber mit Subpixel-Auflösung.
+                // Trimmed mean: as robust as the median, but with subpixel resolution.
                 let cut = res.len() / 4;
                 let core = &res[cut..res.len() - cut];
-                (model.line(k, x) + core.iter().sum::<f32>() / core.len() as f32, coverage)
+                (
+                    model.line(k, x) + core.iter().sum::<f32>() / core.len() as f32,
+                    coverage,
+                )
             })
         })
     }
 }
 
-/// Verbindet Treffer benachbarter Streifen über stetige Lage und stetigen Linienabstand.
+/// Links matches of neighboring strips by continuous position and staff spacing.
 fn track(combs: &[Vec<Comb>]) -> Vec<Track> {
     const MAX_GAP: usize = 5;
-    const STRIP: f32 = 2.0; // Streifenbreite in Linienabständen
+    const STRIP: f32 = 2.0; // Strip width in staff spacings
     let mut active: Vec<Track> = Vec::new();
     let mut done: Vec<Track> = Vec::new();
     for (strip, found) in combs.iter().enumerate() {
@@ -507,7 +540,7 @@ fn track(combs: &[Vec<Comb>]) -> Vec<Track> {
         for (ti, t) in active.iter().enumerate() {
             let (last_strip, last) = *t.last().unwrap();
             let gap = (strip - last_strip) as f32;
-            // Steigung aus den letzten Treffern, anfangs aus der Neigung des Treffers selbst.
+            // Slope from the last matches, at first from the slope of the match itself.
             let (ref_strip, r) = t[t.len().saturating_sub(5)];
             let per_strip = if strip > ref_strip + 3 && last_strip > ref_strip {
                 (last.center - r.center) / (last_strip - ref_strip) as f32
@@ -546,7 +579,7 @@ fn track(combs: &[Vec<Comb>]) -> Vec<Track> {
     done
 }
 
-/// Kurvenmodell eines Systems an gleichmäßig verteilten Stützstellen.
+/// Curve model of a staff at evenly distributed knots.
 #[derive(Clone)]
 struct Model {
     x: Vec<f32>,
@@ -570,13 +603,13 @@ impl Model {
         }
     }
 
-    /// Index und Anteil für lineare Interpolation bzw. Fortsetzung.
+    /// Index and fraction for linear interpolation or continuation.
     fn locate(&self, x: f32) -> (usize, f32) {
         let i = self.x.partition_point(|&q| q <= x).clamp(1, self.x.len() - 1);
         (i - 1, (x - self.x[i - 1]) / (self.x[i] - self.x[i - 1]))
     }
 
-    /// (Mitte, Linienabstand) bei `x`. Der Abstand wird außerhalb konstant gehalten.
+    /// (center, staff spacing) at `x`. Outside, the spacing is kept constant.
     fn at(&self, x: f32) -> (f32, f32) {
         let (i, f) = self.locate(x);
         let g = f.clamp(0.0, 1.0);
@@ -622,8 +655,8 @@ impl Model {
     }
 }
 
-/// Lokale Polynomregression an der Stelle `x`; Ausreißer werden schrittweise abgewertet.
-/// Punkte sind (x, y, Gewicht). Reicht das Fenster nicht aus, wird es vergrößert.
+/// Local polynomial regression at `x`; outliers are gradually given less weight.
+/// Points are (x, y, weight). If the window is not sufficient, it is enlarged.
 fn local_regression(points: &[(f32, f32, f32)], x: f32, reach: f32, degree: usize) -> f32 {
     let mut reach = reach;
     let mut near: Vec<(f32, f32, f32)>;
@@ -665,7 +698,7 @@ fn local_regression(points: &[(f32, f32, f32)], x: f32, reach: f32, degree: usiz
     fit[0]
 }
 
-/// Gewichtete kleinste Quadrate für ein Polynom bis Grad 2; `None`, wenn das System singulär ist.
+/// Weighted least squares for a polynomial up to degree 2; `None` if the system is singular.
 fn weighted_poly(points: &[(f32, f32, f32)], degree: usize) -> Option<[f32; 3]> {
     let n = degree + 1;
     let mut a = [[0.0f64; 4]; 3];
@@ -687,9 +720,8 @@ fn weighted_poly(points: &[(f32, f32, f32)], degree: usize) -> Option<[f32; 3]> 
         for r in 0..n {
             if r != i {
                 let f = a[r][i] / a[i][i];
-                for c in 0..4 {
-                    a[r][c] -= f * a[i][c];
-                }
+                let pivot_row = a[i];
+                a[r].iter_mut().zip(pivot_row).for_each(|(v, p)| *v -= f * p);
             }
         }
     }

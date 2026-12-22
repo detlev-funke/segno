@@ -1,29 +1,36 @@
 # segno
 
-Erkennt gedruckte Notenblätter mit klassischer Bildverarbeitung und Regeln, **ohne ML**. Ziel ist MusicXML,
-im Browser (WASM) und in einer App. Das Konzept steht in [docs/OMR-DESIGN.md](docs/OMR-DESIGN.md).
+Recognizes printed sheet music with classic image processing and rules, **without ML**. The goal is MusicXML,
+in the browser (WASM) and in an app. The concept is described in [docs/OMR-DESIGN.md](docs/OMR-DESIGN.md).
 
-**Stand:** Meilenstein 1 – Binarisierung, lokale Liniensystem-Erkennung, Geraderechnen.
+**Status:** milestone 2 – staves, straightening, barlines, noteheads with their pitch step. Rests, flags, beams,
+dots and accidentals are still missing, and so is the MusicXML output.
 
-## Aufbau
+## Layout
 
-| Pfad | Inhalt |
+| Path | Content |
 |---|---|
-| `crates/omr-core` | Erkennung, ohne Datei-Ein-/Ausgabe, baut auch für WASM |
-| `crates/omr-cli` | Kommandozeile `segno` mit Debug-Bildern |
-| `crates/omr-testkit` | Testseiten laden, verzerren (Drehung, Wölbung, Perspektive, Rauschen, Schatten) |
-| `testdata/fixtures` | Synthetische Seiten: MusicXML, PNG und wahre Linienpositionen |
-| `testdata/private` | Echte Scans und Fotos, wegen möglicher Urheberrechte nicht eingecheckt |
-| `tools/testdata` | Erzeugt die Fixtures mit Verovio: `npm install && npm run generate` |
+| `crates/omr-core` | Recognition, without file I/O, meant to build for WASM too |
+| `crates/omr-cli` | Command line tool `segno` with debug images |
+| `crates/omr-testkit` | Loads test pages and distorts them (rotation, curl, perspective, noise, shadow) |
+| `testdata/fixtures` | Synthetic pages: MusicXML, PNG and the true positions of lines, barlines and heads |
+| `testdata/private` | Real scans and photos, not checked in because they may be copyrighted |
+| `tools/testdata` | Generates the fixtures with Verovio: `npm install && npm run generate` |
 
-## Benutzen
+## Usage
 
 ```bash
-cargo run --release --bin segno -- seite.jpg out
+cargo run --release --bin segno -- page.jpg out
 ```
 
-Schreibt nach `out/` das Binärbild, die erkannten Linien als Overlay und jedes System gerade gerechnet.
+Writes the binary image, the detected lines as an overlay and each straightened staff to `out/`.
 
 ```bash
 cargo test --workspace
+```
+
+Draws what is still wrong on a test page:
+
+```bash
+cargo run --release -p omr-core --example errors -- piano scan errors.png
 ```

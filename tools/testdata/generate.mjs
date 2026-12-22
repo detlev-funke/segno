@@ -1,5 +1,5 @@
-// MusicXML -> Verovio (SVG) -> PNG + Ground Truth der Notenlinien.
-// Aufruf: npm run generate   (schreibt nach testdata/fixtures)
+// MusicXML -> Verovio (SVG) -> PNG + ground truth for staff lines, barlines and noteheads.
+// Usage: npm run generate   (writes to testdata/fixtures)
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,7 +9,7 @@ import { VerovioToolkit } from 'verovio/esm';
 import { makeScore } from './musicxml.mjs';
 
 const OUT = join(dirname(fileURLToPath(import.meta.url)), '../../testdata/fixtures');
-const PAGE = { width: 2100, height: 2970 }; // A4 in Zehntelmillimetern
+const PAGE = { width: 2100, height: 2970 }; // A4 in tenths of a millimeter
 const DPI = 200;
 
 const treble = { clef: 'G', low: 29, high: 40, style: 'simple' };
@@ -17,49 +17,51 @@ const bass = { clef: 'F', low: 16, high: 27, style: 'simple' };
 const SCORES = [
   {
     name: 'melody',
-    title: 'Melodie',
+    title: 'Melody',
     seed: 1,
     measures: 40,
+    bars: { 7: 'double', 13: 'repeat-start', 21: 'repeat-end' },
     beats: 4,
     beatType: 4,
     fifths: 1,
-    parts: [{ name: 'Flöte', staves: [treble] }],
+    parts: [{ name: 'Flute', staves: [treble] }],
   },
   {
     name: 'lyrics',
-    title: 'Lied',
+    title: 'Song',
     seed: 2,
     measures: 30,
     beats: 3,
     beatType: 4,
     fifths: -3,
-    parts: [{ name: 'Gesang', lyrics: true, staves: [treble] }],
+    parts: [{ name: 'Voice', lyrics: true, staves: [treble] }],
   },
   {
     name: 'piano',
-    title: 'Klavierstück',
+    title: 'Piano piece',
     seed: 3,
     measures: 24,
+    bars: { 2: 'double', 8: 'repeat-start', 13: 'repeat-end' },
     beats: 4,
     beatType: 4,
     fifths: 4,
     parts: [
-      { name: 'Klavier', staves: [{ ...treble, style: 'dense', chords: true }, { ...bass, style: 'dense', chords: true }] },
+      { name: 'Piano', staves: [{ ...treble, style: 'dense', chords: true }, { ...bass, style: 'dense', chords: true }] },
     ],
   },
   {
     name: 'ledger',
-    title: 'Hilfslinien',
+    title: 'Ledger lines',
     seed: 4,
     measures: 30,
     beats: 4,
     beatType: 4,
     fifths: 0,
-    parts: [{ name: 'Violine', staves: [{ clef: 'G', low: 38, high: 48, style: 'dense' }] }],
+    parts: [{ name: 'Violin', staves: [{ clef: 'G', low: 38, high: 48, style: 'dense' }] }],
   },
 ];
 
-/** Minimaler SVG-Parser: genügt für die regelmäßige Ausgabe von Verovio. */
+/** Minimal SVG parser, sufficient for the regular output of Verovio. */
 function parseSvg(svg) {
   const root = { tag: '#root', attrs: {}, children: [] };
   const stack = [root];
@@ -83,8 +85,8 @@ function* walk(node) {
   for (const c of node.children) yield* walk(c);
 }
 
-/** Linien jedes Notensystems in Pixeln; Verovio zeichnet sie taktweise, hier werden sie zusammengefasst. */
-function staffTruth(svg, pxWidth) {
+/** Lines and noteheads of each staff in pixels; Verovio draws them per measure, here they are joined. */
+function pageTruth(svg, pxWidth) {
   const root = parseSvg(svg);
   const scaleNode = [...walk(root)].find((n) => hasClass(n, 'definition-scale'));
   const margin = [...walk(scaleNode)].find((n) => hasClass(n, 'page-margin'));
@@ -98,7 +100,7 @@ function staffTruth(svg, pxWidth) {
         .filter((c) => c.tag === 'path')
         .slice(0, 5)
         .map((p) => p.attrs.d.match(/-?[\d.]+/g).map(Number));
-      if (lines.length !== 5) throw new Error(`Notensystem mit ${lines.length} Linien`);
+      if (lines.length !== 5) throw new Error(`Staff with ${lines.length} lines`);
       const top = lines[0][1];
       const entry = byTop.get(top) ?? { x0: Infinity, x1: -Infinity, ys: lines.map((l) => l[1]) };
       entry.x0 = Math.min(entry.x0, ...lines.map((l) => l[0]));
@@ -108,9 +110,57 @@ function staffTruth(svg, pxWidth) {
     staves.push(...byTop.values());
   }
   const round = (v) => Math.round(v * 1000) / 1000;
-  return staves
-    .sort((a, b) => a.ys[0] - b.ys[0])
-    .map((s) => ({ x0: round((s.x0 + tx) * k), x1: round((s.x1 + tx) * k), ys: s.ys.map((y) => round((y + ty) * k)) }));
+  staves.sort((a, b) => a.ys[0] - b.ys[0]);
+  return {
+    staves: staves.map((s) => ({ x0: round((s.x0 + tx) * k), x1: round((s.x1 + tx) * k), ys: s.ys.map((y) => round((y + ty) * k)) })),
+    barlines: barlineTruth(margin, staves).map((b) => ({ ...b, x: round((b.x + tx) * k) })),
+    heads: headTruth(margin, staves).map((h) => ({ ...h, x: round((h.x + tx) * k), y: round((h.y + ty) * k) })),
+  };
+}
+
+/** Barlines of each staff: center of all strokes and kind. */
+function barlineTruth(margin, staves) {
+  const out = [];
+  for (const bar of [...walk(margin)].filter((n) => hasClass(n, 'barLine'))) {
+    const strokes = bar.children
+      .filter((c) => c.tag === 'path')
+      .map((c) => ({ v: c.attrs.d.match(/-?[\d.]+/g).map(Number), width: Number(c.attrs['stroke-width']) }));
+    const dots = bar.children.filter((c) => c.tag !== 'path');
+    staves.forEach((s, staff) => {
+      const own = strokes.filter(({ v }) => Math.min(v[1], v[3]) <= s.ys[0] + 1 && Math.max(v[1], v[3]) >= s.ys[4] - 1);
+      if (own.length === 0) return;
+      const x0 = Math.min(...own.map((o) => o.v[0] - o.width / 2));
+      const x1 = Math.max(...own.map((o) => o.v[0] + o.width / 2));
+      const heavy = own.some((o) => o.width > 1.8 * Math.min(...own.map((p) => p.width)));
+      const dotX = dots.map((d) => Number(d.attrs.cx ?? d.attrs.transform?.match(/-?[\d.]+/g)[0]));
+      let kind = heavy ? 'final' : own.length > 1 ? 'double' : 'single';
+      if (dotX.length) kind = dotX[0] < x0 ? 'repeat-end' : 'repeat-start';
+      out.push({ staff, kind, x: (x0 + x1) / 2 });
+    });
+  }
+  return out.sort((a, b) => a.staff - b.staff || a.x - b.x);
+}
+
+/** SMuFL noteheads with their width in staff spacings (Bravura/Leipzig). */
+const HEADS = { E0A2: ['whole', 1.69], E0A3: ['hollow', 1.18], E0A4: ['filled', 1.18] };
+
+/** Center of each notehead with its staff and step (half staff spacings above the middle line). */
+function headTruth(margin, staves) {
+  const heads = [];
+  for (const staff of [...walk(margin)].filter((n) => hasClass(n, 'staff'))) {
+    const top = Number(staff.children.find((c) => c.tag === 'path').attrs.d.match(/-?[\d.]+/g)[1]);
+    const index = staves.findIndex((s) => s.ys[0] === top);
+    const { ys } = staves[index];
+    const spacing = (ys[4] - ys[0]) / 4;
+    for (const head of [...walk(staff)].filter((n) => hasClass(n, 'notehead'))) {
+      for (const use of head.children.filter((c) => c.tag === 'use')) {
+        const [kind, width] = HEADS[use.attrs['xlink:href'].slice(1, 5)];
+        const [x, y] = use.attrs.transform.match(/-?[\d.]+/g).map(Number);
+        heads.push({ staff: index, step: Math.round((2 * (ys[2] - y)) / spacing), kind, x: x + (width * spacing) / 2, y });
+      }
+    }
+  }
+  return heads;
 }
 
 const tk = new VerovioToolkit(await createVerovioModule());
@@ -118,20 +168,23 @@ mkdirSync(OUT, { recursive: true });
 for (const score of SCORES) {
   const xml = makeScore(score);
   tk.setOptions({ pageWidth: PAGE.width, pageHeight: PAGE.height, scale: 100, header: 'none', footer: 'none', staffLineWidth: 0.26, xmlIdSeed: score.seed });
-  if (!tk.loadData(xml)) throw new Error(`Verovio konnte ${score.name} nicht laden`);
+  if (!tk.loadData(xml)) throw new Error(`Verovio could not load ${score.name}`);
   const svg = tk.renderToSVG(1);
   const width = Math.round((PAGE.width / 254) * DPI);
-  // resvg kennt kein currentColor aus dem äußeren style-Block in verschachtelten SVGs
+  // resvg does not resolve currentColor from the outer style block in nested SVGs
   const png = new Resvg(svg.replaceAll('currentColor', 'black'), {
     fitTo: { mode: 'width', value: width },
     background: 'white',
   }).render();
-  const staves = staffTruth(svg, png.width);
+  const truth = pageTruth(svg, png.width);
   writeFileSync(join(OUT, `${score.name}.musicxml`), xml);
   writeFileSync(join(OUT, `${score.name}.png`), png.asPng());
   writeFileSync(
     join(OUT, `${score.name}.json`),
-    JSON.stringify({ width: png.width, height: png.height, staves }, null, 1) + '\n',
+    JSON.stringify({ width: png.width, height: png.height, ...truth }, null, 1)
+      // One line per list of numbers and per notehead
+      .replace(/\[\s+([-\d.,\s]+?)\s+\]/g, (_, v) => `[${v.replace(/\s+/g, ' ')}]`)
+      .replace(/\{\s+("staff"[^}]*?)\s+\}/g, (_, v) => `{ ${v.replace(/\s+/g, ' ')} }`) + '\n',
   );
-  console.log(`${score.name}: ${png.width}x${png.height}, ${staves.length} Notensysteme, ${tk.getPageCount()} Seite(n)`);
+  console.log(`${score.name}: ${png.width}x${png.height}, ${truth.staves.length} staves, ${truth.barlines.length} barlines, ${truth.heads.length} heads, ${tk.getPageCount()} page(s)`);
 }

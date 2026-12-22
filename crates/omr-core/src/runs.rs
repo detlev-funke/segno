@@ -1,8 +1,8 @@
-//! Vertikale Lauflängen und daraus geschätzte Grundmaße des Notensatzes.
+//! Vertical run lengths and the basic dimensions of the engraving estimated from them.
 
 use crate::binarize::BinaryImage;
 
-/// Zusammenhängender schwarzer Lauf in einer Spalte.
+/// Continuous black run in a column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Run {
     pub start: u32,
@@ -10,13 +10,13 @@ pub struct Run {
 }
 
 impl Run {
-    /// Mitte des Laufs; Pixel y deckt dabei den Bereich [y, y+1) ab.
+    /// Center of the run; pixel y covers the range [y, y+1).
     pub fn center(&self) -> f32 {
         self.start as f32 + self.len as f32 / 2.0
     }
 }
 
-/// Alle schwarzen vertikalen Läufe, spaltenweise und von oben nach unten sortiert.
+/// All black vertical runs, sorted by column and from top to bottom.
 pub struct ColumnRuns {
     runs: Vec<Run>,
     offsets: Vec<usize>,
@@ -26,13 +26,16 @@ impl ColumnRuns {
     pub fn new(img: &BinaryImage) -> Self {
         let mut columns: Vec<Vec<Run>> = vec![Vec::new(); img.width()];
         let mut open: Vec<Option<u32>> = vec![None; img.width()];
-        // Zeilenweise durchlaufen ist deutlich cachefreundlicher als spaltenweise.
+        // Going row by row is much more cache friendly than column by column.
         for y in 0..img.height() {
             for x in 0..img.width() {
                 match (img.get(x, y), open[x]) {
                     (true, None) => open[x] = Some(y as u32),
                     (false, Some(start)) => {
-                        columns[x].push(Run { start, len: y as u32 - start });
+                        columns[x].push(Run {
+                            start,
+                            len: y as u32 - start,
+                        });
                         open[x] = None;
                     }
                     _ => {}
@@ -43,7 +46,10 @@ impl ColumnRuns {
         let mut offsets = vec![0];
         for (mut column, open) in columns.into_iter().zip(open) {
             if let Some(start) = open {
-                column.push(Run { start, len: img.height() as u32 - start });
+                column.push(Run {
+                    start,
+                    len: img.height() as u32 - start,
+                });
             }
             runs.extend(column);
             offsets.push(runs.len());
@@ -60,20 +66,20 @@ impl ColumnRuns {
     }
 }
 
-/// Grundmaße in Pixeln.
+/// Basic dimensions in pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Scale {
-    /// Dicke einer Notenlinie.
+    /// Thickness of a staff line.
     pub thickness: f32,
-    /// Abstand von Linienmitte zu Linienmitte.
+    /// Distance from line center to line center.
     pub spacing: f32,
 }
 
-/// Schätzt Liniendicke und -abstand der Seite.
+/// Estimates the line thickness and staff spacing of the page.
 ///
-/// Statt schwarze und weiße Läufe getrennt zu zählen, wird die häufigste *Summe* benachbarter
-/// Läufe gesucht: Sie bleibt stabil, auch wenn die Liniendicke durch den Schwellwert schwankt.
-/// Der Wert ist nur ein Startpunkt; die Linienerkennung misst den Abstand lokal nach.
+/// Instead of counting black and white runs separately, this looks for the most frequent *sum* of
+/// neighboring runs: it stays stable even if the threshold makes the line thickness vary.
+/// The value is only a starting point; staff detection measures the spacing locally.
 pub fn estimate_scale(runs: &ColumnRuns) -> Option<Scale> {
     const MIN_SPACING: usize = 5;
     const MAX_SPACING: usize = 200;
@@ -112,7 +118,10 @@ pub fn estimate_scale(runs: &ColumnRuns) -> Option<Scale> {
     let lo = t.saturating_sub(1).max(1);
     let n: u32 = thick[lo..=t + 1].iter().sum();
     let thickness = (lo..=t + 1).map(|i| i as f32 * thick[i] as f32).sum::<f32>() / n.max(1) as f32;
-    Some(Scale { thickness: thickness.max(1.0), spacing })
+    Some(Scale {
+        thickness: thickness.max(1.0),
+        spacing,
+    })
 }
 
 #[cfg(test)]
@@ -122,14 +131,20 @@ mod tests {
     #[test]
     fn runs_include_image_borders() {
         let img = BinaryImage::from_fn(1, 6, |_, y| matches!(y, 0 | 3 | 4 | 5));
-        assert_eq!(ColumnRuns::new(&img).column(0), &[Run { start: 0, len: 1 }, Run { start: 3, len: 3 }]);
+        assert_eq!(
+            ColumnRuns::new(&img).column(0),
+            &[Run { start: 0, len: 1 }, Run { start: 3, len: 3 }]
+        );
     }
 
     #[test]
     fn scale_of_clean_staff() {
         let img = BinaryImage::from_fn(300, 100, |_, y| (20..80).contains(&y) && (y - 20) % 12 < 2);
         let s = estimate_scale(&ColumnRuns::new(&img)).unwrap();
-        assert!((s.spacing - 12.0).abs() < 0.01 && (s.thickness - 2.0).abs() < 0.01, "{s:?}");
+        assert!(
+            (s.spacing - 12.0).abs() < 0.01 && (s.thickness - 2.0).abs() < 0.01,
+            "{s:?}"
+        );
     }
 
     #[test]

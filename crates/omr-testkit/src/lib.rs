@@ -1,5 +1,5 @@
-//! Testseiten mit bekannter Lösung. Verzerrungen wirken auf Bild und Ground Truth zugleich,
-//! deshalb genügt es, die unverzerrten Seiten einzuchecken.
+//! Test pages with a known solution. Distortions apply to the image and the ground truth alike,
+//! so it is enough to check in the undistorted pages.
 
 use image::{GrayImage, Luma};
 use serde::Deserialize;
@@ -7,33 +7,80 @@ use std::path::PathBuf;
 
 pub const FIXTURES: [&str; 4] = ["melody", "lyrics", "piano", "ledger"];
 
-/// Benannte Verzerrungen für die Genauigkeitstests.
-pub const CASES: [(&str, fn(Page) -> Page); 12] = [
-    ("sauber", |p| p),
+pub type Distortion = fn(Page) -> Page;
+
+/// Named distortions for the accuracy tests.
+pub const CASES: [(&str, Distortion); 12] = [
+    ("clean", |p| p),
     ("150dpi", |p| p.scale(0.75)),
     ("400dpi", |p| p.scale(2.0)),
-    ("drehung-5", |p| p.rotate(-5.0)),
-    ("drehung-1", |p| p.rotate(-1.0)),
-    ("drehung+2", |p| p.rotate(2.0)),
-    ("drehung+5", |p| p.rotate(5.0)),
-    ("woelbung+30", |p| p.curl(30.0)),
-    ("woelbung-60", |p| p.curl(-60.0)),
-    ("perspektive", |p| p.perspective(0.25, 0.1, 255)),
+    ("rotation-5", |p| p.rotate(-5.0)),
+    ("rotation-1", |p| p.rotate(-1.0)),
+    ("rotation+2", |p| p.rotate(2.0)),
+    ("rotation+5", |p| p.rotate(5.0)),
+    ("curl+30", |p| p.curl(30.0)),
+    ("curl-60", |p| p.curl(-60.0)),
+    ("perspective", |p| p.perspective(0.25, 0.1, 255)),
     ("scan", |p| p.rotate(0.7).blur(1).noise(12.0, 0.004, 7)),
-    ("foto", |p| {
-        p.scale(1.5).curl(35.0).perspective(0.15, -0.08, 70).blur(1).shadow(235.0, 90.0).noise(5.0, 0.0, 3)
+    ("photo", |p| {
+        p.scale(1.5)
+            .curl(35.0)
+            .perspective(0.15, -0.08, 70)
+            .blur(1)
+            .shadow(235.0, 90.0)
+            .noise(5.0, 0.0, 3)
     }),
 ];
 
-/// Seite mit den wahren Notenlinien.
+/// Page with its true staff lines, noteheads and barlines.
 #[derive(Clone)]
 pub struct Page {
     pub image: GrayImage,
     pub staves: Vec<TruthStaff>,
+    pub heads: Vec<TruthHead>,
+    pub barlines: Vec<TruthBarline>,
 }
 
-/// Fünf Linien von oben nach unten, je als dichte Punktfolge von links nach rechts.
-#[derive(Clone)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TruthBar {
+    Single,
+    Double,
+    Final,
+    RepeatStart,
+    RepeatEnd,
+}
+
+/// Center of a barline on the middle line of its staff.
+#[derive(Clone, Copy, Debug)]
+pub struct TruthBarline {
+    pub staff: usize,
+    pub kind: TruthBar,
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TruthKind {
+    Filled,
+    Hollow,
+    Whole,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct TruthHead {
+    /// Index of the staff, counted from the top.
+    pub staff: usize,
+    /// Half staff spacings above the middle line.
+    pub step: i32,
+    pub kind: TruthKind,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Five lines from top to bottom, each as a dense point sequence from left to right.
+#[derive(Clone, Deserialize)]
 pub struct TruthStaff {
     pub lines: Vec<Vec<(f32, f32)>>,
 }
@@ -41,6 +88,43 @@ pub struct TruthStaff {
 #[derive(Deserialize)]
 struct Json {
     staves: Vec<JsonStaff>,
+    heads: Vec<TruthHead>,
+    barlines: Vec<JsonBarline>,
+}
+
+#[derive(Deserialize)]
+struct JsonBarline {
+    staff: usize,
+    kind: TruthBar,
+    x: f32,
+}
+
+#[derive(Deserialize)]
+struct RealMeasure {
+    system: usize,
+    bar: TruthBar,
+    x1: f32,
+}
+
+#[derive(Deserialize)]
+struct RealStaves {
+    staves: Vec<TruthStaff>,
+}
+
+#[derive(Deserialize)]
+struct RealPositions {
+    measures: Vec<RealMeasure>,
+    heads: Vec<RealHead>,
+}
+
+#[derive(Deserialize)]
+struct RealHead {
+    #[serde(rename = "staffIndex")]
+    staff: usize,
+    step: i32,
+    kind: TruthKind,
+    x: f32,
+    y: f32,
 }
 
 #[derive(Deserialize)]
@@ -55,22 +139,109 @@ pub fn fixture_path(name: &str, ext: &str) -> PathBuf {
 }
 
 pub fn load(name: &str) -> Page {
-    let image = image::open(fixture_path(name, "png")).expect("Fixture-Bild").into_luma8();
+    let image = image::open(fixture_path(name, "png"))
+        .expect("fixture image")
+        .into_luma8();
     let json = std::fs::read_to_string(fixture_path(name, "json")).expect("Fixture-JSON");
-    let truth: Json = serde_json::from_str(&json).expect("gültiges JSON");
+    let truth: Json = serde_json::from_str(&json).expect("valid JSON");
     let staves = truth
         .staves
         .iter()
         .map(|s| {
             let n = ((s.x1 - s.x0) / 5.0).ceil() as usize;
-            let line = |y: f32| (0..=n).map(|i| (s.x0 + (s.x1 - s.x0) * i as f32 / n as f32, y)).collect();
-            TruthStaff { lines: s.ys.iter().map(|&y| line(y)).collect() }
+            let line = |y: f32| {
+                (0..=n)
+                    .map(|i| (s.x0 + (s.x1 - s.x0) * i as f32 / n as f32, y))
+                    .collect()
+            };
+            TruthStaff {
+                lines: s.ys.iter().map(|&y| line(y)).collect(),
+            }
         })
         .collect();
-    Page { image, staves }
+    let barlines = truth
+        .barlines
+        .iter()
+        .map(|b| {
+            let ys = &truth.staves[b.staff].ys;
+            TruthBarline {
+                staff: b.staff,
+                kind: b.kind,
+                x: b.x,
+                y: ys[2],
+            }
+        })
+        .collect();
+    Page {
+        image,
+        staves,
+        heads: truth.heads,
+        barlines,
+    }
 }
 
-/// Zufallsgenerator für reproduzierbares Rauschen (xorshift).
+/// Manually verified real pages from `testdata/private` (a separate, private repo). Empty without access.
+pub fn load_real() -> Vec<(String, Page)> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/private");
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut pages: Vec<(String, Page)> = entries
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|dir| dir.join("staves.json").exists())
+        .map(|dir| {
+            let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+            let staves: RealStaves = serde_json::from_str(&read("staves.json")).expect("staves.json");
+            let positions: RealPositions = serde_json::from_str(&read("positions.json")).expect("positions.json");
+            let heads = positions
+                .heads
+                .iter()
+                .map(|h| TruthHead {
+                    staff: h.staff,
+                    step: h.step,
+                    kind: h.kind,
+                    x: h.x,
+                    y: h.y,
+                })
+                .collect();
+            // Barlines run through all staves of a system.
+            let systems = positions.measures.iter().map(|m| m.system + 1).max().unwrap_or(1);
+            let per_system = staves.staves.len() / systems;
+            let barlines = positions
+                .measures
+                .iter()
+                .flat_map(|m| (0..per_system).map(move |i| (m.system * per_system + i, m)))
+                .map(|(staff, m)| {
+                    let middle = &staves.staves[staff].lines[2];
+                    let near = middle
+                        .iter()
+                        .min_by(|a, b| (a.0 - m.x1).abs().total_cmp(&(b.0 - m.x1).abs()));
+                    TruthBarline {
+                        staff,
+                        kind: m.bar,
+                        x: m.x1,
+                        y: near.expect("line").1,
+                    }
+                })
+                .collect();
+            let image = image::open(dir.join("page.jpg")).expect("page.jpg").into_luma8();
+            let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+            (
+                name,
+                Page {
+                    image,
+                    staves: staves.staves,
+                    heads,
+                    barlines,
+                },
+            )
+        })
+        .collect();
+    pages.sort_by(|a, b| a.0.cmp(&b.0));
+    pages
+}
+
+/// Random generator for reproducible noise (xorshift).
 struct Rng(u64);
 
 impl Rng {
@@ -81,15 +252,15 @@ impl Rng {
         (self.0 >> 40) as f32 / (1u64 << 24) as f32
     }
 
-    /// Näherungsweise normalverteilt, σ = 1.
+    /// Approximately normally distributed, σ = 1.
     fn normal(&mut self) -> f32 {
         ((0..12).map(|_| self.uniform()).sum::<f32>()) - 6.0
     }
 }
 
 impl Page {
-    /// Tastet die Seite neu ab. `source` bildet Zielpunkte auf Quellpunkte ab und muss glatt und
-    /// umkehrbar sein; `background` füllt alles außerhalb der Seite.
+    /// Resamples the page. `source` maps target points to source points and has to be smooth and
+    /// invertible; `background` fills everything outside the page.
     pub fn warp(&self, width: u32, height: u32, background: u8, source: impl Fn(f32, f32) -> (f32, f32)) -> Page {
         let image = GrayImage::from_fn(width, height, |x, y| {
             let (sx, sy) = source(x as f32 + 0.5, y as f32 + 0.5);
@@ -99,17 +270,42 @@ impl Page {
         let staves = self
             .staves
             .iter()
-            .map(|s| TruthStaff { lines: s.lines.iter().map(|l| l.iter().map(map).collect()).collect() })
+            .map(|s| TruthStaff {
+                lines: s.lines.iter().map(|l| l.iter().map(map).collect()).collect(),
+            })
             .collect();
-        Page { image, staves }
+        let heads = self
+            .heads
+            .iter()
+            .map(|h| {
+                let (x, y) = map(&(h.x, h.y));
+                TruthHead { x, y, ..*h }
+            })
+            .collect();
+        let barlines = self
+            .barlines
+            .iter()
+            .map(|b| {
+                let (x, y) = map(&(b.x, b.y));
+                TruthBarline { x, y, ..*b }
+            })
+            .collect();
+        Page {
+            image,
+            staves,
+            heads,
+            barlines,
+        }
     }
 
     pub fn scale(&self, factor: f32) -> Page {
         let (w, h) = self.image.dimensions();
-        self.warp((w as f32 * factor) as u32, (h as f32 * factor) as u32, 255, |x, y| (x / factor, y / factor))
+        self.warp((w as f32 * factor) as u32, (h as f32 * factor) as u32, 255, |x, y| {
+            (x / factor, y / factor)
+        })
     }
 
-    /// Drehung um die Seitenmitte auf vergrößerter Fläche.
+    /// Rotation around the page center on an enlarged canvas.
     pub fn rotate(&self, degrees: f32) -> Page {
         let (w, h) = (self.image.width() as f32, self.image.height() as f32);
         let (sin, cos) = degrees.to_radians().sin_cos();
@@ -120,18 +316,21 @@ impl Page {
         })
     }
 
-    /// Schräg von unten fotografiert: Der obere Rand erscheint um `strength` schmaler. `tilt` kippt seitlich.
+    /// Photographed at an angle from below: the top edge appears narrower by `strength`. `tilt` tips it sideways.
     pub fn perspective(&self, strength: f32, tilt: f32, background: u8) -> Page {
         let (w, h) = (self.image.width() as f32, self.image.height() as f32);
         self.warp(w as u32, h as u32, background, move |x, y| {
             let (u, v) = (x / w - 0.5, y / h - 0.5);
             let d = 1.0 + strength * v + tilt * u;
-            // 1,08: etwas Rand, damit nichts aus dem Bild ragt.
-            (((1.08 + strength / 2.0) * u / d + 0.5) * w, ((1.08 + strength / 2.0) * v / d + 0.5) * h)
+            // 1.08: a bit of margin, so that nothing sticks out of the image.
+            (
+                ((1.08 + strength / 2.0) * u / d + 0.5) * w,
+                ((1.08 + strength / 2.0) * v / d + 0.5) * h,
+            )
         })
     }
 
-    /// Gewölbte Buchseite: Zeilen biegen sich um bis zu `amplitude` Pixel, unten stärker als oben.
+    /// Curved book page: rows bend by up to `amplitude` pixels, more at the bottom than at the top.
     pub fn curl(&self, amplitude: f32) -> Page {
         let (w, h) = (self.image.width() as f32, self.image.height() as f32);
         let pad = amplitude.abs() * 1.5;
@@ -155,10 +354,13 @@ impl Page {
                 Luma([(sum / (2 * radius + 1) as u32) as u8])
             })
         };
-        Page { image: pass(&pass(&self.image, 1, 0), 0, 1), staves: self.staves.clone() }
+        Page {
+            image: pass(&pass(&self.image, 1, 0), 0, 1),
+            ..self.clone()
+        }
     }
 
-    /// Gauß-Rauschen plus vereinzelte schwarze und weiße Störpixel.
+    /// Gaussian noise plus occasional black and white specks.
     pub fn noise(&self, sigma: f32, speckle: f32, seed: u64) -> Page {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let mut out = self.clone();
@@ -175,7 +377,7 @@ impl Page {
         out
     }
 
-    /// Papierhelligkeit fällt diagonal von `bright` auf `dark` ab; Tinte wird grau statt schwarz.
+    /// The paper brightness falls diagonally from `bright` to `dark`; ink turns gray instead of black.
     pub fn shadow(&self, bright: f32, dark: f32) -> Page {
         let (w, h) = (self.image.width() as f32, self.image.height() as f32);
         let mut out = self.clone();
@@ -187,7 +389,7 @@ impl Page {
     }
 }
 
-/// Newton-Verfahren mit numerischer Ableitung: findet p mit source(p) = (x, y).
+/// Newton's method with a numerical derivative: finds p with source(p) = (x, y).
 fn invert(source: &impl Fn(f32, f32) -> (f32, f32), x: f32, y: f32, w: u32, h: u32) -> (f32, f32) {
     let (mut px, mut py) = (w as f32 / 2.0, h as f32 / 2.0);
     for _ in 0..30 {
@@ -226,7 +428,7 @@ fn sample(img: &GrayImage, x: f32, y: f32, outside: f32) -> f32 {
 mod tests {
     use super::*;
 
-    /// Die Wahrheit muss nach jeder Verzerrung noch auf Tinte liegen, sonst messen die Tests Unsinn.
+    /// After every distortion the truth still has to lie on ink, otherwise the tests measure nonsense.
     #[test]
     fn truth_follows_the_image() {
         let page = load("melody");
@@ -243,7 +445,11 @@ mod tests {
                 .iter()
                 .filter(|p| sample(&page.image, p.0, p.1, 255.0) < 140.0)
                 .count();
-            assert!(dark as f32 > 0.97 * points.len() as f32, "Fall {i}: {dark}/{}", points.len());
+            assert!(
+                dark as f32 > 0.97 * points.len() as f32,
+                "Case {i}: {dark}/{}",
+                points.len()
+            );
         }
     }
 }
