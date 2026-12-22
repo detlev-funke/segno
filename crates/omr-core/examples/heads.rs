@@ -1,6 +1,8 @@
 //! Visual check of the noteheads: `cargo run --release -p omr-core --example heads -- <page> [case] <output.png>`
 use image::{Rgb, RgbImage, imageops};
-use omr_core::{Binarization, BinaryImage, clean_staves, detect_barlines, detect_heads, detect_staves, level};
+use omr_core::{
+    Binarization, BinaryImage, clean_staves, detect_barlines, detect_dynamics, detect_heads, detect_staves, level,
+};
 use omr_testkit::{CASES, load, load_real};
 
 fn main() {
@@ -16,7 +18,7 @@ fn main() {
     // Staff images without lines, one below the other; heads green, barlines red, truth as blue dots
     let clean = clean_staves(&gray, &staves);
     let barlines = detect_barlines(&clean);
-    let found = detect_heads(&clean, &barlines);
+    let found = detect_heads(&clean, &barlines, &detect_dynamics(&clean));
     let width = clean.iter().map(|c| c.ink.width()).max().unwrap_or(1) as u32;
     let height: u32 = clean.iter().map(|c| c.ink.height() as u32 + 8).sum();
     let mut out = RgbImage::from_pixel(width, height, Rgb([255, 255, 255]));

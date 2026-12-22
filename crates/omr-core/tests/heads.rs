@@ -1,7 +1,8 @@
 //! Measures notehead detection against the ground truth.
 
 use omr_core::{
-    Binarization, BinaryImage, HeadKind, NoteHead, clean_staves, detect_barlines, detect_heads, detect_staves, level,
+    Binarization, BinaryImage, HeadKind, NoteHead, clean_staves, detect_barlines, detect_dynamics, detect_heads,
+    detect_staves, level,
 };
 use omr_testkit::{CASES, Page, TruthHead, TruthKind, load, load_real};
 
@@ -43,7 +44,7 @@ fn evaluate(label: &str, page: &Page) -> Score {
     let t1 = start.elapsed();
     let views = clean_staves(&gray, &staves);
     let barlines = detect_barlines(&views);
-    let mut found: Vec<NoteHead> = detect_heads(&views, &barlines);
+    let mut found: Vec<NoteHead> = detect_heads(&views, &barlines, &detect_dynamics(&views));
     let t2 = start.elapsed();
     let mut score = Score {
         truth: page.heads.len(),

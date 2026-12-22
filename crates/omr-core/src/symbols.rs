@@ -99,6 +99,23 @@ impl Cover {
     }
 }
 
+impl Cover {
+    /// Mean coverage including the rows at line height; outside the image is paper.
+    pub fn mean_all(&self, x: i32, y: i32, spans: &[Span]) -> f32 {
+        let (mut sum, mut n) = (0.0, 0);
+        for s in spans {
+            n += s.x1 - s.x0;
+            let y = y + s.dy;
+            if y < 0 || y >= self.height as i32 {
+                continue;
+            }
+            let at = |x: i32| self.sums[y as usize * (self.width + 1) + x.clamp(0, self.width as i32) as usize];
+            sum += at(x + s.x1) - at(x + s.x0);
+        }
+        if n == 0 { 0.0 } else { sum / n as f32 }
+    }
+}
+
 /// Rows of pixels of an area around the origin, described by `contains`.
 pub fn spans(reach: i32, contains: impl Fn(f32, f32) -> bool) -> Vec<Span> {
     let mut out = Vec::new();

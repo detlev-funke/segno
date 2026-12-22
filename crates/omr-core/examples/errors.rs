@@ -4,7 +4,8 @@
 //! Blue: barlines.
 use image::{Rgb, RgbImage, imageops};
 use omr_core::{
-    Binarization, BinaryImage, HeadKind, clean_staves, detect_barlines, detect_heads, detect_staves, level,
+    Binarization, BinaryImage, HeadKind, clean_staves, detect_barlines, detect_dynamics, detect_heads, detect_staves,
+    level,
 };
 use omr_testkit::{CASES, TruthKind, load, load_real};
 
@@ -21,7 +22,7 @@ fn main() {
     let staves = detect_staves(&BinaryImage::from_level(&gray));
     let views = clean_staves(&gray, &staves);
     let bars = detect_barlines(&views);
-    let mut found = detect_heads(&views, &bars);
+    let mut found = detect_heads(&views, &bars, &detect_dynamics(&views));
 
     let (w, h) = page.image.dimensions();
     let big = imageops::resize(&page.image, w * ZOOM, h * ZOOM, imageops::FilterType::Triangle);

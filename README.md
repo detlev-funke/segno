@@ -3,7 +3,7 @@
 Recognizes printed sheet music with classic image processing and rules, **without ML**. The goal is MusicXML,
 in the browser (WASM) and in an app. The concept is described in [docs/OMR-DESIGN.md](docs/OMR-DESIGN.md).
 
-**Status:** milestone 2 – staves, straightening, barlines, noteheads with their pitch step. Rests, flags, beams,
+**Status:** milestone 2 – staves, straightening, barlines, dynamics, noteheads with their pitch step. Rests, flags, beams,
 dots and accidentals are still missing, and so is the MusicXML output.
 
 ## Layout
@@ -34,3 +34,8 @@ Draws what is still wrong on a test page:
 ```bash
 cargo run --release -p omr-core --example errors -- piano scan errors.png
 ```
+
+## Third-party material
+
+The letter and symbol shapes in `crates/omr-core/src/glyphs.rs` are drawn from the music font
+[Leipzig](https://github.com/rism-digital/leipzig), SIL Open Font License 1.1.

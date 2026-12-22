@@ -72,7 +72,7 @@ function beamTags(cell, i) {
 const SYLLABLES = ['la', 'ri', 'do', 'sol', 'mein', 'Herz', 'und', 'Licht', 'der', 'Mai', 'ist', 'nun'];
 
 /**
- * opts: { title, seed, measures, bars: { measure: 'double' | 'repeat-start' | 'repeat-end' }, beats, beatType, fifths, parts: [{ name, staves: [{ clef, low, high, style, chords }], lyrics }] }
+ * opts: { title, seed, measures, bars: { measure: 'double' | 'repeat-start' | 'repeat-end' }, dynamics: { measure: 'mf' }, beats, beatType, fifths, parts: [{ name, staves: [{ clef, low, high, style, chords }], lyrics }] }
  * low/high are diatonic steps (octave * 7 + step).
  */
 export function makeScore(opts) {
@@ -95,6 +95,8 @@ export function makeScore(opts) {
         });
         xml += '</attributes>';
       }
+      const dynamic = pi === 0 && opts.dynamics?.[m];
+      if (dynamic) xml += `<direction placement="below"><direction-type><dynamics><${dynamic}/></dynamics></direction-type><staff>1</staff></direction>`;
       part.staves.forEach((s, si) => {
         if (si > 0) xml += `<backup><duration>${measureLen}</duration></backup>`;
         for (const cell of fillMeasure(r, measureLen, s.style)) {

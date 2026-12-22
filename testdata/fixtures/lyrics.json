@@ -60,6 +60,7 @@
   { "staff": 4, "kind": "single", "x": 667.822 },
   { "staff": 4, "kind": "final", "x": 835.487 }
  ],
+ "dynamics": [],
  "heads": [
   { "staff": 0, "step": 0, "kind": "filled", "x": 303.722, "y": 110.267 },
   { "staff": 0, "step": 1, "kind": "filled", "x": 385.634, "y": 103.178 },

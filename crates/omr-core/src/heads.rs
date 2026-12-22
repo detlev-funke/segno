@@ -6,7 +6,8 @@
 
 use crate::barlines::{Barline, measure_index};
 use crate::dewarp::DewarpOptions;
-use crate::symbols::{CleanStaff, Cover, Span, spans};
+use crate::dynamics::Dynamic;
+use crate::symbols::{CleanStaff, Span, spans};
 
 /// Possible value with its probability; decisions are left to the rhythm solver.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -57,13 +58,14 @@ const CUE_SIZE: f32 = 0.75;
 /// Clef at the start of the line; no note can come before it.
 const CLEF_WIDTH: f32 = 3.6;
 
-/// Searches the heads between the barlines, which are already known.
-pub fn detect_heads(staves: &[CleanStaff], barlines: &[Barline]) -> Vec<NoteHead> {
+/// Searches the heads between the barlines and outside the dynamics, which are already known.
+pub fn detect_heads(staves: &[CleanStaff], barlines: &[Barline], dynamics: &[Dynamic]) -> Vec<NoteHead> {
     let mut all = Vec::new();
     for (i, staff) in staves.iter().enumerate() {
         let bars = barlines.iter().filter(|b| b.staff == i).copied().collect();
-        all.extend(StaffFinder::new(staff, i, bars).find());
+        all.extend(StaffFinder::new(staff, i, bars, dynamics).find());
     }
+    all.retain(|h: &NoteHead| !dynamics.iter().any(|d| d.contains(h.x, h.y)));
     let mut heads = resolve_neighbours(all, staves);
     for h in &mut heads {
         h.measure = measure_index(barlines, h.staff, h.x);
@@ -174,7 +176,7 @@ const MIN_RIM: f32 = 0.7;
 const MIN_INK: f32 = 0.3;
 
 impl<'a> StaffFinder<'a> {
-    fn new(staff: &'a CleanStaff, index: usize, bars: Vec<Barline>) -> Self {
+    fn new(staff: &'a CleanStaff, index: usize, bars: Vec<Barline>, dynamics: &[Dynamic]) -> Self {
         let s = staff.spacing;
         let reach = (staff.ink.height() as f32 / s) as i32 - 1;
         let first_x = (DewarpOptions::default().margin_x + CLEF_WIDTH) * s;
@@ -188,7 +190,7 @@ impl<'a> StaffFinder<'a> {
             index,
             s,
             first_x,
-            runs: run_widths(&staff.cover),
+            runs: run_widths(staff, dynamics),
         }
     }
 
@@ -579,7 +581,9 @@ fn without_accidentals(strokes: &[Stem], s: f32) -> Vec<Stem> {
 }
 
 /// For each pixel, the width of the dark horizontal run it belongs to.
-fn run_widths(cover: &Cover) -> Vec<u16> {
+/// Dynamics count as paper: right below a head they would make its stem longer.
+fn run_widths(staff: &CleanStaff, dynamics: &[Dynamic]) -> Vec<u16> {
+    let cover = &staff.cover;
     let (w, h) = (cover.width(), cover.height());
     let mut out = vec![0u16; w * h];
     for y in 0..h {
@@ -591,6 +595,17 @@ fn run_widths(cover: &Cover) -> Vec<u16> {
             }
             (start..x).for_each(|i| out[y * w + i] = (x - start) as u16);
             x += 1;
+        }
+        if !dynamics.is_empty() {
+            for x in (0..w)
+                .filter(|&x| cover.known(y) && out[y * w + x] > 0)
+                .collect::<Vec<_>>()
+            {
+                let (px, py) = staff.geometry.to_page(x as f32 + 0.5, y as f32 + 0.5);
+                if dynamics.iter().any(|d| d.contains(px, py)) {
+                    out[y * w + x] = 0;
+                }
+            }
         }
     }
     out

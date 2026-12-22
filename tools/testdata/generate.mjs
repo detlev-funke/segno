@@ -1,4 +1,4 @@
-// MusicXML -> Verovio (SVG) -> PNG + ground truth for staff lines, barlines and noteheads.
+// MusicXML -> Verovio (SVG) -> PNG + ground truth for staff lines, barlines, noteheads and dynamics.
 // Usage: npm run generate   (writes to testdata/fixtures)
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -21,6 +21,7 @@ const SCORES = [
     seed: 1,
     measures: 40,
     bars: { 7: 'double', 13: 'repeat-start', 21: 'repeat-end' },
+    dynamics: { 1: 'p', 5: 'mf', 9: 'f', 14: 'pp', 18: 'mp', 22: 'ff', 26: 'p', 30: 'f', 34: 'mf', 38: 'p' },
     beats: 4,
     beatType: 4,
     fifths: 1,
@@ -42,6 +43,7 @@ const SCORES = [
     seed: 3,
     measures: 24,
     bars: { 2: 'double', 8: 'repeat-start', 13: 'repeat-end' },
+    dynamics: { 1: 'f', 3: 'p', 5: 'mf', 7: 'pp', 9: 'mp', 11: 'ff', 13: 'p' },
     beats: 4,
     beatType: 4,
     fifths: 4,
@@ -114,6 +116,7 @@ function pageTruth(svg, pxWidth) {
   return {
     staves: staves.map((s) => ({ x0: round((s.x0 + tx) * k), x1: round((s.x1 + tx) * k), ys: s.ys.map((y) => round((y + ty) * k)) })),
     barlines: barlineTruth(margin, staves).map((b) => ({ ...b, x: round((b.x + tx) * k) })),
+    dynamics: dynamicTruth(root, margin).map((d) => ({ ...d, x: round((d.x + tx) * k), y: round((d.y + ty) * k) })),
     heads: headTruth(margin, staves).map((h) => ({ ...h, x: round((h.x + tx) * k), y: round((h.y + ty) * k) })),
   };
 }
@@ -139,6 +142,26 @@ function barlineTruth(margin, staves) {
     });
   }
   return out.sort((a, b) => a.staff - b.staff || a.x - b.x);
+}
+
+/** Dynamics as one SMuFL glyph each. */
+const DYNAMICS = { E520: 'p', E522: 'f', E52B: 'pp', E52C: 'mp', E52D: 'mf', E52F: 'ff' };
+
+/** Center of each dynamic mark. */
+function dynamicTruth(root, margin) {
+  const outlines = Object.fromEntries([...walk(root)].filter((n) => n.tag === 'path' && n.attrs.id).map((n) => [n.attrs.id, n.attrs.d]));
+  return [...walk(margin)].filter((n) => hasClass(n, 'dynam')).map((n) => {
+    const use = n.children.find((c) => c.tag === 'use');
+    const id = use.attrs['xlink:href'].slice(1);
+    const v = outlines[id].match(/-?[\d.]+/g).map(Number);
+    const [x, y, scale] = use.attrs.transform.match(/-?[\d.]+/g).map(Number);
+    const mid = (values) => (Math.min(...values) + Math.max(...values)) / 2;
+    return {
+      mark: DYNAMICS[id.slice(0, 4)],
+      x: x + scale * mid(v.filter((_, i) => i % 2 === 0)),
+      y: y - scale * mid(v.filter((_, i) => i % 2 === 1)),
+    };
+  });
 }
 
 /** SMuFL noteheads with their width in staff spacings (Bravura/Leipzig). */
@@ -184,7 +207,7 @@ for (const score of SCORES) {
     JSON.stringify({ width: png.width, height: png.height, ...truth }, null, 1)
       // One line per list of numbers and per notehead
       .replace(/\[\s+([-\d.,\s]+?)\s+\]/g, (_, v) => `[${v.replace(/\s+/g, ' ')}]`)
-      .replace(/\{\s+("staff"[^}]*?)\s+\}/g, (_, v) => `{ ${v.replace(/\s+/g, ' ')} }`) + '\n',
+      .replace(/\{\s+("(?:staff|mark)"[^}]*?)\s+\}/g, (_, v) => `{ ${v.replace(/\s+/g, ' ')} }`) + '\n',
   );
-  console.log(`${score.name}: ${png.width}x${png.height}, ${truth.staves.length} staves, ${truth.barlines.length} barlines, ${truth.heads.length} heads, ${tk.getPageCount()} page(s)`);
+  console.log(`${score.name}: ${png.width}x${png.height}, ${truth.staves.length} staves, ${truth.barlines.length} barlines, ${truth.heads.length} heads, ${truth.dynamics.length} dynamics, ${tk.getPageCount()} page(s)`);
 }

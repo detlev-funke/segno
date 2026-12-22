@@ -281,6 +281,7 @@ export function toOnsets(score) {
           voice: v.voice,
           secondary: v.voice % 4 !== 1,
           cue: n.cue,
+          dynamic: n.directions.find((d) => !'<>|'.includes(d)),
           kind: n.type === 'whole' ? 'whole' : n.type === 'half' ? 'hollow' : 'filled',
           pitches: n.pitches.map((p) => ({
             step: p.step,

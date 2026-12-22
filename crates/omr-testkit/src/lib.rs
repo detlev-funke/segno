@@ -32,13 +32,24 @@ pub const CASES: [(&str, Distortion); 12] = [
     }),
 ];
 
-/// Page with its true staff lines, noteheads and barlines.
+/// Page with its true staff lines, noteheads, barlines and dynamics.
 #[derive(Clone)]
 pub struct Page {
     pub image: GrayImage,
     pub staves: Vec<TruthStaff>,
     pub heads: Vec<TruthHead>,
     pub barlines: Vec<TruthBarline>,
+    pub dynamics: Vec<TruthDynamic>,
+    /// `false`: the positions of the dynamics are those of the notes they belong to.
+    pub exact_dynamics: bool,
+}
+
+/// Center of a dynamic mark such as "mf".
+#[derive(Clone, Debug, Deserialize)]
+pub struct TruthDynamic {
+    pub mark: String,
+    pub x: f32,
+    pub y: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -90,6 +101,7 @@ struct Json {
     staves: Vec<JsonStaff>,
     heads: Vec<TruthHead>,
     barlines: Vec<JsonBarline>,
+    dynamics: Vec<TruthDynamic>,
 }
 
 #[derive(Deserialize)]
@@ -115,6 +127,7 @@ struct RealStaves {
 struct RealPositions {
     measures: Vec<RealMeasure>,
     heads: Vec<RealHead>,
+    dynamics: Vec<TruthDynamic>,
 }
 
 #[derive(Deserialize)]
@@ -177,6 +190,8 @@ pub fn load(name: &str) -> Page {
         staves,
         heads: truth.heads,
         barlines,
+        dynamics: truth.dynamics,
+        exact_dynamics: true,
     }
 }
 
@@ -233,6 +248,8 @@ pub fn load_real() -> Vec<(String, Page)> {
                     staves: staves.staves,
                     heads,
                     barlines,
+                    dynamics: positions.dynamics,
+                    exact_dynamics: false,
                 },
             )
         })
@@ -290,11 +307,25 @@ impl Page {
                 TruthBarline { x, y, ..*b }
             })
             .collect();
+        let dynamics = self
+            .dynamics
+            .iter()
+            .map(|d| {
+                let (x, y) = map(&(d.x, d.y));
+                TruthDynamic {
+                    x,
+                    y,
+                    mark: d.mark.clone(),
+                }
+            })
+            .collect();
         Page {
             image,
             staves,
             heads,
             barlines,
+            dynamics,
+            exact_dynamics: self.exact_dynamics,
         }
     }
 
