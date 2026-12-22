@@ -14,7 +14,7 @@ function parseNote(token) {
   duration = duration * 2 - duration / 2 ** dots.length;
   const note = {
     token, type: TYPES[den], dots: dots.length, duration,
-    pitches: [], slurs: [], directions: [], beam: null, stem: null, fermata: false,
+    pitches: [], slurs: [], directions: [], beam: null, stem: null, fermata: false, cue: false, right: false,
   };
   if (head !== 'r') {
     note.pitches = head.split('+').map((p) => {
@@ -28,12 +28,14 @@ function parseNote(token) {
       };
     });
   }
-  const rest = tail.replace(/@(ppp|pp|p|mp|mf|fff|ff|f|sfz|sf)|([()])(\d)|([ud~^[\]<>|])/g, (_, dyn, paren, label, flag) => {
+  const rest = tail.replace(/@(ppp|pp|p|mp|mf|fff|ff|f|sfz|sf)|([()])(\d)|([ud~^[\]<>|*&])/g, (_, dyn, paren, label, flag) => {
     if (dyn) note.directions.push(dyn);
     else if (paren) note.slurs.push({ start: paren === '(', label });
     else if (flag === 'u' || flag === 'd') note.stem = flag === 'u' ? 'up' : 'down';
     else if (flag === '~') note.pitches.forEach((p) => (p.tie = true));
     else if (flag === '^') note.fermata = true;
+    else if (flag === '*') note.cue = true;
+    else if (flag === '&') note.right = true;
     else if (flag === '[' || flag === ']') note.beam = flag;
     else note.directions.push(flag);
     return '';
@@ -165,6 +167,9 @@ export function validate(score) {
   return problems;
 }
 
+/** Stabile Kennung, unter der eine Note auch im Neusatz wiederzufinden ist. */
+export const noteId = (measure, voice, note, pitch) => `m${measure.name}-v${voice.voice}-n${note}-${pitch}`;
+
 const esc = (s) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
 
 function directionXml(d, staff) {
@@ -199,12 +204,12 @@ export function toMusicXml(score, { systemBreak = 'system' } = {}) {
     m.voices.forEach((v, vi) => {
       if (vi > 0) xml += `<backup><duration>${m.voices[vi - 1].notes.reduce((s, n) => s + n.duration, 0)}</duration></backup>\n`;
       let beamed = false;
-      for (const n of v.notes) {
+      v.notes.forEach((n, ni) => {
         xml += n.directions.filter((d) => d !== '|').map((d) => directionXml(d, v.staff)).join('');
         const beam = n.beam === '[' ? 'begin' : n.beam === ']' ? 'end' : beamed ? 'continue' : null;
         beamed = n.beam === '[' || (beamed && n.beam !== ']');
         const tail = `<duration>${n.duration}</duration>`;
-        const common = `<voice>${v.voice}</voice><type>${n.type}</type>${'<dot/>'.repeat(n.dots)}`;
+        const common = `<voice>${v.voice}</voice><type${n.cue ? ' size="cue"' : ''}>${n.type}</type>${'<dot/>'.repeat(n.dots)}`;
         if (!n.pitches.length) {
           xml += `<note><rest/>${tail}${common}<staff>${v.staff}</staff></note>\n`;
         }
@@ -224,7 +229,7 @@ export function toMusicXml(score, { systemBreak = 'system' } = {}) {
             }
             if (n.fermata) notations += '<fermata type="upright"/>';
           }
-          xml += `<note>${i ? '<chord/>' : ''}<pitch><step>${p.step}</step>${p.alter ? `<alter>${p.alter}</alter>` : ''}<octave>${p.octave}</octave></pitch>${tail}`;
+          xml += `<note id="${noteId(m, v, ni, i)}"${n.right ? ' relative-x="15"' : ''}>${i ? '<chord/>' : ''}<pitch><step>${p.step}</step>${p.alter ? `<alter>${p.alter}</alter>` : ''}<octave>${p.octave}</octave></pitch>${tail}`;
           xml += (p.tieStop ? '<tie type="stop"/>' : '') + (p.tie ? '<tie type="start"/>' : '') + common;
           if (accidental) xml += `<accidental>${accidental}</accidental>`;
           if (n.stem && n.type !== 'whole') xml += `<stem>${n.stem}</stem>`;
@@ -239,7 +244,7 @@ export function toMusicXml(score, { systemBreak = 'system' } = {}) {
           xml += '</note>\n';
         });
         xml += n.directions.filter((d) => d === '|').map((d) => directionXml(d, v.staff)).join('');
-      }
+      });
     });
     const length = (v) => v.notes.reduce((s, n) => s + n.duration, 0);
     const missing = length(m.voices[0]) - length(m.voices.at(-1));
@@ -274,6 +279,7 @@ export function toOnsets(score) {
           staff: v.staff,
           voice: v.voice,
           secondary: v.voice % 4 !== 1,
+          cue: n.cue,
           kind: n.type === 'whole' ? 'whole' : n.type === 'half' ? 'hollow' : 'filled',
           pitches: n.pitches.map((p) => ({
             step: p.step,

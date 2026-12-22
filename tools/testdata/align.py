@@ -15,6 +15,9 @@ STEPS = "CDEFGAB"
 MIDDLE = {"G": 4 * 7 + 6, "F": 3 * 7 + 1, "C": 4 * 7 + 0}
 
 
+CUE = 0.75  # Größe von Kleinstich-Köpfen gegenüber normalen
+
+
 class Staff:
     def __init__(self, data):
         self.x0, self.x1 = data["x0"], data["x1"]
@@ -117,7 +120,8 @@ def align_measure(ink, group, clefs, measure, left, right, first, heads, warning
                 continue
             for p in item["pitches"]:
                 up = STEPS.index(p["step"]) + 7 * p["octave"] - MIDDLE[clefs[item["staff"] - 1]]
-                sc = np.array([head_score(ink, x, staff.y(up, x), s, item["kind"]) for x in xs])
+                size = s * (CUE if item["cue"] else 1.0)
+                sc = np.array([head_score(ink, x, staff.y(up, x), size, item["kind"]) for x in xs])
                 # Köpfe eines Akkords oder zweier Stimmen dürfen gegeneinander versetzt sein.
                 limit = int(1.9 * s) if (p["displaced"] or item["secondary"]) else int(0.35 * s)
                 best, arg = sc.copy(), np.arange(len(xs))
@@ -158,7 +162,7 @@ def align_measure(ink, group, clefs, measure, left, right, first, heads, warning
             score = float(sc[arg[i]])
             heads.append({
                 "measure": measure["name"], "t": t, "staff": item["staff"], "voice": item["voice"], "kind": item["kind"],
-                "name": p["name"], "x": round(x, 1), "y": round(float(staff.y(up, x)), 1), "s": round(float(s), 2),
+                "name": p["name"], "x": round(x, 1), "y": round(float(staff.y(up, x)), 1), "s": round(float(s) * (CUE if item["cue"] else 1.0), 2),
                 "score": round(score, 2),
             })
             if score < 0.45:

@@ -1,7 +1,7 @@
 // Prüfansicht für die Ground Truth: je Notenzeile oben das Foto mit Overlay, darunter der Neusatz.
 import createVerovioModule from 'verovio/wasm';
 import { VerovioToolkit } from 'verovio/esm';
-import { toMusicXml } from './truth.mjs';
+import { noteId, toMusicXml } from './truth.mjs';
 
 const DIVISIONS = 8;
 const esc = (s) => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
@@ -39,12 +39,68 @@ function playback(score, si) {
   return { length: start, measures, notes: events.map((e) => [e.start, e.end - e.start, e.midi]) };
 }
 
+/**
+ * Bei zwei Stimmen auf demselben Ton setzt Verovio die Note mit Hals nach unten immer links. Steht sie im
+ * Druck rechts (Zeichen & in truth.txt), wird sie hier samt Hals, Balkenanfang, Hilfslinie und Bogen verschoben.
+ */
+function placeRight(svg, score, si) {
+  const HEAD_TO_HEAD = 290; // in Verovio-Einheiten, 180 = ein Linienabstand
+  const DOT_LIFT = 40;
+  const replaceOnce = (pattern, fn) => {
+    if (!pattern.test(svg)) throw new Error(`Neusatz: ${pattern} nicht gefunden`);
+    svg = svg.replace(pattern, fn);
+  };
+  for (const m of score.measures.filter((m) => m.system === si)) {
+    for (const v of m.voices) {
+      v.notes.forEach((n, ni) => {
+        if (!n.right) return;
+        if (ni !== 0) throw new Error(`Takt ${m.name}: & wird bisher nur für die erste Note im Takt unterstützt`);
+        const other = m.voices.find((o) => o.staff === v.staff && o !== v);
+        const id = noteId(m, v, 0, 0);
+        const otherId = noteId(m, other, 0, 0);
+        const headX = (i) => Number(new RegExp(`id="${i}"[\\s\\S]*?translate\\((\\d+),`).exec(svg)[1]);
+        const from = headX(id);
+        const dx = headX(otherId) + HEAD_TO_HEAD - from;
+        const shift = (x) => Number(x) + dx;
+        // Kopf und Hals
+        replaceOnce(new RegExp(`(id="${id}"[\\s\\S]*?translate\\()(\\d+)`), (_, a, x) => a + shift(x));
+        replaceOnce(new RegExp(`(id="${id}"[\\s\\S]*?class="stem">\\s*<path d="M)(\\d+)( \\d+ L)(\\d+)`), (_, a, x, b, y) => a + shift(x) + b + shift(y));
+        // Balkenanfang: die Eckpunkte auf Höhe des Halses
+        if (n.beam === '[') {
+          replaceOnce(new RegExp(`(<polygon points=")([^"]+)("[^>]*>\\s*<g id="${id}")`), (_, a, points, b) => {
+            const left = Math.min(...points.split(' ').map((p) => Number(p.split(',')[0])));
+            const moved = points.split(' ').map((p) => p.split(',').map(Number)).map(([x, y]) => [x === left ? shift(x) : x, y]);
+            return a + moved.map((p) => p.join(',')).join(' ') + b;
+          });
+        }
+        // Eigene Hilfslinie; Verovio lässt sie knapp links vom Kopf beginnen
+        svg = svg.replace(/(class="ledgerLines[^"]*">)([\s\S]*?)(<\/g>)/g, (_, a, body, z) =>
+          a + body.replace(/M(\d+) (\d+) L(\d+)/g, (all, x0, y, x1) =>
+            Math.abs(Number(x0) - from) < 60 ? `M${shift(x0)} ${y} L${shift(x1)}` : all) + z);
+        // Bogen: Anfang mitnehmen, Ende stehen lassen
+        const slur = new RegExp(`(data-startid="#?${id}"[^>]*>\\s*<path d=")([^"]+)`);
+        if (slur.test(svg)) {
+          svg = svg.replace(slur, (_, a, d) => {
+            const xs = [...d.matchAll(/(-?\d+)[ ,](-?\d+)/g)].map((p) => Number(p[1]));
+            const [lo, hi] = [Math.min(...xs), Math.max(...xs)];
+            return a + d.replace(/(-?\d+)([ ,])(-?\d+)/g, (_, x, sep, y) => Math.round(Number(x) + (dx * (hi - x)) / (hi - lo)) + sep + y);
+          });
+        }
+        if (other.notes[0].dots) {
+          replaceOnce(new RegExp(`(id="${otherId}"[\\s\\S]*?<ellipse cx="\\d+" cy=")(\\d+)`), (_, a, y) => a + (Number(y) - DOT_LIFT));
+        }
+      });
+    }
+  }
+  return svg;
+}
+
 export async function reviewPage(score, { photo, staves, positions }) {
   const { width } = jpegSize(photo);
   const tk = new VerovioToolkit(await createVerovioModule());
   tk.setOptions({
     breaks: 'encoded', pageWidth: 2150, pageHeight: 2970, adjustPageHeight: true, svgViewBox: true, scale: 100,
-    header: 'none', footer: 'none', mnumInterval: 1, minLastJustification: 0, staffLineWidth: 0.26, ledgerLineThickness: 0.35, xmlIdSeed: 1,
+    header: 'none', footer: 'none', mnumInterval: 1, minLastJustification: 0, staffLineWidth: 0.26, ledgerLineThickness: 0.35, xmlIdSeed: 1, svgAdditionalAttribute: ['slur@startid'],
     pageMarginLeft: 50, pageMarginRight: 50, pageMarginTop: 50, pageMarginBottom: 50,
   });
   if (!tk.loadData(toMusicXml(score, { systemBreak: 'page' }))) throw new Error('Verovio konnte die Ground Truth nicht laden');
@@ -82,7 +138,7 @@ export async function reviewPage(score, { photo, staves, positions }) {
 <g data-layer="heads">${marks.join('')}</g><g data-layer="names">${labels.join('')}</g></g>
 <g class="hits">${hits.join('')}</g>
 </svg>
-<div class="engraved">${tk.renderToSVG(si + 1)}</div>
+<div class="engraved">${placeRight(tk.renderToSVG(si + 1), score, si)}</div>
 </div></div></section>`;
   });
 

@@ -46,6 +46,8 @@ Note: `Tonhöhen/Wert`, z. B. `f4+a4/4.` (Akkord, punktierte Viertel), Pause `r/
 | `(1` `)1` | Bogen 1 beginnt / endet; ungerade oben, gerade unten |
 | `[` `]` | Balken beginnt / endet |
 | `^` | Fermate |
+| `*` | Kleinstich |
+| `&` | Kopf steht im Druck rechts neben dem gleichzeitigen Kopf der anderen Stimme |
 | `<` `>` `\|` | Crescendo-, Diminuendo-Gabel, Gabelende |
 | `@mf` | Dynamik |
 
