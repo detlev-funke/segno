@@ -6,7 +6,7 @@ const wasm = fetch('omr_wasm.wasm')
 /** `gray` is only sent for a new image; without it, the open image is read again with other corrections. */
 onmessage = async ({ data: { id, gray, width, height, edits } }) => {
   try {
-    const { input, open, run, result, memory } = (await wasm).instance.exports;
+    const { page_input: input, page_open: open, page_run: run, page_result: result, memory } = (await wasm).instance.exports;
     const start = performance.now();
     const send = (bytes) => {
       // Making room can replace the buffer, so it is only read afterwards.

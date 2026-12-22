@@ -10,6 +10,7 @@ use omr_core::{
 use serde_json::{Value, json};
 use std::cell::RefCell;
 
+// The names of the exports must not collide with functions of the C library such as `open`.
 thread_local! {
     static INPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static PAGE: RefCell<Option<Recognizer>> = const { RefCell::new(None) };
@@ -18,7 +19,7 @@ thread_local! {
 
 /// Makes room for the gray image or the corrections and returns its address.
 #[unsafe(no_mangle)]
-pub extern "C" fn input(len: usize) -> *mut u8 {
+pub extern "C" fn page_input(len: usize) -> *mut u8 {
     INPUT.with_borrow_mut(|p| {
         p.clear();
         p.resize(len, 255);
@@ -26,17 +27,17 @@ pub extern "C" fn input(len: usize) -> *mut u8 {
     })
 }
 
-/// Opens the image written to [`input`].
+/// Opens the image written to [`page_input`].
 #[unsafe(no_mangle)]
-pub extern "C" fn open(width: u32, height: u32) {
+pub extern "C" fn page_open(width: u32, height: u32) {
     let image = GrayImage::from_raw(width, height, INPUT.take());
     PAGE.set(image.map(|i| Recognizer::new(&i)));
 }
 
-/// Recognizes the open image with the corrections written to [`input`], a JSON list of [`edits::Edit`], and returns
-/// the length of the JSON at [`result`].
+/// Recognizes the open image with the corrections written to [`page_input`], a JSON list of [`edits::Edit`], and returns
+/// the length of the JSON at [`page_result`].
 #[unsafe(no_mangle)]
-pub extern "C" fn run() -> usize {
+pub extern "C" fn page_run() -> usize {
     let json = match serde_json::from_slice(&INPUT.take()) {
         Ok(list) => {
             let by_hand: Corrections = edits::corrections(list);
@@ -52,7 +53,7 @@ pub extern "C" fn run() -> usize {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn result() -> *const u8 {
+pub extern "C" fn page_result() -> *const u8 {
     RESULT.with_borrow(|r| r.as_ptr())
 }
 
