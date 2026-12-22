@@ -327,9 +327,9 @@ const act = {
     commit(edits, stay());
   },
   meter: (meter) => commit([{ layer: 'meter', meter }]),
-  titles: (changes) => commit([{ layer: 'titles', ...pick(titles()), ...changes }]),
+  titles: (changes) => commit([{ layer: 'titles', ...texts(titles()), ...changes }]),
 };
-const pick = ({ title, composer, parts }) => ({ title, composer, parts });
+const texts = ({ title, composer, parts }) => ({ title, composer, parts });
 /** Point in the middle of a staff, by default of the selected one. */
 const here = (index = selection.index) => {
   const [x0, x1] = ends(page.staves[index]);
@@ -392,6 +392,15 @@ function select(next) {
   document.body.classList.toggle('selected', Boolean(selection));
   markEngraved();
   original();
+}
+
+/** Selects what the user pointed at, and scrolls the panel to it. */
+function pick(next) {
+  select(next);
+  if (!next) return;
+  const panel = document.querySelector('aside');
+  const [top, bounds] = [$('info').getBoundingClientRect().top, panel.getBoundingClientRect()];
+  if (top < bounds.top || top > bounds.bottom - 120) panel.scrollTop += top - bounds.top;
 }
 
 function setTool(next) {
@@ -504,7 +513,7 @@ function nextProblem() {
   const all = page.measures;
   const current = all.findIndex((m) => selection?.layer === 'staves' && m.staff === selection.index && m.measure === selection.measure);
   const m = all[(current + 1) % all.length];
-  select({ layer: 'staves', index: m.staff, measure: m.measure });
+  pick({ layer: 'staves', index: m.staff, measure: m.measure });
   if (isEngraved()) {
     $('engraved').querySelector('.doubt')?.scrollIntoView({ block: 'center' });
     const i = page.notes.findIndex((n) => n.staff === m.staff && n.measure === m.measure);
@@ -633,11 +642,11 @@ function drawStaff({ left: [x0, y0, y1], right: [x1] }) {
 
 function click(found, x, y) {
   if (found?.layer === 'signatures') {
-    select({ layer: 'staves', index: page.signatures[found.index].staff });
+    pick({ layer: 'staves', index: page.signatures[found.index].staff });
     return;
   }
   if (found) {
-    select(found);
+    pick(found);
     return;
   }
   if (tool && tool !== 'staves') {
@@ -651,14 +660,14 @@ function click(found, x, y) {
     return;
   }
   const measure = page.barlines.filter((b) => b.staff === index && b.x < x).length;
-  select({ layer: 'staves', index, measure });
+  pick({ layer: 'staves', index, measure });
 }
 
 $('engraved').addEventListener('click', (e) => {
   const found = e.target.closest('[id^="note-"], [id^="rest-"]');
   const [kind, index] = found?.id.split('-') ?? [];
   const layer = Object.keys(ENGRAVED).find((l) => ENGRAVED[l] === kind);
-  if (page && $('engraved').xml === page.musicxml) select(layer ? { layer, index: Number(index) } : null);
+  if (page && $('engraved').xml === page.musicxml) pick(layer ? { layer, index: Number(index) } : null);
 });
 
 // ---- Keyboard ----
