@@ -4,6 +4,7 @@ Recognizes printed sheet music with classic image processing and rules, **withou
 in the browser (WASM) and in an app. The concept is described in [docs/OMR-DESIGN.md](docs/OMR-DESIGN.md).
 
 **Status:** staves, straightening, barlines, accidentals, dynamics, rests and notes with pitch step, value and dots.
+The length of the measures is used to check and correct the note values.
 Clefs, time signatures and the MusicXML output are still missing.
 
 ## Layout

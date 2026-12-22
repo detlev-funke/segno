@@ -45,6 +45,22 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                 heads[h].beam = beams[k].next;
             }
         }
+        // A stem that was missed or mistaken leaves a quarter in the middle of a beamed group. In a second voice
+        // that is normal, so only the length of the measure can decide.
+        for (k, stem) in stems.iter().enumerate().filter(|(k, _)| beams[*k].next) {
+            let next = stems[k + 1..]
+                .iter()
+                .find(|s| s.sign == stem.sign && s.x - stem.x > 0.6 * staff.spacing);
+            let Some(next) = next else { continue };
+            let within = |h: &&mut NoteHead| {
+                let inside = h.view.0 > stem.x && h.view.0 < next.x - 0.3 * staff.spacing;
+                h.staff == i && h.value == 4 && h.stem.is_some() && inside
+            };
+            heads
+                .iter_mut()
+                .filter(within)
+                .for_each(|h| h.alternative = Some(4 << beams[k].count));
+        }
         for h in heads.iter_mut().filter(|h| h.staff == i) {
             if h.stem.is_none() {
                 h.value = 1;

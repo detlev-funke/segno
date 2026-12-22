@@ -1,7 +1,7 @@
 //! Recognition for the browser: gray pixels in, JSON out. See `web/worker.js` for the calling side.
 
 use image::GrayImage;
-use omr_core::{AccidentalKind, BarlineKind, HeadKind, Page, Staff, StemDirection, recognize};
+use omr_core::{AccidentalKind, BarlineKind, Fit, HeadKind, Page, Staff, StemDirection, recognize};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 
@@ -113,7 +113,18 @@ pub fn to_json(page: &Page) -> String {
                 "accidental": h.accidental.map(accidental)})
         })
         .collect();
-    json!({"staves": staves, "barlines": barlines, "dynamics": dynamics, "accidentals": accidentals, "rests": rests,
+    let measures: Vec<Value> = page
+        .rhythm
+        .measures
+        .iter()
+        .filter(|m| m.fit == Fit::Wrong)
+        .map(|m| {
+            let s = &page.staves[m.staff];
+            let edge = |x: f32| [round(x), round(s.y_at(-2.6, x)), round(s.y_at(2.6, x))];
+            json!({"staff": m.staff, "measure": m.measure, "from": edge(m.x0), "to": edge(m.x1), "sum": m.sum})
+        })
+        .collect();
+    json!({"measures": measures, "length": page.rhythm.length, "staves": staves, "barlines": barlines, "dynamics": dynamics, "accidentals": accidentals, "rests": rests,
         "notes": notes})
     .to_string()
 }

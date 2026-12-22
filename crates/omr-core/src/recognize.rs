@@ -7,6 +7,7 @@ use crate::durations::detect_durations;
 use crate::dynamics::{Dynamic, detect_dynamics};
 use crate::heads::{Known, NoteHead, detect_heads};
 use crate::rests::{Rest, detect_rests};
+use crate::rhythm::{Rhythm, check_rhythm};
 use crate::staff::{Staff, detect_staves};
 use crate::symbols::clean_staves;
 use image::GrayImage;
@@ -20,6 +21,7 @@ pub struct Page {
     pub accidentals: Vec<Accidental>,
     pub rests: Vec<Rest>,
     pub heads: Vec<NoteHead>,
+    pub rhythm: Rhythm,
 }
 
 pub fn recognize(image: &GrayImage) -> Page {
@@ -36,7 +38,9 @@ pub fn recognize(image: &GrayImage) -> Page {
     let mut heads = detect_heads(&views, &known);
     known.accidentals = assign_accidentals(&mut heads, known.accidentals, &views);
     detect_durations(&views, &mut known, &mut heads);
+    let rhythm = check_rhythm(&staves, &known.barlines, &mut heads, &known.rests);
     Page {
+        rhythm,
         staves,
         barlines: known.barlines,
         dynamics: known.dynamics,

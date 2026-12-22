@@ -13,6 +13,7 @@ const LAYERS = [
   ['accidentals', 'Accidentals'],
   ['dynamics', 'Dynamics'],
   ['barlines', 'Barlines'],
+  ['measures', 'Measures that do not add up'],
   ['staves', 'Staves'],
 ];
 const VALUES = { 1: 'Whole', 2: 'Half', 4: 'Quarter', 8: 'Eighth', 16: 'Sixteenth', 32: 'Thirty-second', 64: 'Sixty-fourth' };
@@ -101,6 +102,9 @@ worker.onmessage = ({ data: { id, page, ms, error } }) => {
 
 const hint = () => $('info').replaceChildren('Select a symbol on the page to see how it was read.');
 
+/** Duration in quarters, given in 256ths of a whole note. */
+const beats = (n) => `${+(n / 64).toFixed(2)} quarters`;
+
 function describe(layer, item) {
   const value = () => `${VALUES[item.value] ?? `1/${item.value}`}${['', ', dotted', ', double dotted'][item.dots]}`;
   const place = `Staff ${item.staff + 1}${item.measure === undefined ? '' : `, measure ${item.measure + 1} of the line`}`;
@@ -113,6 +117,7 @@ function describe(layer, item) {
   if (layer === 'rests') return [`${value()} rest`, place];
   if (layer === 'accidentals') return [item.kind[0].toUpperCase() + item.kind.slice(1), place];
   if (layer === 'dynamics') return [item.mark, `Dynamics, ${place.toLowerCase()}`];
+  if (layer === 'measures') return [`${beats(item.sum)} instead of ${beats(item.length)}`, `${place}: a note or rest is missing, too much or has the wrong value.`];
   return [`Barline: ${item.kind}`, place];
 }
 
@@ -124,19 +129,21 @@ function show(page) {
   const color = (name) => `var(--${name})`;
   const box = (item, x, y, w, h) => el('rect', { x, y, width: w, height: h, rx: 3 });
   const pad = 3;
+  for (const m of page.measures) m.length = page.length;
   const shapes = {
     staves: (s) => {
       const g = el('g', { fill: 'none', 'stroke-width': Math.max(1.5, s.s * 0.14) });
       g.append(...s.lines.map((l) => el('polyline', { points: l.join(' ') })));
       return g;
     },
+    measures: ({ from: [x0, a, b], to: [x1, c, d] }) => el('polygon', { points: `${x0},${a} ${x1},${c} ${x1},${d} ${x0},${b}`, 'fill-opacity': 0.35 }),
     barlines: (b) => el('line', { x1: b.x, x2: b.x, y1: b.y - 2.2 * b.s, y2: b.y + 2.2 * b.s, 'stroke-width': b.s * 0.4 }),
     dynamics: (d) => box(d, d.x - d.w - pad, d.y - d.h - pad, 2 * (d.w + pad), 2 * (d.h + pad)),
     rests: (r) => box(r, r.x - r.w - pad, r.y - r.h - pad, 2 * (r.w + pad), 2 * (r.h + pad)),
     accidentals: (a) => box(a, a.x - a.w - pad, a.y - a.above - pad, 2 * (a.w + pad), a.above + a.below + 2 * pad),
     notes: (n) => el('ellipse', { cx: n.x, cy: n.y, rx: n.s * 0.72, ry: n.s * 0.52, transform: `rotate(-22 ${n.x} ${n.y})` }),
   };
-  for (const name of ['staves', 'barlines', 'dynamics', 'rests', 'accidentals', 'notes']) {
+  for (const name of ['measures', 'staves', 'barlines', 'dynamics', 'rests', 'accidentals', 'notes']) {
     const line = name === 'staves' || name === 'barlines';
     const g = el('g', { id: `layer-${name}`, stroke: color(name), fill: line ? 'none' : color(name), 'stroke-width': 2 });
     page[name].forEach((item, i) => {

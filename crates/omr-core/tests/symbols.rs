@@ -1,6 +1,8 @@
 //! Measures all symbols except the staves against the ground truth, with a single recognition per page.
 
-use omr_core::{Accidental, AccidentalKind, Barline, BarlineKind, Dynamic, HeadKind, NoteHead, Rest, Staff, recognize};
+use omr_core::{
+    Accidental, AccidentalKind, Barline, BarlineKind, Dynamic, Fit, HeadKind, NoteHead, Rest, Staff, recognize,
+};
 use omr_testkit::{CASES, Page, TruthBar, TruthBarline, TruthHead, TruthKind, TruthSign, load, load_real};
 
 #[derive(Default)]
@@ -18,11 +20,20 @@ struct Score {
     /// Missing, spurious and misclassified barlines and dynamics.
     barline_errors: usize,
     dynamics_errors: usize,
+    /// Length of the measures in 256ths of a whole note, and measures reported as wrong.
+    length: Option<u32>,
+    wrong_measures: usize,
     /// Heads with a wrong note value or number of dots.
     wrong_values: usize,
 }
 
 impl Score {
+    /// Is the rhythm check right about the length, and silent if all notes and rests are right?
+    fn rhythm_ok(&self, length: u32) -> bool {
+        let perfect =
+            self.correct == self.truth && self.found == self.truth && self.wrong_values + self.rest_errors == 0;
+        self.length == Some(length) && !(perfect && self.wrong_measures > 0)
+    }
     fn recall(&self) -> f32 {
         self.correct as f32 / self.truth as f32
     }
@@ -176,6 +187,8 @@ fn evaluate(label: &str, page: &Page) -> Score {
             result.accidentals,
             staves[0].spacing_at(page.image.width() as f32 / 2.0),
         ),
+        length: result.rhythm.length,
+        wrong_measures: result.rhythm.measures.iter().filter(|m| m.fit == Fit::Wrong).count(),
         barline_errors: barline_errors(label, page, staves, result.barlines),
         dynamics_errors: dynamics_errors(
             label,
@@ -245,6 +258,8 @@ fn evaluate(label: &str, page: &Page) -> Score {
 const KNOWN_WEAK: [(&str, f32); 1] = [("rhythm/scan", 0.97)];
 
 fn check(name: &str) {
+    // Only the song is in 3/4.
+    let length = if name == "lyrics" { 192 } else { 256 };
     let mut failures = Vec::new();
     for (case, distort) in CASES {
         let label = format!("{name}/{case}");
@@ -259,6 +274,7 @@ fn check(name: &str) {
             || r.rest_errors > 0
             || r.barline_errors > 0
             || r.dynamics_errors > 0
+            || !r.rhythm_ok(length)
         {
             failures.push(label);
         }
@@ -307,7 +323,8 @@ fn real_pages() {
                 && r.accidental_errors == 0
                 && r.rest_errors == 0
                 && r.barline_errors == 0
-                && r.dynamics_errors == 0,
+                && r.dynamics_errors == 0
+                && r.rhythm_ok(256),
             "{name}: not accurate enough"
         );
     }

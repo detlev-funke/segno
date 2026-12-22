@@ -56,6 +56,8 @@ pub struct NoteHead {
     pub value: u32,
     pub dots: u32,
     pub beam: bool,
+    /// Value the note would have if it belonged to the beams that pass over it, for the rhythm check.
+    pub alternative: Option<u32>,
     /// Center and free end of the stem in the straightened staff.
     pub(crate) view: (f32, f32),
     pub(crate) tip: Option<(f32, f32)>,
@@ -594,6 +596,7 @@ impl<'a> StaffFinder<'a> {
             value: 4,
             dots: 0,
             beam: false,
+            alternative: None,
             view: (h.x, h.y),
             tip: None,
             score: h.score.clamp(0.0, 1.0),
