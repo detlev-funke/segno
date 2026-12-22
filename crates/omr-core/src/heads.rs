@@ -9,6 +9,7 @@ use crate::barlines::{Barline, measure_index};
 use crate::dewarp::DewarpOptions;
 use crate::dynamics::Dynamic;
 use crate::rests::Rest;
+use crate::signatures::Meter;
 use crate::symbols::{CleanStaff, Span, spans};
 
 /// Possible value with its probability; decisions are left to the rhythm solver.
@@ -56,7 +57,8 @@ pub struct NoteHead {
     pub value: u32,
     pub dots: u32,
     pub beam: bool,
-    /// Value the note would have if it belonged to the beams that pass over it, for the rhythm check.
+    /// Value that is possible as well, for the rhythm check: if the note belonged to the beams that pass over it,
+    /// or if its blurred flags were counted wrongly.
     pub alternative: Option<u32>,
     /// Center and free end of the stem in the straightened staff.
     pub(crate) view: (f32, f32),
@@ -69,6 +71,8 @@ pub struct NoteHead {
 const HEAD: (f32, f32) = (0.62, 0.46);
 const WHOLE: (f32, f32) = (0.85, 0.48);
 const CUE_SIZE: f32 = 0.75;
+/// Share of white pixels in the core from which a head counts as hollow.
+const MIN_HOLE: f32 = 0.1;
 /// Clef at the start of the line; no note can come before it.
 const CLEF_WIDTH: f32 = 3.6;
 
@@ -79,12 +83,15 @@ pub struct Known {
     pub dynamics: Vec<Dynamic>,
     pub accidentals: Vec<Accidental>,
     pub rests: Vec<Rest>,
+    pub meter: Option<Meter>,
 }
 
 impl Known {
-    /// Is the point on an accidental or rest?
+    /// Is the point on an accidental, a rest or the time signature?
     fn on_sign(&self, (x, y): (f32, f32)) -> bool {
-        self.accidentals.iter().any(|a| a.contains(x, y)) || self.rests.iter().any(|r| r.contains(x, y))
+        self.accidentals.iter().any(|a| a.contains(x, y))
+            || self.rests.iter().any(|r| r.contains(x, y))
+            || self.meter.iter().any(|m| m.contains(x, y))
     }
 }
 
@@ -282,8 +289,9 @@ impl<'a> StaffFinder<'a> {
     fn merge(&self, found: &mut Vec<NoteHead>, head: NoteHead) {
         let s = self.s;
         let clash = |k: &NoteHead| {
-            let close = (k.x - head.x).abs() < 0.7 * s;
-            close && (k.step - head.step).abs() <= 1
+            // Two heads on the same step do not overlap; a head and its dot can look like a second, hollow one.
+            let reach = if k.step == head.step { 1.0 } else { 0.7 };
+            (k.x - head.x).abs() < reach * s * k.size.min(head.size) && (k.step - head.step).abs() <= 1
         };
         if found.iter().any(|k| clash(k) && k.score >= head.score) {
             return;
@@ -453,13 +461,7 @@ impl<'a> StaffFinder<'a> {
                         tip: Some((stem.x, tip)),
                         ..self.note(h, t, Some(direction))
                     };
-                    let notes: Vec<NoteHead> = hits.iter().map(note).collect();
-                    // The gap between two flags looks like a hollow head at the wrong end of the stem.
-                    let far = |h: &NoteHead| (h.view.1 - tip).abs();
-                    let main = notes.iter().max_by(|a, b| far(a).total_cmp(&far(b)));
-                    let filled = main.is_some_and(|h| h.kind[0].value == HeadKind::Filled);
-                    let fits = |h: &NoteHead| !filled || h.kind[0].value == HeadKind::Filled;
-                    best = (mean, notes.into_iter().filter(fits).collect());
+                    best = (mean, hits.iter().map(note).collect());
                 }
             }
         }
@@ -508,19 +510,31 @@ impl<'a> StaffFinder<'a> {
                 })
                 .collect()
         };
-        let main = independent(&score(main_x, up));
+        let mut main = independent(&score(main_x, up));
+        // The gap between two flags looks like a hollow head at the wrong end of the stem.
+        let white = |h: &Hit| 1.0 - self.staff.cover.mean(h.x, h.y, &t.core);
+        let far = |h: &&Hit| (h.y - end).abs();
+        let filled = main
+            .iter()
+            .min_by(|a, b| far(a).total_cmp(&far(b)))
+            .is_some_and(|h| white(h) <= MIN_HOLE);
+        main.retain(|h| !filled || white(h) <= MIN_HOLE);
         if !main.iter().any(|h| (h.y - end).abs() <= END_TOLERANCE * s) {
             return Vec::new();
         }
         let short = |h: &Hit| stem.bottom - stem.top < 2.3 * s || (h.y - free).abs() < 1.6 * s;
         // A broken or cramped stem is only trusted next to a head that clearly is one.
-        let clear = |h: &Hit| h.score >= 0.8 && 1.0 - self.staff.cover.mean(h.x, h.y, &t.core) > 0.3;
+        let clear = |h: &Hit| h.score >= 0.8 && white(h) > 0.3;
         if t.size == 1.0 && main.iter().any(|h| short(h) && !clear(h)) {
             return Vec::new();
         }
         // Seconds: the neighboring head is on the other side of the stem.
         let mut hits = main.clone();
-        for h in score(other_x, !up).into_iter().flatten() {
+        for h in score(other_x, !up)
+            .into_iter()
+            .flatten()
+            .filter(|h| !filled || white(h) <= MIN_HOLE)
+        {
             if main.iter().any(|m| (m.step - h.step).abs() == 1) && !main.iter().any(|m| m.step == h.step) {
                 hits.push(h);
             }
@@ -565,7 +579,7 @@ impl<'a> StaffFinder<'a> {
     fn note(&self, h: &Hit, t: &Template, stem: Option<StemDirection>) -> NoteHead {
         let white = 1.0 - self.staff.cover.mean(h.x, h.y, &t.core);
         // Filled heads have a few white pixels at most, hollow ones a clear hole.
-        let hollow = 1.0 / (1.0 + (-(white - 0.10) / 0.025).exp());
+        let hollow = 1.0 / (1.0 + (-(white - MIN_HOLE) / 0.025).exp());
         let mut kind = match stem {
             Some(_) => vec![
                 Candidate {

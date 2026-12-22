@@ -1,7 +1,9 @@
 //! Recognition for the browser: gray pixels in, JSON out. See `web/worker.js` for the calling side.
 
 use image::GrayImage;
-use omr_core::{AccidentalKind, BarlineKind, Fit, HeadKind, Page, Staff, StemDirection, recognize};
+use omr_core::{
+    AccidentalKind, BarlineKind, ClefKind, Fit, HeadKind, Page, Staff, StemDirection, recognize, to_musicxml,
+};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 
@@ -124,7 +126,26 @@ pub fn to_json(page: &Page) -> String {
             json!({"staff": m.staff, "measure": m.measure, "from": edge(m.x0), "to": edge(m.x1), "sum": m.sum})
         })
         .collect();
-    json!({"measures": measures, "length": page.rhythm.length, "staves": staves, "barlines": barlines, "dynamics": dynamics, "accidentals": accidentals, "rests": rests,
+    let clefs = page.clefs.iter().filter(|c| c.score > 0.0).map(|c| {
+        let kind = match (c.kind, c.step) {
+            (ClefKind::G, _) => "Treble clef",
+            (ClefKind::F, _) => "Bass clef",
+            (ClefKind::C, 2) => "Tenor clef",
+            (ClefKind::C, _) => "Alto clef",
+        };
+        let y = page.staves[c.staff].center_y(c.x);
+        json!({"staff": c.staff, "x": round(c.x), "y": round(y), "w": round(c.half_width),
+            "h": round(2.2 * spacing(c.staff, c.x)), "text": kind})
+    });
+    let meters = page.meter.iter().flat_map(|m| {
+        m.places.iter().map(|&(staff, [x, y, w, h])| {
+            json!({"staff": staff, "x": round(x), "y": round(y), "w": round(w), "h": round(h),
+                "text": format!("Time signature {}/{}", m.beats, m.beat_type)})
+        })
+    });
+    let signatures: Vec<Value> = clefs.chain(meters).collect();
+    let meter = page.meter.as_ref().map(|m| format!("{}/{}", m.beats, m.beat_type));
+    json!({"musicxml": to_musicxml(page), "signatures": signatures, "keys": page.keys, "meter": meter, "measures": measures, "length": page.rhythm.length, "staves": staves, "barlines": barlines, "dynamics": dynamics, "accidentals": accidentals, "rests": rests,
         "notes": notes})
     .to_string()
 }

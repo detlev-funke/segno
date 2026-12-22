@@ -23,8 +23,8 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
         let marks = Marks { staff, bars: &bars };
         let beams = marks.beams(&stems);
         for (k, stem) in stems.iter().enumerate() {
-            let count = if beams[k].count > 0 {
-                beams[k].count
+            let (count, doubt) = if beams[k].count > 0 {
+                (beams[k].count, None)
             } else {
                 marks.flags(stem)
             };
@@ -43,6 +43,7 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                 let filled = heads[h].kind[0].value == HeadKind::Filled;
                 heads[h].value = if filled { 4 << count } else { 2 };
                 heads[h].beam = beams[k].next;
+                heads[h].alternative = doubt.filter(|_| filled).map(|n| 4 << n);
             }
         }
         // A stem that was missed or mistaken leaves a quarter in the middle of a beamed group. In a second voice
@@ -259,8 +260,9 @@ impl Marks<'_> {
         dark as f32 >= MIN_SHARE * n as f32
     }
 
-    /// Number of flags to the right of the free end of a stem. They follow each other from the tip on.
-    fn flags(&self, stem: &Stem) -> u32 {
+    /// Number of flags to the right of the free end of a stem, and the number that is possible as well if they are
+    /// blurred. They follow each other from the tip on.
+    fn flags(&self, stem: &Stem) -> (u32, Option<u32>) {
         let cover = &self.staff.cover;
         let s = self.staff.spacing * stem.size;
         let length = ((stem.head - stem.tip).abs() - 0.7 * s).min(3.0 * s);
@@ -293,7 +295,9 @@ impl Marks<'_> {
             .map(|i| runs((stem.x + (0.2 + 0.05 * i as f32) * s) as usize))
             .collect();
         counts.sort_unstable_by(|a, b| b.cmp(a));
-        if counts[3] == 0 { 0 } else { counts[1] }
+        let count = if counts[3] == 0 { 0 } else { counts[1] };
+        let other = counts.iter().copied().find(|&n| n > 0 && n != count);
+        (count, other.filter(|_| count > 0))
     }
 
     /// Augmentation dots to the right of `edge`, at one of the heights `y + shift` (in staff spacings).

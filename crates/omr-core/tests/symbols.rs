@@ -1,8 +1,10 @@
 //! Measures all symbols except the staves against the ground truth, with a single recognition per page.
 
 use omr_core::{
-    Accidental, AccidentalKind, Barline, BarlineKind, Dynamic, Fit, HeadKind, NoteHead, Rest, Staff, recognize,
+    Accidental, AccidentalKind, Barline, BarlineKind, ClefKind, Dynamic, Fit, HeadKind, NoteHead, Rest, Staff,
+    recognize, to_musicxml,
 };
+use omr_testkit::score::{difference, notes};
 use omr_testkit::{CASES, Page, TruthBar, TruthBarline, TruthHead, TruthKind, TruthSign, load, load_real};
 
 #[derive(Default)]
@@ -25,6 +27,11 @@ struct Score {
     wrong_measures: usize,
     /// Heads with a wrong note value or number of dots.
     wrong_values: usize,
+    /// Wrong clefs, keys and time signatures.
+    signature_errors: usize,
+    /// Notes and rests of the original score that are missing in the MusicXML output (with staff, onset, duration
+    /// and sounding pitch), as a share of all.
+    score_missing: f32,
 }
 
 impl Score {
@@ -172,15 +179,59 @@ fn rest_errors(label: &str, page: &Page, mut found: Vec<Rest>, s: f32) -> usize 
     missing + spurious
 }
 
+/// Staves, clefs, keys or time signature that differ from the printed ones.
+fn signature_errors(label: &str, page: &Page, result: &omr_core::Page) -> usize {
+    let truth = &page.signature;
+    let clef = |i: usize| match truth.clefs[i % truth.clefs.len()].as_str() {
+        "G" => ClefKind::G,
+        "F" => ClefKind::F,
+        _ => ClefKind::C,
+    };
+    let clefs = result.clefs.iter().filter(|c| c.kind != clef(c.staff)).count();
+    let keys = result.keys.iter().filter(|&&k| k != truth.fifths).count();
+    let meter = result.meter.as_ref().map(|m| (m.beats, m.beat_type));
+    let systems = result
+        .systems
+        .iter()
+        .filter(|s| s.staves.len() != truth.clefs.len())
+        .count();
+    let errors = clefs + keys + systems + (meter != Some((truth.beats, truth.beat_type))) as usize;
+    println!("{label:32} signatures: {clefs} wrong clefs, {keys} wrong keys, {systems} wrong systems, meter {meter:?}");
+    errors
+}
+
+/// Share of the original notes and rests that are missing in the MusicXML output.
+fn score_missing(label: &str, page: &Page, result: &omr_core::Page) -> f32 {
+    let measures = page.barlines.len() / page.signature.clefs.len();
+    let mut truth = notes(&page.musicxml);
+    truth.retain(|n| n.measure < measures);
+    let (missing, extra) = difference(&truth, &notes(&to_musicxml(result)));
+    println!(
+        "{label:32} score: {} of {} notes missing, {} extra",
+        missing.len(),
+        truth.len(),
+        extra.len()
+    );
+    if std::env::var_os("OMR_VERBOSE").is_some() {
+        missing.iter().for_each(|n| println!("   no note  {n:?}"));
+        extra.iter().for_each(|n| println!("   bad note {n:?}"));
+    }
+    missing.len() as f32 / truth.len() as f32
+}
+
 fn evaluate(label: &str, page: &Page) -> Score {
     let start = std::time::Instant::now();
     let result = recognize(&page.image);
     let time = start.elapsed();
+    let signature_errors = signature_errors(label, page, &result);
+    let score_missing = score_missing(label, page, &result);
     let staves = &result.staves;
     let mut found: Vec<NoteHead> = result.heads;
     let mut score = Score {
         truth: page.heads.len(),
         found: found.len(),
+        signature_errors,
+        score_missing,
         accidental_errors: accidental_errors(
             label,
             page,
@@ -258,8 +309,7 @@ fn evaluate(label: &str, page: &Page) -> Score {
 const KNOWN_WEAK: [(&str, f32); 1] = [("rhythm/scan", 0.97)];
 
 fn check(name: &str) {
-    // Only the song is in 3/4.
-    let length = if name == "lyrics" { 192 } else { 256 };
+    let length = if ["lyrics", "trio"].contains(&name) { 192 } else { 256 };
     let mut failures = Vec::new();
     for (case, distort) in CASES {
         let label = format!("{name}/{case}");
@@ -274,6 +324,8 @@ fn check(name: &str) {
             || r.rest_errors > 0
             || r.barline_errors > 0
             || r.dynamics_errors > 0
+            || r.signature_errors > 0
+            || r.score_missing > if case == "clean" { 0.01 } else { 0.08 }
             || !r.rhythm_ok(length)
         {
             failures.push(label);
@@ -308,6 +360,11 @@ fn rhythm() {
 }
 
 #[test]
+fn trio() {
+    check("trio");
+}
+
+#[test]
 fn real_pages() {
     let pages = load_real();
     if pages.is_empty() {
@@ -324,6 +381,8 @@ fn real_pages() {
                 && r.rest_errors == 0
                 && r.barline_errors == 0
                 && r.dynamics_errors == 0
+                && r.signature_errors == 0
+                && r.score_missing == 0.0
                 && r.rhythm_ok(256),
             "{name}: not accurate enough"
         );

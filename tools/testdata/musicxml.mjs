@@ -37,6 +37,7 @@ const CELLS = {
   // Single short notes get flags
   mixed: [[Q], [Q], [H], [E], [E], [S], [DQ], [DE], [W], [E, E], [DE, S], [S, S, E]],
 };
+const FIFTHS = ['F', 'C', 'G', 'D', 'A', 'E', 'B'];
 const total = (cell) => cell.reduce((s, n) => s + n[0], 0);
 
 function fillMeasure(r, len, style) {
@@ -79,6 +80,7 @@ const SYLLABLES = ['la', 'ri', 'do', 'sol', 'mein', 'Herz', 'und', 'Licht', 'der
  */
 export function makeScore(opts) {
   let accidentals = 0;
+  const inKey = opts.fifths < 0 ? FIFTHS.slice(opts.fifths) : FIFTHS.slice(0, opts.fifths);
   const r = rng(opts.seed);
   const measureLen = (opts.beats * 4 * DIVISIONS) / opts.beatType;
   const parts = opts.parts.map((part, pi) => {
@@ -101,6 +103,9 @@ export function makeScore(opts) {
       const dynamic = pi === 0 && opts.dynamics?.[m];
       if (dynamic) xml += `<direction placement="below"><direction-type><dynamics><${dynamic}/></dynamics></direction-type><staff>1</staff></direction>`;
       part.staves.forEach((s, si) => {
+        // Printed accidentals are valid until the end of the measure.
+        const altered = new Map();
+        const sounding = (d) => altered.get(d) ?? (inKey.includes(STEPS[d % 7]) ? Math.sign(opts.fifths) : 0);
         if (si > 0) xml += `<backup><duration>${measureLen}</duration></backup>`;
         for (const cell of fillMeasure(r, measureLen, s.style)) {
           cell.forEach((note, i) => {
@@ -117,16 +122,17 @@ export function makeScore(opts) {
             const natural = alter !== null && ++accidentals % 3 === 0;
             const name = natural ? 'natural' : alter > 0 ? 'sharp' : 'flat';
             const accidental = alter === null ? '' : `<accidental>${name}</accidental>`;
-            const pitch = (d, a) =>
-              `<pitch><step>${STEPS[d % 7]}</step>${a === null ? '' : `<alter>${a}</alter>`}<octave>${Math.floor(d / 7)}</octave></pitch>`;
+            if (alter !== null) altered.set(pos[si], natural ? 0 : alter);
+            const pitch = (d) =>
+              `<pitch><step>${STEPS[d % 7]}</step>${sounding(d) ? `<alter>${sounding(d)}</alter>` : ''}<octave>${Math.floor(d / 7)}</octave></pitch>`;
             const lyric =
               part.lyrics && si === 0
                 ? `<lyric><syllabic>single</syllabic><text>${r.pick(SYLLABLES)}</text></lyric>`
                 : '';
-            xml += `<note>${pitch(pos[si], natural ? 0 : alter)}${tail}${accidental}<staff>${si + 1}</staff>${beamTags(cell, i)}${lyric}</note>`;
+            xml += `<note>${pitch(pos[si])}${tail}${accidental}<staff>${si + 1}</staff>${beamTags(cell, i)}${lyric}</note>`;
             if (s.chords && r.chance(0.5)) {
               for (const d of r.pick([[2], [2, 4], [4]])) {
-                xml += `<note><chord/>${pitch(pos[si] + d, null)}${tail}<staff>${si + 1}</staff></note>`;
+                xml += `<note><chord/>${pitch(pos[si] + d)}${tail}<staff>${si + 1}</staff></note>`;
               }
             }
           });

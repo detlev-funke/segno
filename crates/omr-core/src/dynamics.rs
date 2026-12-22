@@ -36,6 +36,8 @@ const MIN_LETTER: f32 = 0.45;
 const MIN_MARK: f32 = 0.55;
 /// Broken heads can look like a single letter, but hardly like two.
 const MIN_SINGLE: f32 = 0.66;
+/// A clef takes up at least this much of the start of the line.
+const CLEF_WIDTH: f32 = 2.6;
 
 /// Letter shape in one size, relative to its center.
 struct Letter {
@@ -116,6 +118,10 @@ fn on_staff(staff: &CleanStaff, letters: &[Letter], index: usize) -> Vec<Dynamic
             // Cut off at the edge of the view; the neighboring staff sees it completely.
             let whole = blob.y0 > 0.0 && blob.y1 < staff.ink.height() as f32;
             if !whole || !(0.9..6.5).contains(&w) || !(1.0..4.2).contains(&h) {
+                return None;
+            }
+            // To the left of the staff there are the names of the instruments, and above the clef measure numbers.
+            if (blob.x0 + blob.x1) / 2.0 < (DewarpOptions::default().margin_x + CLEF_WIDTH) * s {
                 return None;
             }
             let hits: Vec<Hit> = letters.iter().flat_map(|l| find(&staff.cover, blob, l, s)).collect();

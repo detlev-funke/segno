@@ -1,0 +1,420 @@
+//! Clefs, key signatures and time signatures, detected before the noteheads.
+//!
+//! All of them have a fixed place: they follow each other at the start of the line, and clefs and digits are at
+//! known heights. The staves of a system support each other.
+
+use crate::accidentals::{Accidental, AccidentalKind};
+use crate::barlines::Barline;
+use crate::glyphs;
+use crate::shapes::{Match, Shapes, Symbol};
+use crate::symbols::CleanStaff;
+use crate::systems::System;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClefKind {
+    G,
+    F,
+    C,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Clef {
+    pub staff: usize,
+    pub kind: ClefKind,
+    /// Step of the line whose pitch the clef fixes (half staff spacings above the middle line).
+    pub step: i32,
+    /// Center on the page, at the height of that line, and half the width; 0 if the clef was not found.
+    pub x: f32,
+    pub y: f32,
+    pub half_width: f32,
+    /// Quality of the match, 0..1; 0 if it was taken from the other systems.
+    pub score: f32,
+    /// Right edge in the straightened staff.
+    pub(crate) end: f32,
+}
+
+impl Clef {
+    /// Diatonic number (7 * octave + step from C) of the pitch on the middle line.
+    pub fn middle(&self) -> i32 {
+        let pitch = match self.kind {
+            ClefKind::G => 32,
+            ClefKind::F => 24,
+            ClefKind::C => 28,
+        };
+        pitch - self.step
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MeterSymbol {
+    Common,
+    Cut,
+}
+
+#[derive(Clone, Debug)]
+pub struct Meter {
+    pub beats: u32,
+    pub beat_type: u32,
+    /// Printed as a C instead of digits.
+    pub symbol: Option<MeterSymbol>,
+    /// Where it is printed: staff, center on the page, half width and half height.
+    pub places: Vec<(usize, [f32; 4])>,
+    pub score: f32,
+}
+
+impl Meter {
+    /// Length of a measure in 256ths of a whole note.
+    pub fn length(&self) -> u32 {
+        crate::rhythm::WHOLE * self.beats / self.beat_type
+    }
+
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        self.places
+            .iter()
+            .any(|(_, p)| (x - p[0]).abs() <= p[2] && (y - p[1]).abs() <= p[3])
+    }
+}
+
+const CLEFS: [(ClefKind, i32); 4] = [(ClefKind::G, -2), (ClefKind::F, 2), (ClefKind::C, 0), (ClefKind::C, 2)];
+/// Clefs differ most between fonts, but there is nothing to confuse them with.
+const MIN_CLEF: f32 = 0.12;
+/// Minimum of a single digit and of a whole time signature, averaged over the system.
+const MIN_DIGIT: f32 = 0.15;
+const MIN_METER: f32 = 0.33;
+const METERS: [(u32, u32); 14] = [
+    (2, 2),
+    (3, 2),
+    (4, 2),
+    (2, 4),
+    (3, 4),
+    (4, 4),
+    (5, 4),
+    (6, 4),
+    (7, 4),
+    (3, 8),
+    (6, 8),
+    (7, 8),
+    (9, 8),
+    (12, 8),
+];
+
+/// The clef at the start of each staff. A staff without a readable one takes over that of the other systems.
+pub fn detect_clefs(staves: &[CleanStaff], systems: &[System]) -> Vec<Clef> {
+    let symbol = |(origin, rows): (f32, &'static [&'static str])| Symbol {
+        origin,
+        rows,
+        open: false,
+        ends: true,
+        min: MIN_CLEF,
+        bonus: 0.0,
+    };
+    let shapes = Shapes::new(&[
+        symbol((glyphs::CLEF_G.0, &glyphs::CLEF_G.1)),
+        symbol((glyphs::CLEF_F.0, &glyphs::CLEF_F.1)),
+        symbol((glyphs::CLEF_C.0, &glyphs::CLEF_C.1)),
+    ]);
+    let find = |i: usize| -> Option<Clef> {
+        let staff = &staves[i];
+        let s = staff.spacing;
+        let columns = (1.2 * s) as i32..(5.0 * s) as i32;
+        let hits = CLEFS.iter().filter_map(|&(kind, step)| {
+            let k = [ClefKind::G, ClefKind::F, ClefKind::C]
+                .iter()
+                .position(|&c| c == kind)?;
+            Some((kind, shapes.best(staff, k, step, columns.clone())?))
+        });
+        let (kind, m) = hits.max_by(|a, b| a.1.score.total_cmp(&b.1.score))?;
+        let page = m.to_page(staff);
+        Some(Clef {
+            staff: i,
+            kind,
+            step: m.step,
+            x: page.x,
+            y: page.y,
+            half_width: page.half_width,
+            score: m.score,
+            end: m.x + m.half_width,
+        })
+    };
+    let found: Vec<Option<Clef>> = (0..staves.len()).map(find).collect();
+    (0..staves.len())
+        .map(|i| {
+            found[i].unwrap_or_else(|| {
+                let place = systems
+                    .iter()
+                    .find(|s| s.staves.contains(&i))
+                    .map_or(0, |s| i - s.staves.start);
+                let others = systems
+                    .iter()
+                    .filter_map(|s| found.get(s.staves.start + place).copied()?);
+                let model = others.max_by(|a, b| a.score.total_cmp(&b.score));
+                let (kind, step) = model.map_or((ClefKind::G, -2), |c| (c.kind, c.step));
+                let staff = &staves[i].staff;
+                Clef {
+                    staff: i,
+                    kind,
+                    step,
+                    x: staff.x0,
+                    y: staff.center_y(staff.x0),
+                    half_width: 0.0,
+                    score: 0.0,
+                    end: 4.0 * staves[i].spacing,
+                }
+            })
+        })
+        .collect()
+}
+
+/// Key signature of each system as the number of sharps, negative for flats. The signs that belong to it are
+/// moved from `signs` to the second list.
+pub fn detect_keys(
+    staves: &[CleanStaff],
+    systems: &[System],
+    clefs: &[Clef],
+    signs: &mut Vec<Accidental>,
+) -> (Vec<i32>, Vec<Accidental>) {
+    let chains = |gap: f32| -> Vec<Vec<Accidental>> {
+        let of = |i: usize| chain(&staves[i], &clefs[i], i, signs, gap);
+        (0..staves.len()).map(of).collect()
+    };
+    // Signs of the first note must not count, but once the key is known, a missing sign may leave a gap.
+    let (close, all) = (chains(0.8), chains(1.6));
+    const KEYS: std::ops::RangeInclusive<i32> = -7..=7;
+    // Support of each system for each key, averaged over its staves.
+    let support = |system: &System| -> Vec<f32> {
+        let n = system.staves.len() as f32;
+        let sum = |key: i32| {
+            system
+                .staves
+                .clone()
+                .map(|i| agreement(&close[i], &clefs[i], key))
+                .sum::<f32>()
+        };
+        KEYS.map(|key| sum(key) / n).collect()
+    };
+    let supports: Vec<Vec<f32>> = systems.iter().map(support).collect();
+    let page = |k: usize| supports.iter().map(|s| s[k]).sum::<f32>() / supports.len().max(1) as f32;
+    let mut own = Vec::new();
+    let keys: Vec<i32> = systems
+        .iter()
+        .zip(&supports)
+        .map(|(system, support)| {
+            // Usually the key stays the same; that decides if a sign is missing.
+            let rank = |k: usize| support[k] + 0.5 * page(k);
+            let best = (0..support.len())
+                .max_by(|&a, &b| rank(a).total_cmp(&rank(b)))
+                .unwrap_or(7);
+            let key = best as i32 - 7;
+            for i in system.staves.clone() {
+                own.extend(matching(&all[i], &clefs[i], key));
+            }
+            key
+        })
+        .collect();
+    signs.retain(|a| {
+        !own.iter()
+            .any(|o: &Accidental| o.staff == a.staff && o.x == a.x && o.y == a.y)
+    });
+    (keys, own)
+}
+
+/// Letters (0 = C) of the signs of a key in their printed order.
+pub(crate) fn key_letters(key: i32) -> impl Iterator<Item = i32> {
+    let order = move |i: i32| if key < 0 { (6 + 3 * i) % 7 } else { (3 + 4 * i) % 7 };
+    (0..key.abs()).map(order)
+}
+
+/// Accidentals that follow the clef and each other closely. `gap`: largest gap between them in staff spacings.
+fn chain(staff: &CleanStaff, clef: &Clef, index: usize, signs: &[Accidental], gap: f32) -> Vec<Accidental> {
+    const AFTER_CLEF: f32 = 1.8;
+    let s = staff.spacing;
+    let mut own: Vec<Accidental> = signs
+        .iter()
+        .filter(|a| a.staff == index && a.step.abs() <= 6)
+        .copied()
+        .collect();
+    own.sort_by(|a, b| a.view[0].total_cmp(&b.view[0]));
+    let mut end = clef.end;
+    let mut out: Vec<Accidental> = Vec::new();
+    for a in own {
+        if a.view[2] < clef.end {
+            continue;
+        }
+        if a.view[0] > end + if out.is_empty() { AFTER_CLEF } else { gap } * s {
+            break;
+        }
+        end = a.view[2];
+        out.push(a);
+    }
+    out
+}
+
+/// Signs of the chain that belong to the key.
+fn matching(chain: &[Accidental], clef: &Clef, key: i32) -> Vec<Accidental> {
+    let kind = if key < 0 {
+        AccidentalKind::Flat
+    } else {
+        AccidentalKind::Sharp
+    };
+    let mut from = 0;
+    let find = |letter: i32| {
+        let fits = |a: &Accidental| a.kind == kind && (clef.middle() + a.step).rem_euclid(7) == letter;
+        let i = from + chain[from..].iter().position(fits)?;
+        from = i + 1;
+        Some(chain[i])
+    };
+    key_letters(key).filter_map(find).collect()
+}
+
+/// Number of signs that speak for the key minus those that are missing or too much.
+fn agreement(chain: &[Accidental], clef: &Clef, key: i32) -> f32 {
+    let found = matching(chain, clef, key).len() as f32;
+    let missing = key.abs() as f32 - found;
+    let extra = chain.len() as f32 - found;
+    found - missing - extra
+}
+
+/// Time signature of the page. All staves of a system have to agree on it.
+pub fn detect_meter(
+    staves: &[CleanStaff],
+    systems: &[System],
+    clefs: &[Clef],
+    keys: &[Accidental],
+    barlines: &[Barline],
+) -> Option<Meter> {
+    let symbol = |(origin, rows): (f32, &'static [&'static str])| Symbol {
+        origin,
+        rows,
+        open: false,
+        // The digits touch each other.
+        ends: false,
+        min: MIN_DIGIT,
+        bonus: 0.0,
+    };
+    let shapes = Shapes::new(&[
+        symbol((glyphs::DIGIT_0.0, &glyphs::DIGIT_0.1)),
+        symbol((glyphs::DIGIT_1.0, &glyphs::DIGIT_1.1)),
+        symbol((glyphs::DIGIT_2.0, &glyphs::DIGIT_2.1)),
+        symbol((glyphs::DIGIT_3.0, &glyphs::DIGIT_3.1)),
+        symbol((glyphs::DIGIT_4.0, &glyphs::DIGIT_4.1)),
+        symbol((glyphs::DIGIT_5.0, &glyphs::DIGIT_5.1)),
+        symbol((glyphs::DIGIT_6.0, &glyphs::DIGIT_6.1)),
+        symbol((glyphs::DIGIT_7.0, &glyphs::DIGIT_7.1)),
+        symbol((glyphs::DIGIT_8.0, &glyphs::DIGIT_8.1)),
+        symbol((glyphs::DIGIT_9.0, &glyphs::DIGIT_9.1)),
+        symbol((glyphs::COMMON.0, &glyphs::COMMON.1)),
+        symbol((glyphs::CUT.0, &glyphs::CUT.1)),
+    ]);
+    let mut best: Option<Meter> = None;
+    for system in systems {
+        let readings: Vec<Vec<Reading>> = system
+            .staves
+            .clone()
+            .map(|i| {
+                let s = staves[i].spacing;
+                // Right after the clef and the key signature.
+                let signs = keys.iter().filter(|a| a.staff == i).map(|a| a.view[2]);
+                let from = signs.fold(clefs[i].end, f32::max) + 0.3 * s;
+                let bars = barlines.iter().filter(|b| b.staff == i).map(|b| b.u0);
+                let to = bars.fold(from + 4.5 * s, f32::min);
+                read(&staves[i], &shapes, from as i32..to as i32)
+            })
+            .collect();
+        let n = readings.len() as f32;
+        for k in 0..readings.first().map_or(0, Vec::len) {
+            let score = readings.iter().map(|r| r[k].score).sum::<f32>() / n;
+            if score < best.as_ref().map_or(MIN_METER, |b| b.score) {
+                continue;
+            }
+            let (beats, beat_type, symbol) = meter(k);
+            let place = |(i, r): (usize, &Vec<Reading>)| {
+                let staff = &staves[i];
+                let (x, y) = staff.geometry.to_page(r[k].x, staff.step_y(0));
+                let zoom = staff.staff.spacing_at(x);
+                (r[k].score > 0.0).then_some((i, [x, y, r[k].half_width / staff.spacing * zoom, 2.1 * zoom]))
+            };
+            best = Some(Meter {
+                beats,
+                beat_type,
+                symbol,
+                places: system.staves.clone().zip(&readings).filter_map(place).collect(),
+                score,
+            });
+        }
+    }
+    best
+}
+
+fn meter(k: usize) -> (u32, u32, Option<MeterSymbol>) {
+    match METERS.get(k) {
+        Some(&(beats, beat_type)) => (beats, beat_type, None),
+        None if k == METERS.len() => (4, 4, Some(MeterSymbol::Common)),
+        None => (2, 2, Some(MeterSymbol::Cut)),
+    }
+}
+
+/// How well a time signature fits on a staff, and where.
+#[derive(Clone, Copy, Default)]
+struct Reading {
+    score: f32,
+    x: f32,
+    half_width: f32,
+}
+
+/// All time signatures in the order of [`meter`].
+fn read(staff: &CleanStaff, shapes: &Shapes, columns: std::ops::Range<i32>) -> Vec<Reading> {
+    let s = staff.spacing;
+    let digit = |d: usize, step: i32| shapes.best(staff, d, step, columns.clone());
+    let upper: Vec<Option<Match>> = (0..10).map(|d| digit(d, 2)).collect();
+    let lower: Vec<Option<Match>> = (0..10)
+        .map(|d| [2, 4, 8].contains(&d).then(|| digit(d, -2)).flatten())
+        .collect();
+    let fraction = |&(beats, beat_type): &(u32, u32)| -> Option<Reading> {
+        let below = lower[beat_type as usize]?;
+        let (x, half_width, score) = if beats < 10 {
+            let m = upper[beats as usize]?;
+            (m.x, m.half_width, m.score)
+        } else {
+            let (a, b) = (upper[beats as usize / 10]?, upper[beats as usize % 10]?);
+            let width = b.x + b.half_width - (a.x - a.half_width);
+            let adjacent = (0.7 * s..2.2 * s).contains(&(b.x - a.x));
+            adjacent.then_some((a.x - a.half_width + width / 2.0, width / 2.0, (a.score + b.score) / 2.0))?
+        };
+        let centered = (x - below.x).abs() < 0.6 * s;
+        centered.then_some(Reading {
+            score: (score + below.score) / 2.0,
+            x,
+            half_width: half_width.max(below.half_width),
+        })
+    };
+    let letter = |k: usize| {
+        let m = shapes.best(staff, k, 0, columns.clone())?;
+        Some(Reading {
+            score: m.score,
+            x: m.x,
+            half_width: m.half_width,
+        })
+    };
+    let fractions = METERS.iter().map(|m| fraction(m).unwrap_or_default());
+    fractions
+        .chain([10, 11].map(|k| letter(k).unwrap_or_default()))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_follow_the_circle_of_fifths() {
+        let letters = |key| {
+            key_letters(key)
+                .map(|l| b"CDEFGAB"[l as usize] as char)
+                .collect::<String>()
+        };
+        assert_eq!(
+            (letters(4), letters(-3), letters(0)),
+            ("FCGD".into(), "BEA".into(), String::new())
+        );
+    }
+}

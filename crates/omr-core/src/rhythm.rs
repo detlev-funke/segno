@@ -54,21 +54,29 @@ pub fn duration(value: u32, dots: u32) -> u32 {
 
 /// Note, chord or rest.
 #[derive(Clone, Debug)]
-struct Event {
-    x: f32,
+pub(crate) struct Event {
+    pub x: f32,
     /// `None`: can belong to either voice.
-    stem: Option<StemDirection>,
-    duration: u32,
+    pub stem: Option<StemDirection>,
+    pub duration: u32,
     /// Whole rests also stand for a full measure of any length.
-    full_rest: bool,
-    cue: bool,
-    /// Indices of the heads, and the duration they could have as well.
-    heads: Vec<usize>,
+    pub full_rest: bool,
+    pub cue: bool,
+    /// Index of the rest or indices of the heads, and the duration they could have as well.
+    pub rest: Option<usize>,
+    pub heads: Vec<usize>,
     alternative: Option<u32>,
 }
 
-/// Finds the length of the measures and corrects doubtful note values that contradict it.
-pub fn check_rhythm(staves: &[Staff], barlines: &[Barline], heads: &mut [NoteHead], rests: &[Rest]) -> Rhythm {
+/// Finds the length of the measures and corrects doubtful note values that contradict it. `printed`: length
+/// according to the time signature.
+pub fn check_rhythm(
+    staves: &[Staff],
+    barlines: &[Barline],
+    heads: &mut [NoteHead],
+    rests: &[Rest],
+    printed: Option<u32>,
+) -> Rhythm {
     struct Measure {
         check: MeasureCheck,
         events: Vec<Event>,
@@ -103,12 +111,16 @@ pub fn check_rhythm(staves: &[Staff], barlines: &[Barline], heads: &mut [NoteHea
     }
     let support = |length: u32| measures.iter().filter(|m| fits(&m.events, length)).count();
     let best = LENGTHS.iter().map(|n| n * WHOLE / 16).max_by_key(|&n| support(n));
-    let length = best.filter(|&n| support(n) as f32 >= MIN_SHARE * measures.len() as f32 && !measures.is_empty());
+    // The time signature wins unless the notes clearly contradict it.
+    let printed = printed.filter(|&n| 2 * support(n) >= best.map_or(0, support));
+    let supported = |&n: &u32| support(n) as f32 >= MIN_SHARE * measures.len() as f32 && !measures.is_empty();
+    let length = printed.or(best).filter(supported);
     let checks = measures.into_iter().map(|m| {
         let fit = match length {
             Some(n) if fits(&m.events, n) => Fit::Exact,
             Some(n) if correct(&m.events, n, heads) => Fit::Corrected,
             Some(n) if m.may_be_short && m.check.sum < n || second_voice_pauses(&m.events, n) => Fit::Partial,
+            Some(n) if uneven_split(&m.events, n, near(&staves[m.check.staff])).is_some() => Fit::Partial,
             _ => Fit::Wrong,
         };
         MeasureCheck { fit, ..m.check }
@@ -120,12 +132,15 @@ pub fn check_rhythm(staves: &[Staff], barlines: &[Barline], heads: &mut [NoteHea
 }
 
 /// Notes, chords and rests of a measure from left to right.
-fn events(staff: &Staff, index: usize, measure: usize, heads: &[NoteHead], rests: &[Rest]) -> Vec<Event> {
+pub(crate) fn events(staff: &Staff, index: usize, measure: usize, heads: &[NoteHead], rests: &[Rest]) -> Vec<Event> {
     let mut notes: Vec<(&NoteHead, Event)> = Vec::new();
     let own = |h: &NoteHead| h.staff == index && h.measure == measure;
     for (k, h) in heads.iter().enumerate().filter(|(_, h)| own(h)) {
         let s = staff.spacing_at(h.x);
+        let cue = |h: &NoteHead| h.size < 0.9;
         let same = |o: &NoteHead| match (o.tip, h.tip) {
+            // Notes of a chord have the same size and value.
+            _ if cue(o) != cue(h) || o.value != h.value => false,
             (Some(a), Some(b)) => o.stem == h.stem && (a.0 - b.0).abs() < 1.0 && (a.1 - b.1).abs() < 1.0,
             (None, None) => (o.x - h.x).abs() < 1.5 * s,
             _ => false,
@@ -138,23 +153,27 @@ fn events(staff: &Staff, index: usize, measure: usize, heads: &[NoteHead], rests
                 stem: h.stem,
                 duration: duration(h.value, h.dots),
                 full_rest: false,
-                cue: h.size < 0.9,
+                cue: cue(h),
+                rest: None,
                 heads: vec![k],
                 alternative: h.alternative.map(|v| duration(v, h.dots)),
             };
             notes.push((h, event));
         }
     }
-    let rests = rests.iter().filter(|r| r.staff == index && r.measure == measure);
-    let rests = rests.map(|r| Event {
-        x: r.x,
-        stem: None,
-        duration: duration(r.value, r.dots),
-        full_rest: r.value == 1,
-        cue: false,
-        heads: Vec::new(),
-        alternative: None,
-    });
+    let rests = rests.iter().enumerate();
+    let rests = rests
+        .filter(|(_, r)| r.staff == index && r.measure == measure)
+        .map(|(k, r)| Event {
+            x: r.x,
+            stem: None,
+            duration: duration(r.value, r.dots),
+            full_rest: r.value == 1,
+            cue: false,
+            rest: Some(k),
+            heads: Vec::new(),
+            alternative: None,
+        });
     let mut out: Vec<Event> = notes.into_iter().map(|n| n.1).chain(rests).collect();
     out.sort_by(|a, b| a.x.total_cmp(&b.x));
     out
@@ -193,6 +212,11 @@ fn correct(events: &[Event], length: u32, heads: &mut [NoteHead]) -> bool {
     let Some(&set) = sets.iter().find(works) else {
         return false;
     };
+    // If several notes could be the wrong one, the measure stays marked.
+    let equal = |other: &&u32| **other != set && other.count_ones() == set.count_ones() && works(other);
+    if sets.iter().any(|other| equal(&other)) {
+        return false;
+    }
     for h in chosen(set).flat_map(|e| events[e].heads.iter()) {
         heads[*h].value = heads[*h].alternative.unwrap_or(heads[*h].value);
     }
@@ -208,31 +232,130 @@ fn second_voice_pauses(events: &[Event], length: u32) -> bool {
 }
 
 fn fill(events: &[Event], length: u32) -> bool {
+    matches!(events, [only] if only.full_rest) || !splits(events, length).is_empty()
+}
+
+/// All ways to divide the events into voices that fill the measure: `true` for each event of the second voice.
+fn splits(events: &[Event], length: u32) -> Vec<Vec<bool>> {
     const MAX_FREE: usize = 8;
-    if let [only] = events
-        && only.full_rest
-    {
-        return true;
-    }
     if events.iter().map(|e| e.duration).sum::<u32>() == length {
-        return true;
+        return vec![vec![false; events.len()]];
     }
     let sum = |d: StemDirection| -> u32 { events.iter().filter(|e| e.stem == Some(d)).map(|e| e.duration).sum() };
     let (up, down) = (sum(StemDirection::Up), sum(StemDirection::Down));
-    let free: Vec<u32> = events.iter().filter(|e| e.stem.is_none()).map(|e| e.duration).collect();
+    let free: Vec<usize> = (0..events.len()).filter(|&i| events[i].stem.is_none()).collect();
     if up > length || down > length || free.len() > MAX_FREE {
-        return false;
+        return Vec::new();
     }
-    let total: u32 = free.iter().sum();
-    (0..1u32 << free.len()).any(|set| {
-        let part: u32 = free
+    let total: u32 = free.iter().map(|&i| events[i].duration).sum();
+    (0..1u32 << free.len())
+        .filter_map(|set| {
+            let mut second: Vec<bool> = events.iter().map(|e| e.stem == Some(StemDirection::Down)).collect();
+            for (k, &i) in free.iter().enumerate() {
+                second[i] = set >> k & 1 == 1;
+            }
+            let part: u32 = free.iter().filter(|&&i| second[i]).map(|&i| events[i].duration).sum();
+            (up + total - part == length && down + part == length).then_some(second)
+        })
+        .collect()
+}
+
+/// Do two events start at the same time?
+fn near(staff: &Staff) -> impl Fn(&Event, &Event) -> bool + Copy + '_ {
+    |a, b| (a.x - b.x).abs() < 0.7 * staff.spacing_at(a.x)
+}
+
+/// Division into a voice that fills the measure and one with fewer notes, if some notes start together but do not
+/// belong to the same chord. Stems count little here: they can touch notes of the other voice.
+fn uneven_split(events: &[Event], length: u32, near: impl Fn(&Event, &Event) -> bool) -> Option<Vec<bool>> {
+    const MAX_EVENTS: usize = 12;
+    let n = events.len();
+    let together = |i: usize, j: usize| near(&events[i], &events[j]);
+    let pairs: Vec<(usize, usize)> = (0..n).flat_map(|i| (i + 1..n).map(move |j| (i, j))).collect();
+    let pairs: Vec<(usize, usize)> = pairs.into_iter().filter(|&(i, j)| together(i, j)).collect();
+    if pairs.is_empty() || n > MAX_EVENTS {
+        return None;
+    }
+    let second = |set: u32, i: usize| set >> i & 1 == 1;
+    let sum = |set: u32, voice: bool| -> u32 {
+        let own = (0..n).filter(|&i| second(set, i) == voice);
+        own.map(|i| events[i].duration).sum()
+    };
+    let divided = |&set: &u32| pairs.iter().all(|&(i, j)| second(set, i) != second(set, j));
+    let fits = |&set: &u32| sum(set, false) == length && sum(set, true) < length;
+    // Stems of the same direction and notes of the same size belong together.
+    let mixed = |set: &u32| {
+        let unlike = |a: &Event, b: &Event| (a.stem != b.stem) as usize + 2 * (a.cue != b.cue) as usize;
+        let voices = (0..n).flat_map(|i| (i + 1..n).map(move |j| (i, j)));
+        let same = voices.filter(|&(i, j)| second(*set, i) == second(*set, j));
+        same.map(|(i, j)| unlike(&events[i], &events[j])).sum::<usize>()
+    };
+    let best = (0..1u32 << n).filter(divided).filter(fits).min_by_key(mixed)?;
+    Some((0..n).map(|i| second(best, i)).collect())
+}
+
+/// Divides the events of a measure into voices, as indices from left to right.
+pub(crate) fn voices(events: &[Event], length: u32, staff: &Staff) -> Vec<Vec<usize>> {
+    let near = near(staff);
+    // Notes that start later have to be further to the right.
+    let contradictions = |second: &Vec<bool>| {
+        let onsets = |voice: bool| {
+            let mut t = 0;
+            let own = events
+                .iter()
+                .zip(second)
+                .filter(move |(_, s)| **s == voice)
+                .map(|(e, _)| e);
+            own.map(move |e| {
+                t += e.duration;
+                (e, t - e.duration)
+            })
+            .collect::<Vec<_>>()
+        };
+        let (first, second) = (onsets(false), onsets(true));
+        let wrong = |(a, t): &(&Event, u32), (b, u): &(&Event, u32)| match t.cmp(u) {
+            std::cmp::Ordering::Less => a.x > b.x && !near(a, b),
+            std::cmp::Ordering::Equal => !near(a, b),
+            std::cmp::Ordering::Greater => a.x < b.x && !near(a, b),
+        };
+        first
             .iter()
-            .enumerate()
-            .filter(|(i, _)| set >> i & 1 == 1)
-            .map(|(_, d)| d)
-            .sum();
-        up + part == length && down + total - part == length
-    })
+            .flat_map(|a| second.iter().map(move |b| (a, b)))
+            .filter(|(a, b)| wrong(a, b))
+            .count()
+    };
+    let by_stem = || {
+        events
+            .iter()
+            .map(|e| e.stem == Some(StemDirection::Down))
+            .collect::<Vec<bool>>()
+    };
+    let second = splits(events, length)
+        .into_iter()
+        .min_by_key(contradictions)
+        .unwrap_or_else(|| {
+            let has = |d: StemDirection| events.iter().any(|e| e.stem == Some(d));
+            let opposite = |a: &Event, b: &Event| a.stem.is_some() && b.stem.is_some() && a.stem != b.stem;
+            let together = events.windows(2).any(|w| opposite(&w[0], &w[1]) && near(&w[0], &w[1]));
+            let cue: Vec<bool> = events.iter().map(|e| e.cue).collect();
+            if let Some(second) = uneven_split(events, length, near) {
+                second
+            } else if has(StemDirection::Up)
+                && has(StemDirection::Down)
+                && (together || second_voice_pauses(events, length))
+            {
+                by_stem()
+            } else if cue.contains(&true) && cue.contains(&false) {
+                cue
+            } else {
+                vec![false; events.len()]
+            }
+        });
+    let voice = |v: bool| -> Vec<usize> { (0..events.len()).filter(|&i| second[i] == v).collect() };
+    [voice(false), voice(true)]
+        .into_iter()
+        .filter(|v| !v.is_empty())
+        .collect()
 }
 
 #[cfg(test)]
@@ -246,6 +369,7 @@ mod tests {
             duration: duration(value, dots),
             full_rest: false,
             cue: false,
+            rest: None,
             heads: Vec::new(),
             alternative: None,
         }

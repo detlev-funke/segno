@@ -67,7 +67,14 @@ fn is_block(staff: &CleanStaff, m: &Match) -> bool {
     // A little higher than the block, so that slanted beams do not slip past.
     let (y0, y1) = (top - 0.3 * s, bottom + 0.3 * s);
     let free = |x0: f32, x1: f32| mean(x0, x1, y0, y1) <= MAX_BESIDE;
-    filled && free(-w - 0.6 * s, -w - 0.15 * s) && free(w + 0.15 * s, w + 0.6 * s)
+    // Short beams end at a stem, which goes on above or below.
+    let edge = |side: f32| (-1..=2).map(move |i| side * (w - i as f32 * 0.08 * s));
+    let stem = |x: f32| {
+        let strip = |y0: f32, y1: f32| mean(x - 0.06 * s, x + 0.06 * s, y0, y1) >= MIN_CORNER;
+        strip(top - 1.1 * s, top - 0.2 * s) || strip(bottom + 0.2 * s, bottom + 1.1 * s)
+    };
+    let beam = edge(-1.0).chain(edge(1.0)).any(stem);
+    filled && !beam && free(-w - 0.6 * s, -w - 0.15 * s) && free(w + 0.15 * s, w + 0.6 * s)
 }
 
 /// Rests of all staves, sorted by staff and from left to right.
@@ -84,6 +91,7 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline]) -> Vec<Rest> {
             origin,
             rows,
             open: false,
+            ends: true,
             min: if v <= 2 { 0.72 } else { 0.5 },
             // A sixteenth rest contains an eighth rest.
             bonus: if v == 16 { 0.3 } else { 0.0 },

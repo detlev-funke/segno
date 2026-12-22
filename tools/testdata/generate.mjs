@@ -71,6 +71,20 @@ const SCORES = [
     fifths: -1,
     parts: [{ name: 'Clarinet', staves: [{ ...treble, style: 'mixed', rests: 0.35 }] }],
   },
+  {
+    name: 'trio',
+    title: 'Trio',
+    seed: 6,
+    measures: 20,
+    beats: 6,
+    beatType: 8,
+    fifths: 2,
+    parts: [
+      { name: 'Violin', staves: [{ ...treble, style: 'mixed' }] },
+      { name: 'Viola', staves: [{ clef: 'C', low: 23, high: 34, style: 'mixed' }] },
+      { name: 'Cello', staves: [{ ...bass, style: 'mixed' }] },
+    ],
+  },
 ];
 
 /** Minimal SVG parser, sufficient for the regular output of Verovio. */
@@ -271,7 +285,8 @@ for (const score of SCORES) {
     fitTo: { mode: 'width', value: width },
     background: 'white',
   }).render();
-  const truth = pageTruth(svg, png.width);
+  const signature = { clefs: score.parts.flatMap((p) => p.staves.map((s) => s.clef)), fifths: score.fifths, beats: score.beats, beat_type: score.beatType };
+  const truth = { signature, ...pageTruth(svg, png.width) };
   writeFileSync(join(OUT, `${score.name}.musicxml`), xml);
   writeFileSync(join(OUT, `${score.name}.png`), png.asPng());
   writeFileSync(

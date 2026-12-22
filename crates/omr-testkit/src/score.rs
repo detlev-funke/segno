@@ -1,0 +1,100 @@
+//! Reads the notes of a MusicXML file, to compare the output with the original score.
+
+use roxmltree::{Document, Node, ParsingOptions};
+
+/// Note or rest with its place in the score. Times are in 256ths of a whole note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Note {
+    /// From 0, in the order of the file.
+    pub measure: usize,
+    /// From 0, counted through all parts.
+    pub staff: usize,
+    pub onset: u32,
+    pub duration: u32,
+    /// Diatonic number (7 * octave + step from C) and alteration; `None` for rests.
+    pub pitch: Option<(i32, i32)>,
+}
+
+/// All notes in ascending order.
+pub fn notes(musicxml: &str) -> Vec<Note> {
+    let options = ParsingOptions {
+        allow_dtd: true,
+        ..ParsingOptions::default()
+    };
+    let doc = Document::parse_with_options(musicxml, options).expect("valid MusicXML");
+    let mut out = Vec::new();
+    let mut first_staff = 0;
+    for part in doc.descendants().filter(|n| n.has_tag_name("part")) {
+        let mut divisions = 1;
+        let mut staves = 1;
+        for (measure, node) in part.children().filter(|n| n.has_tag_name("measure")).enumerate() {
+            let (mut time, mut onset) = (0, 0);
+            for item in node.children() {
+                divisions = number(item, "divisions").unwrap_or(divisions);
+                staves = number(item, "staves").unwrap_or(staves);
+                let duration = number(item, "duration").unwrap_or(0) * 64 / divisions;
+                match item.tag_name().name() {
+                    "backup" => time -= duration,
+                    "forward" => time += duration,
+                    "note" => {
+                        if child(item, "chord").is_none() {
+                            onset = time;
+                            time += duration;
+                        }
+                        out.push(Note {
+                            measure,
+                            staff: first_staff + number(item, "staff").unwrap_or(1) as usize - 1,
+                            onset: onset as u32,
+                            duration: duration as u32,
+                            pitch: child(item, "pitch").map(pitch),
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        first_staff += staves as usize;
+    }
+    out.sort();
+    out
+}
+
+fn child<'a>(node: Node<'a, 'a>, name: &str) -> Option<Node<'a, 'a>> {
+    node.children().find(|n| n.has_tag_name(name))
+}
+
+fn number(node: Node, name: &str) -> Option<i32> {
+    node.children()
+        .find(|n| n.has_tag_name(name))?
+        .text()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+fn pitch(node: Node) -> (i32, i32) {
+    let step = node
+        .children()
+        .find(|n| n.has_tag_name("step"))
+        .and_then(|n| n.text())
+        .expect("step");
+    let letter = "CDEFGAB".find(step).expect("letter") as i32;
+    (
+        7 * number(node, "octave").expect("octave") + letter,
+        number(node, "alter").unwrap_or(0),
+    )
+}
+
+/// Notes that are only in the first or only in the second list; both have to be sorted.
+pub fn difference(a: &[Note], b: &[Note]) -> (Vec<Note>, Vec<Note>) {
+    let mut rest = b.to_vec();
+    let only_a = a.iter().filter(|n| match rest.binary_search(n) {
+        Ok(i) => {
+            rest.remove(i);
+            false
+        }
+        Err(_) => true,
+    });
+    let only_a = only_a.copied().collect();
+    (only_a, rest)
+}

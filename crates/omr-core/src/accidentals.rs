@@ -63,18 +63,9 @@ pub fn detect_accidentals(staves: &[CleanStaff], barlines: &[Barline]) -> Vec<Ac
     kept
 }
 
-/// Sets the accidentals of the heads and returns the signs that belong to a note or to a key signature.
-/// The others are letters of the lyrics, dots and the like.
+/// Sets the accidentals of the heads and returns the signs that belong to a note, without those of the key
+/// signature. The others are letters of the lyrics, dots and the like.
 pub fn assign_accidentals(heads: &mut [NoteHead], signs: Vec<Accidental>, staves: &[CleanStaff]) -> Vec<Accidental> {
-    let first: Vec<f32> = (0..staves.len())
-        .map(|i| {
-            heads
-                .iter()
-                .filter(|h| h.staff == i)
-                .map(|h| h.x)
-                .fold(f32::MAX, f32::min)
-        })
-        .collect();
     signs
         .into_iter()
         .filter(|a| {
@@ -87,8 +78,7 @@ pub fn assign_accidentals(heads: &mut [NoteHead], signs: Vec<Accidental>, staves
             if let Some(h) = note {
                 h.accidental = Some(a.kind);
             }
-            let key = a.step.abs() <= 5 && a.x < first[a.staff] && a.x < staves[a.staff].staff.x0 + 12.0 * s;
-            own || key
+            own
         })
         .collect()
 }
@@ -107,6 +97,7 @@ fn shapes() -> Shapes {
             origin,
             rows,
             open: true,
+            ends: true,
             min: 0.312,
             bonus: 0.0,
         }

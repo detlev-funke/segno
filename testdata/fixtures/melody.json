@@ -1,6 +1,14 @@
 {
  "width": 1654,
  "height": 2339,
+ "signature": {
+  "clefs": [
+   "G"
+  ],
+  "fifths": 1,
+  "beats": 4,
+  "beat_type": 4
+ },
  "staves": [
   {
    "x0": 133.344,

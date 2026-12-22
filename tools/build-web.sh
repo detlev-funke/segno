@@ -7,8 +7,12 @@ rm -rf dist
 mkdir -p dist/examples
 cp web/* dist/
 cp target/wasm32-unknown-unknown/release/omr_wasm.wasm dist/
+# Verovio engraves the result in the browser.
+[ -d tools/testdata/node_modules/verovio ] || (cd tools/testdata && npm ci)
+mkdir dist/verovio
+cp tools/testdata/node_modules/verovio/dist/verovio{,-module}.mjs dist/verovio/
 # Listed one by one: only these generated pages may be published.
-for page in melody rhythm lyrics piano ledger; do
+for page in melody rhythm lyrics piano ledger trio; do
   cp "testdata/fixtures/$page.png" dist/examples/
 done
 cargo run --release -q -p omr-testkit --example distort -- rhythm photo dist/examples/rhythm-photo.jpg

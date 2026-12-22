@@ -1,18 +1,18 @@
 # segno
 
-Recognizes printed sheet music with classic image processing and rules, **without ML**. The goal is MusicXML,
-in the browser (WASM) and in an app. The concept is described in [docs/OMR-DESIGN.md](docs/OMR-DESIGN.md).
+Turns printed sheet music into MusicXML with classic image processing and rules, **without ML**, in the browser
+(WASM) and later in an app. [Try it](https://detlev-funke.github.io/segno/) with your own scan or photo. The concept is described in [docs/OMR-DESIGN.md](docs/OMR-DESIGN.md).
 
-**Status:** staves, straightening, barlines, accidentals, dynamics, rests and notes with pitch step, value and dots.
-The length of the measures is used to check and correct the note values.
-Clefs, time signatures and the MusicXML output are still missing.
+**Status:** staves and systems, clefs, key and time signatures, barlines, accidentals, dynamics, rests and notes in up
+to two voices per staff. The length of the measures is used to check and correct the note values.
+Still missing: slurs and ties, lyrics, grace notes, triplets, and changes of clef, key or time in the middle of a line.
 
 ## Layout
 
 | Path | Content |
 |---|---|
 | `crates/omr-core` | Recognition, without file I/O, meant to build for WASM too |
-| `crates/omr-cli` | Command line tool `segno` with debug images |
+| `crates/omr-cli` | Command line tool `segno`: MusicXML and debug images |
 | `crates/omr-wasm`, `web` | Test page that runs the recognition in the browser |
 | `crates/omr-testkit` | Loads test pages and distorts them (rotation, curl, perspective, noise, shadow) |
 | `testdata/fixtures` | Synthetic pages: MusicXML, PNG and the true positions of lines, barlines and heads |
@@ -25,7 +25,8 @@ Clefs, time signatures and the MusicXML output are still missing.
 cargo run --release --bin segno -- page.jpg out
 ```
 
-Writes the binary image, the detected lines as an overlay and each straightened staff to `out/`.
+Writes the notes to `out/score.musicxml`, and the binary image, the detected lines as an overlay and each straightened
+staff as debug images.
 
 ```bash
 cargo test --workspace
@@ -50,3 +51,5 @@ In the repository settings, *Pages → Source* has to be set to *GitHub Actions*
 
 The letter and symbol shapes in `crates/omr-core/src/glyphs.rs` are drawn from the music font
 [Leipzig](https://github.com/rism-digital/leipzig), SIL Open Font License 1.1.
+The test page engraves the result with [Verovio](https://www.verovio.org), LGPL 3, which is copied unchanged from its npm
+package when the page is built.

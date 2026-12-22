@@ -5,11 +5,13 @@ const EXAMPLES = [
   ['lyrics.png', 'Song with lyrics'],
   ['piano.png', 'Piano with chords'],
   ['ledger.png', 'Many ledger lines'],
+  ['trio.png', 'Trio with three clefs'],
 ];
 const LAYERS = [
   ['notes', 'Notes'],
   ['values', 'Note values'],
   ['rests', 'Rests'],
+  ['signatures', 'Clefs and time signature'],
   ['accidentals', 'Accidentals'],
   ['dynamics', 'Dynamics'],
   ['barlines', 'Barlines'],
@@ -47,6 +49,9 @@ const save = () => {
 const worker = new Worker('worker.js');
 let job = 0;
 let url = null;
+/** Result for the current image and its engraving. */
+let current = null;
+let engraver = null;
 
 function status(text, busy = false) {
   $('status').textContent = text;
@@ -59,6 +64,7 @@ async function open(blob) {
   status('Reading the page…', true);
   show(null);
   $('info').replaceChildren();
+  setCurrent(null);
   let bitmap;
   try {
     bitmap = await createImageBitmap(blob);
@@ -92,15 +98,51 @@ worker.onmessage = ({ data: { id, page, ms, error } }) => {
     return;
   }
   show(page);
+  setCurrent(page);
   status(
     page.staves.length
       ? `${page.notes.length} notes on ${page.staves.length} staves, read in ${(ms / 1000).toFixed(1)} s`
       : 'No staves found. The page should be upright, sharp and evenly lit.',
   );
-  if (page.notes.length) hint();
+  if (page.notes.length) hint(page);
 };
 
-const hint = () => $('info').replaceChildren('Select a symbol on the page to see how it was read.');
+/** Makes the result available for the new engraving and the download. */
+function setCurrent(page) {
+  current = page?.notes.length ? page : null;
+  $('download').disabled = !current;
+  $('engraved').replaceChildren();
+  engrave();
+}
+
+function engrave() {
+  const engraved = document.querySelector('[name=view]:checked').value === 'engraved';
+  $('sheet').hidden = engraved;
+  $('options').hidden = engraved;
+  $('engraved').hidden = !engraved || !current;
+  if (!engraved || !current || $('engraved').childElementCount) return;
+  $('engraved').textContent = 'Engraving the notes…';
+  if (!engraver) {
+    const fail = (text) => ($('engraved').textContent = `The notes could not be engraved (${text}). The MusicXML file can still be downloaded.`);
+    engraver = new Worker('engrave.js', { type: 'module' });
+    engraver.onerror = () => fail('Verovio was not loaded');
+    engraver.onmessage = ({ data: { id, svg, error } }) => {
+      if (id !== job) return;
+      if (error) fail(error);
+      else $('engraved').innerHTML = svg;
+    };
+  }
+  engraver.postMessage({ id: job, musicxml: current.musicxml });
+}
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const keyName = (key) => (key === 0 ? 'no sharps or flats' : plural(Math.abs(key), key > 0 ? 'sharp' : 'flat'));
+
+function hint(page) {
+  const facts = [page.meter && `${page.meter} time`, `key signature with ${[...new Set(page.keys)].map(keyName).join(', then ')}`];
+  const text = facts.filter(Boolean).join(', ');
+  $('info').replaceChildren(`${text[0].toUpperCase()}${text.slice(1)}. Select a symbol on the page to see how it was read.`);
+}
 
 /** Duration in quarters, given in 256ths of a whole note. */
 const beats = (n) => `${+(n / 64).toFixed(2)} quarters`;
@@ -116,6 +158,7 @@ function describe(layer, item) {
   }
   if (layer === 'rests') return [`${value()} rest`, place];
   if (layer === 'accidentals') return [item.kind[0].toUpperCase() + item.kind.slice(1), place];
+  if (layer === 'signatures') return [item.text, place];
   if (layer === 'dynamics') return [item.mark, `Dynamics, ${place.toLowerCase()}`];
   if (layer === 'measures') return [`${beats(item.sum)} instead of ${beats(item.length)}`, `${place}: a note or rest is missing, too much or has the wrong value.`];
   return [`Barline: ${item.kind}`, place];
@@ -139,11 +182,12 @@ function show(page) {
     measures: ({ from: [x0, a, b], to: [x1, c, d] }) => el('polygon', { points: `${x0},${a} ${x1},${c} ${x1},${d} ${x0},${b}`, 'fill-opacity': 0.35 }),
     barlines: (b) => el('line', { x1: b.x, x2: b.x, y1: b.y - 2.2 * b.s, y2: b.y + 2.2 * b.s, 'stroke-width': b.s * 0.4 }),
     dynamics: (d) => box(d, d.x - d.w - pad, d.y - d.h - pad, 2 * (d.w + pad), 2 * (d.h + pad)),
+    signatures: (r) => box(r, r.x - r.w - pad, r.y - r.h - pad, 2 * (r.w + pad), 2 * (r.h + pad)),
     rests: (r) => box(r, r.x - r.w - pad, r.y - r.h - pad, 2 * (r.w + pad), 2 * (r.h + pad)),
     accidentals: (a) => box(a, a.x - a.w - pad, a.y - a.above - pad, 2 * (a.w + pad), a.above + a.below + 2 * pad),
     notes: (n) => el('ellipse', { cx: n.x, cy: n.y, rx: n.s * 0.72, ry: n.s * 0.52, transform: `rotate(-22 ${n.x} ${n.y})` }),
   };
-  for (const name of ['measures', 'staves', 'barlines', 'dynamics', 'rests', 'accidentals', 'notes']) {
+  for (const name of ['measures', 'staves', 'barlines', 'signatures', 'dynamics', 'rests', 'accidentals', 'notes']) {
     const line = name === 'staves' || name === 'barlines';
     const g = el('g', { id: `layer-${name}`, stroke: color(name), fill: line ? 'none' : color(name), 'stroke-width': 2 });
     page[name].forEach((item, i) => {
@@ -189,8 +233,10 @@ function apply() {
   }
   $('alphaOut').textContent = `${settings.alpha} %`;
   $('zoomOut').textContent = `${settings.zoom} %`;
-  $('sheet').style.width = `${settings.zoom}%`;
-  $('sheet').style.maxWidth = settings.zoom > 100 ? 'none' : '';
+  for (const id of ['sheet', 'engraved']) {
+    $(id).style.width = `${settings.zoom}%`;
+    $(id).style.maxWidth = settings.zoom > 100 ? 'none' : '';
+  }
 }
 
 for (const [name, label] of LAYERS) {
@@ -215,8 +261,21 @@ for (const name of ['alpha', 'zoom']) {
   });
 }
 
+document.querySelectorAll('[name=view]').forEach((input) => input.addEventListener('change', engrave));
+$('download').addEventListener('click', () => {
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([current.musicxml], { type: 'application/vnd.recordare.musicxml+xml' }));
+  link.download = `${name || 'segno'}.musicxml`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+});
+
+/** Name of the open file without its extension, for the download. */
+let name = '';
+
 async function example(file) {
   const id = ++job;
+  name = file.replace(/\.\w+$/, '');
   status('Loading the example…', true);
   try {
     const response = await fetch(`examples/${file}`);
@@ -231,6 +290,7 @@ const own = new Option('Your image', '');
 own.hidden = true;
 $('example').append(own, ...EXAMPLES.map(([file, label]) => new Option(`Example: ${label}`, file)));
 const load = (blob) => {
+  name = (blob.name ?? '').replace(/\.\w+$/, '');
   $('example').value = '';
   open(blob);
 };

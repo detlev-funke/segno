@@ -1,0 +1,424 @@
+//! Writes the recognized page as MusicXML.
+
+use crate::accidentals::AccidentalKind;
+use crate::barlines::{Barline, BarlineKind};
+use crate::heads::{NoteHead, StemDirection};
+use crate::recognize::Page;
+use crate::rhythm::{Event, WHOLE, events, voices};
+use crate::signatures::{Clef, ClefKind, MeterSymbol, key_letters};
+use std::collections::HashMap;
+use std::fmt::Write;
+use std::ops::Range;
+
+/// Divisions of a quarter note, so that durations are in 256ths of a whole note.
+const DIVISIONS: u32 = WHOLE / 4;
+const LETTERS: [char; 7] = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
+
+pub fn to_musicxml(page: &Page) -> String {
+    let parts = page.systems.iter().map(|s| s.parts.len()).max().unwrap_or(0);
+    let names: String = (1..=parts)
+        .map(|p| {
+            let name = if parts > 1 { format!("Part {p}") } else { String::new() };
+            format!("<score-part id=\"P{p}\"><part-name>{name}</part-name></score-part>\n")
+        })
+        .collect();
+    let parts: String = (0..parts)
+        .map(|p| format!("<part id=\"P{}\">\n{}</part>\n", p + 1, Writer::new(page).part(p)))
+        .collect();
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<score-partwise version=\"4.0\">\n\
+         <identification><encoding><software>segno</software></encoding></identification>\n\
+         <part-list>\n{names}</part-list>\n{parts}</score-partwise>\n"
+    )
+}
+
+/// One measure of a system.
+struct Measure {
+    /// Index within the staves.
+    index: usize,
+    /// Barlines at its left (only repeats) and right.
+    opens: bool,
+    ends: Option<BarlineKind>,
+}
+
+struct Writer<'a> {
+    page: &'a Page,
+    length: u32,
+    out: String,
+}
+
+impl<'a> Writer<'a> {
+    fn new(page: &'a Page) -> Self {
+        let meter = page.meter.as_ref().map(|m| m.length());
+        Self {
+            page,
+            length: page.rhythm.length.or(meter).unwrap_or(WHOLE),
+            out: String::new(),
+        }
+    }
+
+    fn part(mut self, part: usize) -> String {
+        let page = self.page;
+        let mut previous: Option<(i32, Vec<(ClefKind, i32)>)> = None;
+        // Number and duration of the measure before.
+        let (mut number, mut before) = (0, self.length);
+        for (system, &key) in page.systems.iter().zip(&page.keys) {
+            let Some(staves) = system.parts.get(part).cloned() else {
+                continue;
+            };
+            for (i, measure) in self.measures(&system.staves).into_iter().enumerate() {
+                let duration = self.duration(&system.staves, measure.index);
+                let short = duration < self.length;
+                // Pickups and the second half of a measure divided by a repeat are not counted.
+                let implicit = short && (previous.is_none() || before + duration == self.length);
+                if !implicit {
+                    number += 1;
+                }
+                before = duration;
+                let label = match (implicit, number) {
+                    (false, n) => format!("number=\"{n}\""),
+                    (true, 0) => "number=\"0\" implicit=\"yes\"".into(),
+                    (true, n) => format!("number=\"X{n}\" implicit=\"yes\""),
+                };
+                let _ = writeln!(self.out, "<measure {label}>");
+                if i == 0 && previous.is_some() {
+                    self.out.push_str("<print new-system=\"yes\"/>\n");
+                }
+                if measure.opens {
+                    self.barline("left", "heavy-light", Some("forward"));
+                }
+                if i == 0 {
+                    let clefs: Vec<_> = staves
+                        .clone()
+                        .map(|s| (page.clefs[s].kind, page.clefs[s].step))
+                        .collect();
+                    self.attributes(previous.as_ref(), key, &clefs);
+                    previous = Some((key, clefs));
+                }
+                self.notes(&staves, measure.index, key, duration);
+                match measure.ends {
+                    Some(BarlineKind::Double) => self.barline("right", "light-light", None),
+                    Some(BarlineKind::Final) => self.barline("right", "light-heavy", None),
+                    Some(BarlineKind::RepeatEnd | BarlineKind::RepeatBoth) => {
+                        self.barline("right", "light-heavy", Some("backward"));
+                    }
+                    _ => {}
+                }
+                self.out.push_str("</measure>\n");
+            }
+        }
+        self.out
+    }
+
+    fn barline(&mut self, side: &str, style: &str, repeat: Option<&str>) {
+        let repeat = repeat.map_or_else(String::new, |r| format!("<repeat direction=\"{r}\"/>"));
+        let _ = writeln!(
+            self.out,
+            "<barline location=\"{side}\"><bar-style>{style}</bar-style>{repeat}</barline>"
+        );
+    }
+
+    /// Measures of a system that contain notes or rests.
+    fn measures(&self, staves: &Range<usize>) -> Vec<Measure> {
+        let bars = |staff: usize| -> Vec<&Barline> { self.page.barlines.iter().filter(|b| b.staff == staff).collect() };
+        let all: Vec<Vec<&Barline>> = staves.clone().map(bars).collect();
+        let count = all.iter().map(Vec::len).max().unwrap_or(0);
+        let model = all.iter().find(|b| b.len() == count).cloned().unwrap_or_default();
+        let opens = |b: &Barline| matches!(b.kind, BarlineKind::RepeatStart | BarlineKind::RepeatBoth);
+        (0..=count)
+            .filter(|&m| staves.clone().any(|s| !self.events(s, m).is_empty()))
+            .map(|m| Measure {
+                index: m,
+                opens: m > 0 && opens(model[m - 1]),
+                ends: model.get(m).map(|b| b.kind),
+            })
+            .collect()
+    }
+
+    fn events(&self, staff: usize, measure: usize) -> Vec<Event> {
+        events(
+            &self.page.staves[staff],
+            staff,
+            measure,
+            &self.page.heads,
+            &self.page.rests,
+        )
+    }
+
+    /// Duration of a measure: that of its longest voice in any staff.
+    fn duration(&self, staves: &Range<usize>, measure: usize) -> u32 {
+        staves
+            .clone()
+            .flat_map(|s| {
+                let events = self.events(s, measure);
+                self.placed(s, &events)
+            })
+            .flatten()
+            .map(|(onset, _, duration)| onset + duration)
+            .max()
+            .unwrap_or(self.length)
+    }
+
+    /// Voices of a measure, each with onset, index and duration of its events.
+    fn placed(&self, staff: usize, events: &[Event]) -> Vec<Vec<(u32, usize, u32)>> {
+        if let [only] = events
+            && only.full_rest
+        {
+            return vec![vec![(0, 0, self.length)]];
+        }
+        let s = &self.page.staves[staff];
+        let mut out: Vec<Vec<(u32, usize, u32)>> = Vec::new();
+        for voice in voices(events, self.length, s) {
+            let complete = voice.iter().map(|&e| events[e].duration).sum::<u32>() >= self.length;
+            let mut t = 0;
+            let mut placed = Vec::new();
+            for e in voice {
+                // A voice with gaps follows the notes of the other one at the same place.
+                let beside = |o: &&(u32, usize, u32)| (events[o.1].x - events[e].x).abs() < s.spacing_at(events[e].x);
+                if !complete && let Some(o) = out.first().and_then(|first| first.iter().find(beside)) {
+                    t = t.max(o.0);
+                }
+                placed.push((t, e, events[e].duration));
+                t += events[e].duration;
+            }
+            out.push(placed);
+        }
+        out
+    }
+
+    fn attributes(&mut self, previous: Option<&(i32, Vec<(ClefKind, i32)>)>, key: i32, clefs: &[(ClefKind, i32)]) {
+        let mut xml = String::new();
+        if previous.is_none() {
+            let _ = write!(xml, "<divisions>{DIVISIONS}</divisions>");
+        }
+        if previous.is_none_or(|p| p.0 != key) {
+            let _ = write!(xml, "<key><fifths>{key}</fifths></key>");
+        }
+        if previous.is_none() {
+            let (beats, beat_type, symbol) = match &self.page.meter {
+                Some(m) => (m.beats, m.beat_type, m.symbol),
+                None => common_meter(self.length),
+            };
+            let symbol = match symbol {
+                Some(MeterSymbol::Common) => " symbol=\"common\"",
+                Some(MeterSymbol::Cut) => " symbol=\"cut\"",
+                None => "",
+            };
+            // On later pages the time signature is not printed again.
+            let _ = write!(
+                xml,
+                "<time{symbol}><beats>{beats}</beats><beat-type>{beat_type}</beat-type></time>"
+            );
+            if clefs.len() > 1 {
+                let _ = write!(xml, "<staves>{}</staves>", clefs.len());
+            }
+        }
+        for (i, clef) in clefs.iter().enumerate() {
+            if previous.is_none_or(|p| p.1.get(i) != Some(clef)) {
+                let (sign, line) = (["G", "F", "C"][clef.0 as usize], 3 + clef.1 / 2);
+                let _ = write!(
+                    xml,
+                    "<clef number=\"{}\"><sign>{sign}</sign><line>{line}</line></clef>",
+                    i + 1
+                );
+            }
+        }
+        if !xml.is_empty() {
+            let _ = writeln!(self.out, "<attributes>{xml}</attributes>");
+        }
+    }
+
+    fn notes(&mut self, staves: &Range<usize>, measure: usize, key: i32, length: u32) {
+        let page = self.page;
+        // Position within the measure
+        let mut cursor = 0;
+        for (k, staff) in staves.clone().enumerate() {
+            let events = self.events(staff, measure);
+            let pitches = pitches(page, &events, &page.clefs[staff], key);
+            let marks = self.marks(staff, measure, &events);
+            for (v, voice) in self.placed(staff, &events).into_iter().enumerate() {
+                let mut beamed = false;
+                self.shift(&mut cursor, 0);
+                for (onset, e, duration) in voice {
+                    self.shift(&mut cursor, onset);
+                    for (_, mark, above) in marks.iter().filter(|m| m.0 == e) {
+                        let place = if *above { "above" } else { "below" };
+                        let _ = writeln!(
+                            self.out,
+                            "<direction placement=\"{place}\"><direction-type><dynamics><{mark}/></dynamics></direction-type><staff>{}</staff></direction>",
+                            k + 1
+                        );
+                    }
+                    let context = Context {
+                        staff: k + 1,
+                        voice: 4 * k + v + 1,
+                        duration,
+                    };
+                    self.event(&events[e], &pitches, &context, &mut beamed);
+                    cursor += duration;
+                }
+            }
+        }
+        // Readers expect the measure to end where its longest voice ends.
+        if cursor < length {
+            self.shift(&mut cursor, length);
+        }
+    }
+
+    fn shift(&mut self, cursor: &mut u32, to: u32) {
+        let (tag, duration) = if to < *cursor {
+            ("backup", *cursor - to)
+        } else {
+            ("forward", to - *cursor)
+        };
+        if duration > 0 {
+            let _ = writeln!(self.out, "<{tag}><duration>{duration}</duration></{tag}>");
+        }
+        *cursor = to;
+    }
+
+    /// Dynamics of a measure with the event they belong to, and whether they are above the staff.
+    fn marks(&self, staff: usize, measure: usize, events: &[Event]) -> Vec<(usize, &'a str, bool)> {
+        let page = self.page;
+        let own = page
+            .dynamics
+            .iter()
+            .filter(|d| d.staff == staff && crate::barlines::measure_index(&page.barlines, staff, d.x) == measure);
+        own.filter_map(|d| {
+            let distance = |e: &usize| (events[*e].x - d.x).abs();
+            let e = (0..events.len()).min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
+            Some((e, d.mark.as_str(), d.y < page.staves[staff].center_y(d.x)))
+        })
+        .collect()
+    }
+
+    fn event(&mut self, event: &Event, pitches: &HashMap<usize, (i32, i32)>, at: &Context, beamed: &mut bool) {
+        let page = self.page;
+        let &Context { staff, voice, duration } = at;
+        if let Some(r) = event.rest {
+            let rest = &page.rests[r];
+            let whole = event.full_rest && duration == self.length;
+            let (tag, kind) = if whole {
+                ("<rest measure=\"yes\"/>", String::new())
+            } else {
+                ("<rest/>", kind(rest.value, rest.dots, false))
+            };
+            let _ = writeln!(
+                self.out,
+                "<note>{tag}<duration>{duration}</duration><voice>{voice}</voice>{kind}<staff>{staff}</staff></note>"
+            );
+            return;
+        }
+        let mut heads: Vec<(usize, &NoteHead)> = event.heads.iter().map(|&h| (h, &page.heads[h])).collect();
+        heads.sort_by_key(|h| h.1.step);
+        let leads_on = heads.iter().any(|h| h.1.beam);
+        let beam = match (*beamed, leads_on) {
+            (false, true) => "<beam number=\"1\">begin</beam>",
+            (true, true) => "<beam number=\"1\">continue</beam>",
+            (true, false) => "<beam number=\"1\">end</beam>",
+            (false, false) => "",
+        };
+        *beamed = leads_on;
+        for (i, (h, head)) in heads.iter().enumerate() {
+            let (pitch, alter) = pitches[h];
+            let letter = LETTERS[pitch.rem_euclid(7) as usize];
+            let alter = if alter == 0 {
+                String::new()
+            } else {
+                format!("<alter>{alter}</alter>")
+            };
+            let accidental = head.accidental.map_or("", |a| match a {
+                AccidentalKind::Flat => "<accidental>flat</accidental>",
+                AccidentalKind::Natural => "<accidental>natural</accidental>",
+                AccidentalKind::Sharp => "<accidental>sharp</accidental>",
+            });
+            let stem = match head.stem {
+                Some(StemDirection::Up) => "<stem>up</stem>",
+                Some(StemDirection::Down) => "<stem>down</stem>",
+                None => "",
+            };
+            let _ = writeln!(
+                self.out,
+                "<note>{}<pitch><step>{letter}</step>{alter}<octave>{}</octave></pitch><duration>{duration}</duration>\
+                 <voice>{voice}</voice>{}{accidental}{stem}<staff>{staff}</staff>{}</note>",
+                if i > 0 { "<chord/>" } else { "" },
+                pitch.div_euclid(7),
+                kind(head.value, head.dots, event.cue),
+                if i == 0 { beam } else { "" },
+            );
+        }
+    }
+}
+
+struct Context {
+    staff: usize,
+    voice: usize,
+    duration: u32,
+}
+
+/// Type and dots of a note or rest.
+fn kind(value: u32, dots: u32, cue: bool) -> String {
+    let name = match value {
+        1 => "whole",
+        2 => "half",
+        4 => "quarter",
+        8 => "eighth",
+        16 => "16th",
+        32 => "32nd",
+        _ => "64th",
+    };
+    let size = if cue { " size=\"cue\"" } else { "" };
+    format!("<type{size}>{name}</type>{}", "<dot/>".repeat(dots as usize))
+}
+
+/// Time signature for a page without one.
+fn common_meter(length: u32) -> (u32, u32, Option<MeterSymbol>) {
+    let sixteenths = length * 16 / WHOLE;
+    match sixteenths {
+        6 | 12 | 18 | 24 if sixteenths != 12 => (sixteenths / 2, 8, None),
+        n if n % 4 == 0 => (n / 4, 4, None),
+        n => (n / 2, 8, None),
+    }
+}
+
+/// Diatonic number (7 * octave + step from C) and alteration of each head. Accidentals are valid until the end
+/// of the measure.
+fn pitches(page: &Page, events: &[Event], clef: &Clef, key: i32) -> HashMap<usize, (i32, i32)> {
+    let mut altered: HashMap<i32, i32> = HashMap::new();
+    let mut out = HashMap::new();
+    for event in events {
+        for &h in &event.heads {
+            let head = &page.heads[h];
+            let pitch = clef.middle() + head.step;
+            if let Some(a) = head.accidental {
+                let alter = match a {
+                    AccidentalKind::Flat => -1,
+                    AccidentalKind::Natural => 0,
+                    AccidentalKind::Sharp => 1,
+                };
+                altered.insert(pitch, alter);
+            }
+            let in_key = key_letters(key).any(|l| l == pitch.rem_euclid(7));
+            let alter = altered.get(&pitch).copied();
+            out.insert(h, (pitch, alter.unwrap_or(if in_key { key.signum() } else { 0 })));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn meters_for_measure_lengths() {
+        let meter = |sixteenths: u32| {
+            let m = common_meter(sixteenths * WHOLE / 16);
+            (m.0, m.1)
+        };
+        assert_eq!(
+            [meter(16), meter(12), meter(8), meter(6), meter(18)],
+            [(4, 4), (3, 4), (2, 4), (3, 8), (9, 8)]
+        );
+    }
+}

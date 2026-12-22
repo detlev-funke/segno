@@ -7,6 +7,7 @@ use crate::barlines::Barline;
 use crate::dewarp::DewarpOptions;
 use crate::glyphs;
 use crate::symbols::{CleanStaff, Span, spans};
+use std::ops::Range;
 
 const SIZES: [f32; 4] = [0.88, 0.96, 1.05, 1.15];
 /// Minimum quality, first for the coarse search with a single size, then for the best position and size.
@@ -26,6 +27,8 @@ pub(crate) struct Symbol {
     pub rows: &'static [&'static str],
     /// White in the middle.
     pub open: bool,
+    /// Nothing goes on above and below.
+    pub ends: bool,
     /// Minimum quality.
     pub min: f32,
     /// Advantage over overlapping symbols, for shapes that contain another one.
@@ -80,6 +83,33 @@ impl Shapes {
             symbols: symbols.to_vec(),
             sizes,
         }
+    }
+
+    /// Best place of a single symbol at the height of a step, with its center in the given columns.
+    pub fn best(&self, staff: &CleanStaff, symbol: usize, step: i32, columns: Range<i32>) -> Option<Match> {
+        let y = staff.step_y(step).round() as i32;
+        let min = self.symbols[symbol].min;
+        let mut best: Option<Match> = None;
+        for f in &self.sizes[symbol].1 {
+            for dy in -2..=2 {
+                for x in columns.clone() {
+                    let score = f.score(staff, x, y + dy, min);
+                    if score > best.map_or(min, |b| b.score) {
+                        best = Some(Match {
+                            symbol,
+                            step,
+                            x: x as f32,
+                            y: (y + dy) as f32,
+                            half_width: f.half_width,
+                            above: f.above,
+                            below: f.below,
+                            score,
+                        });
+                    }
+                }
+            }
+        }
+        best
     }
 }
 
@@ -222,10 +252,10 @@ impl Shape {
             hole: if open { spans(reach, hole) } else { Vec::new() },
             ends: [
                 spans(reach_ends, |x, y| {
-                    (far.0..far.1).contains(&(-above - y)) && stroke(x, -above)
+                    symbol.ends && (far.0..far.1).contains(&(-above - y)) && stroke(x, -above)
                 }),
                 spans(reach_ends, |x, y| {
-                    (far.0..far.1).contains(&(y - below)) && stroke(x, below - edge)
+                    symbol.ends && (far.0..far.1).contains(&(y - below)) && stroke(x, below - edge)
                 }),
             ],
             half_width,

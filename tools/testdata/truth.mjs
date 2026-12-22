@@ -321,5 +321,6 @@ export function toOnsets(score) {
       onsets,
     });
   }
-  return { clefs: score.clefs, key: score.clefs.map((c) => keySigns(score.key, c)), systems };
+  const signature = { clefs: score.clefs, fifths: score.key, beats: score.beats, beat_type: score.beatType };
+  return { signature, clefs: score.clefs, key: score.clefs.map((c) => keySigns(score.key, c)), systems };
 }

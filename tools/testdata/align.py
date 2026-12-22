@@ -103,7 +103,7 @@ def main(binary, lines, notes, out):
             left, right = found[mi], found[mi + 1]
             bars.append({"measure": measure["name"], "system": si, "x0": left, "x1": right, "bar": measure["bar"]})
             align_measure(ink, group, clefs, measure, left, right, si * len(clefs), heads, accidentals, dynamics, rests, warnings)
-    json.dump({"heads": heads, "measures": bars, "accidentals": accidentals, "dynamics": dynamics, "rests": rests, "warnings": warnings}, open(out, "w"), indent=1)
+    json.dump({"signature": truth["signature"], "heads": heads, "measures": bars, "accidentals": accidentals, "dynamics": dynamics, "rests": rests, "warnings": warnings}, open(out, "w"), indent=1)
     scores = [h["score"] for h in heads]
     print(f"{len(heads)} noteheads mapped, weakest match {min(scores):.2f}, mean {np.mean(scores):.2f}")
     for w in warnings:

@@ -1,0 +1,154 @@
+//! Groups staves that are played at the same time into systems, and staves of one instrument into parts.
+//!
+//! A line at the left edge connects all staves of a system. Barlines running from staff to staff connect
+//! those of one instrument, such as the two staves of a piano.
+
+use crate::barlines::{Barline, BarlineKind};
+use crate::binarize::INK_LEVEL;
+use crate::staff::Staff;
+use image::GrayImage;
+use std::ops::Range;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct System {
+    /// Indices of the staves from top to bottom.
+    pub staves: Range<usize>,
+    /// The same, divided by instruments.
+    pub parts: Vec<Range<usize>>,
+}
+
+/// `level`: leveled gray image, see [`crate::binarize::level`].
+pub fn detect_systems(level: &GrayImage, staves: &[Staff], barlines: &[Barline]) -> Vec<System> {
+    let gaps = staves.len().saturating_sub(1);
+    let joined = |i: usize| {
+        let (a, b) = (&staves[i], &staves[i + 1]);
+        let s = a.spacing_at(a.x0);
+        let (from, to) = ((a.x0, a.center_y(a.x0)), (b.x0, b.center_y(b.x0)));
+        (a.x0 - b.x0).abs() < 2.0 * s && line_between(level, a, b, from, to, 0.8)
+    };
+    let barred: Vec<bool> = (0..gaps)
+        .map(|i| barlines_run_through(level, staves, barlines, i))
+        .collect();
+    let connected: Vec<bool> = (0..gaps).map(|i| barred[i] || joined(i)).collect();
+    let connected = regular(&connected);
+    split(0..staves.len(), |i| connected[i])
+        .into_iter()
+        .map(|system| {
+            // The same instruments play in all systems, but barlines may be missing in some gap.
+            let parts = split(system.clone(), |i| barred[i]);
+            System { staves: system, parts }
+        })
+        .collect()
+}
+
+/// Barlines are of the same kind in all staves of a system, so the majority corrects single mistakes, such as
+/// notes that look like the dots of a repeat.
+pub fn unify_barlines(systems: &[System], staves: &[Staff], barlines: &mut [Barline]) {
+    let kinds: Vec<_> = barlines
+        .iter()
+        .map(|b| {
+            let system = systems.iter().find(|s| s.staves.contains(&b.staff));
+            let size = system.map_or(1, |s| s.staves.len());
+            let reach = 2.0 * staves[b.staff].spacing_at(b.x);
+            let beside =
+                |o: &&Barline| system.is_some_and(|s| s.staves.contains(&o.staff)) && (o.x - b.x).abs() < reach;
+            let votes: Vec<_> = barlines.iter().filter(beside).map(|o| o.kind).collect();
+            let major = |k: &&BarlineKind| 2 * votes.iter().filter(|v| v == k).count() > size;
+            votes.iter().find(major).copied().unwrap_or(b.kind)
+        })
+        .collect();
+    barlines.iter_mut().zip(kinds).for_each(|(b, kind)| b.kind = kind);
+}
+
+/// Splits a range of staves wherever a staff is not connected to the next one.
+fn split(range: Range<usize>, connected: impl Fn(usize) -> bool) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut start = range.start;
+    for i in range.clone() {
+        if i + 1 == range.end || !connected(i) {
+            out.push(start..i + 1);
+            start = i + 1;
+        }
+    }
+    out
+}
+
+/// Usually all systems have the same number of staves; corrects single connections that contradict it.
+fn regular(connected: &[bool]) -> Vec<bool> {
+    const MIN_AGREEMENT: f32 = 0.85;
+    let n = connected.len() + 1;
+    let pattern = |size: usize| (0..n - 1).map(move |i| !(i + 1).is_multiple_of(size));
+    let agreement = |size: usize| {
+        pattern(size).zip(connected).filter(|(a, b)| a == *b).count() as f32 / connected.len().max(1) as f32
+    };
+    let best = (1..=n)
+        .filter(|&size| n.is_multiple_of(size))
+        .max_by(|&a, &b| agreement(a).total_cmp(&agreement(b)));
+    match best {
+        Some(size) if agreement(size) >= MIN_AGREEMENT => pattern(size).collect(),
+        _ => connected.to_vec(),
+    }
+}
+
+/// Do most barlines go on through the gap below staff `i`?
+fn barlines_run_through(level: &GrayImage, staves: &[Staff], barlines: &[Barline], i: usize) -> bool {
+    let (a, b) = (&staves[i], &staves[i + 1]);
+    let below: Vec<&Barline> = barlines.iter().filter(|q| q.staff == i + 1).collect();
+    let (mut pairs, mut through) = (0, 0);
+    for p in barlines.iter().filter(|p| p.staff == i) {
+        let s = a.spacing_at(p.x);
+        let Some(q) = below.iter().find(|q| (q.x - p.x).abs() < 2.0 * s) else {
+            continue;
+        };
+        pairs += 1;
+        through += line_between(level, a, b, (p.x, p.y), (q.x, q.y), 0.4) as usize;
+    }
+    pairs > 0 && 2 * through > pairs
+}
+
+/// Is there a continuous line in the gap between the staves? It connects the given points on their middle lines,
+/// up to `reach` staff spacings to the side.
+fn line_between(level: &GrayImage, a: &Staff, b: &Staff, from: (f32, f32), to: (f32, f32), reach: f32) -> bool {
+    const MIN_INK: f32 = 0.9;
+    let s = a.spacing_at(from.0);
+    let (y0, y1) = (a.y_at(2.0, from.0) + 0.3 * s, b.y_at(-2.0, to.0) - 0.3 * s);
+    if y1 <= y0 {
+        return false;
+    }
+    let n = (y1 - y0).ceil() as usize;
+    let dark = |x: f32, y: f32| {
+        // Slight curl moves the line a little.
+        let r = (0.1 * s).max(1.0) as i32;
+        (-r..=r).any(|d| {
+            let (x, y) = (x as i32 + d, y as i32);
+            let inside = x >= 0 && y >= 0 && x < level.width() as i32 && y < level.height() as i32;
+            inside && level.get_pixel(x as u32, y as u32)[0] < INK_LEVEL
+        })
+    };
+    let ink = |dx: f32| {
+        let hit = |i: &usize| {
+            // Pages are tilted, so the line is not vertical.
+            let y = y0 + *i as f32;
+            dark(from.0 + (to.0 - from.0) * (y - from.1) / (to.1 - from.1) + dx, y)
+        };
+        (0..n).filter(hit).count() as f32 / n as f32
+    };
+    let steps = (reach * s) as i32;
+    (-steps..=steps).any(|d| ink(d as f32) >= MIN_INK)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_connection_is_filled_in() {
+        // Four systems of three staves, one line was not found.
+        let mut connected: Vec<bool> = (0..11).map(|i| (i + 1) % 3 != 0).collect();
+        let expected = connected.clone();
+        connected[4] = false;
+        assert_eq!(regular(&connected), expected);
+        assert_eq!(split(0..6, |i| i != 2), vec![0..3, 3..6]);
+        assert_eq!(regular(&[]), Vec::<bool>::new());
+    }
+}

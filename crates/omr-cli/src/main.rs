@@ -1,6 +1,8 @@
-//! `segno <image> [output dir]`: detects the staves and writes debug images.
+//! `segno <image> [output dir]`: writes the recognized notes as MusicXML, and debug images of the staves.
 
-use omr_core::{Binarization, DewarpOptions, Staff, Verticals, binarize, debug, detect_staves, dewarp};
+use omr_core::{
+    Binarization, DewarpOptions, Staff, Verticals, binarize, debug, detect_staves, dewarp, recognize, to_musicxml,
+};
 use std::error::Error;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -52,7 +54,11 @@ fn run(input: &str, out: PathBuf) -> Result<(), Box<dyn Error>> {
         let img = dewarp(&page, staff, &verticals, &DewarpOptions::default());
         img.image.save(out.join(format!("3-system-{:02}.png", i + 1)))?;
     }
-    println!("Debug images: {}", out.display());
+    let start = Instant::now();
+    let result = recognize(&page);
+    println!("{} notes in {} ms", result.heads.len(), start.elapsed().as_millis());
+    std::fs::write(out.join("score.musicxml"), to_musicxml(&result))?;
+    println!("MusicXML and debug images: {}", out.display());
     Ok(())
 }
 

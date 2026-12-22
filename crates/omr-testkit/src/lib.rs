@@ -1,11 +1,13 @@
 //! Test pages with a known solution. Distortions apply to the image and the ground truth alike,
 //! so it is enough to check in the undistorted pages.
 
+pub mod score;
+
 use image::{GrayImage, Luma};
 use serde::Deserialize;
 use std::path::PathBuf;
 
-pub const FIXTURES: [&str; 5] = ["melody", "lyrics", "piano", "ledger", "rhythm"];
+pub const FIXTURES: [&str; 6] = ["melody", "lyrics", "piano", "ledger", "rhythm", "trio"];
 
 pub type Distortion = fn(Page) -> Page;
 
@@ -42,8 +44,22 @@ pub struct Page {
     pub accidentals: Vec<TruthAccidental>,
     pub rests: Vec<TruthRest>,
     pub dynamics: Vec<TruthDynamic>,
+    pub signature: Signature,
+    /// The original score as MusicXML; it can go on after the page.
+    pub musicxml: String,
     /// `false`: accidentals and dynamics have the position of the notes they belong to.
     pub exact: bool,
+}
+
+/// Clefs, key and time signature; they stay the same on the whole page.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Signature {
+    /// Of the staves of a system from top to bottom: "G", "F" or "C".
+    pub clefs: Vec<String>,
+    /// Number of sharps, negative for flats.
+    pub fifths: i32,
+    pub beats: u32,
+    pub beat_type: u32,
 }
 
 /// Center of a rest.
@@ -132,6 +148,7 @@ pub struct TruthStaff {
 
 #[derive(Deserialize)]
 struct Json {
+    signature: Signature,
     staves: Vec<JsonStaff>,
     heads: Vec<TruthHead>,
     barlines: Vec<JsonBarline>,
@@ -161,6 +178,7 @@ struct RealStaves {
 
 #[derive(Deserialize)]
 struct RealPositions {
+    signature: Signature,
     measures: Vec<RealMeasure>,
     heads: Vec<RealHead>,
     accidentals: Vec<TruthAccidental>,
@@ -233,6 +251,8 @@ pub fn load(name: &str) -> Page {
         accidentals: truth.accidentals,
         rests: truth.rests,
         dynamics: truth.dynamics,
+        signature: truth.signature,
+        musicxml: std::fs::read_to_string(fixture_path(name, "musicxml")).expect("fixture MusicXML"),
         exact: true,
     }
 }
@@ -295,6 +315,8 @@ pub fn load_real() -> Vec<(String, Page)> {
                     accidentals: positions.accidentals,
                     rests: positions.rests,
                     dynamics: positions.dynamics,
+                    signature: positions.signature,
+                    musicxml: read("truth.musicxml"),
                     exact: false,
                 },
             )
@@ -389,6 +411,8 @@ impl Page {
             accidentals,
             rests,
             dynamics,
+            signature: self.signature.clone(),
+            musicxml: self.musicxml.clone(),
             exact: self.exact,
         }
     }
