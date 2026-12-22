@@ -40,13 +40,25 @@ export const SHAPES = {
   notes: (n) => el('ellipse', { cx: n.x, cy: n.y, rx: n.s * 0.72, ry: n.s * 0.52, transform: `rotate(-22 ${n.x} ${n.y})` }),
 };
 
+/** Color of a confidence in percent: red, over amber at 50, to blue. Readable without telling red from green. */
+export function shade(sure) {
+  const stops = [[200, 30, 30], [217, 130, 0], [20, 105, 190]];
+  const t = Math.min(1.999, Math.max(0, sure / 50));
+  const [a, b] = [stops[Math.floor(t)], stops[Math.floor(t) + 1]];
+  return `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * (t % 1))).join(' ')})`;
+}
+
 export function draw(svg, page) {
   svg.replaceChildren();
   if (!page) return;
   for (const name of ['measures', 'staves', 'barlines', 'signatures', 'dynamics', 'rests', 'accidentals', 'notes']) {
     const line = name === 'staves' || name === 'barlines';
     const g = el('g', { id: `layer-${name}`, stroke: `var(--${name})`, fill: line ? 'none' : `var(--${name})`, 'stroke-width': 2 });
-    g.append(...page[name].map(SHAPES[name]));
+    for (const item of page[name]) {
+      const shape = SHAPES[name](item);
+      if (item.sure !== undefined) shape.style.setProperty('--sure', shade(item.sure));
+      g.append(shape);
+    }
     svg.append(g);
   }
   svg.append(values(page), el('g', { id: 'selection' }), el('g', { id: 'ghost' }));

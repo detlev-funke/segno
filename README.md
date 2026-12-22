@@ -10,7 +10,9 @@ Still missing: slurs and ties, lyrics, grace notes, triplets, and changes of cle
 ## Correcting a page
 
 On the test page, every step of the recognition can be corrected by hand: staves, barlines, clefs, key and time
-signatures, accidentals, rests, dynamics and notes. The new engraving of the result can be edited too. A correction
+signatures, accidentals, rests, dynamics and notes. Symbols are moved by drag and drop, on the page as well as in the
+new engraving of the result. Colors can show how sure the recognition is about every symbol, see
+`crates/omr-core/src/confidence.rs`: what the shape says, and above all whether the measure adds up. A correction
 refers to a place on the page and is applied right after the step it belongs to, so the later steps build on it and
 earlier corrections stay valid, see `crates/omr-core/src/corrections.rs`. They are kept in the browser.
 

@@ -113,7 +113,7 @@ impl<'a> Writer<'a> {
         let mut previous: Option<(i32, Vec<(ClefKind, i32)>)> = None;
         // Number and duration of the measure before.
         let (mut number, mut before) = (0, self.length);
-        for (system, &key) in page.systems.iter().zip(&page.keys) {
+        for (index, (system, &key)) in page.systems.iter().zip(&page.keys).enumerate() {
             let Some(staves) = system.parts.get(part).cloned() else {
                 continue;
             };
@@ -131,7 +131,13 @@ impl<'a> Writer<'a> {
                     (true, 0) => "number=\"0\" implicit=\"yes\"".into(),
                     (true, n) => format!("number=\"X{n}\" implicit=\"yes\""),
                 };
-                let _ = writeln!(self.out, "<measure {label}>");
+                // Connects the engraving with the page; an id may occur only once.
+                let id = if part == 0 {
+                    format!(" id=\"bar-{index}-{}\"", measure.index)
+                } else {
+                    String::new()
+                };
+                let _ = writeln!(self.out, "<measure {label}{id}>");
                 if i == 0 && previous.is_some() {
                     self.out.push_str("<print new-system=\"yes\"/>\n");
                 }

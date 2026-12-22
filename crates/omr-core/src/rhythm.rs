@@ -151,7 +151,9 @@ pub(crate) fn events(staff: &Staff, index: usize, measure: usize, heads: &[NoteH
             // Notes of a chord have the same size and value.
             _ if cue(o) != cue(h) || o.value != h.value => false,
             // Without a printed stem, which happens if the note was set by hand.
-            _ if h.stem.is_some() && (o.tip.is_none() || h.tip.is_none()) => o.stem == h.stem && (o.x - h.x).abs() < s,
+            _ if h.stem.is_some() && (o.tip.is_none() || h.tip.is_none()) => {
+                o.stem == h.stem && (o.x - h.x).abs() < 0.45 * s
+            }
             (Some(a), Some(b)) => o.stem == h.stem && (a.0 - b.0).abs() < 1.0 && (a.1 - b.1).abs() < 1.0,
             (None, None) => (o.x - h.x).abs() < 1.5 * s,
             _ => false,

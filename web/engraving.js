@@ -1,0 +1,220 @@
+// The new engraving as something to edit: which symbol or place of the page belongs to a point of the engraving.
+import { centerY, ends, pitchAt, pitchName, spacingAt } from './geometry.js';
+import { el } from './overlay.js';
+
+const IDS = { notes: 'note', rests: 'rest' };
+const middle = (r) => [r.left + r.width / 2, r.top + r.height / 2];
+export const element = (root, layer, index) => (IDS[layer] ? root.querySelector(`#${IDS[layer]}-${index}`) : null);
+
+/** Box of the notehead or the rest itself, without stem and accidental. */
+const core = (e) => (e.querySelector('.notehead') ?? e).getBoundingClientRect();
+
+/** Lines of a staff of one measure on the screen: ends, height of the middle line and spacing. */
+function lines(staff) {
+  const all = [...staff.children].filter((c) => c.tagName === 'path').slice(0, 5);
+  if (all.length < 5) return null;
+  const [top, bottom] = [all[0], all[4]].map((p) => p.getBoundingClientRect());
+  const [a, b] = [middle(top)[1], middle(bottom)[1]];
+  return { x0: top.left, x1: top.right, y: (a + b) / 2, s: (b - a) / 4 };
+}
+
+/** Measure of the engraving with its staves: { e, system, index, staves: [{ staff, x0, x1, y, s }] }. */
+function measure(page, e) {
+  const [, system, index] = e.id.split('-').map(Number);
+  const own = page.staves.flatMap((s, i) => (s.system === system ? [i] : []));
+  const staves = [...e.querySelectorAll(':scope > .staff')].flatMap((g, i) => {
+    const l = lines(g);
+    return l && own[i] !== undefined ? [{ staff: own[i], ...l }] : [];
+  });
+  return { e, system, index, staves };
+}
+
+/** Closest staff of the engraving, or null if the point is far from all of them. */
+function closest(root, page, x, y) {
+  let best = null;
+  for (const e of root.querySelectorAll('.measure[id^="bar-"]')) {
+    const r = e.getBoundingClientRect();
+    if (y < r.top - 200 || y > r.bottom + 200) continue;
+    const m = measure(page, e);
+    for (const l of m.staves) {
+      const d = (Math.abs(y - l.y) + 2 * Math.max(l.x0 - x, x - l.x1, 0)) / l.s;
+      if (d < 10 && (!best || d < best.d)) best = { d, measure: m, line: l };
+    }
+  }
+  return best;
+}
+
+/** Pairs of places at the same time: [x on the screen, x on the page], from left to right in both. */
+function anchors(root, page, m) {
+  const staves = m.staves.map((l) => l.staff);
+  const pairs = ['notes', 'rests'].flatMap((layer) =>
+    page[layer].flatMap((item, i) => {
+      if (item.measure !== m.index || !staves.includes(item.staff)) return [];
+      const e = element(root, layer, i);
+      return e ? [[middle(core(e))[0], item.x]] : [];
+    }),
+  );
+  const staff = staves[0];
+  const bars = page.barlines.filter((b) => b.staff === staff).map((b) => b.x).sort((a, b) => a - b);
+  const [x0, x1] = ends(page.staves[staff]);
+  const s = spacingAt(page.staves[staff], (x0 + x1) / 2);
+  const signs = page.signatures.filter((c) => c.staff === staff).map((c) => c.x + c.w);
+  const from = m.index ? bars[m.index - 1] : Math.max(x0, ...signs);
+  const to = bars[m.index] ?? x1;
+  const line = m.staves[0];
+  const left = Math.min(...pairs.map((p) => p[0]));
+  pairs.sort((a, b) => a[1] - b[1]);
+  // The first measure of a line starts with clef and key.
+  const start = Math.min(Math.max(line.x0, left - 4 * line.s), line.x1);
+  const all = [[start, from + 0.5 * s], ...pairs, [line.x1, to - 0.6 * s]];
+  const rising = [all[0]];
+  for (const p of all.slice(1)) {
+    const q = rising.at(-1);
+    if (p[0] > q[0] + 0.5 && p[1] > q[1] + 0.5) rising.push(p);
+  }
+  return rising;
+}
+
+function interpolate(pairs, x) {
+  if (x <= pairs[0][0] || pairs.length < 2) return pairs[0][1];
+  const i = pairs.findIndex((p) => p[0] >= x);
+  if (i < 0) return pairs.at(-1)[1];
+  const [[a, pa], [b, pb]] = [pairs[i - 1], pairs[i]];
+  return pa + ((pb - pa) * (x - a)) / (b - a);
+}
+
+/** Place on the page: { staff, x, y, step, measure }, and `line`, the staff of the engraving. */
+export function placeOn(root, page, x, y) {
+  const found = closest(root, page, x, y);
+  if (!found) return null;
+  const { measure: m, line } = found;
+  const px = interpolate(anchors(root, page, m), x);
+  const staff = page.staves[line.staff];
+  const height = (y - line.y) / line.s;
+  return { staff: line.staff, x: px, y: centerY(staff, px) + height * spacingAt(staff, px), step: Math.round(-2 * height), measure: m.index, line };
+}
+
+/** The given staff in the measure of the engraving around a point. */
+export function lineAt(root, page, staff, x, y) {
+  const m = closest(root, page, x, y)?.measure;
+  return m?.staves.find((l) => l.staff === staff) ?? null;
+}
+
+/** Staff whose lines are at the point, or -1. */
+export function staffUnder(root, page, x, y) {
+  const found = closest(root, page, x, y);
+  return found && found.d < 2.6 ? found.line.staff : -1;
+}
+
+/** Symbol under the pointer as { layer, index, box }, where `box` is its place on the screen. */
+export function hitEngraved(root, page, x, y, reach) {
+  // Heads are close together, so the closest one counts and not the one that was painted last.
+  let best = null;
+  const near = document.elementsFromPoint(x, y).filter((n) => root.contains(n));
+  const inside = near.map((n) => n.closest('.measure')).find(Boolean) ?? closest(root, page, x, y)?.measure.e;
+  for (const g of inside?.querySelectorAll('[id^="note-"], [id^="rest-"]') ?? []) {
+    const box = core(g);
+    const d = Math.hypot(Math.max(box.left - x, x - box.right, 0), Math.max(box.top - y, y - box.bottom, 0));
+    const c = Math.hypot(middle(box)[0] - x, middle(box)[1] - y);
+    if (d <= reach && (!best || c < best.c)) best = { layer: g.id.startsWith('note') ? 'notes' : 'rests', index: Number(g.id.split('-')[1]), box, c };
+  }
+  if (best) return best;
+  // Barlines are too thin to be hit exactly.
+  const bar = () =>
+    [...(inside?.querySelectorAll('.barLine') ?? [])].find((b) => {
+      const r = b.getBoundingClientRect();
+      return x > r.left - reach - 2 && x < r.right + reach + 2 && y > r.top && y < r.bottom;
+    });
+  const g = near.map((n) => n.closest('[id^="note-"], [id^="rest-"], .barLine, .dynam, .clef, .keySig, .meterSig')).find(Boolean) ?? bar();
+  if (!g) return null;
+  const box = g.getBoundingClientRect();
+  if (g.id.startsWith('note-') || g.id.startsWith('rest-')) {
+    return { layer: g.id.startsWith('note') ? 'notes' : 'rests', index: Number(g.id.split('-')[1]), box: core(g) };
+  }
+  const found = closest(root, page, x, y);
+  if (!found) return null;
+  const { measure: m, line } = found;
+  if (g.matches('.barLine')) {
+    const bars = page.barlines.flatMap((b, index) => (b.staff === line.staff ? [{ x: b.x, index }] : [])).sort((a, b) => a.x - b.x);
+    const own = bars[measure(page, g.closest('.measure')).index];
+    return own ? { layer: 'barlines', index: own.index, box } : null;
+  }
+  if (g.matches('.dynam')) {
+    const index = dynamicAt(root, page, g);
+    return index < 0 ? null : { layer: 'dynamics', index, box };
+  }
+  return { layer: 'staves', index: line.staff, measure: m.index, box };
+}
+
+/** The dynamic mark of the page that an engraved one stands for. */
+export function dynamicAt(root, page, g) {
+  const [x, y] = middle(g.getBoundingClientRect());
+  const m = measure(page, g.closest('.measure'));
+  if (!m.staves.length) return -1;
+  const px = interpolate(anchors(root, page, m), x);
+  let best = [Infinity, -1];
+  page.dynamics.forEach((d, i) => {
+    const line = m.staves.find((l) => l.staff === d.staff);
+    if (!line) return;
+    const s = spacingAt(page.staves[d.staff], d.x);
+    // Marks are moved up and down in the engraving, but stay near their staff.
+    const cost = Math.abs(d.x - px) / s + 0.5 * Math.max(0, Math.abs(y - line.y) / line.s - 4);
+    if (cost < best[0]) best = [cost, i];
+  });
+  return best[1];
+}
+
+/** Symbols of the page with their elements, to color them: [layer, index, element]. */
+export function* elements(root, page) {
+  for (const layer in IDS) {
+    for (let i = 0; i < page[layer].length; i++) {
+      const e = element(root, layer, i);
+      if (e) yield [layer, i, e];
+    }
+  }
+  for (const g of root.querySelectorAll('.dynam')) {
+    const i = dynamicAt(root, page, g);
+    if (i >= 0) yield ['dynamics', i, g];
+  }
+}
+
+/** Preview of a new or moved symbol. x, y: point on the screen; `line`: staff of the engraving it belongs to. */
+export function preview(layer, root, item) {
+  root.querySelector('.preview')?.remove();
+  if (!item) return;
+  const { x, y, line, step, label } = item;
+  const r = root.getBoundingClientRect();
+  const svg = el('svg', { class: 'preview', viewBox: `0 0 ${r.width} ${r.height}` });
+  const { s } = line;
+  const [cx, middleY] = [x - r.left, line.y - r.top];
+  const cy = step === undefined ? y - r.top : middleY - (step * s) / 2;
+  if (layer === 'barlines') svg.append(el('line', { x1: cx, x2: cx, y1: middleY - 2.2 * s, y2: middleY + 2.2 * s, 'stroke-width': 0.4 * s }));
+  else if (layer === 'notes') {
+    svg.append(el('ellipse', { cx, cy, rx: 0.72 * s, ry: 0.52 * s, transform: `rotate(-22 ${cx} ${cy})` }));
+    for (let k = 6; k <= Math.abs(step); k += 2) {
+      const ly = middleY - (Math.sign(step) * k * s) / 2;
+      svg.append(el('line', { x1: cx - 1.1 * s, x2: cx + 1.1 * s, y1: ly, y2: ly }));
+    }
+  } else {
+    const [w, h] = layer === 'rests' ? [0.5 * s, s] : [1.2 * s, 0.8 * s];
+    svg.append(el('rect', { x: cx - w, y: cy - h, width: 2 * w, height: 2 * h, rx: 3 }));
+  }
+  if (label) svg.append(el('text', { x: cx + 1.4 * s, y: cy - s, 'font-size': Math.max(14, 1.6 * s), class: 'label' }, label));
+  root.append(svg);
+}
+
+/** Marks a measure of a staff. */
+export function frame(root, page, selection) {
+  root.querySelector('.frame')?.remove();
+  if (selection?.layer !== 'staves' || selection.measure === undefined) return;
+  const g = root.querySelector(`#bar-${page.staves[selection.index].system}-${selection.measure}`);
+  const l = g && measure(page, g).staves.find((l) => l.staff === selection.index);
+  if (!l) return;
+  const r = root.getBoundingClientRect();
+  const svg = el('svg', { class: 'frame', viewBox: `0 0 ${r.width} ${r.height}` });
+  svg.append(el('rect', { x: l.x0 - r.left, y: l.y - r.top - 3 * l.s, width: l.x1 - l.x0, height: 6 * l.s, rx: 4 }));
+  root.append(svg);
+}
+
+/** Where a symbol of the page would be put when it is dropped on the screen. */
+export const labelOf = (page, { staff, step }) => pitchName(pitchAt(page.staves[staff], step));

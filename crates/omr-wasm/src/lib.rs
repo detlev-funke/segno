@@ -5,7 +5,7 @@ mod edits;
 use image::GrayImage;
 use omr_core::{
     AccidentalKind, BarlineKind, ClefKind, Corrections, Fit, HeadKind, MeterSymbol, Page, Recognizer, Staff,
-    StemDirection, sounds, to_musicxml,
+    StemDirection, confidence, sounds, to_musicxml,
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -79,6 +79,8 @@ fn accidental(kind: AccidentalKind) -> &'static str {
 }
 
 pub fn to_json(page: &Page) -> String {
+    let sure = confidence(page);
+    let percent = |v: f32| (v * 100.0).round() as i32;
     let spacing = |staff: usize, x: f32| page.staves[staff].spacing_at(x);
     let bar = |k: BarlineKind| match k {
         BarlineKind::Single => "single",
@@ -101,37 +103,41 @@ pub fn to_json(page: &Page) -> String {
                 Some(y) if joined(&y.staves) => "system",
                 _ => "separate",
             };
-            json!({"lines": staff_lines(s), "s": round(s.spacing_at((s.x0 + s.x1) / 2.0)), "system": system,
+            json!({"sure": percent(sure.staves[i]), "lines": staff_lines(s), "s": round(s.spacing_at((s.x0 + s.x1) / 2.0)), "system": system,
                 "joint": joint, "clef": format!("{:?}{}", clef.kind, 3 + clef.step / 2), "key": page.keys[system]})
         })
         .collect();
     let barlines: Vec<Value> = page
         .barlines
         .iter()
-        .map(|b| {
-            json!({"staff": b.staff, "x": round(b.x), "y": round(b.y), "s": round(spacing(b.staff, b.x)), "kind": bar(b.kind)})
+        .zip(&sure.barlines)
+        .map(|(b, &c)| {
+            json!({"sure": percent(c), "staff": b.staff, "x": round(b.x), "y": round(b.y), "s": round(spacing(b.staff, b.x)), "kind": bar(b.kind)})
         })
         .collect();
     let dynamics: Vec<Value> = page
         .dynamics
         .iter()
-        .map(|d| {
-            json!({"staff": d.staff, "x": round(d.x), "y": round(d.y), "w": round(d.half_width), "h": round(d.half_height), "mark": d.mark})
+        .zip(&sure.dynamics)
+        .map(|(d, &c)| {
+            json!({"sure": percent(c), "staff": d.staff, "x": round(d.x), "y": round(d.y), "w": round(d.half_width), "h": round(d.half_height), "mark": d.mark})
         })
         .collect();
     let accidentals: Vec<Value> = page
         .accidentals
         .iter()
-        .map(|a| {
-            json!({"staff": a.staff, "x": round(a.x), "y": round(a.y), "w": round(a.half_width), "above": round(a.above),
+        .zip(&sure.accidentals)
+        .map(|(a, &c)| {
+            json!({"sure": percent(c), "manual": a.manual, "staff": a.staff, "x": round(a.x), "y": round(a.y), "w": round(a.half_width), "above": round(a.above),
                 "below": round(a.below), "kind": accidental(a.kind), "step": a.step})
         })
         .collect();
     let rests: Vec<Value> = page
         .rests
         .iter()
-        .map(|r| {
-            json!({"staff": r.staff, "measure": r.measure, "x": round(r.x), "y": round(r.y), "w": round(r.half_width),
+        .zip(&sure.rests)
+        .map(|(r, &c)| {
+            json!({"sure": percent(c), "manual": r.manual, "staff": r.staff, "measure": r.measure, "x": round(r.x), "y": round(r.y), "w": round(r.half_width),
                 "h": round(r.half_height), "step": r.step, "value": r.value, "dots": r.dots})
         })
         .collect();
@@ -139,9 +145,10 @@ pub fn to_json(page: &Page) -> String {
         .heads
         .iter()
         .zip(sounds(page))
-        .map(|(h, sound)| {
+        .zip(&sure.notes)
+        .map(|((h, sound), &c)| {
             let stem = h.stem.map(|s| if s == StemDirection::Up { "up" } else { "down" });
-            json!({"staff": h.staff, "measure": h.measure, "x": round(h.x), "y": round(h.y),
+            json!({"sure": percent(c), "manual": h.manual, "staff": h.staff, "measure": h.measure, "x": round(h.x), "y": round(h.y),
                 "s": round(h.size * spacing(h.staff, h.x)), "step": h.step, "filled": h.kind[0].value == HeadKind::Filled,
                 "value": h.value, "dots": h.dots, "beam": h.beam, "cue": h.size < 0.9, "stem": stem,
                 "accidental": h.accidental.map(accidental), "pitch": sound.pitch, "alter": sound.alter,
@@ -159,20 +166,25 @@ pub fn to_json(page: &Page) -> String {
             json!({"staff": m.staff, "measure": m.measure, "from": edge(m.x0), "to": edge(m.x1), "sum": m.sum})
         })
         .collect();
-    let clefs = page.clefs.iter().filter(|c| c.score > 0.0).map(|c| {
-        let kind = match (c.kind, c.step) {
-            (ClefKind::G, _) => "Treble clef",
-            (ClefKind::F, _) => "Bass clef",
-            (ClefKind::C, 2) => "Tenor clef",
-            (ClefKind::C, _) => "Alto clef",
-        };
-        let y = page.staves[c.staff].center_y(c.x);
-        json!({"staff": c.staff, "x": round(c.x), "y": round(y), "w": round(c.half_width),
+    let clefs = page
+        .clefs
+        .iter()
+        .zip(&sure.clefs)
+        .filter(|c| c.0.score > 0.0)
+        .map(|(c, &clef)| {
+            let kind = match (c.kind, c.step) {
+                (ClefKind::G, _) => "Treble clef",
+                (ClefKind::F, _) => "Bass clef",
+                (ClefKind::C, 2) => "Tenor clef",
+                (ClefKind::C, _) => "Alto clef",
+            };
+            let y = page.staves[c.staff].center_y(c.x);
+            json!({"sure": percent(clef), "staff": c.staff, "x": round(c.x), "y": round(y), "w": round(c.half_width),
             "h": round(2.2 * spacing(c.staff, c.x)), "text": kind})
-    });
+        });
     let meters = page.meter.iter().flat_map(|m| {
         m.places.iter().map(|&(staff, [x, y, w, h])| {
-            json!({"staff": staff, "x": round(x), "y": round(y), "w": round(w), "h": round(h),
+            json!({"sure": percent(sure.meter), "staff": staff, "x": round(x), "y": round(y), "w": round(w), "h": round(h),
                 "text": format!("Time signature {}/{}", m.beats, m.beat_type)})
         })
     });

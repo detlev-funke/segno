@@ -445,7 +445,7 @@ pub(crate) fn notes(heads: &mut Vec<NoteHead>, changes: &[Change<NoteAt>], views
         let kept = old.filter(|o| o.staff == i && o.stem == stem && (o.x - x).abs() < 0.5);
         let chord = |o: &&NoteHead| {
             let alike = o.staff == i && o.stem == stem && o.value == new.value && (o.size < 0.9) == new.cue;
-            alike && (o.x - x).abs() < 1.0 * spacing(views, i, x)
+            alike && (o.x - x).abs() < 0.45 * spacing(views, i, x)
         };
         let tip = match kept {
             Some(o) => o.tip,
@@ -477,8 +477,10 @@ pub(crate) fn notes(heads: &mut Vec<NoteHead>, changes: &[Change<NoteAt>], views
         })
     };
     let same = |a: &NoteHead, b: &NoteHead| {
-        let reach = 0.7 * spacing(views, a.staff, a.x);
-        a.staff == b.staff && a.step == b.step && (a.x - b.x).abs() < reach
+        let reach = 0.45 * spacing(views, a.staff, a.x);
+        // Two voices can meet in the same pitch.
+        let voice = a.stem == b.stem || a.stem.is_none() || b.stem.is_none();
+        voice && a.staff == b.staff && a.step == b.step && (a.x - b.x).abs() < reach
     };
     apply(heads, changes, distance, make, same);
     heads.sort_by(|a, b| {

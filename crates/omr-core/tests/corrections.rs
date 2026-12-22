@@ -1,7 +1,9 @@
 //! Corrects pages by hand, the way the editor does it, and compares the result with the original score.
 
 use omr_core::corrections::{AccidentalAt, Change, Corrections, DynamicAt, Joint, NoteAt, RestAt, StaffFrame};
-use omr_core::{AccidentalKind, BarlineKind, ClefKind, Page, Recognizer, Staff, StemDirection, to_musicxml};
+use omr_core::{
+    AccidentalKind, BarlineKind, ClefKind, NoteHead, Page, Recognizer, Staff, StemDirection, confidence, to_musicxml,
+};
 use omr_testkit::score::{difference, notes};
 use omr_testkit::{CASES, Page as Truth, TruthSign, load};
 
@@ -165,6 +167,36 @@ fn repaired_rhythm() {
 #[test]
 fn repaired_trio() {
     repaired("trio", "scan");
+}
+
+/// Wrong notes have to be among the least certain ones.
+#[test]
+fn confidence_points_at_errors() {
+    for (name, case) in [("trio", "scan"), ("trio", "photo"), ("piano", "photo")] {
+        let truth = page(name, case);
+        let result = Recognizer::new(&truth.image).run(&Corrections::default());
+        let sure = confidence(&result).notes;
+        let right = |h: &NoteHead| {
+            truth.heads.iter().any(|t| {
+                let near = (t.x - h.x).abs() < 0.6 * result.staves[h.staff].spacing_at(h.x);
+                near && (t.staff, t.step, t.value, t.dots) == (h.staff, h.step, h.value, h.dots)
+            })
+        };
+        let doubtful = sure.iter().filter(|&&c| c <= 0.5).count();
+        let errors: Vec<f32> = result
+            .heads
+            .iter()
+            .zip(&sure)
+            .filter(|(h, _)| !right(h))
+            .map(|(_, c)| *c)
+            .collect();
+        println!(
+            "{name}/{case}: errors {errors:.2?}, {doubtful} of {} notes doubtful",
+            sure.len()
+        );
+        assert!(!errors.is_empty() && errors.iter().all(|&c| c <= 0.5));
+        assert!((doubtful as f32) < 0.12 * sure.len() as f32);
+    }
 }
 
 #[test]

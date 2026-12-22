@@ -1,6 +1,7 @@
 import { centerY, ends, on, pitchAt, pitchName, spacingAt, staffAt, stepAt } from './geometry.js';
 import { inspector, keyName, piece } from './inspector.js';
-import { CORNERS, LAYERS, corner, draw, drawSelection, ghost, hit } from './overlay.js';
+import { element, elements, frame, hitEngraved, labelOf, lineAt, placeOn, preview, staffUnder } from './engraving.js';
+import { CORNERS, LAYERS, corner, draw, drawSelection, ghost, hit, shade } from './overlay.js';
 
 const EXAMPLES = [
   ['rhythm-photo.jpg', 'Rhythms, simulated phone photo'],
@@ -48,7 +49,7 @@ const write = (key, value) => {
     return false;
   }
 };
-const settings = { alpha: 60, zoom: 100, hidden: ['staves'], ...read('segno', {}) };
+const settings = { alpha: 60, zoom: 100, sure: false, hidden: ['staves'], ...read('segno', {}) };
 const save = () => write('segno', settings);
 
 const worker = new Worker('worker.js');
@@ -284,6 +285,34 @@ function add(layer, place) {
   commit([{ layer, at: null, new: NEW[layer](item) }], spot(layer, item));
 }
 
+/** Changes that put the selected symbol at another place. */
+function move({ staff, x, y, step }) {
+  const { layer, index } = selection;
+  const item = page[layer][index];
+  const s = spacingAt(page.staves[staff], x);
+  // Small movements to the side are not meant when a symbol is moved up or down.
+  const still = Math.abs(x - item.x) < 0.6 * s && layer !== 'barlines';
+  const changes = { staff, x: still ? item.x : x };
+  if (step !== undefined) changes.step = step;
+  if (layer === 'dynamics') changes.y = y;
+  if (layer === 'notes' && !still) {
+    // A note that is dropped on another one with the same value joins its chord.
+    const other = page.notes.find((n) => n !== item && n.chord !== item.chord && n.staff === staff && Math.abs(n.x - x) < 0.8 * s);
+    if (other) changes.x = other.x;
+    if (other && other.value === item.value && other.dots === item.dots) Object.assign(changes, { stem: other.stem, beam: other.beam, cue: other.cue });
+  }
+  const same = Object.keys(changes).every((k) => changes[k] === item[k]);
+  if (!same) commit(moveEdits(item, { ...item, ...changes }), spot(layer, { ...item, ...changes }));
+}
+
+/** The symbol at its new place; the accidental of a note goes with it. */
+function moveEdits(item, next) {
+  const edits = [replace(selection.layer, item, next)];
+  const sign = selection.layer === 'notes' && signOf(item);
+  if (sign) edits.push(replace('accidentals', sign, { step: next.step, staff: next.staff, x: sign.x + next.x - item.x }));
+  return edits;
+}
+
 /** What the panel can do with the selected symbol or the whole piece. */
 const act = {
   change,
@@ -380,6 +409,9 @@ function buttons() {
   $('saved').textContent = steps.length ? `${steps.length} ${steps.length === 1 ? 'correction' : 'corrections'}, saved in this browser` : '';
   $('problem').hidden = !page?.measures.length;
   if (page) $('problem').textContent = `Next measure that does not add up (${page.measures.length})`;
+  const n = page ? doubtful().length : 0;
+  $('doubtful').textContent = n ? `Next doubtful symbol (${n})` : 'No doubtful symbols';
+  $('doubtful').disabled = !n;
 }
 
 /** Size of a CSS pixel on the page. */
@@ -406,6 +438,8 @@ function pick(next) {
 function setTool(next) {
   tool = next;
   svg.dataset.tool = tool;
+  $('engraved').dataset.tool = tool;
+  preview('', $('engraved'), null);
   ghost(svg, page, '', null);
   document.querySelectorAll('[name=tool]').forEach((r) => (r.checked = r.value === tool));
   $('toolHint').textContent = HINTS[tool] ?? '';
@@ -428,7 +462,10 @@ function apply() {
     $(id).style.width = `${settings.zoom}%`;
     $(id).style.maxWidth = settings.zoom > 100 ? 'none' : '';
   }
+  document.body.classList.toggle('sure', settings.sure);
+  $('sureInfo').hidden = !settings.sure;
   if (page) drawSelection(svg, page, selection, 11 * pixel());
+  if (page && isEngraved() && $('engraved').xml === page.musicxml) frame($('engraved'), page, selection);
 }
 
 const isEngraved = () => document.querySelector('[name=view]:checked').value === 'engraved';
@@ -439,7 +476,8 @@ function engrave() {
   const target = $('engraved');
   $('sheet').hidden = engraved;
   $('options').hidden = engraved;
-  $('adding').hidden = engraved;
+  // Staves and printed accidentals belong to the page; accidentals of a note are changed in the panel.
+  for (const layer of ['staves', 'accidentals']) document.querySelector(`[name=tool][value=${layer}]`).parentElement.hidden = engraved;
   target.hidden = !engraved || !page?.notes.length;
   if (!page?.notes.length) target.replaceChildren();
   if (!engraved || !page?.notes.length || target.xml === page.musicxml) return;
@@ -455,29 +493,53 @@ function engrave() {
         fail(data.error);
         return;
       }
+      drag = null;
       target.innerHTML = data.svg;
       target.xml = data.xml;
+      grade();
       markEngraved();
     };
   }
   engraver.postMessage({ id: job, musicxml: xml });
 }
 
-const ENGRAVED = { notes: 'note', rests: 'rest' };
+/** Prepares the colors of the confidence in the new engraving. */
+function grade() {
+  for (const [layer, i, e] of elements($('engraved'), page)) {
+    e.classList.add('graded');
+    e.style.setProperty('--sure', shade(page[layer][i].sure));
+  }
+}
 
 /** Marks the selected symbol and the notes of doubtful measures in the new engraving. */
 function markEngraved() {
   const target = $('engraved');
   if (!page || target.hidden || target.xml !== page.musicxml) return;
   target.querySelectorAll('.on, .doubt').forEach((e) => e.classList.remove('on', 'doubt'));
-  for (const layer in ENGRAVED) {
+  for (const layer of ['notes', 'rests']) {
     page[layer].forEach((item, i) => {
       const doubt = page.measures.some((m) => m.staff === item.staff && m.measure === item.measure);
-      if (doubt) target.querySelector(`#${ENGRAVED[layer]}-${i}`)?.classList.add('doubt');
+      if (doubt) element(target, layer, i)?.classList.add('doubt');
     });
   }
-  const prefix = ENGRAVED[selection?.layer];
-  if (prefix) target.querySelector(`#${prefix}-${selection.index}`)?.classList.add('on');
+  frame(target, page, selection);
+  if (selection) element(target, selection.layer, selection.index)?.classList.add('on');
+  if (selection?.layer === 'dynamics') {
+    for (const [layer, i, e] of elements(target, page)) if (layer === 'dynamics' && i === selection.index) e.classList.add('on');
+  }
+  if (selection?.layer === 'barlines') {
+    const bar = page.barlines[selection.index];
+    const index = page.barlines.filter((b) => b.staff === bar.staff && b.x < bar.x).length;
+    target.querySelector(`#bar-${page.staves[bar.staff].system}-${index} .barLine`)?.classList.add('on');
+  }
+}
+
+/** Middle of the selected measure, or of the whole staff. */
+function middleOf({ index, measure }) {
+  if (measure === undefined) return here(index);
+  const [x0, x1] = ends(page.staves[index]);
+  const bars = page.barlines.filter((b) => b.staff === index).map((b) => b.x).sort((a, b) => a - b);
+  return on(page, index, ((bars[measure - 1] ?? x0) + (bars[measure] ?? x1)) / 2);
 }
 
 /** Part of the image around the selected symbol, for comparison with the new engraving. */
@@ -486,7 +548,7 @@ function original() {
   canvas.hidden = !selection || !isEngraved() || !image.naturalWidth;
   if (canvas.hidden) return;
   const item = page[selection.layer][selection.index];
-  const [x, y] = selection.layer === 'staves' ? here() : [item.x, item.y];
+  const [x, y] = selection.layer === 'staves' ? middleOf(selection) : [item.x, item.y];
   const s = spacingAt(page.staves[item.staff ?? selection.index], x);
   const [w, h] = [22 * s, 13 * s];
   const scale = image.naturalWidth / size[0];
@@ -523,6 +585,23 @@ function nextProblem() {
   }
 }
 
+const DOUBTFUL = 50;
+/** Symbols that should be checked, the least certain first. */
+function doubtful() {
+  const layers = ['notes', 'rests', 'accidentals', 'dynamics', 'barlines'];
+  const all = layers.flatMap((layer) => page[layer].map((item, index) => ({ layer, index, item })));
+  const found = all.filter(({ layer, item }) => item.sure <= DOUBTFUL && !(isEngraved() && layer === 'accidentals'));
+  return found.sort((a, b) => a.item.sure - b.item.sure || a.item.staff - b.item.staff || a.item.x - b.item.x);
+}
+function nextDoubtful() {
+  const all = doubtful();
+  const current = all.findIndex((o) => o.layer === selection?.layer && o.index === selection.index);
+  const { layer, index, item } = all[(current + 1) % all.length];
+  pick({ layer, index });
+  if (isEngraved()) $('engraved').querySelector('.on')?.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
+  else reveal(item.x, item.y);
+}
+
 // ---- Pointer on the image ----
 
 /** Gesture that has started: where, on what, and how it moved. */
@@ -555,6 +634,12 @@ function moved(d, x, y) {
   const staff = page.staves[item.staff];
   if (layer === 'barlines') return { staff: item.staff, x: px };
   if (layer === 'dynamics') return { staff: item.staff, x: px, y: py, label: item.mark };
+  // Inside the lines of another staff, the symbol changes to that one.
+  const other = staffAt(page, x, y, 2.6);
+  if (other >= 0 && other !== item.staff) {
+    const step = stepAt(page.staves[other], px, py);
+    return { staff: other, x: px, step: layer === 'rests' ? 0 : step, label: layer === 'rests' ? '' : pitchName(pitchAt(page.staves[other], step)) };
+  }
   const steps = Math.round((-2 * (y - d.y)) / spacingAt(staff, x));
   const step = item.step + (layer === 'rests' ? 2 * Math.round(steps / 2) : steps);
   return { staff: item.staff, x: px, step, label: layer === 'rests' ? '' : pitchName(pitchAt(staff, step)) };
@@ -625,8 +710,7 @@ svg.addEventListener('pointerup', (e) => {
       if (valid) commit([{ layer: 'staves', at: here(), new: frame }], stay());
     } else {
       select(d.target);
-      const { staff, x: px, y: py, step } = moved(d, x, y);
-      change({ staff, x: px, ...(step === undefined ? {} : { step }), ...(d.target.layer === 'dynamics' ? { y: py } : {}) });
+      move(moved(d, x, y));
     }
     return;
   }
@@ -663,11 +747,106 @@ function click(found, x, y) {
   pick({ layer: 'staves', index, measure });
 }
 
-$('engraved').addEventListener('click', (e) => {
-  const found = e.target.closest('[id^="note-"], [id^="rest-"]');
-  const [kind, index] = found?.id.split('-') ?? [];
-  const layer = Object.keys(ENGRAVED).find((l) => ENGRAVED[l] === kind);
-  if (page && $('engraved').xml === page.musicxml) pick(layer ? { layer, index: Number(index) } : null);
+// ---- Pointer on the new engraving ----
+
+const paper = $('engraved');
+/** The engraving shows the current result, so that its symbols can be found on the page. */
+const current = () => page && paper.xml === page.musicxml;
+
+/** Where the dragged symbol, or a new one, would go: on the screen and on the page. */
+function drop(d, x, y) {
+  const { layer, index } = d.target;
+  const item = page[layer][index];
+  const [cx, cy] = [x + d.dx, y + d.dy];
+  const under = staffUnder(paper, page, x, y);
+  // Far above or below its lines, a note still belongs to its own staff.
+  const line = under >= 0 && under !== item.staff ? null : d.line;
+  const place = placeOn(paper, page, cx, line ? line.y : cy);
+  if (!place) return null;
+  if (line) {
+    // Same system, but maybe another measure.
+    if (page.staves[place.staff].system !== page.staves[item.staff].system) return null;
+    place.staff = item.staff;
+    place.line = { ...place.line, y: line.y, s: line.s };
+    place.step = Math.round((-2 * (cy - line.y)) / line.s);
+    place.y = centerY(page.staves[item.staff], place.x) + ((cy - line.y) / line.s) * spacingAt(page.staves[item.staff], place.x);
+  }
+  const still = Math.abs(x - d.x) < 0.8 * place.line.s && layer !== 'barlines';
+  if (still) place.x = item.x;
+  const shown = { ...place, x: still ? d.x + d.dx : cx, y: cy };
+  if (layer === 'notes') shown.label = labelOf(page, place);
+  if (layer === 'rests') place.step = shown.step = place.staff === item.staff ? item.step + 2 * Math.round((d.y - y) / place.line.s) : 0;
+  if (layer === 'dynamics' || layer === 'barlines') delete shown.step;
+  if (layer === 'dynamics' || layer === 'barlines') delete place.step;
+  if (layer === 'dynamics' && still && place.staff === item.staff && Math.abs(y - d.y) < place.line.s) place.y = item.y;
+  return { place, shown };
+}
+
+/** Place for a new symbol in the new engraving. */
+function fresh(layer, x, y) {
+  const place = placeOn(paper, page, x, y);
+  if (!place) return null;
+  if (layer === 'rests') place.step = Math.abs(place.step) < 5 ? 0 : 2 * Math.round(place.step / 2);
+  const shown = { ...place, x, y, label: layer === 'notes' ? labelOf(page, place) : layer === 'dynamics' ? last.dynamics.mark : '' };
+  if (layer === 'dynamics' || layer === 'barlines') delete shown.step;
+  return { place, shown };
+}
+
+paper.addEventListener('pointerdown', (e) => {
+  if (!current() || e.button) return;
+  const [x, y] = [e.clientX, e.clientY];
+  let found = hitEngraved(paper, page, x, y, e.pointerType === 'mouse' ? 3 : 14);
+  if (tool && found && found.layer !== tool) found = null;
+  const d = { x, y, target: found && { layer: found.layer, index: found.index, measure: found.measure } };
+  if (found && found.layer !== 'staves') {
+    const { box } = found;
+    [d.dx, d.dy] = [box.left + box.width / 2 - x, found.layer === 'barlines' ? 0 : box.top + box.height / 2 - y];
+    const item = page[found.layer][found.index];
+    // The staff the symbol belongs to, which is not always the closest one.
+    d.line = lineAt(paper, page, item.staff, x, y);
+    const same = selection?.layer === found.layer && selection.index === found.index;
+    d.movable = Boolean(d.line) && (same || e.pointerType === 'mouse');
+  }
+  drag = d;
+  if (d.movable) paper.setPointerCapture(e.pointerId);
+});
+paper.addEventListener('pointermove', (e) => {
+  if (!current()) return;
+  const [x, y] = [e.clientX, e.clientY];
+  if (!drag) {
+    const free = tool && e.pointerType === 'mouse';
+    preview(tool, paper, (free && fresh(tool, x, y)?.shown) || null);
+    return;
+  }
+  drag.moving ||= drag.movable && Math.hypot(x - drag.x, y - drag.y) > 4;
+  if (drag.moving) preview(drag.target.layer, paper, drop(drag, x, y)?.shown ?? null);
+});
+paper.addEventListener('pointerleave', () => drag || preview('', paper, null));
+paper.addEventListener('pointercancel', () => {
+  drag = null;
+  preview('', paper, null);
+});
+paper.addEventListener('pointerup', (e) => {
+  const d = drag;
+  drag = null;
+  preview('', paper, null);
+  if (!d || !current()) return;
+  const [x, y] = [e.clientX, e.clientY];
+  if (d.moving) {
+    const to = drop(d, x, y);
+    select(d.target);
+    if (to) move(to.place);
+    return;
+  }
+  if (Math.hypot(x - d.x, y - d.y) > 8) return;
+  if (d.target) {
+    pick(d.target.layer === 'staves' ? d.target : { layer: d.target.layer, index: d.target.index });
+    return;
+  }
+  const to = fresh(tool || 'staves', x, y);
+  if (!to) select(null);
+  else if (tool) add(tool, tool === 'barlines' ? { staff: to.place.staff, x: to.place.x } : to.place);
+  else pick({ layer: 'staves', index: to.place.staff, measure: to.place.measure });
 });
 
 // ---- Keyboard ----
@@ -755,6 +934,13 @@ document.querySelectorAll('[name=view]').forEach((input) =>
     if (page) select(selection);
   }),
 );
+$('sure').checked = settings.sure;
+$('sure').addEventListener('change', () => {
+  settings.sure = $('sure').checked;
+  save();
+  apply();
+});
+$('doubtful').addEventListener('click', nextDoubtful);
 $('undo').addEventListener('click', undo);
 $('redo').addEventListener('click', redo);
 $('reset').addEventListener('click', () => {

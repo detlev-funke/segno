@@ -66,7 +66,11 @@ const dots = (item, change) => {
   return choice('Dots', options, item.dots, (v) => change({ dots: v }));
 };
 const timed = (item, what) => `${VALUES[item.value]}${['', ', dotted', ', double dotted'][item.dots]} ${what}`;
-const place = (item) => `Staff ${item.staff + 1}${item.measure === undefined ? '' : `, measure ${item.measure + 1} of the line`}`;
+const place = (item) => {
+  const measure = item.measure === undefined ? '' : `, measure ${item.measure + 1} of the line`;
+  const sure = item.manual ? ', set by hand' : item.sure === undefined ? '' : `, confidence ${item.sure} %`;
+  return `Staff ${item.staff + 1}${measure}${sure}`;
+};
 
 /** `act`: what the editor can do, see app.js. */
 export function inspector(page, selection, act) {
@@ -120,7 +124,7 @@ export function inspector(page, selection, act) {
       row(button('Delete rest', remove, 'delete')),
     ],
     accidentals: () => [
-      heading('Accidental', `${place(item)}, for the note to its right or the key signature`),
+      heading('Accidental', `${place(item)}. For the note to its right or the key signature`),
       choice('Kind', SIGNS.slice(1), item.kind, (kind) => change({ kind })),
       row(button('Higher', () => change({ step: item.step + 1 })), button('Lower', () => change({ step: item.step - 1 }))),
       row(button('Delete accidental', remove, 'delete')),
@@ -131,7 +135,7 @@ export function inspector(page, selection, act) {
       row(button('Delete mark', remove, 'delete')),
     ],
     barlines: () => [
-      heading('Barline', 'Changes apply to all staves that are played together.'),
+      heading('Barline', `${place(item)}. Changes apply to all staves that are played together.`),
       select('Kind', BARS.map((b) => [b, b[0].toUpperCase() + b.slice(1)]), item.kind, (kind) => change({ kind })),
       row(button('Delete barline', remove, 'delete')),
     ],

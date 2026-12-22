@@ -7,6 +7,7 @@
 pub mod accidentals;
 pub mod barlines;
 pub mod binarize;
+pub mod confidence;
 pub mod corrections;
 pub mod debug;
 pub mod dewarp;
@@ -29,6 +30,7 @@ pub mod verticals;
 pub use accidentals::{Accidental, AccidentalKind, assign_accidentals, detect_accidentals};
 pub use barlines::{Barline, BarlineKind, detect_barlines, measure_index};
 pub use binarize::{Binarization, BinaryImage, binarize, level};
+pub use confidence::{Confidence, confidence};
 pub use corrections::Corrections;
 pub use dewarp::{DewarpOptions, StaffImage, dewarp};
 pub use durations::detect_durations;
