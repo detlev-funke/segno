@@ -7,7 +7,7 @@
 <meta name="description" content="Recognizes printed sheet music in your browser, with classic image processing instead of machine learning.">
 <style>
 :root{color-scheme:light dark;--desk:light-dark(#c9d8e8,#0d1c2e);--cover:light-dark(#1f4e86,#173a66);--on-cover:#fff;--panel:light-dark(#fff,#14283f);--ink:light-dark(#10202f,#e8eff7);--soft:light-dark(#50647a,#a5b7ca);--line:light-dark(#c3cfdc,#2d455f);--hot:#d8432b;
---notes:#0a8f4a;--values:#d8432b;--rests:#a2600a;--accidentals:#c0179f;--dynamics:#087f94;--barlines:#2563eb;--measures:#e11d1d;--staves:#5b8def;--signatures:#6d4bd8}
+--notes:#0a8f4a;--values:#d8432b;--rests:#a2600a;--accidentals:#c0179f;--dynamics:#087f94;--barlines:#2563eb;--measures:#e11d1d;--staves:#5b8def;--signatures:#6d4bd8;--curves:#6b7d00}
 *{box-sizing:border-box;min-width:0}
 html,body{height:100%}
 body{margin:0;background:var(--desk);color:var(--ink);font:16px/1.5 "Avenir Next","Segoe UI",system-ui,sans-serif;display:grid;grid-template:auto minmax(0,1fr)/minmax(0,1fr) 320px}
@@ -31,6 +31,7 @@ main.drag{outline:4px dashed var(--hot);outline-offset:-10px}
 #engraved svg.preview,#engraved svg.frame{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 #engraved .frame rect{fill:#ffb400;fill-opacity:.16;stroke:#ffb400;stroke-width:2}
 #engraved[data-tool]:not([data-tool=""]),#engraved[data-tool]:not([data-tool=""]) *{cursor:crosshair}
+#engraved .slur,#engraved .tie{cursor:pointer}
 #engraved .dynam,#engraved .barLine,#engraved .clef,#engraved .keySig,#engraved .meterSig{cursor:pointer;pointer-events:bounding-box}
 #engraved .on{touch-action:none;cursor:move}
 .sure #overlay [style*="--sure"]{stroke:var(--sure)}
@@ -73,6 +74,8 @@ aside button.delete{color:light-dark(#b3261e,#ff9d8f)}
 #selection .outline{fill:none;stroke:#ffb400;stroke-width:5;paint-order:stroke}
 #selection g.outline{stroke-width:4}
 #selection .grip{fill:transparent;stroke:transparent;cursor:move;pointer-events:all}
+#ghost .arch,.preview .arch{fill:none;stroke:#ffb400;stroke-opacity:.8;stroke-linecap:round}
+#selection g.grip{fill:none;pointer-events:stroke}
 #selection .handle{fill:#ffb400;stroke:#10202f;stroke-width:2;cursor:move;pointer-events:all}
 #ghost,.preview{fill:#ffb400;fill-opacity:.55;stroke:#8a5a00;stroke-width:2}
 #ghost .label,.preview .label{fill:#10202f;fill-opacity:1;stroke:#fff;stroke-width:6;paint-order:stroke;font-family:system-ui,sans-serif;font-weight:700}
@@ -129,7 +132,7 @@ a{color:inherit}
 </div>
 <label class="range"><span>Size of the page</span><output id="zoomOut"></output><input id="zoom" type="range" min="50" max="400" step="10"></label>
 <p class="note">Drag symbols to move them, on your page and in the new engraving. Keys for the selected symbol: arrows up and down change the pitch, left and right go to the next one, 1, 2, 4, 8, 6 and 3 set the value from whole to thirty-second, a period adds a dot, Delete removes it.</p>
-<p class="note">Test version. Not read yet: slurs and ties, lyrics, grace notes, triplets and changes of clef or time in the middle of a line.</p>
+<p class="note">Test version. Not read yet: lyrics, grace notes, triplets and changes of clef or time in the middle of a line.</p>
 <p class="note">Works with rules and shapes, without machine learning. Engraved with <a href="https://www.verovio.org">Verovio</a> (LGPL). <a href="https://github.com/detlev-funke/segno">Source code</a></p>
 </aside>
 <script src="app.js" type="module"></script>

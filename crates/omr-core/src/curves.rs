@@ -1,0 +1,960 @@
+//! Ties and slurs.
+//!
+//! In the straightened staff, a curve is a thin stroke that runs from left to right and bends to one side only. It
+//! is followed column by column in the gray image. Where it crosses a staff line or a stem it cannot be told apart
+//! from them, so the pieces on both sides are joined if one smooth curve fits both. Hairpins and ledger lines
+//! are straight, beams are thick, and of everything else that is bent only ties and slurs begin and end at notes.
+
+use crate::heads::{Known, NoteHead, StemDirection};
+use crate::rests::Rest;
+use crate::rhythm::{Rhythm, WHOLE, events, voices};
+use crate::staff::LINES;
+use crate::symbols::CleanStaff;
+use crate::systems::System;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CurveKind {
+    /// Joins two notes of the same pitch into one.
+    Tie,
+    /// Phrasing over several notes.
+    Slur,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Curve {
+    /// Staff of the first note.
+    pub staff: usize,
+    pub kind: CurveKind,
+    pub above: bool,
+    /// Indices of the first and last head.
+    pub from: usize,
+    pub to: usize,
+    /// Points on the page from left to right; two parts if it goes on in the next line.
+    pub parts: Vec<Vec<(f32, f32)>>,
+    /// Quality of the match, 0..1.
+    pub score: f32,
+    /// Set by hand, see [`crate::corrections`].
+    pub manual: bool,
+}
+
+/// Ink coverage from which a pixel belongs to a stroke.
+const INK: f32 = 0.3;
+/// Largest height of a stroke within a column, in staff spacings.
+const THICK: f32 = 0.42;
+/// Columns without the stroke that are skipped while following it: a stem.
+const SKIP: f32 = 0.3;
+/// Longest gap that is closed between two pieces.
+const GAP: f32 = 2.4;
+/// Length at both sides of a gap that has to fit the same curve.
+const FIT: f32 = 2.0;
+/// The same for following a stroke beyond its ends.
+const EXTEND_GAP: f32 = 3.0;
+const EXTEND_FIT: f32 = 4.0;
+const MIN_LENGTH: f32 = 0.7;
+/// Smallest height of the arch over the line between its ends, absolute and relative to the length.
+const MIN_ARCH: (f32, f32) = (0.12, 0.025);
+/// Largest total distance of both ends from their notes.
+const MAX_COST: f32 = 2.2;
+
+/// Part of a stroke: height in each column where it is visible.
+#[derive(Clone, Debug)]
+struct Stroke {
+    points: Vec<(f32, f32)>,
+}
+
+impl Curve {
+    /// Middle of the curve, or of its first part, which tells it from others.
+    pub fn middle(&self) -> (f32, f32) {
+        self.parts
+            .first()
+            .and_then(|p| p.get(p.len() / 2))
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
+/// Curve between two heads as it is usually drawn, for those that were set by hand.
+pub(crate) fn drawn(views: &[CleanStaff], from: &NoteHead, to: &NoteHead, above: bool) -> Vec<Vec<(f32, f32)>> {
+    let up = if above { -1.0 } else { 1.0 };
+    let end = |h: &NoteHead, side: f32| {
+        let s = views[h.staff].staff.spacing_at(h.x);
+        (h.x + side * 0.4 * s, h.y + up * 0.9 * s, s)
+    };
+    let arc = |a: (f32, f32), b: (f32, f32), s: f32| -> Vec<(f32, f32)> {
+        let high = up * (0.12 * (b.0 - a.0)).clamp(0.5 * s, 2.0 * s);
+        let point = |i: usize| {
+            let t = i as f32 / 12.0;
+            (
+                a.0 + t * (b.0 - a.0),
+                a.1 + t * (b.1 - a.1) + high * 4.0 * t * (1.0 - t),
+            )
+        };
+        (0..=12).map(point).collect()
+    };
+    let (a, b) = (end(from, 1.0), end(to, -1.0));
+    let (first, last) = (&views[from.staff].staff, &views[to.staff].staff);
+    // In the same line, the staves are side by side or connected.
+    if to.x > from.x && (last.center_y(to.x) - first.center_y(to.x)).abs() < 14.0 * a.2 {
+        return vec![arc((a.0, a.1), (b.0, b.1), a.2)];
+    }
+    vec![
+        arc((a.0, a.1), (first.x1.max(a.0 + a.2), a.1), a.2),
+        arc(((b.0 - 3.0 * b.2).max(last.x0), b.1), (b.0, b.1), b.2),
+    ]
+}
+
+impl Stroke {
+    fn first(&self) -> (f32, f32) {
+        self.points[0]
+    }
+
+    fn last(&self) -> (f32, f32) {
+        self.points[self.points.len() - 1]
+    }
+
+    /// Height at the middle, relative to the line between the ends; negative for an arch that opens downwards.
+    fn arch(&self) -> f32 {
+        let ((x0, y0), (x1, y1)) = (self.first(), self.last());
+        let line = |x: f32| y0 + (y1 - y0) * (x - x0) / (x1 - x0).max(1.0);
+        let off = self.points.iter().map(|p| p.1 - line(p.0));
+        off.fold(0.0, |a: f32, b| if b.abs() > a.abs() { b } else { a })
+    }
+
+    /// Share of the stroke on the side of its arch.
+    fn one_sided(&self) -> f32 {
+        let ((x0, y0), (x1, y1)) = (self.first(), self.last());
+        let side = self.arch().signum();
+        let line = |x: f32| y0 + (y1 - y0) * (x - x0) / (x1 - x0).max(1.0);
+        let good = self.points.iter().filter(|p| (p.1 - line(p.0)) * side > -0.8);
+        good.count() as f32 / self.points.len() as f32
+    }
+}
+
+/// Least squares: coefficients of a + b x + c x² with x relative to `x0`, and the root mean square of the rest.
+fn parabola(points: &[(f32, f32)], x0: f32) -> ([f32; 3], f32) {
+    let mut m = [[0.0f64; 4]; 3];
+    for &(x, y) in points {
+        let x = (x - x0) as f64 / 20.0;
+        let row = [1.0, x, x * x];
+        for i in 0..3 {
+            (0..3).for_each(|j| m[i][j] += row[i] * row[j]);
+            m[i][3] += row[i] * y as f64;
+        }
+    }
+    for i in 0..3 {
+        m[i][i] += 1e-6;
+        for k in 0..3 {
+            if k != i {
+                let f = m[k][i] / m[i][i];
+                (i..4).for_each(|j| m[k][j] -= f * m[i][j]);
+            }
+        }
+    }
+    let c: [f32; 3] = std::array::from_fn(|i| (m[i][3] / m[i][i]) as f32);
+    let sum: f32 = points.iter().map(|p| (value(&c, p.0 - x0) - p.1).powi(2)).sum();
+    (c, (sum / points.len().max(1) as f32).sqrt())
+}
+
+fn value(c: &[f32; 3], x: f32) -> f32 {
+    let x = x / 20.0;
+    c[0] + x * (c[1] + x * c[2])
+}
+
+/// Areas of the straightened staff that belong to other symbols: center and half axes of the noteheads, and boxes.
+struct Taken {
+    heads: Vec<[f32; 4]>,
+    boxes: Vec<[f32; 4]>,
+    /// Ties that are already known, and how close to them a point belongs to them.
+    ties: Vec<Stroke>,
+    reach: f32,
+}
+
+impl Taken {
+    fn new(views: &[CleanStaff], staff: usize, heads: &[NoteHead], known: &Known) -> Self {
+        let view = &views[staff];
+        let s = view.spacing;
+        let near = |i: usize| i.abs_diff(staff) <= 1;
+        let own: Vec<&NoteHead> = heads.iter().filter(|h| h.staff == staff).collect();
+        let place = |x: f32, y: f32| view.geometry.from_page(x, y);
+        let around = |i: usize, x: f32, y: f32, w: f32, above: f32, below: f32| {
+            let ((u, v), k) = (place(x, y), s / views[i].staff.spacing_at(x));
+            [u - w * k, v - above * k, u + w * k, v + below * k]
+        };
+        let heads = heads.iter().filter(|h| near(h.staff)).map(|h| {
+            let (u, v) = if h.staff == staff { h.view } else { place(h.x, h.y) };
+            let wide = if h.value == 1 { 1.0 } else { 0.78 };
+            [u, v, wide * h.size * s, 0.62 * h.size * s]
+        });
+        // Flags: beside the stem, from its free end towards the head.
+        let flags = own.iter().filter(|h| h.value >= 8 && !h.beam).filter_map(|h| {
+            let (tip, head) = (h.tip?, h.view);
+            let long = (3.3 * s).min((head.1 - tip.1).abs() - 0.5 * s);
+            let (top, bottom) = if tip.1 < head.1 {
+                (tip.1 - 0.1 * s, tip.1 + long)
+            } else {
+                (tip.1 - long, tip.1 + 0.1 * s)
+            };
+            Some([tip.0 - 0.1 * s, top, tip.0 + 1.3 * s, bottom])
+        });
+        let flags: Vec<[f32; 4]> = flags.collect();
+        let signs = known.accidentals.iter().filter(|a| near(a.staff));
+        let signs = signs.map(|a| around(a.staff, a.x, a.y, a.half_width, a.above, a.below));
+        let rests = known.rests.iter().filter(|r| near(r.staff));
+        let rests = rests.map(|r| around(r.staff, r.x, r.y, r.half_width, r.half_height, r.half_height));
+        let marks = known.dynamics.iter().filter(|d| near(d.staff));
+        let marks = marks.map(|d| around(d.staff, d.x, d.y, d.half_width, d.half_height, d.half_height));
+        Self {
+            heads: heads.collect(),
+            boxes: signs.chain(rests).chain(marks).chain(flags).collect(),
+            ties: Vec::new(),
+            reach: 0.2 * s,
+        }
+    }
+
+    fn in_box(&self, x: f32, y: f32) -> bool {
+        let inside = |b: &[f32; 4]| (b[0]..b[2]).contains(&x) && (b[1]..b[3]).contains(&y);
+        self.boxes.iter().any(inside)
+    }
+
+    fn contains(&self, (x, y): (f32, f32)) -> bool {
+        let head = |h: &[f32; 4]| ((x - h[0]) / h[2]).powi(2) + ((y - h[1]) / h[3]).powi(2) < 1.0;
+        let tie = |t: &Stroke| {
+            let i = t.points.partition_point(|p| p.0 < x);
+            t.points.get(i).is_some_and(|p| i > 0 && (p.1 - y).abs() < self.reach)
+        };
+        self.heads.iter().any(head) || self.in_box(x, y) || self.ties.iter().any(tie)
+    }
+}
+
+/// Thin strokes of the straightened staff.
+fn strokes(view: &CleanStaff, taken: &Taken) -> Vec<Stroke> {
+    let s = view.spacing;
+    let (w, h) = (view.cover.width(), view.cover.height());
+    let (top, bottom) = (view.geometry.line_y(0), view.geometry.line_y(LINES - 1));
+    let on_line: Vec<bool> = (0..h)
+        .map(|y| !view.cover.known(y) && (top - 0.5 * s..bottom + 0.5 * s).contains(&(y as f32)))
+        .collect();
+    struct Open {
+        stroke: Stroke,
+        missed: f32,
+    }
+    let mut open: Vec<Open> = Vec::new();
+    let mut done = Vec::new();
+    for x in 0..w {
+        // Center of each stroke of the column, and whether it touches a staff line.
+        let mut runs: Vec<(f32, bool)> = Vec::new();
+        let mut y = 0;
+        while y < h {
+            if on_line[y] || view.cover.at(x, y) < INK {
+                y += 1;
+                continue;
+            }
+            let start = y;
+            let (mut sum, mut weight) = (0.0, 0.0);
+            while y < h && !on_line[y] && view.cover.at(x, y) >= INK {
+                let c = view.cover.at(x, y);
+                sum += c * (y as f32 + 0.5);
+                weight += c;
+                y += 1;
+            }
+            let touches = start > 0 && on_line[start - 1] || y < h && on_line[y];
+            // A beam on a staff line leaves only a thin rest beside it, so the line and what is behind it count too.
+            let ink = |y: usize| Some(view.cover.at(x, y)).filter(|&c| touches && c >= INK);
+            let up: f32 = (0..start).rev().map_while(ink).sum();
+            let down: f32 = (y..h).map_while(ink).sum();
+            let height = up + weight + down;
+            let center = (x as f32 + 0.5, sum / weight);
+            if height <= THICK * s && (!touches || weight > 1.2) && !taken.contains(center) {
+                runs.push((sum / weight, touches));
+            }
+        }
+        let mut free = vec![true; runs.len()];
+        for o in &mut open {
+            let points = &o.stroke.points;
+            let (lx, ly) = o.stroke.last();
+            let recent = &points[points.len().saturating_sub(8)..];
+            let slope = if recent.len() < 3 {
+                0.0
+            } else {
+                ((ly - recent[0].1) / (lx - recent[0].0)).clamp(-2.0, 2.0)
+            };
+            let steps = x as f32 + 0.5 - lx;
+            let expected = ly + slope * steps;
+            let reach = if recent.len() < 6 { 2.0 } else { 1.3 + 0.1 * steps };
+            let best = (0..runs.len())
+                .filter(|&i| free[i] && (runs[i].0 - expected).abs() <= reach)
+                .min_by(|&a, &b| (runs[a].0 - expected).abs().total_cmp(&(runs[b].0 - expected).abs()));
+            match best {
+                Some(i) => {
+                    free[i] = false;
+                    o.stroke.points.push((x as f32 + 0.5, runs[i].0));
+                    o.missed = 0.0;
+                }
+                None => o.missed += 1.0,
+            }
+        }
+        open.retain(|o| {
+            let ends = o.missed > SKIP * s;
+            if ends && o.stroke.points.len() >= 5 {
+                done.push(o.stroke.clone());
+            }
+            !ends
+        });
+        for (i, r) in runs.iter().enumerate() {
+            if free[i] {
+                open.push(Open {
+                    stroke: Stroke {
+                        points: vec![(x as f32 + 0.5, r.0)],
+                    },
+                    missed: 0.0,
+                });
+            }
+        }
+    }
+    done.extend(open.into_iter().map(|o| o.stroke).filter(|s| s.points.len() >= 5));
+    done.retain(|d| !ledger_line(view, d) || d.arch().abs() >= 1.5);
+    done.into_iter().flat_map(|d| split(d, s)).collect()
+}
+
+/// Does a stroke lie at the height of a ledger line?
+fn ledger_line(view: &CleanStaff, stroke: &Stroke) -> bool {
+    let on = stroke.points.iter().filter(|p| !view.cover.known(p.1 as usize)).count();
+    let (top, bottom) = stroke
+        .points
+        .iter()
+        .fold((f32::MAX, 0.0f32), |a, p| (a.0.min(p.1), a.1.max(p.1)));
+    on as f32 > 0.7 * stroke.points.len() as f32 && bottom - top < 0.25 * view.spacing
+}
+
+/// Divides a stroke where one curve ends and the next one begins: both bend to the same side, but the slope jumps
+/// back at the note between them.
+fn split(stroke: Stroke, s: f32) -> Vec<Stroke> {
+    let p = &stroke.points;
+    let n = (0.45 * s) as usize;
+    if p.len() < 4 * n {
+        return vec![stroke];
+    }
+    let slope = |p: &[(f32, f32)]| (p[p.len() - 1].1 - p[0].1) / (p[p.len() - 1].0 - p[0].0).max(1.0);
+    let jump = |i: usize| slope(&p[i..i + n]) - slope(&p[i - n..i]);
+    let Some(cut) = (2 * n..p.len() - 2 * n).max_by(|&a, &b| jump(a).abs().total_cmp(&jump(b).abs())) else {
+        return vec![stroke];
+    };
+    let (a, b) = (
+        Stroke {
+            points: p[..cut].to_vec(),
+        },
+        Stroke {
+            points: p[cut..].to_vec(),
+        },
+    );
+    let back = -jump(cut).signum();
+    if jump(cut).abs() < 0.4 || a.arch() * back > -0.04 * s || b.arch() * back > -0.04 * s {
+        return vec![stroke];
+    }
+    vec![a, b]
+}
+
+/// How far a stroke is from a smooth curve.
+fn smooth(stroke: &Stroke) -> f32 {
+    parabola(&stroke.points, stroke.first().0).1
+}
+
+/// Cost of joining two strokes, or `None` if they are not one curve.
+fn joint(view: &CleanStaff, a: &Stroke, b: &Stroke) -> Option<f32> {
+    let s = view.spacing;
+    let (end, start) = (a.last(), b.first());
+    let gap = start.0 - end.0;
+    if !(0.0..=GAP * s).contains(&gap) || (start.1 - end.1).abs() > 0.3 * s + 1.2 * gap {
+        return None;
+    }
+    let near = |p: &&(f32, f32)| p.0 >= end.0 - FIT * s && p.0 <= start.0 + FIT * s;
+    let points: Vec<(f32, f32)> = a.points.iter().chain(&b.points).filter(near).copied().collect();
+    let (c, rest) = parabola(&points, end.0);
+    if rest > 0.07 * s {
+        return None;
+    }
+    // Paper within the gap contradicts the curve.
+    let columns: Vec<usize> = (end.0 as usize + 1..start.0 as usize).collect();
+    let empty = columns.iter().filter(|&&x| {
+        let y = value(&c, x as f32 + 0.5 - end.0) as i32;
+        let dark = |y: i32| (0..view.cover.height() as i32).contains(&y) && view.cover.at(x, y as usize) >= INK / 2.0;
+        !(y - 1..=y + 1).any(dark)
+    });
+    let empty = empty.count() as f32;
+    if empty > 0.12 * s + 0.1 * gap {
+        return None;
+    }
+    // Both have to bend in the same direction.
+    let bend = |p: &Stroke| {
+        let arch = p.arch();
+        if arch.abs() < 0.05 * s { 0.0 } else { arch.signum() }
+    };
+    if bend(a) * bend(b) < 0.0 || bend(a) * c[2] > 0.2 || bend(b) * c[2] > 0.2 {
+        return None;
+    }
+    // Where two curves meet at a note, the slope jumps back.
+    let slope = |p: &[(f32, f32)]| (p[p.len() - 1].1 - p[0].1) / (p[p.len() - 1].0 - p[0].0).max(1.0);
+    let n = (0.6 * s) as usize;
+    let before = slope(&a.points[a.points.len().saturating_sub(n)..]);
+    let after = slope(&b.points[..n.min(b.points.len())]);
+    let side = (bend(a) + bend(b)).signum();
+    if bend(a) + bend(b) != 0.0 && (after - before) * side > 0.35 {
+        return None;
+    }
+    Some(rest + 0.03 * gap + 0.3 * empty)
+}
+
+/// Follows a stroke beyond its ends, where it is faint or crosses a staff line at a small angle.
+fn extend(view: &CleanStaff, taken: &Taken, stroke: &mut Stroke) {
+    let s = view.spacing;
+    let (w, h) = (view.cover.width() as f32, view.cover.height() as f32);
+    let known = |y: f32| y >= 1.0 && y < h - 1.0 && view.cover.known(y as usize);
+    let ink = |x: f32, y: f32| {
+        if known(y) {
+            view.cover.at(x as usize, y as usize)
+        } else {
+            0.0
+        }
+    };
+    // Beside a staff line, part of the stroke is hidden, so that its center is not where it seems to be.
+    let free = |y: f32| [-0.12, 0.0, 0.12].iter().all(|d| known(y + d * s));
+    let reach = EXTEND_FIT * s;
+    for side in [-1.0f32, 1.0] {
+        // The end that is extended comes last.
+        stroke.points.sort_by(|a, b| (side * a.0).total_cmp(&(side * b.0)));
+        let mut points = stroke.points.clone();
+        let sound = points.iter().rposition(|p| free(p.1)).unwrap_or(0) + 1;
+        if (points.len() - sound) as f32 > EXTEND_GAP * s || sound < 12 {
+            continue;
+        }
+        points.truncate(sound);
+        let mut accepted = points.len();
+        let (mut x, mut hidden, mut missed, mut run) = (points[sound - 1].0, 0.0, 0.0, 0);
+        loop {
+            x += side;
+            if x < 1.0 || x >= w - 1.0 || hidden > EXTEND_GAP * s || missed > SKIP * s {
+                break;
+            }
+            let recent: Vec<(f32, f32)> = points.iter().filter(|p| (p.0 - x).abs() <= reach).copied().collect();
+            if recent.len() < 12 {
+                break;
+            }
+            let (c, _) = parabola(&recent, x);
+            let (y, slope) = (c[0], c[1] / 20.0);
+            if !free(y) {
+                // At the height of a ledger line, there does not have to be one.
+                let row = (y.max(0.0) as usize).min(view.cover.height() - 1);
+                let dark = (row.saturating_sub(2)..=row + 2)
+                    .any(|y| y < view.cover.height() && view.cover.at(x as usize, y) >= INK);
+                if dark {
+                    hidden += 1.0;
+                } else {
+                    missed += 1.0;
+                }
+                continue;
+            }
+            // Center of the ink near the expected place, with paper on both sides.
+            let rows = (-3..=3).map(|d| (y + d as f32).floor() + 0.5);
+            let (sum, weight) = rows.fold((0.0, 0.0), |a, y| (a.0 + y * ink(x, y), a.1 + ink(x, y)));
+            let center = sum / weight.max(0.01);
+            let beside = |y: f32| if free(y) { ink(x, y) } else { 0.0 };
+            let apart = 0.32 * s * (1.0 + slope * slope).sqrt();
+            let clear = beside(center - apart).max(beside(center + apart)) < INK;
+            if ink(x, center) >= 0.6 * INK && clear && !taken.contains((x, center)) {
+                points.push((x, center));
+                run += 1;
+                missed = 0.0;
+                // A single speck proves nothing.
+                let fresh = &points[points.len() - run..];
+                let rise = (fresh[run - 1].1 - fresh[0].1) / (fresh[run - 1].0 - fresh[0].0 + side * 0.01);
+                if run >= 7 && (rise - slope).abs() < 0.3 {
+                    accepted = points.len();
+                    hidden = 0.0;
+                }
+            } else {
+                missed += 1.0;
+                run = 0;
+            }
+        }
+        if accepted > sound {
+            points.truncate(accepted);
+            stroke.points = points;
+        }
+    }
+    stroke.points.sort_by(|a, b| a.0.total_cmp(&b.0));
+}
+
+/// Is most of the first stroke part of the second one?
+fn within(a: &Stroke, b: &Stroke) -> bool {
+    let on = a.points.iter().filter(|p| {
+        let i = b.points.partition_point(|q| q.0 < p.0);
+        b.points
+            .get(i)
+            .is_some_and(|q| (q.0 - p.0).abs() < 2.0 && (q.1 - p.1).abs() < 2.0)
+    });
+    on.count() as f32 > 0.5 * a.points.len() as f32
+}
+
+/// Joins the pieces of each curve and drops everything that is straight, too short or bent to both sides.
+fn arcs(view: &CleanStaff, taken: &Taken) -> Vec<Stroke> {
+    let s = view.spacing;
+    let mut all = strokes(view, taken);
+    for _ in 0..3 {
+        let mut pairs = Vec::new();
+        for i in 0..all.len() {
+            for j in 0..all.len() {
+                if i != j
+                    && let Some(cost) = joint(view, &all[i], &all[j])
+                {
+                    pairs.push((cost, i, j));
+                }
+            }
+        }
+        pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut used = vec![false; all.len()];
+        let mut joined = Vec::new();
+        for (_, i, j) in pairs {
+            if !used[i] && !used[j] {
+                (used[i], used[j]) = (true, true);
+                let mut stroke = all[i].clone();
+                stroke.points.extend(&all[j].points);
+                joined.push(stroke);
+            }
+        }
+        if joined.is_empty() {
+            break;
+        }
+        let rest = all.into_iter().zip(used).filter(|(_, u)| !u).map(|(a, _)| a);
+        joined.extend(rest);
+        all = joined;
+    }
+    let long = |a: &Stroke| a.last().0 - a.first().0 >= 0.5 * s && a.arch().abs() > 0.5;
+    all.retain(long);
+    all.iter_mut().for_each(|a| extend(view, taken, a));
+    let mut all: Vec<Stroke> = all.into_iter().flat_map(|a| split(a, s)).collect();
+    all.sort_by_key(|a| std::cmp::Reverse(a.points.len()));
+    let mut kept: Vec<Stroke> = Vec::new();
+    for a in all {
+        if !kept.iter().any(|k| within(&a, k)) {
+            kept.push(a);
+        }
+    }
+    let mut all = kept;
+    all.retain(|a| {
+        let length = a.last().0 - a.first().0;
+        let arch = a.arch().abs();
+        length >= MIN_LENGTH * s
+            && !ledger_line(view, a)
+            && arch >= (MIN_ARCH.0 * s).max(MIN_ARCH.1 * length)
+            && a.one_sided() > 0.9
+            && smooth(a) < 0.2 * s
+    });
+    all
+}
+
+/// Chord with its place in the straightened staff.
+struct Chord {
+    /// From the lowest to the highest note.
+    heads: Vec<usize>,
+    x: f32,
+    top: f32,
+    bottom: f32,
+    /// Free end of the stem.
+    tip: Option<(f32, f32)>,
+    stem: Option<StemDirection>,
+    voice: usize,
+}
+
+/// Chords of a staff from left to right.
+fn chords(view: &CleanStaff, staff: usize, heads: &[NoteHead], rests: &[Rest], length: u32) -> Vec<Chord> {
+    let mut out: Vec<Chord> = Vec::new();
+    let last = heads.iter().filter(|h| h.staff == staff).map(|h| h.measure).max();
+    for measure in 0..last.map_or(0, |m| m + 1) {
+        let events = events(&view.staff, staff, measure, heads, rests);
+        let voices = voices(&events, length, &view.staff);
+        for (e, event) in events.iter().enumerate().filter(|(_, e)| !e.heads.is_empty()) {
+            let mut own = event.heads.clone();
+            own.sort_by_key(|&h| heads[h].step);
+            let y = |h: usize| view.step_y(heads[h].step);
+            let mut xs: Vec<f32> = own.iter().map(|&h| heads[h].view.0).collect();
+            xs.sort_by(f32::total_cmp);
+            let (top, bottom) = (y(own[own.len() - 1]), y(own[0]));
+            let tip = own.iter().find_map(|&h| heads[h].tip).or_else(|| {
+                // Set by hand
+                Some(match event.stem? {
+                    StemDirection::Up => (xs[0] + 0.6 * view.spacing, top - 3.5 * view.spacing),
+                    StemDirection::Down => (xs[0] - 0.6 * view.spacing, bottom + 3.5 * view.spacing),
+                })
+            });
+            out.push(Chord {
+                x: xs[xs.len() / 2],
+                heads: own,
+                top,
+                bottom,
+                tip,
+                stem: event.stem,
+                voice: voices.iter().position(|v| v.contains(&e)).unwrap_or(0),
+            });
+        }
+    }
+    out.sort_by(|a, b| a.x.total_cmp(&b.x));
+    out
+}
+
+/// Distance of the end of a curve from a chord in staff spacings. `side`: 1 at the beginning, -1 at the end of it.
+fn distance(chord: &Chord, (x, y): (f32, f32), above: bool, side: f32, s: f32) -> f32 {
+    // Curves begin over or a little behind the head and end over or a little before it.
+    let dx = side * (x - chord.x) / s;
+    let across = if dx < 0.0 { -1.6 * dx } else { (dx - 0.7).max(0.0) };
+    // Along the stem, all heights are possible.
+    let (mut high, mut low) = (chord.top - 1.0 * s, chord.bottom + 1.0 * s);
+    let stem = chord.stem.zip(chord.tip);
+    let mut beside = across;
+    match stem {
+        Some((StemDirection::Up, tip)) if above => {
+            high = tip.1 - 0.8 * s;
+            low = chord.bottom;
+            beside = beside.min((x - tip.0).abs() / s);
+        }
+        Some((StemDirection::Down, tip)) if !above => {
+            low = tip.1 + 0.8 * s;
+            high = chord.top;
+            beside = beside.min((x - tip.0).abs() / s);
+        }
+        _ if above => low = chord.bottom + 0.3 * s,
+        _ => high = chord.top - 0.3 * s,
+    }
+    beside + 0.7 * ((high - y).max(y - low).max(0.0) / s)
+}
+
+/// Least share of ink along a tie, and of columns in which it is not hidden by a staff line.
+const TIE: (f32, f32) = (0.8, 0.3);
+
+/// Searches a tie between two heads of the same height. Its place is known well, so that it can be found even
+/// if most of it lies on a staff line.
+fn tie_between(view: &CleanStaff, taken: &Taken, a: (f32, f32), b: (f32, f32)) -> Option<(f32, bool, Stroke)> {
+    let s = view.spacing;
+    let y = (a.1 + b.1) / 2.0;
+    let ink = |x: f32, y: f32| {
+        let (x, y) = (x as i32, y as i32);
+        let inside = x >= 0 && y >= 0 && x < view.cover.width() as i32 && y < view.cover.height() as i32;
+        if inside {
+            view.cover.at(x as usize, y as usize)
+        } else {
+            0.0
+        }
+    };
+    let visible = |y: f32| y >= 0.0 && (y as usize) < view.cover.height() && view.cover.known(y as usize);
+    let mut best: Option<(f32, bool, Stroke)> = None;
+    for side in [-1.0f32, 1.0] {
+        for i in 0..5 * 5 * 6 * 7 {
+            let from = a.0 + (0.4 + 0.22 * (i % 5) as f32) * s;
+            let to = b.0 - (0.4 + 0.22 * (i / 5 % 5) as f32) * s;
+            let start = 0.15 * (i / 25 % 6) as f32 * s;
+            let belly = (0.22 + 0.11 * (i / 150) as f32) * s;
+            if to - from < 0.5 * s || start < 0.4 * s && from < a.0 + 0.6 * s {
+                continue;
+            }
+            let n = (to - from) as usize;
+            let point = |k: usize| {
+                let t = (k as f32 + 0.5) / n as f32;
+                let high = (1.0 - (2.0 * t - 1.0).powi(2)).powf(0.8);
+                (from + t * (to - from), y + side * (start + belly * high))
+            };
+            let (mut seen, mut dark, mut beside) = (0.0, 0.0, 0.0);
+            for (x, y) in (0..n).map(point) {
+                if !visible(y) || taken.in_box(x, y) {
+                    continue;
+                }
+                seen += 1.0;
+                dark += ink(x, y).max(ink(x, y - 1.0).min(ink(x, y + 1.0)));
+                // Paper on both sides tells a tie from a blob.
+                let clear = |d: f32| if visible(y + d) { ink(x, y + d) } else { 0.0 };
+                beside += clear(-0.32 * s).max(clear(0.32 * s));
+            }
+            if seen < TIE.1 * n as f32 || seen < 0.3 * s {
+                continue;
+            }
+            // The more of it is visible, the better.
+            let score = dark / seen - 0.5 * beside / seen + 0.1 * seen / n as f32;
+            if dark / seen >= TIE.0 && beside / seen < 0.35 && best.as_ref().is_none_or(|b| score > b.0) {
+                let points = (0..n).map(point).collect();
+                best = Some((score, side < 0.0, Stroke { points }));
+            }
+        }
+    }
+    best
+}
+
+/// Ties between neighboring chords of a staff.
+fn ties(
+    view: &CleanStaff,
+    taken: &Taken,
+    staff: usize,
+    chords: &[Chord],
+    heads: &[NoteHead],
+) -> Vec<(Found, usize, usize)> {
+    let mut out = Vec::new();
+    for (i, a) in chords.iter().enumerate() {
+        for &h in &a.heads {
+            let step = heads[h].step;
+            let own = |c: &&Chord| c.voice == a.voice || c.heads.iter().any(|&o| heads[o].step == step);
+            let Some(j) = (i + 1..chords.len()).find(|&j| own(&&chords[j])) else {
+                continue;
+            };
+            let Some(&o) = chords[j].heads.iter().find(|&&o| heads[o].step == step) else {
+                continue;
+            };
+            if let Some((score, above, arc)) = tie_between(view, taken, heads[h].view, heads[o].view) {
+                let found = Found {
+                    staff,
+                    arc,
+                    from: End::Chord(i),
+                    to: End::Chord(j),
+                    cost: (1.1 - score).max(0.0),
+                    above,
+                };
+                out.push((found, h, o));
+            }
+        }
+    }
+    out
+}
+
+/// End of an arc: a chord of the staff, or the line break.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum End {
+    Chord(usize),
+    Open,
+}
+
+/// Arc with the notes it connects.
+struct Found {
+    staff: usize,
+    arc: Stroke,
+    from: End,
+    to: End,
+    cost: f32,
+    above: bool,
+}
+
+/// Finds ties and slurs. The heads have to be final, since the curves refer to them by index.
+pub fn detect_curves(
+    views: &[CleanStaff],
+    systems: &[System],
+    heads: &[NoteHead],
+    known: &Known,
+    rhythm: &Rhythm,
+) -> Vec<Curve> {
+    let length = rhythm.length.unwrap_or(WHOLE);
+    let all: Vec<Vec<Chord>> = (0..views.len())
+        .map(|i| chords(&views[i], i, heads, &known.rests, length))
+        .collect();
+    let mut found = Vec::new();
+    let mut tied = Vec::new();
+    for (staff, view) in views.iter().enumerate() {
+        let mut taken = Taken::new(views, staff, heads, known);
+        let ties = ties(view, &taken, staff, &all[staff], heads);
+        taken.ties.extend(ties.iter().map(|t| t.0.arc.clone()));
+        tied.extend(ties);
+        for arc in arcs(view, &taken) {
+            found.extend(connect(view, staff, &all[staff], arc));
+        }
+    }
+    // Between two staves, a curve is visible in both views: it belongs to the closer notes.
+    found.sort_by(|a, b| a.cost.total_cmp(&b.cost));
+    let mut kept: Vec<Found> = Vec::new();
+    for f in found {
+        let same = |k: &Found| {
+            let middle = |f: &Found| {
+                let p = f.arc.points[f.arc.points.len() / 2];
+                views[f.staff].geometry.to_page(p.0, p.1)
+            };
+            let (a, b) = (middle(&f), middle(k));
+            let s = views[f.staff].staff.spacing_at(a.0);
+            let twin = k.staff != f.staff && (a.0 - b.0).abs() < 2.0 * s && (a.1 - b.1).abs() < 0.8 * s;
+            twin || k.staff == f.staff
+                && k.above == f.above
+                && k.from == f.from
+                && k.to == f.to
+                && !is_tie_pair(k, &f, view_gap(views, f.staff))
+        };
+        if !kept.iter().any(same) {
+            kept.push(f);
+        }
+    }
+    let mut out = finish(views, systems, heads, &all, kept);
+    for (f, from, to) in tied {
+        out.push(Curve {
+            staff: f.staff,
+            kind: CurveKind::Tie,
+            above: f.above,
+            from,
+            to,
+            parts: vec![on_page(&views[f.staff], &f.arc)],
+            score: 1.0 - f.cost / 2.0,
+            manual: false,
+        });
+    }
+    out.sort_by_key(|c| (c.from, c.to));
+    out.dedup_by_key(|c| (c.from, c.to, c.kind == CurveKind::Tie));
+    out
+}
+
+fn view_gap(views: &[CleanStaff], staff: usize) -> f32 {
+    views[staff].spacing
+}
+
+/// Ties of the same chord lie one above the other.
+fn is_tie_pair(a: &Found, b: &Found, s: f32) -> bool {
+    let y = |f: &Found| f.arc.points[f.arc.points.len() / 2].1;
+    (y(a) - y(b)).abs() > 0.6 * s
+}
+
+/// Notes at both ends of an arc.
+fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke) -> Option<Found> {
+    let s = view.spacing;
+    let above = arc.arch() < 0.0;
+    let nearest = |p: (f32, f32), side: f32| {
+        let all = chords
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (distance(c, p, above, side, s), End::Chord(i)));
+        all.min_by(|a, b| a.0.total_cmp(&b.0))
+    };
+    let (first, last) = (chords.first()?, chords.last()?);
+    let (a, b) = (arc.first(), arc.last());
+    let edge = view
+        .geometry
+        .from_page(view.staff.x1, view.staff.center_y(view.staff.x1))
+        .0;
+    let mut from = nearest(a, 1.0)?;
+    if a.0 < first.x - 0.5 * s && a.0 > view.geometry.left_edge() + 2.0 * s {
+        from = (0.3, End::Open);
+    }
+    let mut to = nearest(b, -1.0)?;
+    if b.0 > last.x + 0.8 * s && b.0 > edge - 2.0 * s {
+        to = (0.3, End::Open);
+    }
+    let cost = from.0 + to.0;
+    let forward = match (from.1, to.1) {
+        (End::Chord(i), End::Chord(j)) => i < j,
+        (End::Open, End::Open) => false,
+        _ => true,
+    };
+    (forward && cost <= MAX_COST).then_some(Found {
+        staff,
+        arc,
+        from: from.1,
+        to: to.1,
+        cost,
+        above,
+    })
+}
+
+/// Some points of an arc on the page.
+fn on_page(view: &CleanStaff, arc: &Stroke) -> Vec<(f32, f32)> {
+    let step = (arc.points.len() / 24).max(1);
+    let some = arc.points.iter().step_by(step).chain(arc.points.last());
+    some.map(|p| view.geometry.to_page(p.0, p.1)).collect()
+}
+
+/// Joins the parts before and after a line break and decides between tie and slur.
+fn finish(
+    views: &[CleanStaff],
+    systems: &[System],
+    heads: &[NoteHead],
+    chords: &[Vec<Chord>],
+    found: Vec<Found>,
+) -> Vec<Curve> {
+    let (open, closed): (Vec<Found>, Vec<Found>) = found
+        .into_iter()
+        .partition(|f| f.from == End::Open || f.to == End::Open);
+    let mut pairs: Vec<(Found, Option<Found>)> = closed.into_iter().map(|f| (f, None)).collect();
+    let (mut starts, mut ends): (Vec<Found>, Vec<Found>) = open.into_iter().partition(|f| f.to == End::Open);
+    starts.sort_by_key(|f| f.staff);
+    for a in starts {
+        let Some(i) = systems.iter().position(|y| y.staves.contains(&a.staff)) else {
+            continue;
+        };
+        let next = systems
+            .get(i + 1)
+            .map(|y| y.staves.start + a.staff - systems[i].staves.start);
+        let same = |b: &Found| Some(b.staff) == next && b.above == a.above;
+        if let Some(k) = ends.iter().position(same) {
+            pairs.push((a, Some(ends.swap_remove(k))));
+        }
+    }
+    let page = |f: &Found| on_page(&views[f.staff], &f.arc);
+    let mut out = Vec::new();
+    for (a, b) in pairs {
+        let last = b.as_ref().unwrap_or(&a);
+        let (End::Chord(i), End::Chord(j)) = (a.from, last.to) else {
+            continue;
+        };
+        let (from, to) = (&chords[a.staff][i], &chords[last.staff][j]);
+        let tie = tied(views, heads, chords, &a, last, i, j);
+        let outer = |c: &Chord| {
+            if a.above {
+                c.heads[c.heads.len() - 1]
+            } else {
+                c.heads[0]
+            }
+        };
+        let (kind, (from, to)) = match tie {
+            Some(pair) => (CurveKind::Tie, pair),
+            None => (CurveKind::Slur, (outer(from), outer(to))),
+        };
+        let cost = b.as_ref().map_or(a.cost, |b| a.cost.max(b.cost));
+        let mut parts = vec![page(&a)];
+        parts.extend(b.as_ref().map(page));
+        out.push(Curve {
+            staff: a.staff,
+            kind,
+            above: a.above,
+            from,
+            to,
+            parts,
+            score: 1.0 - cost / (2.0 * MAX_COST),
+            manual: false,
+        });
+    }
+    out
+}
+
+/// Heads that a curve ties: the same pitch in two neighboring chords, at the height of both of its ends.
+fn tied(
+    views: &[CleanStaff],
+    heads: &[NoteHead],
+    chords: &[Vec<Chord>],
+    a: &Found,
+    b: &Found,
+    i: usize,
+    j: usize,
+) -> Option<(usize, usize)> {
+    let (first, last) = (&chords[a.staff][i], &chords[b.staff][j]);
+    let between = if a.staff == b.staff {
+        chords[a.staff][i + 1..j]
+            .iter()
+            .filter(|c| c.voice == first.voice)
+            .count()
+    } else {
+        chords[a.staff].len() - 1 - i + j
+    };
+    if between > 0 {
+        return None;
+    }
+    let s = views[a.staff].spacing;
+    let (start, end) = (a.arc.first().1, b.arc.last().1);
+    let off = |step: i32| {
+        let (ya, yb) = (views[a.staff].step_y(step), views[b.staff].step_y(step));
+        ((start - ya).abs() + (end - yb).abs()) / s
+    };
+    let same = first.heads.iter().filter_map(|&h| {
+        let step = heads[h].step;
+        let other = last.heads.iter().find(|&&o| heads[o].step == step)?;
+        Some((off(step), h, *other))
+    });
+    let best = same.min_by(|a, b| a.0.total_cmp(&b.0))?;
+    (best.0 < 3.0).then_some((best.1, best.2))
+}

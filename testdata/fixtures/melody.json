@@ -316,5 +316,6 @@
   { "staff": 6, "step": 0, "kind": "filled", "value": 8, "dots": 0, "x": 1496.807, "y": 1145.592 },
   { "staff": 6, "step": -2, "kind": "filled", "value": 8, "dots": 0, "x": 1533.589, "y": 1159.769 },
   { "staff": 6, "step": -3, "kind": "filled", "value": 8, "dots": 0, "x": 1572.655, "y": 1166.858 }
- ]
+ ],
+ "curves": []
 }

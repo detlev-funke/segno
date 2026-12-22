@@ -3,14 +3,14 @@
 Turns printed sheet music into MusicXML with classic image processing and rules, **without ML**, in the browser
 (WASM) and later in an app. [Try it](https://detlev-funke.github.io/segno/) with your own scan or photo. The concept is described in [docs/OMR-DESIGN.md](docs/OMR-DESIGN.md).
 
-**Status:** staves and systems, clefs, key and time signatures, barlines, accidentals, dynamics, rests and notes in up
-to two voices per staff. The length of the measures is used to check and correct the note values.
-Still missing: slurs and ties, lyrics, grace notes, triplets, and changes of clef, key or time in the middle of a line.
+**Status:** staves and systems, clefs, key and time signatures, barlines, accidentals, dynamics, rests, notes in up
+to two voices per staff, ties and slurs. The length of the measures is used to check and correct the note values.
+Still missing: lyrics, grace notes, triplets, and changes of clef, key or time in the middle of a line.
 
 ## Correcting a page
 
 On the test page, every step of the recognition can be corrected by hand: staves, barlines, clefs, key and time
-signatures, accidentals, rests, dynamics and notes. Symbols are moved by drag and drop, on the page as well as in the
+signatures, accidentals, rests, dynamics, notes, ties and slurs. Symbols are moved by drag and drop, on the page as well as in the
 new engraving of the result. Colors can show how sure the recognition is about every symbol, see
 `crates/omr-core/src/confidence.rs`: what the shape says, and above all whether the measure adds up. A correction
 refers to a place on the page and is applied right after the step it belongs to, so the later steps build on it and

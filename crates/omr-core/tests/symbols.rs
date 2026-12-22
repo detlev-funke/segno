@@ -1,11 +1,13 @@
 //! Measures all symbols except the staves against the ground truth, with a single recognition per page.
 
 use omr_core::{
-    Accidental, AccidentalKind, Barline, BarlineKind, ClefKind, Dynamic, Fit, HeadKind, NoteHead, Rest, Staff,
-    recognize, to_musicxml,
+    Accidental, AccidentalKind, Barline, BarlineKind, ClefKind, Curve, CurveKind, Dynamic, Fit, HeadKind, NoteHead,
+    Rest, Staff, recognize, to_musicxml,
 };
-use omr_testkit::score::{difference, notes};
-use omr_testkit::{CASES, Page, TruthBar, TruthBarline, TruthHead, TruthKind, TruthSign, load, load_real};
+use omr_testkit::score::{self, difference, notes};
+use omr_testkit::{
+    CASES, Page, TruthBar, TruthBarline, TruthCurve, TruthCurveKind, TruthHead, TruthKind, TruthSign, load, load_real,
+};
 
 #[derive(Default)]
 struct Score {
@@ -32,6 +34,8 @@ struct Score {
     /// Notes and rests of the original score that are missing in the MusicXML output (with staff, onset, duration
     /// and sounding pitch), as a share of all.
     score_missing: f32,
+    /// Missing and spurious ties and slurs.
+    curve_errors: (usize, usize),
 }
 
 impl Score {
@@ -219,12 +223,81 @@ fn score_missing(label: &str, page: &Page, result: &omr_core::Page) -> f32 {
     missing.len() as f32 / truth.len() as f32
 }
 
+/// Missing and spurious curves; one with the wrong notes, side or kind counts as both.
+fn curve_errors(label: &str, page: &Page, result: &omr_core::Page) -> (usize, usize) {
+    let mut found = result.curves.clone();
+    let head = |i: usize| &result.heads[i];
+    // The index of the head within a chord does not matter for slurs.
+    let at = |truth: usize, h: usize, tie: bool| {
+        let (t, h) = (&page.heads[truth], head(h));
+        let s = result.staves[h.staff].spacing_at(h.x);
+        t.staff == h.staff && (t.x - h.x).abs() < 1.3 * s && (!tie || t.step == h.step)
+    };
+    let mut missed: Vec<&TruthCurve> = Vec::new();
+    let whole: Vec<&TruthCurve> = page
+        .curves
+        .iter()
+        .filter(|c| c.from.is_some() && c.to.is_some())
+        .collect();
+    for t in &whole {
+        let tie = t.kind == TruthCurveKind::Tie;
+        let same = |c: &Curve| {
+            (c.kind == CurveKind::Tie) == tie
+                && t.above.is_none_or(|a| a == c.above)
+                && at(t.from.unwrap(), c.from, tie)
+                && at(t.to.unwrap(), c.to, tie)
+        };
+        match found.iter().position(same) {
+            Some(i) => drop(found.remove(i)),
+            None => missed.push(t),
+        }
+    }
+    println!(
+        "{label:32} {} curves: {} missing, {} spurious",
+        whole.len(),
+        missed.len(),
+        found.len()
+    );
+    // The same once more in the output, compared with the original score.
+    let measures = page.barlines.len() / page.signature.clefs.len();
+    let mut truth = score::curves(&page.musicxml);
+    truth.retain(|c| c.to.0 < measures);
+    let (lost, extra) = difference(&truth, &score::curves(&to_musicxml(result)));
+    println!(
+        "{label:32} output: {} of {} curves missing, {} extra",
+        lost.len(),
+        truth.len(),
+        extra.len()
+    );
+    if std::env::var_os("OMR_VERBOSE").is_some() {
+        lost.iter().for_each(|c| println!("   lost     {c:?}"));
+        extra.iter().for_each(|c| println!("   extra    {c:?}"));
+
+        for t in &missed {
+            let (a, b) = (&page.heads[t.from.unwrap()], &page.heads[t.to.unwrap()]);
+            println!(
+                "   missing  {:?} above {:?} staff {} {:.0},{:.0} -> staff {} {:.0},{:.0}",
+                t.kind, t.above, a.staff, a.x, a.y, b.staff, b.x, b.y
+            );
+        }
+        for c in &found {
+            let (a, b) = (head(c.from), head(c.to));
+            println!(
+                "   spurious {:?} above {} staff {} {:.0},{:.0} -> staff {} {:.0},{:.0} score {:.2}",
+                c.kind, c.above, a.staff, a.x, a.y, b.staff, b.x, b.y, c.score
+            );
+        }
+    }
+    (missed.len(), found.len())
+}
+
 fn evaluate(label: &str, page: &Page) -> Score {
     let start = std::time::Instant::now();
     let result = recognize(&page.image);
     let time = start.elapsed();
     let signature_errors = signature_errors(label, page, &result);
     let score_missing = score_missing(label, page, &result);
+    let curve_errors = curve_errors(label, page, &result);
     let staves = &result.staves;
     let mut found: Vec<NoteHead> = result.heads;
     let mut score = Score {
@@ -232,6 +305,7 @@ fn evaluate(label: &str, page: &Page) -> Score {
         found: found.len(),
         signature_errors,
         score_missing,
+        curve_errors,
         accidental_errors: accidental_errors(
             label,
             page,
@@ -313,7 +387,8 @@ fn check(name: &str) {
     let mut failures = Vec::new();
     for (case, distort) in CASES {
         let label = format!("{name}/{case}");
-        let r = evaluate(&label, &distort(load(name)));
+        let page = distort(load(name));
+        let r = evaluate(&label, &page);
         let known = KNOWN_WEAK.iter().find(|k| k.0 == label);
         let min_recall = known.map_or(0.98, |k| k.1);
         if r.recall() < min_recall
@@ -325,6 +400,8 @@ fn check(name: &str) {
             || r.barline_errors > 0
             || r.dynamics_errors > 0
             || r.signature_errors > 0
+            || r.curve_errors.0 as f32 > 0.07 * page.curves.len() as f32
+            || r.curve_errors.1 > 2
             || r.score_missing > if case == "clean" { 0.01 } else { 0.08 }
             || !r.rhythm_ok(length)
         {
@@ -365,6 +442,11 @@ fn trio() {
 }
 
 #[test]
+fn slurs() {
+    check("slurs");
+}
+
+#[test]
 fn real_pages() {
     let pages = load_real();
     if pages.is_empty() {
@@ -382,6 +464,7 @@ fn real_pages() {
                 && r.barline_errors == 0
                 && r.dynamics_errors == 0
                 && r.signature_errors == 0
+                && r.curve_errors == (0, 0)
                 && r.score_missing == 0.0
                 && r.rhythm_ok(256),
             "{name}: not accurate enough"

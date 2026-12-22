@@ -1,9 +1,9 @@
 //! Corrections as they come from the editor: one list in the order in which they were made.
 
 use omr_core::corrections::{
-    AccidentalAt, Change, Corrections, DynamicAt, Joint, NoteAt, Point, RestAt, StaffFrame, Titles,
+    AccidentalAt, Change, Corrections, CurveAt, DynamicAt, Joint, NoteAt, Point, RestAt, StaffFrame, Titles,
 };
-use omr_core::{AccidentalKind, BarlineKind, ClefKind, MeterSymbol, StemDirection};
+use omr_core::{AccidentalKind, BarlineKind, ClefKind, CurveKind, MeterSymbol, StemDirection};
 use serde::Deserialize;
 
 /// `at` is the center of the symbol that is replaced or removed, `on` a point on the middle line of a staff.
@@ -49,6 +49,10 @@ pub enum Edit {
     Notes {
         at: Option<Point>,
         new: Option<Note>,
+    },
+    Curves {
+        at: Option<Point>,
+        new: Option<Curve>,
     },
     Titles {
         title: String,
@@ -117,6 +121,15 @@ pub struct Note {
     stem: Option<StemName>,
     beam: bool,
     cue: bool,
+}
+
+/// Tie or slur between two heads, given by their centers.
+#[derive(Deserialize)]
+pub struct Curve {
+    tie: bool,
+    above: Option<bool>,
+    from: Point,
+    to: Point,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -201,6 +214,12 @@ pub fn corrections(edits: Vec<Edit>) -> Corrections {
                 beam: n.beam,
                 cue: n.cue,
             })),
+            Edit::Curves { at, new } => out.curves.push(change(at, new, |c| CurveAt {
+                kind: if c.tie { CurveKind::Tie } else { CurveKind::Slur },
+                above: c.above,
+                from: c.from,
+                to: c.to,
+            })),
             Edit::Titles { title, composer, parts } => out.titles = Titles { title, composer, parts },
         }
     }
@@ -244,6 +263,7 @@ mod tests {
         let json = r#"[
             {"layer":"notes","at":[10.5,20],"new":null},
             {"layer":"notes","at":null,"new":{"on":[1,2],"step":-3,"value":8,"dots":1,"stem":"up","beam":true,"cue":false}},
+            {"layer":"curves","at":null,"new":{"tie":true,"above":null,"from":[1,2],"to":[3,4]}},
             {"layer":"clefs","on":[1,2],"clef":"C4"},
             {"layer":"meter","meter":"6/8"},
             {"layer":"staves","at":null,"new":{"left":[1,2,3],"right":[9,2,3]}},
@@ -252,6 +272,10 @@ mod tests {
         let c = corrections(serde_json::from_str(json).unwrap());
         assert_eq!(c.notes[0].at, Some((10.5, 20.0)));
         assert_eq!(c.notes[1].new.unwrap().stem, Some(StemDirection::Up));
+        assert_eq!(
+            c.curves[0].new.map(|c| (c.kind, c.to)),
+            Some((CurveKind::Tie, (3.0, 4.0)))
+        );
         assert_eq!(c.clefs[0], ((1.0, 2.0), ClefKind::C, 2));
         assert_eq!((c.meter, c.staves.len()), (Some(Some((6, 8, None))), 1));
         assert_eq!((time("C|"), time("x")), (Some((2, 2, Some(MeterSymbol::Cut))), None));

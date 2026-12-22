@@ -74,17 +74,53 @@ function beamTags(cell, i) {
 
 const SYLLABLES = ['la', 'ri', 'do', 'sol', 'mein', 'Herz', 'und', 'Licht', 'der', 'Mai', 'ist', 'nun'];
 
+/** Decides on slurs and fills in the places of ties and slurs. */
+function withCurves(xml, struck, c) {
+  const slurs = new Map();
+  struck.forEach((notes, si) => {
+    for (let i = 0; i < notes.length; i++) {
+      if (!notes[i] || !c.chance(0.35)) continue;
+      let end = i + c.pick([1, 1, 2, 3, 3, 4, 6]);
+      end = Math.min(end, notes.length - 1);
+      const rest = notes.slice(i, end + 1).indexOf(null);
+      if (rest >= 0) end = i + rest - 1;
+      if (end === i) continue;
+      // Between two neighbors of the same pitch, it would mean a tie.
+      if (end === i + 1 && notes[i].steps.some((d) => notes[end].steps.includes(d))) continue;
+      const add = (note, type) => slurs.set(note.id, `${slurs.get(note.id) ?? ''}<slur type="${type}" number="${si + 1}"/>`);
+      add(notes[i], 'start');
+      add(notes[end], 'stop');
+      // The next one can start on the last note of this one.
+      i = end - 1;
+    }
+  });
+  const byId = new Map(struck.flat().filter(Boolean).map((n) => [n.id, n]));
+  return xml.replace(/\{([tn])(\d+)\.(\d+)\}/g, (_, what, id, k) => {
+    const note = byId.get(Number(id));
+    const types = [note.stop && 'stop', note.tied && 'start'].filter(Boolean);
+    if (what === 't') return types.map((t) => `<tie type="${t}"/>`).join('');
+    const all = types.map((t) => `<tied type="${t}"/>`).join('') + (k === '0' ? (slurs.get(note.id) ?? '') : '');
+    return all && `<notations>${all}</notations>`;
+  });
+}
+
 /**
- * opts: { title, seed, measures, bars: { measure: 'double' | 'repeat-start' | 'repeat-end' }, dynamics: { measure: 'mf' }, beats, beatType, fifths, parts: [{ name, staves: [{ clef, low, high, style, chords, rests: probability }], lyrics }] }
+ * With `curves`, a staff has ties and slurs. `wedges` are hairpins of one measure each.
+ * opts: { title, seed, measures, bars: { measure: 'double' | 'repeat-start' | 'repeat-end' }, dynamics: { measure: 'mf' }, wedges: { measure: 'crescendo' | 'diminuendo' }, beats, beatType, fifths, parts: [{ name, staves: [{ clef, low, high, style, chords, curves, rests: probability }], lyrics }] }
  * low/high are diatonic steps (octave * 7 + step).
  */
 export function makeScore(opts) {
   let accidentals = 0;
   const inKey = opts.fifths < 0 ? FIFTHS.slice(opts.fifths) : FIFTHS.slice(0, opts.fifths);
   const r = rng(opts.seed);
+  // Separate, so that the notes do not depend on the curves.
+  const c = rng(opts.seed + 100);
   const measureLen = (opts.beats * 4 * DIVISIONS) / opts.beatType;
   const parts = opts.parts.map((part, pi) => {
     const pos = part.staves.map((s) => Math.round((s.low + s.high) / 2));
+    /** Struck notes of each staff in order, null for a rest: { id, steps, alters, tied: number of tied notes }. */
+    const struck = part.staves.map(() => []);
+    let ids = 0;
     let xml = '';
     for (let m = 1; m <= opts.measures; m++) {
       xml += `<measure number="${m}">`;
@@ -102,6 +138,9 @@ export function makeScore(opts) {
       }
       const dynamic = pi === 0 && opts.dynamics?.[m];
       if (dynamic) xml += `<direction placement="below"><direction-type><dynamics><${dynamic}/></dynamics></direction-type><staff>1</staff></direction>`;
+      const wedge = pi === 0 && opts.wedges?.[m];
+      const direction = (type) => `<direction placement="below"><direction-type><wedge type="${type}"/></direction-type><staff>1</staff></direction>`;
+      if (wedge) xml += direction(wedge);
       part.staves.forEach((s, si) => {
         // Printed accidentals are valid until the end of the measure.
         const altered = new Map();
@@ -114,10 +153,15 @@ export function makeScore(opts) {
               `<duration>${dur}</duration><voice>${si + 1}</voice><type>${type}</type>` + '<dot/>'.repeat(dots);
             if (cell.length === 1 && r.chance(s.rests ?? 0.12)) {
               xml += `<note><rest/>${tail}<staff>${si + 1}</staff></note>`;
+              struck[si].push(null);
               return;
             }
-            pos[si] = Math.max(s.low, Math.min(s.high, pos[si] + r.pick([-3, -2, -1, -1, 1, 1, 2, 3])));
-            const alter = r.chance(0.08) ? r.pick([-1, 1]) : null;
+            const previous = struck[si].at(-1);
+            const again = s.curves && previous && c.chance(0.2) && previous.steps.every((d, k) => sounding(d) === previous.alters[k]);
+            const next = pos[si] + r.pick([-3, -2, -1, -1, 1, 1, 2, 3]);
+            pos[si] = again ? previous.steps[0] : Math.max(s.low, Math.min(s.high, next));
+            const altering = r.chance(0.08) ? r.pick([-1, 1]) : null;
+            const alter = again ? null : altering;
             // Every third one is a natural; counting keeps the random sequence as it is.
             const natural = alter !== null && ++accidentals % 3 === 0;
             const name = natural ? 'natural' : alter > 0 ? 'sharp' : 'flat';
@@ -129,21 +173,29 @@ export function makeScore(opts) {
               part.lyrics && si === 0
                 ? `<lyric><syllabic>single</syllabic><text>${r.pick(SYLLABLES)}</text></lyric>`
                 : '';
-            xml += `<note>${pitch(pos[si])}${tail}${accidental}<staff>${si + 1}</staff>${beamTags(cell, i)}${lyric}</note>`;
-            if (s.chords && r.chance(0.5)) {
-              for (const d of r.pick([[2], [2, 4], [4]])) {
-                xml += `<note><chord/>${pitch(pos[si] + d)}${tail}<staff>${si + 1}</staff></note>`;
-              }
-            }
+            const others = s.chords && r.chance(0.5) ? r.pick([[2], [2, 4], [4]]).map((d) => pos[si] + d) : [];
+            const steps = again ? previous.steps : [pos[si], ...others];
+            // Places for ties and slurs, which are only known at the end.
+            const id = ids++;
+            const place = (what, k) => (s.curves ? `{${what}${id}.${k}}` : '');
+            const timed = tail.replace('</duration>', (t) => t + '{}');
+            steps.forEach((d, k) => {
+              const own = timed.replace('{}', place('t', k));
+              const first = k === 0;
+              xml += `<note>${first ? '' : '<chord/>'}${pitch(d)}${own}${first ? accidental : ''}<staff>${si + 1}</staff>${first ? beamTags(cell, i) : ''}${place('n', k)}${first ? lyric : ''}</note>`;
+            });
+            if (again) previous.tied = steps.length;
+            struck[si].push({ id, steps, alters: steps.map(sounding), tied: 0, stop: again ? steps.length : 0 });
           });
         }
       });
+      if (wedge) xml += direction('stop');
       if (m === opts.measures) xml += '<barline location="right"><bar-style>light-heavy</bar-style></barline>';
       if (bar === 'double') xml += '<barline location="right"><bar-style>light-light</bar-style></barline>';
       if (bar === 'repeat-end') xml += '<barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward"/></barline>';
       xml += '</measure>\n';
     }
-    return { id: `P${pi + 1}`, name: part.name, xml };
+    return { id: `P${pi + 1}`, name: part.name, xml: withCurves(xml, struck, c) };
   });
   return `<?xml version="1.0" encoding="UTF-8"?>
 <score-partwise version="4.0">

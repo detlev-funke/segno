@@ -1,10 +1,44 @@
 // The new engraving as something to edit: which symbol or place of the page belongs to a point of the engraving.
 import { centerY, ends, pitchAt, pitchName, spacingAt } from './geometry.js';
-import { el } from './overlay.js';
+import { arch, el } from './overlay.js';
 
 const IDS = { notes: 'note', rests: 'rest' };
 const middle = (r) => [r.left + r.width / 2, r.top + r.height / 2];
 export const element = (root, layer, index) => (IDS[layer] ? root.querySelector(`#${IDS[layer]}-${index}`) : null);
+
+/** Curve of the page that an engraved tie or slur stands for. Curves over a line break have one element in each line. */
+function curveOf(page, g) {
+  const [from, to] = [g.dataset.startid, g.dataset.endid].map((id) => page.notes[Number(id?.split('-')[1])]);
+  if (!from || !to) return -1;
+  const tie = g.classList.contains('tie');
+  // A slur belongs to the whole chord.
+  const same = (index, note) => (tie ? page.notes[index] === note : page.notes[index].chord === note.chord);
+  return page.curves.findIndex((c) => c.tie === tie && same(c.from, from) && same(c.to, to));
+}
+export const curveElements = (root, page, index) => [...root.querySelectorAll('.slur, .tie')].filter((g) => curveOf(page, g) === index);
+
+/** Middle of a notehead on the screen. */
+export const headAt = (root, index) => middle(core(element(root, 'notes', index)));
+
+/** Engraved tie or slur at a point, or null. */
+function curveAt(root, page, x, y, reach) {
+  let best = null;
+  for (const g of root.querySelectorAll('.slur, .tie')) {
+    const box = g.getBoundingClientRect();
+    if (x < box.left - reach || x > box.right + reach || y < box.top - reach || y > box.bottom + reach) continue;
+    for (const path of g.querySelectorAll('path')) {
+      const [m, length] = [path.getScreenCTM(), path.getTotalLength()];
+      for (let i = 0; i <= 60; i++) {
+        const p = path.getPointAtLength((length * i) / 60).matrixTransform(m);
+        // Points are up to a few pixels apart on long curves.
+        const d = Math.hypot(Math.max(0, Math.abs(p.x - x) - (length * m.a) / 120), p.y - y);
+        if (d <= reach && (!best || d < best.d)) best = { g, d, box };
+      }
+    }
+  }
+  const index = best ? curveOf(page, best.g) : -1;
+  return index < 0 ? null : { layer: 'curves', index, box: best.box };
+}
 
 /** Box of the notehead or the rest itself, without stem and accidental. */
 const core = (e) => (e.querySelector('.notehead') ?? e).getBoundingClientRect();
@@ -119,6 +153,8 @@ export function hitEngraved(root, page, x, y, reach) {
     if (d <= reach && (!best || c < best.c)) best = { layer: g.id.startsWith('note') ? 'notes' : 'rests', index: Number(g.id.split('-')[1]), box, c };
   }
   if (best) return best;
+  const curve = curveAt(root, page, x, y, reach + 2);
+  if (curve) return curve;
   // Barlines are too thin to be hit exactly.
   const bar = () =>
     [...(inside?.querySelectorAll('.barLine') ?? [])].find((b) => {
@@ -172,6 +208,10 @@ export function* elements(root, page) {
       if (e) yield [layer, i, e];
     }
   }
+  for (const g of root.querySelectorAll('.slur, .tie')) {
+    const i = curveOf(page, g);
+    if (i >= 0) yield ['curves', i, g];
+  }
   for (const g of root.querySelectorAll('.dynam')) {
     const i = dynamicAt(root, page, g);
     if (i >= 0) yield ['dynamics', i, g];
@@ -185,6 +225,11 @@ export function preview(layer, root, item) {
   const { x, y, line, step, label } = item;
   const r = root.getBoundingClientRect();
   const svg = el('svg', { class: 'preview', viewBox: `0 0 ${r.width} ${r.height}` });
+  if (layer === 'curves') {
+    svg.append(arch([item.from[0] - r.left, item.from[1] - r.top], [item.to[0] - r.left, item.to[1] - r.top], item.s));
+    root.append(svg);
+    return;
+  }
   const { s } = line;
   const [cx, middleY] = [x - r.left, line.y - r.top];
   const cy = step === undefined ? y - r.top : middleY - (step * s) / 2;

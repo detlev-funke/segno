@@ -4,15 +4,17 @@ use crate::accidentals::{Accidental, assign_accidentals, detect_accidentals};
 use crate::barlines::{Barline, detect_barlines};
 use crate::binarize::{Binarization, BinaryImage, level};
 use crate::corrections::{self, Change, Corrections, StaffFrame, Titles};
+use crate::curves::{Curve, CurveKind, detect_curves};
 use crate::durations::detect_durations;
 use crate::dynamics::{Dynamic, detect_dynamics};
 use crate::heads::{Known, NoteHead, heads_on_staff, merge_heads};
+use crate::musicxml::sounds;
 use crate::rests::{Rest, detect_rests};
 use crate::rhythm::{Printed, Rhythm, check_rhythm};
 use crate::signatures::{Clef, Meter, detect_clefs, detect_keys, detect_meter};
 use crate::staff::{Staff, detect_staves};
 use crate::symbols::{CleanStaff, clean_staves};
-use crate::systems::{System, detect_systems, unify_barlines};
+use crate::systems::{System, complete_barlines, detect_systems, unify_barlines};
 use image::GrayImage;
 
 /// Everything found on a page. Positions are in pixels of the image.
@@ -24,6 +26,8 @@ pub struct Page {
     pub accidentals: Vec<Accidental>,
     pub rests: Vec<Rest>,
     pub heads: Vec<NoteHead>,
+    /// Ties and slurs.
+    pub curves: Vec<Curve>,
     pub rhythm: Rhythm,
     pub systems: Vec<System>,
     /// One clef for each staff, one key for each system (number of sharps, negative for flats).
@@ -117,6 +121,7 @@ impl Recognizer {
         corrections::clefs(&mut clefs, &by_hand.clefs, views);
         // The C clef contains strokes that look like a barline.
         barlines.retain(|b| b.u0 > clefs[b.staff].end || clefs[b.staff].score == 0.0);
+        complete_barlines(&systems, views, &mut barlines);
         unify_barlines(&systems, staves, &mut barlines);
         corrections::barlines(&mut barlines, &by_hand.barlines, views, &systems);
 
@@ -155,8 +160,11 @@ impl Recognizer {
             certain: by_hand.meter.is_some(),
         });
         let rhythm = check_rhythm(staves, &known.barlines, &mut heads, &known.rests, printed);
-        Page {
+        let mut curves = detect_curves(views, &systems, &heads, &known, &rhythm);
+        corrections::curves(&mut curves, &by_hand.curves, views, &systems, &heads);
+        let mut page = Page {
             rhythm,
+            curves,
             staves: staves.clone(),
             barlines: known.barlines,
             dynamics: known.dynamics,
@@ -168,6 +176,13 @@ impl Recognizer {
             keys,
             meter: known.meter,
             titles: by_hand.titles.clone(),
+        };
+        // Only the same pitch can be tied.
+        let sounds = sounds(&page);
+        let pitch = |h: usize| (sounds[h].pitch, sounds[h].alter);
+        for c in page.curves.iter_mut().filter(|c| pitch(c.from) != pitch(c.to)) {
+            c.kind = CurveKind::Slur;
         }
+        page
     }
 }

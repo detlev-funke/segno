@@ -520,5 +520,6 @@
   { "staff": 14, "step": 1, "kind": "hollow", "value": 2, "dots": 0, "x": 764.243, "y": 2201.395 },
   { "staff": 14, "step": 2, "kind": "filled", "value": 8, "dots": 0, "x": 926.256, "y": 2194.307 },
   { "staff": 14, "step": 1, "kind": "filled", "value": 16, "dots": 0, "x": 963.668, "y": 2201.395 }
- ]
+ ],
+ "curves": []
 }

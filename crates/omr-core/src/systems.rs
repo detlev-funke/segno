@@ -3,10 +3,11 @@
 //! A line at the left edge connects all staves of a system. Barlines running from staff to staff connect
 //! those of one instrument, such as the two staves of a piano.
 
-use crate::barlines::{Barline, BarlineKind};
+use crate::barlines::{Barline, BarlineKind, stroke_at};
 use crate::binarize::INK_LEVEL;
 use crate::corrections::Joint;
-use crate::staff::Staff;
+use crate::staff::{LINES, Staff};
+use crate::symbols::CleanStaff;
 use image::GrayImage;
 use std::ops::Range;
 
@@ -53,6 +54,48 @@ pub fn detect_systems(level: &GrayImage, staves: &[Staff], barlines: &[Barline])
             System { staves: system, parts }
         })
         .collect()
+}
+
+/// Where a barline of the staff `from` crosses the middle line of another one. On a tilted page, barlines are not
+/// vertical.
+pub(crate) fn continued(views: &[CleanStaff], from: usize, (x, y): (f32, f32), to: usize) -> (f32, f32) {
+    let g = &views[from].geometry;
+    let u = g.from_page(x, y).0;
+    let (a, b) = (g.to_page(u, g.line_y(0)), g.to_page(u, g.line_y(LINES - 1)));
+    let slant = (b.0 - a.0) / (b.1 - a.1);
+    let x = x + slant * (views[to].staff.center_y(x) - y);
+    (x, views[to].staff.center_y(x))
+}
+
+/// Barlines go through all staves of a system. Adds those that are missing in some of them, if there is a stroke in
+/// the right place.
+pub(crate) fn complete_barlines(systems: &[System], views: &[CleanStaff], barlines: &mut Vec<Barline>) {
+    let mut added = Vec::new();
+    for system in systems {
+        for i in system.staves.clone() {
+            let expected = |b: &Barline| continued(views, b.staff, (b.x, b.y), i).0;
+            let near = |b: &Barline, x: f32| (expected(b) - x).abs() < 1.5 * views[i].staff.spacing_at(x);
+            let others = barlines
+                .iter()
+                .filter(|b| b.staff != i && system.staves.contains(&b.staff));
+            for b in others {
+                let x = expected(b);
+                let beside = barlines
+                    .iter()
+                    .chain(&added)
+                    .filter(|o| system.staves.contains(&o.staff) && near(o, x));
+                let mut with: Vec<usize> = beside.map(|o| o.staff).collect();
+                with.sort_unstable();
+                with.dedup();
+                if with.contains(&i) || 2 * with.len() < system.staves.len() {
+                    continue;
+                }
+                added.extend(stroke_at(&views[i], i, x).map(|new| Barline { kind: b.kind, ..new }));
+            }
+        }
+    }
+    barlines.extend(added);
+    barlines.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
 }
 
 /// Barlines are of the same kind in all staves of a system, so the majority corrects single mistakes, such as

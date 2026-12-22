@@ -1,7 +1,7 @@
 import { centerY, ends, on, pitchAt, pitchName, spacingAt, staffAt, stepAt } from './geometry.js';
 import { inspector, keyName, piece } from './inspector.js';
-import { element, elements, frame, hitEngraved, labelOf, lineAt, placeOn, preview, staffUnder } from './engraving.js';
-import { CORNERS, LAYERS, corner, draw, drawSelection, ghost, hit, shade } from './overlay.js';
+import { curveElements, element, elements, frame, headAt, hitEngraved, labelOf, lineAt, placeOn, preview, staffUnder } from './engraving.js';
+import { CORNERS, LAYERS, corner, draw, drawSelection, ghost, hit, shade, tips } from './overlay.js';
 
 const EXAMPLES = [
   ['rhythm-photo.jpg', 'Rhythms, simulated phone photo'],
@@ -11,12 +11,14 @@ const EXAMPLES = [
   ['piano.png', 'Piano with chords'],
   ['ledger.png', 'Many ledger lines'],
   ['trio.png', 'Trio with three clefs'],
+  ['slurs.png', 'Piano with ties and slurs'],
 ];
 const TOOLS = [
   ['', 'Select'],
   ['notes', 'Note'],
   ['rests', 'Rest'],
   ['accidentals', 'Accidental'],
+  ['curves', 'Tie or slur'],
   ['barlines', 'Barline'],
   ['dynamics', 'Dynamics'],
   ['staves', 'Staff'],
@@ -25,6 +27,7 @@ const HINTS = {
   notes: 'Click where the note belongs.',
   rests: 'Click where the rest belongs.',
   accidentals: 'Click to the left of the note, at its height.',
+  curves: 'Click the first note, then the last one.',
   barlines: 'Click where the measure ends.',
   dynamics: 'Click where the mark belongs.',
   staves: 'Drag from the left end of the top line to the right end of the bottom line.',
@@ -70,6 +73,8 @@ let selection = null;
 /** Where the selected symbol has to be after the next recognition. */
 let wanted = null;
 let tool = '';
+/** First note of the tie or slur that is being added. */
+let first = null;
 let engraver = null;
 /** The recognition is running, and corrections were made in the meantime. */
 let busy = false;
@@ -209,17 +214,21 @@ function afterwards() {
 }
 const titles = () => ({ title: '', composer: '', parts: [], ...steps.flat().findLast((e) => e.layer === 'titles') });
 
+const center = (note) => [page.notes[note].x, page.notes[note].y];
 const NEW = {
   notes: (n) => ({ on: on(page, n.staff, n.x), step: n.step, value: n.value, dots: n.dots, stem: n.stem ?? null, beam: n.beam, cue: n.cue }),
   rests: (r) => ({ on: on(page, r.staff, r.x), step: r.step, value: r.value, dots: r.dots }),
   accidentals: (a) => ({ on: on(page, a.staff, a.x), step: a.step, kind: a.kind }),
   dynamics: (d) => ({ on: on(page, d.staff, d.x), y: d.y, mark: d.mark }),
   barlines: (b) => ({ on: on(page, b.staff, b.x), kind: b.kind }),
+  // The recognition knows notes by their place.
+  curves: (c) => ({ tie: c.tie, above: c.above ?? null, from: center(c.from), to: center(c.to) }),
 };
 const replace = (layer, item, changes) => ({ layer, at: [item.x, item.y], new: NEW[layer]({ ...item, ...changes }) });
 const removal = (layer, item) => ({ layer, at: [item.x, item.y], new: null });
 /** Place of a symbol, to select it again. */
 const spot = (layer, item) => {
+  if (layer === 'curves') return { layer, from: center(item.from), to: center(item.to) };
   const staff = page.staves[item.staff];
   const y = item.step === undefined ? item.y : centerY(staff, item.x) - (item.step * spacingAt(staff, item.x)) / 2;
   return { layer, x: item.x, y };
@@ -251,6 +260,7 @@ function change(changes) {
     if (sign && (next.step !== item.step || next.x !== item.x || next.staff !== item.staff)) {
       edits.push(replace('accidentals', sign, { step: next.step, staff: next.staff, x: sign.x + next.x - item.x }));
     }
+    edits.push(...carried(item, next));
     last.notes = { value, dots };
   } else {
     edits = [replace(layer, item, next)];
@@ -310,7 +320,54 @@ function moveEdits(item, next) {
   const edits = [replace(selection.layer, item, next)];
   const sign = selection.layer === 'notes' && signOf(item);
   if (sign) edits.push(replace('accidentals', sign, { step: next.step, staff: next.staff, x: sign.x + next.x - item.x }));
+  if (selection.layer === 'notes') edits.push(...carried(item, next));
   return edits;
+}
+
+/** Ties and slurs that stay at a note when it moves. After small corrections, those in the image are found again. */
+function carried(item, next) {
+  const s = spacingAt(page.staves[item.staff], item.x);
+  const { x, y } = spot('notes', next);
+  const far = next.staff !== item.staff || Math.hypot(x - item.x, y - item.y) > 1.2 * s;
+  if (x === item.x && Math.abs(y - item.y) < 0.2 * s) return [];
+  const index = page.notes.indexOf(item);
+  const own = page.curves.filter((c) => (c.from === index || c.to === index) && (c.manual || far));
+  return own.map((c) => {
+    const edit = replace('curves', c, {});
+    edit.new[c.from === index ? 'from' : 'to'] = [x, y];
+    return edit;
+  });
+}
+
+/** Position of a note in reading order within its voice: line, then from left to right. */
+const inOrder = (a, b) => page.staves[a.staff].system - page.staves[b.staff].system || a.x - b.x;
+/** Same staff of the instruments, in any line. */
+const place = (note) => note.staff - page.staves.findIndex((s) => s.system === page.staves[note.staff].system);
+
+/** Chord after (1) or before (-1) a note, by default of the same voice, as a list of indices. */
+function chordBeside(index, direction, voice = true) {
+  const note = page.notes[index];
+  const own = page.notes.filter((n) => place(n) === place(note) && n.chord !== note.chord && Math.sign(inOrder(n, note)) === direction);
+  const same = own.filter((n) => n.stem === note.stem);
+  const next = (voice && same.length ? same : own).sort((a, b) => direction * inOrder(a, b))[0];
+  return next ? page.notes.flatMap((n, i) => (n.chord === next.chord ? [i] : [])) : [];
+}
+
+/** Adds a tie between neighbors of the same pitch, otherwise a slur. */
+function connect(a, b) {
+  const [from, to] = inOrder(page.notes[a], page.notes[b]) > 0 ? [b, a] : [a, b];
+  const [m, n] = [page.notes[from], page.notes[to]];
+  if (m.chord === n.chord) return;
+  const tie = m.pitch === n.pitch && m.alter === n.alter && chordBeside(from, 1).includes(to);
+  commit([{ layer: 'curves', at: null, new: NEW.curves({ tie, from, to }) }], spot('curves', { from, to }));
+}
+
+/** Moves an end of the selected curve to another note. */
+function attach(end, index) {
+  const item = page.curves[selection.index];
+  const next = { ...item, [end]: index };
+  if (index === undefined || index === item[end] || page.notes[next.from].chord === page.notes[next.to].chord) return;
+  if (inOrder(page.notes[next.from], page.notes[next.to]) < 0) change({ [end]: index });
 }
 
 /** What the panel can do with the selected symbol or the whole piece. */
@@ -340,6 +397,16 @@ const act = {
     const { value, dots } = item;
     last[layer] = { value, dots };
     add(layer, { staff: item.staff, x: (item.x + next) / 2, step: layer === 'notes' ? (item.accidental === undefined ? 0 : item.step) : 0 });
+  },
+  link() {
+    const note = page.notes[selection.index];
+    const next = chordBeside(selection.index, 1);
+    if (next.length) connect(selection.index, next.find((i) => page.notes[i].step === note.step) ?? next[0]);
+  },
+  shift(end, direction) {
+    const curve = page.curves[selection.index];
+    const chord = chordBeside(curve[end], direction, false).sort((a, b) => page.notes[a].step - page.notes[b].step);
+    attach(end, curve.above ? chord.at(-1) : chord[0]);
   },
   clef: (clef) => commit([{ layer: 'clefs', on: here(), clef }], stay()),
   key: (value) => commit([{ layer: 'keys', on: here(), key: value }], stay()),
@@ -377,6 +444,12 @@ function reselect() {
   if (w.layer === 'staves') {
     const index = staffAt(page, w.x, w.y, 3);
     select(index < 0 ? null : { layer: 'staves', index, measure: w.measure });
+    return;
+  }
+  if (w.layer === 'curves') {
+    const far = ([x, y], n) => Math.hypot(page.notes[n].x - x, page.notes[n].y - y);
+    const all = page.curves.map((c, index) => [far(w.from, c.from) + far(w.to, c.to), index]).sort((a, b) => a[0] - b[0]);
+    select(all.length && all[0][0] < 2 * page.curves[all[0][1]].s ? { layer: 'curves', index: all[0][1] } : null);
     return;
   }
   let best = [Infinity, null];
@@ -437,6 +510,7 @@ function pick(next) {
 
 function setTool(next) {
   tool = next;
+  first = null;
   svg.dataset.tool = tool;
   $('engraved').dataset.tool = tool;
   preview('', $('engraved'), null);
@@ -524,6 +598,7 @@ function markEngraved() {
   }
   frame(target, page, selection);
   if (selection) element(target, selection.layer, selection.index)?.classList.add('on');
+  if (selection?.layer === 'curves') curveElements(target, page, selection.index).forEach((e) => e.classList.add('on'));
   if (selection?.layer === 'dynamics') {
     for (const [layer, i, e] of elements(target, page)) if (layer === 'dynamics' && i === selection.index) e.classList.add('on');
   }
@@ -588,7 +663,7 @@ function nextProblem() {
 const DOUBTFUL = 50;
 /** Symbols that should be checked, the least certain first. */
 function doubtful() {
-  const layers = ['notes', 'rests', 'accidentals', 'dynamics', 'barlines'];
+  const layers = ['notes', 'rests', 'accidentals', 'curves', 'dynamics', 'barlines'];
   const all = layers.flatMap((layer) => page[layer].map((item, index) => ({ layer, index, item })));
   const found = all.filter(({ layer, item }) => item.sure <= DOUBTFUL && !(isEngraved() && layer === 'accidentals'));
   return found.sort((a, b) => a.item.sure - b.item.sure || a.item.staff - b.item.staff || a.item.x - b.item.x);
@@ -664,7 +739,8 @@ function target(e, x, y) {
     const c = CORNERS.find((c) => Math.hypot(corner(staff, c)[0] - x, corner(staff, c)[1] - y) < 14 * pixel());
     if (c) return { target: selection, corner: c };
   }
-  const found = hit(page, tool ? [tool] : visible(), x, y, reach(e));
+  // Ties and slurs are drawn from note to note.
+  const found = hit(page, tool === 'curves' ? ['notes'] : tool ? [tool] : visible(), x, y, reach(e));
   return { target: found && { layer: found.layer, index: found.index } };
 }
 
@@ -675,6 +751,7 @@ svg.addEventListener('pointerdown', (e) => {
   const same = d.target && d.target.layer === selection?.layer && d.target.index === selection.index;
   // A finger scrolls the page unless it is on the selected symbol.
   d.movable = d.draws || d.corner || (d.target && d.target.layer !== 'signatures' && (same || e.pointerType === 'mouse'));
+  linking(d, e, tips, (i) => center(i));
   drag = d;
   if (d.movable) svg.setPointerCapture(e.pointerId);
 });
@@ -682,13 +759,18 @@ svg.addEventListener('pointermove', (e) => {
   if (!page) return;
   const [x, y] = point(e);
   if (!drag) {
+    if (tool === 'curves') {
+      ghost(svg, page, tool, first === null || e.pointerType !== 'mouse' ? null : { from: center(first), to: [x, y], s: spacingAt(page.staves[page.notes[first].staff], x) });
+      return;
+    }
     const free = tool && tool !== 'staves' && e.pointerType === 'mouse' && !target(e, x, y).target;
     ghost(svg, page, tool, free ? placeAt(tool, x, y) : null);
     return;
   }
   drag.moving ||= drag.movable && Math.hypot(x - drag.x, y - drag.y) > 4 * pixel();
   if (!drag.moving) return;
-  if (drag.draws || drag.corner) ghost(svg, page, 'staves', framed(drag, x, y));
+  if (drag.link) ghost(svg, page, 'curves', { ...stretched(drag, x, y), s: spacingAt(page.staves[page.notes[drag.link.from].staff], x) });
+  else if (drag.draws || drag.corner) ghost(svg, page, 'staves', framed(drag, x, y));
   else ghost(svg, page, drag.target.layer, moved(drag, x, y));
 });
 svg.addEventListener('pointerleave', () => drag || ghost(svg, page, '', null));
@@ -703,7 +785,8 @@ svg.addEventListener('pointerup', (e) => {
   ghost(svg, page, '', null);
   const [x, y] = point(e);
   if (d.moving) {
-    if (d.draws && !d.corner) drawStaff(framed(d, x, y));
+    if (d.link) linked(d, hit(page, ['notes'], x, y, 10 * pixel() + reach(e)));
+    else if (d.draws && !d.corner) drawStaff(framed(d, x, y));
     else if (d.corner) {
       const frame = framed(d, x, y);
       const valid = frame.right[0] - frame.left[0] > 20 && ['left', 'right'].every((k) => frame[k][2] - frame[k][1] > 8);
@@ -717,6 +800,40 @@ svg.addEventListener('pointerup', (e) => {
   click(d.target, x, y);
 });
 
+/** Prepares dragging from a note while adding a curve, or dragging the closer end of a curve. */
+function linking(d, e, ends, centerOf) {
+  const { target } = d;
+  if (tool === 'curves') {
+    d.movable = Boolean(target) && e.pointerType === 'mouse';
+    if (target) d.link = { from: target.index, fixed: centerOf(target.index) };
+  } else if (target?.layer === 'curves' && !d.corner) {
+    const curve = page.curves[target.index];
+    const [a, b] = ends(curve).map((p) => Math.hypot(p[0] - d.x, p[1] - d.y));
+    const end = a < b ? 'from' : 'to';
+    const from = end === 'from' ? curve.to : curve.from;
+    d.link = { from, end, fixed: centerOf(from) };
+  }
+}
+/** Both ends of the curve that is being dragged, from left to right. */
+const stretched = ({ link }, x, y) => (x < link.fixed[0] ? { from: [x, y], to: link.fixed } : { from: link.fixed, to: [x, y] });
+/** The dragged end was dropped on a note, or on nothing. */
+function linked({ link, target }, found) {
+  if (link.end) select(target);
+  if (found?.layer !== 'notes') return;
+  if (link.end) attach(link.end, found.index);
+  else connect(link.from, found.index);
+}
+/** Clicks on the first and the last note of a new curve. */
+function chain(found) {
+  if (found?.layer !== 'notes') return;
+  if (first === null || page.notes[first].chord === page.notes[found.index].chord) first = found.index;
+  else {
+    connect(first, found.index);
+    first = null;
+  }
+  $('toolHint').textContent = first === null ? HINTS.curves : `From ${page.notes[first].name}: now click the last note.`;
+}
+
 function drawStaff({ left: [x0, y0, y1], right: [x1] }) {
   const [l, r, t, b] = [Math.min(x0, x1), Math.max(x0, x1), Math.min(y0, y1), Math.max(y0, y1)];
   if (r - l < 40 || b - t < 12) return;
@@ -725,6 +842,10 @@ function drawStaff({ left: [x0, y0, y1], right: [x1] }) {
 }
 
 function click(found, x, y) {
+  if (tool === 'curves') {
+    chain(found);
+    return;
+  }
   if (found?.layer === 'signatures') {
     pick({ layer: 'staves', index: page.signatures[found.index].staff });
     return;
@@ -796,7 +917,7 @@ paper.addEventListener('pointerdown', (e) => {
   if (!current() || e.button) return;
   const [x, y] = [e.clientX, e.clientY];
   let found = hitEngraved(paper, page, x, y, e.pointerType === 'mouse' ? 3 : 14);
-  if (tool && found && found.layer !== tool) found = null;
+  if (tool && found && found.layer !== (tool === 'curves' ? 'notes' : tool)) found = null;
   const d = { x, y, target: found && { layer: found.layer, index: found.index, measure: found.measure } };
   if (found && found.layer !== 'staves') {
     const { box } = found;
@@ -807,6 +928,7 @@ paper.addEventListener('pointerdown', (e) => {
     const same = selection?.layer === found.layer && selection.index === found.index;
     d.movable = Boolean(d.line) && (same || e.pointerType === 'mouse');
   }
+  linking(d, e, (c) => [headAt(paper, c.from), headAt(paper, c.to)], (i) => headAt(paper, i));
   drag = d;
   if (d.movable) paper.setPointerCapture(e.pointerId);
 });
@@ -814,12 +936,17 @@ paper.addEventListener('pointermove', (e) => {
   if (!current()) return;
   const [x, y] = [e.clientX, e.clientY];
   if (!drag) {
+    if (tool === 'curves') {
+      preview(tool, paper, first === null || e.pointerType !== 'mouse' ? null : { from: headAt(paper, first), to: [x, y], s: 8 });
+      return;
+    }
     const free = tool && e.pointerType === 'mouse';
     preview(tool, paper, (free && fresh(tool, x, y)?.shown) || null);
     return;
   }
   drag.moving ||= drag.movable && Math.hypot(x - drag.x, y - drag.y) > 4;
-  if (drag.moving) preview(drag.target.layer, paper, drop(drag, x, y)?.shown ?? null);
+  if (drag.moving && drag.link) preview('curves', paper, { ...stretched(drag, x, y), s: 8 });
+  else if (drag.moving) preview(drag.target.layer, paper, drop(drag, x, y)?.shown ?? null);
 });
 paper.addEventListener('pointerleave', () => drag || preview('', paper, null));
 paper.addEventListener('pointercancel', () => {
@@ -832,6 +959,10 @@ paper.addEventListener('pointerup', (e) => {
   preview('', paper, null);
   if (!d || !current()) return;
   const [x, y] = [e.clientX, e.clientY];
+  if (d.moving && d.link) {
+    linked(d, hitEngraved(paper, page, x, y, 14));
+    return;
+  }
   if (d.moving) {
     const to = drop(d, x, y);
     select(d.target);
@@ -839,6 +970,10 @@ paper.addEventListener('pointerup', (e) => {
     return;
   }
   if (Math.hypot(x - d.x, y - d.y) > 8) return;
+  if (tool === 'curves') {
+    chain(d.target);
+    return;
+  }
   if (d.target) {
     pick(d.target.layer === 'staves' ? d.target : { layer: d.target.layer, index: d.target.index });
     return;

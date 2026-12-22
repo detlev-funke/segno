@@ -35,7 +35,7 @@ const SCORES = [
     beats: 3,
     beatType: 4,
     fifths: -3,
-    parts: [{ name: 'Voice', lyrics: true, staves: [treble] }],
+    parts: [{ name: 'Voice', lyrics: true, staves: [{ ...treble, curves: true }] }],
   },
   {
     name: 'piano',
@@ -84,6 +84,18 @@ const SCORES = [
       { name: 'Viola', staves: [{ clef: 'C', low: 23, high: 34, style: 'mixed' }] },
       { name: 'Cello', staves: [{ ...bass, style: 'mixed' }] },
     ],
+  },
+  {
+    name: 'slurs',
+    title: 'Ties and slurs',
+    seed: 7,
+    measures: 26,
+    dynamics: { 2: 'p', 10: 'mf', 18: 'f' },
+    wedges: { 4: 'crescendo', 7: 'diminuendo', 13: 'crescendo', 16: 'diminuendo', 21: 'crescendo' },
+    beats: 4,
+    beatType: 4,
+    fifths: -2,
+    parts: [{ name: 'Piano', staves: [{ ...treble, chords: true, curves: true }, { ...bass, curves: true }] }],
   },
 ];
 
@@ -143,7 +155,8 @@ function pageTruth(svg, pxWidth) {
     dynamics: dynamicTruth(root, margin).map((d) => ({ ...d, x: round((d.x + tx) * k), y: round((d.y + ty) * k) })),
     accidentals: accidentalTruth(margin, staves).map((a) => ({ ...a, x: round((a.x + tx) * k), y: round((a.y + ty) * k) })),
     rests: restTruth(root, margin, staves).map((r) => ({ ...r, x: round((r.x + tx) * k), y: round((r.y + ty) * k) })),
-    heads: headTruth(margin, staves).map((h) => ({ ...h, x: round((h.x + tx) * k), y: round((h.y + ty) * k) })),
+    heads: headTruth(margin, staves).map(({ id, ...h }) => ({ ...h, x: round((h.x + tx) * k), y: round((h.y + ty) * k) })),
+    curves: curveTruth(margin, headTruth(margin, staves)),
   };
 }
 
@@ -232,6 +245,7 @@ function headTruth(margin, staves) {
     const index = staffIndex(staff, staves);
     const { ys } = staves[index];
     const spacing = (ys[4] - ys[0]) / 4;
+    const noteOf = new Map([...walk(staff)].filter((n) => hasClass(n, 'note')).flatMap((n) => [...walk(n)].map((h) => [h, n.attrs.id])));
     // The value belongs to the note or to the whole chord.
     const values = new Map();
     for (const kind of ['chord', 'note']) {
@@ -244,7 +258,7 @@ function headTruth(margin, staves) {
       for (const use of head.children.filter((c) => c.tag === 'use')) {
         const [kind, width] = HEADS[use.attrs['xlink:href'].slice(1, 5)];
         const [x, y] = use.attrs.transform.match(/-?[\d.]+/g).map(Number);
-        heads.push({ staff: index, step: Math.round((2 * (ys[2] - y)) / spacing), kind, ...values.get(head), x: x + (width * spacing) / 2, y });
+        heads.push({ id: noteOf.get(head), staff: index, step: Math.round((2 * (ys[2] - y)) / spacing), kind, ...values.get(head), x: x + (width * spacing) / 2, y });
       }
     }
   }
@@ -272,11 +286,26 @@ function accidentalTruth(margin, staves) {
   return out;
 }
 
+/** Ties and slurs with the indices of the heads they connect; null if the end is not on the page. */
+function curveTruth(margin, heads) {
+  const seen = new Set();
+  return [...walk(margin)].filter((n) => hasClass(n, 'tie') || hasClass(n, 'slur')).flatMap((n) => {
+    const [from, to] = ['data-startid', 'data-endid'].map((k) => heads.findIndex((h) => `#${h.id}` === n.attrs[k]));
+    const key = `${n.attrs['data-startid']} ${n.attrs['data-endid']}`;
+    // At the end of a line, a curve is divided in two.
+    const path = n.children.find((c) => c.tag === 'path');
+    if (!path || seen.has(key)) return [];
+    seen.add(key);
+    const [, y0, , y1] = path.attrs.d.match(/-?[\d.]+/g).map(Number);
+    return [{ kind: hasClass(n, 'tie') ? 'tie' : 'slur', from: from < 0 ? null : from, to: to < 0 ? null : to, above: y1 < y0 }];
+  });
+}
+
 const tk = new VerovioToolkit(await createVerovioModule());
 mkdirSync(OUT, { recursive: true });
 for (const score of SCORES) {
   const xml = makeScore(score);
-  tk.setOptions({ pageWidth: PAGE.width, pageHeight: PAGE.height, scale: 100, header: 'none', footer: 'none', staffLineWidth: 0.26, xmlIdSeed: score.seed, svgAdditionalAttribute: ['note@dur', 'note@dots', 'chord@dur', 'chord@dots', 'rest@dur', 'rest@dots'] });
+  tk.setOptions({ pageWidth: PAGE.width, pageHeight: PAGE.height, scale: 100, header: 'none', footer: 'none', staffLineWidth: 0.26, xmlIdSeed: score.seed, svgAdditionalAttribute: ['note@dur', 'note@dots', 'chord@dur', 'chord@dots', 'rest@dur', 'rest@dots', 'slur@startid', 'slur@endid', 'tie@startid', 'tie@endid'] });
   if (!tk.loadData(xml)) throw new Error(`Verovio could not load ${score.name}`);
   const svg = tk.renderToSVG(1);
   const width = Math.round((PAGE.width / 254) * DPI);
@@ -294,7 +323,7 @@ for (const score of SCORES) {
     JSON.stringify({ width: png.width, height: png.height, ...truth }, null, 1)
       // One line per list of numbers and per notehead
       .replace(/\[\s+([-\d.,\s]+?)\s+\]/g, (_, v) => `[${v.replace(/\s+/g, ' ')}]`)
-      .replace(/\{\s+("(?:staff|mark)"[^}]*?)\s+\}/g, (_, v) => `{ ${v.replace(/\s+/g, ' ')} }`) + '\n',
+      .replace(/\{\s+("(?:staff|mark|kind)"[^}]*?)\s+\}/g, (_, v) => `{ ${v.replace(/\s+/g, ' ')} }`) + '\n',
   );
-  console.log(`${score.name}: ${png.width}x${png.height}, ${truth.staves.length} staves, ${truth.barlines.length} barlines, ${truth.heads.length} heads, ${truth.dynamics.length} dynamics, ${truth.accidentals.length} accidentals, ${truth.rests.length} rests, ${tk.getPageCount()} page(s)`);
+  console.log(`${score.name}: ${png.width}x${png.height}, ${truth.staves.length} staves, ${truth.barlines.length} barlines, ${truth.heads.length} heads, ${truth.dynamics.length} dynamics, ${truth.accidentals.length} accidentals, ${truth.rests.length} rests, ${truth.curves.length} curves, ${tk.getPageCount()} page(s)`);
 }

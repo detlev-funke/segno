@@ -45,6 +45,7 @@ const REACH: i32 = 6;
 fn is_block(staff: &CleanStaff, m: &Match) -> bool {
     const MIN_CORNER: f32 = 0.6;
     const MAX_BESIDE: f32 = 0.15;
+    const MAX_ROW_BESIDE: f32 = 0.22;
     let s = staff.spacing;
     let mean = |x0: f32, x1: f32, y0: f32, y1: f32| {
         let rows = (y0.round() as i32..y1.round() as i32).map(|dy| Span {
@@ -76,7 +77,14 @@ fn is_block(staff: &CleanStaff, m: &Match) -> bool {
         strip(top - 1.1 * s, top - 0.2 * s) || strip(bottom + 0.2 * s, bottom + 1.1 * s)
     };
     let beam = edge(-1.0).chain(edge(1.0)).any(stem);
-    filled && !beam && free(-w - 0.6 * s, -w - 0.15 * s) && free(w + 0.15 * s, w + 0.6 * s)
+    // The middle of a short tie looks like a block, but its thin ends go on at both sides.
+    let goes_on = |x0: f32, x1: f32| {
+        let rows = (y0.round() as i32..=y1.round() as i32).map(|dy| dy as f32);
+        let mut rows = rows.filter(|&y| known(y, y + 1.0));
+        rows.any(|y| mean(x0, x1, y, y + 1.0) > MAX_ROW_BESIDE)
+    };
+    let tie = goes_on(-w - 0.6 * s, -w - 0.15 * s) && goes_on(w + 0.15 * s, w + 0.6 * s);
+    filled && !beam && !tie && free(-w - 0.6 * s, -w - 0.15 * s) && free(w + 0.15 * s, w + 0.6 * s)
 }
 
 /// Rests of all staves, sorted by staff and from left to right.

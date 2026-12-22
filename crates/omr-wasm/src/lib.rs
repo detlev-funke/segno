@@ -4,7 +4,7 @@ mod edits;
 
 use image::GrayImage;
 use omr_core::{
-    AccidentalKind, BarlineKind, ClefKind, Corrections, Fit, HeadKind, MeterSymbol, Page, Recognizer, Staff,
+    AccidentalKind, BarlineKind, ClefKind, Corrections, CurveKind, Fit, HeadKind, MeterSymbol, Page, Recognizer, Staff,
     StemDirection, confidence, sounds, to_musicxml,
 };
 use serde_json::{Value, json};
@@ -155,6 +155,18 @@ pub fn to_json(page: &Page) -> String {
                 "chord": sound.chord})
         })
         .collect();
+    let curves: Vec<Value> = page
+        .curves
+        .iter()
+        .zip(&sure.curves)
+        .map(|(c, &sure)| {
+            let (x, y) = c.middle();
+            let point = |p: &(f32, f32)| [round(p.0), round(p.1)];
+            let parts: Vec<Vec<[f64; 2]>> = c.parts.iter().map(|p| p.iter().map(point).collect()).collect();
+            json!({"sure": percent(sure), "manual": c.manual, "staff": c.staff, "x": round(x), "y": round(y), "s": round(spacing(c.staff, x)),
+                "tie": c.kind == CurveKind::Tie, "above": c.above, "from": c.from, "to": c.to, "parts": parts})
+        })
+        .collect();
     let measures: Vec<Value> = page
         .rhythm
         .measures
@@ -196,7 +208,7 @@ pub fn to_json(page: &Page) -> String {
     });
     let parts = page.systems.iter().map(|s| s.parts.len()).max().unwrap_or(0);
     json!({"musicxml": to_musicxml(page), "signatures": signatures, "keys": page.keys, "parts": parts, "meter": meter, "measures": measures, "length": page.rhythm.length, "staves": staves, "barlines": barlines, "dynamics": dynamics, "accidentals": accidentals, "rests": rests,
-        "notes": notes})
+        "notes": notes, "curves": curves})
     .to_string()
 }
 

@@ -17,6 +17,7 @@ pub struct Confidence {
     pub rests: Vec<f32>,
     pub dynamics: Vec<f32>,
     pub notes: Vec<f32>,
+    pub curves: Vec<f32>,
 }
 
 /// Position of a score between the least that is accepted and what is usual.
@@ -79,5 +80,6 @@ pub fn confidence(page: &Page) -> Confidence {
         rests: rests.collect(),
         dynamics: page.dynamics.iter().map(|d| between(d.score, 0.5, 0.75)).collect(),
         notes: notes.collect(),
+        curves: page.curves.iter().map(|c| between(c.score, 0.6, 0.95)).collect(),
     }
 }

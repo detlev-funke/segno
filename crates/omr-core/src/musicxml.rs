@@ -2,6 +2,7 @@
 
 use crate::accidentals::AccidentalKind;
 use crate::barlines::{Barline, BarlineKind};
+use crate::curves::{Curve, CurveKind};
 use crate::heads::{NoteHead, StemDirection};
 use crate::recognize::Page;
 use crate::rhythm::{Event, WHOLE, events, voices};
@@ -80,6 +81,19 @@ pub fn sounds(page: &Page) -> Vec<Sound> {
             }
         }
     }
+    // A tied note keeps its accidental in the next measure, where it is not printed again.
+    let mut ties: Vec<_> = page.curves.iter().filter(|c| c.kind == CurveKind::Tie).collect();
+    let place = |h: usize| (page.heads[h].staff, page.heads[h].measure);
+    ties.sort_by(|a, b| {
+        let x = |h: usize| page.heads[h].x;
+        place(a.from).cmp(&place(b.from)).then(x(a.from).total_cmp(&x(b.from)))
+    });
+    for c in ties {
+        if place(c.from) != place(c.to) && page.heads[c.to].accidental.is_none() && out[c.from].pitch == out[c.to].pitch
+        {
+            out[c.to].alter = out[c.from].alter;
+        }
+    }
     out
 }
 
@@ -94,6 +108,9 @@ struct Measure {
 
 struct Writer<'a> {
     page: &'a Page,
+    sounds: Vec<Sound>,
+    /// Number of each slur, so that those that overlap can be told apart.
+    slurs: Vec<usize>,
     length: u32,
     out: String,
 }
@@ -103,6 +120,8 @@ impl<'a> Writer<'a> {
         let meter = page.meter.as_ref().map(|m| m.length());
         Self {
             page,
+            sounds: sounds(page),
+            slurs: slur_numbers(page),
             length: page.rhythm.length.or(meter).unwrap_or(WHOLE),
             out: String::new(),
         }
@@ -152,7 +171,7 @@ impl<'a> Writer<'a> {
                     self.attributes(previous.as_ref(), key, &clefs);
                     previous = Some((key, clefs));
                 }
-                self.notes(&staves, measure.index, key, duration);
+                self.notes(&staves, measure.index, duration);
                 match measure.ends {
                     Some(BarlineKind::Double) => self.barline("right", "light-light", None),
                     Some(BarlineKind::Final) => self.barline("right", "light-heavy", None),
@@ -285,13 +304,12 @@ impl<'a> Writer<'a> {
         }
     }
 
-    fn notes(&mut self, staves: &Range<usize>, measure: usize, key: i32, length: u32) {
+    fn notes(&mut self, staves: &Range<usize>, measure: usize, length: u32) {
         let page = self.page;
         // Position within the measure
         let mut cursor = 0;
         for (k, staff) in staves.clone().enumerate() {
             let events = self.events(staff, measure);
-            let pitches = pitches(page, &events, &page.clefs[staff], key);
             let marks = self.marks(staff, measure, &events);
             for (v, voice) in self.placed(staff, &events).into_iter().enumerate() {
                 let mut beamed = false;
@@ -318,7 +336,7 @@ impl<'a> Writer<'a> {
                         duration,
                         beamable: short(e) && order.get(i + 1).is_some_and(|&n| short(n)),
                     };
-                    self.event(&events[e], &pitches, &context, &mut beamed);
+                    self.event(&events[e], &context, &mut beamed);
                     cursor += duration;
                 }
             }
@@ -356,7 +374,33 @@ impl<'a> Writer<'a> {
         .collect()
     }
 
-    fn event(&mut self, event: &Event, pitches: &HashMap<usize, (i32, i32)>, at: &Context, beamed: &mut bool) {
+    /// Ties of a head, and the notations for them and for the slurs of its `chord`.
+    fn notations(&self, head: usize, chord: &[usize]) -> (String, String) {
+        let (mut tie, mut out) = (String::new(), String::new());
+        // Ends come before beginnings.
+        for (kind, start) in [("stop", false), ("start", true)] {
+            for (c, number) in self.page.curves.iter().zip(&self.slurs) {
+                let at = if start { c.from } else { c.to };
+                let side = match (start, c.above) {
+                    (false, _) => String::new(),
+                    (true, true) => " placement=\"above\"".into(),
+                    (true, false) => " placement=\"below\"".into(),
+                };
+                if c.kind == CurveKind::Tie && at == head {
+                    let _ = write!(tie, "<tie type=\"{kind}\"/>");
+                    let _ = write!(out, "<tied type=\"{kind}\"{side}/>");
+                } else if c.kind == CurveKind::Slur && chord.contains(&at) {
+                    let _ = write!(out, "<slur type=\"{kind}\" number=\"{number}\"{side}/>");
+                }
+            }
+        }
+        if !out.is_empty() {
+            out = format!("<notations>{out}</notations>");
+        }
+        (tie, out)
+    }
+
+    fn event(&mut self, event: &Event, at: &Context, beamed: &mut bool) {
         let page = self.page;
         let &Context {
             staff, voice, duration, ..
@@ -386,7 +430,7 @@ impl<'a> Writer<'a> {
         };
         *beamed = leads_on;
         for (i, (h, head)) in heads.iter().enumerate() {
-            let (pitch, alter) = pitches[h];
+            let Sound { pitch, alter, .. } = self.sounds[*h];
             let letter = LETTERS[pitch.rem_euclid(7) as usize];
             let alter = if alter == 0 {
                 String::new()
@@ -403,10 +447,11 @@ impl<'a> Writer<'a> {
                 Some(StemDirection::Down) => "<stem>down</stem>",
                 None => "",
             };
+            let (tie, notations) = self.notations(*h, if i == 0 { &event.heads } else { &[] });
             let _ = writeln!(
                 self.out,
-                "<note id=\"note-{h}\">{}<pitch><step>{letter}</step>{alter}<octave>{}</octave></pitch><duration>{duration}</duration>\
-                 <voice>{voice}</voice>{}{accidental}{stem}<staff>{staff}</staff>{}</note>",
+                "<note id=\"note-{h}\">{}<pitch><step>{letter}</step>{alter}<octave>{}</octave></pitch><duration>{duration}</duration>{tie}\
+                 <voice>{voice}</voice>{}{accidental}{stem}<staff>{staff}</staff>{}{notations}</note>",
                 if i > 0 { "<chord/>" } else { "" },
                 pitch.div_euclid(7),
                 kind(head.value, head.dots, event.cue),
@@ -414,6 +459,39 @@ impl<'a> Writer<'a> {
             );
         }
     }
+}
+
+/// The smallest numbers with which slurs that overlap or meet at a note differ.
+fn slur_numbers(page: &Page) -> Vec<usize> {
+    let place = |h: usize| {
+        let head = &page.heads[h];
+        let system = page.systems.iter().position(|s| s.staves.contains(&head.staff));
+        (system, head.measure, head.x)
+    };
+    let part = |h: usize| {
+        let mut parts = page.systems.iter().flat_map(|s| s.parts.iter().enumerate());
+        parts.find(|p| p.1.contains(&page.heads[h].staff)).map(|p| p.0)
+    };
+    let meet = |a: &Curve, b: &Curve| {
+        // Staves and voices are written one after the other in each measure, so there the order of the notes does
+        // not help to tell slurs apart.
+        let exact = a.staff == b.staff && a.above == b.above;
+        let place = |h: usize| {
+            let (system, measure, x) = place(h);
+            (system, measure, if exact { x } else { 0.0 })
+        };
+        part(a.from) == part(b.from) && place(a.from) <= place(b.to) && place(b.from) <= place(a.to)
+    };
+    let curves = &page.curves;
+    let mut out = vec![0; curves.len()];
+    for i in (0..curves.len()).filter(|&i| curves[i].kind == CurveKind::Slur) {
+        let taken: Vec<usize> = (0..i)
+            .filter(|&j| meet(&curves[i], &curves[j]))
+            .map(|j| out[j])
+            .collect();
+        out[i] = (1..).find(|n| !taken.contains(n)).unwrap_or(1);
+    }
+    out
 }
 
 struct Context {

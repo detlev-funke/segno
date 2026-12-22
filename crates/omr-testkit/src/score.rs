@@ -85,8 +85,90 @@ fn pitch(node: Node) -> (i32, i32) {
     )
 }
 
-/// Notes that are only in the first or only in the second list; both have to be sorted.
-pub fn difference(a: &[Note], b: &[Note]) -> (Vec<Note>, Vec<Note>) {
+/// Tie or slur between two notes given by measure, staff and onset.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Curve {
+    pub tie: bool,
+    pub from: (usize, usize, u32),
+    pub to: (usize, usize, u32),
+    /// Only for ties.
+    pub pitch: Option<(i32, i32)>,
+}
+
+/// All ties and slurs in ascending order. Those that do not end are left out.
+pub fn curves(musicxml: &str) -> Vec<Curve> {
+    let options = ParsingOptions {
+        allow_dtd: true,
+        ..ParsingOptions::default()
+    };
+    let doc = Document::parse_with_options(musicxml, options).expect("valid MusicXML");
+    let mut out = Vec::new();
+    let mut first_staff = 0;
+    for part in doc.descendants().filter(|n| n.has_tag_name("part")) {
+        // Notes with the curves that begin (true) or end there; for ties, the pitch tells them apart.
+        type Key = (bool, (i32, i32));
+        let mut ends: Vec<((usize, usize, u32), bool, Key)> = Vec::new();
+        let (mut divisions, mut staves) = (1, 1);
+        for (measure, node) in part.children().filter(|n| n.has_tag_name("measure")).enumerate() {
+            let (mut time, mut onset) = (0, 0);
+            for item in node.children() {
+                divisions = number(item, "divisions").unwrap_or(divisions);
+                staves = number(item, "staves").unwrap_or(staves);
+                let duration = number(item, "duration").unwrap_or(0) * 64 / divisions;
+                match item.tag_name().name() {
+                    "backup" => time -= duration,
+                    "forward" => time += duration,
+                    "note" => {
+                        if child(item, "chord").is_none() {
+                            onset = time;
+                            time += duration;
+                        }
+                        let staff = first_staff + number(item, "staff").unwrap_or(1) as usize - 1;
+                        let marks = item
+                            .descendants()
+                            .filter(|n| n.has_tag_name("tied") || n.has_tag_name("slur"));
+                        for m in marks {
+                            let key = if m.has_tag_name("tied") {
+                                (true, child(item, "pitch").map(pitch).expect("only notes are tied"))
+                            } else {
+                                (
+                                    false,
+                                    (m.attribute("number").unwrap_or("1").parse().expect("number"), 0),
+                                )
+                            };
+                            let starts = m.attribute("type") == Some("start");
+                            ends.push(((measure, staff, onset as u32), starts, key));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        first_staff += staves as usize;
+        // Voices are written one after the other; an end comes before a beginning at the same note.
+        ends.sort_by_key(|&((measure, staff, onset), starts, key)| (measure, onset, starts, staff, key));
+        let mut open: Vec<((usize, usize, u32), Key)> = Vec::new();
+        for (at, starts, key) in ends {
+            if starts {
+                open.push((at, key));
+            } else if let Some(i) = open.iter().rposition(|o| o.1 == key && o.0 != at) {
+                let from = open.remove(i).0;
+                let pitch = key.0.then_some(key.1);
+                out.push(Curve {
+                    tie: key.0,
+                    from,
+                    to: at,
+                    pitch,
+                });
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Items that are only in the first or only in the second list; both have to be sorted.
+pub fn difference<T: Clone + Ord>(a: &[T], b: &[T]) -> (Vec<T>, Vec<T>) {
     let mut rest = b.to_vec();
     let only_a = a.iter().filter(|n| match rest.binary_search(n) {
         Ok(i) => {
@@ -95,6 +177,6 @@ pub fn difference(a: &[Note], b: &[Note]) -> (Vec<Note>, Vec<Note>) {
         }
         Err(_) => true,
     });
-    let only_a = only_a.copied().collect();
+    let only_a = only_a.cloned().collect();
     (only_a, rest)
 }

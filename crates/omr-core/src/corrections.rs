@@ -6,13 +6,14 @@
 use crate::accidentals::{Accidental, AccidentalKind};
 use crate::barlines::{Barline, BarlineKind, measure_index};
 use crate::binarize::BinaryImage;
+use crate::curves::{Curve, CurveKind, drawn};
 use crate::dynamics::Dynamic;
 use crate::heads::{Candidate, HeadKind, NoteHead, StemDirection};
 use crate::rests::Rest;
 use crate::signatures::{Clef, ClefKind, Meter, MeterSymbol};
 use crate::staff::{LINES, Polyline, Staff, snap_staff};
 use crate::symbols::CleanStaff;
-use crate::systems::System;
+use crate::systems::{System, continued};
 
 /// Point on the page. For symbols on a staff, `y` is the height of its middle line at `x`.
 pub type Point = (f32, f32);
@@ -78,6 +79,16 @@ pub struct NoteAt {
     pub cue: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CurveAt {
+    pub kind: CurveKind,
+    /// `None`: on the side away from the stem.
+    pub above: Option<bool>,
+    /// Centers of the first and the last head.
+    pub from: Point,
+    pub to: Point,
+}
+
 /// Texts that are not read from the image.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Titles {
@@ -102,6 +113,8 @@ pub struct Corrections {
     pub rests: Vec<Change<RestAt>>,
     pub dynamics: Vec<Change<DynamicAt>>,
     pub notes: Vec<Change<NoteAt>>,
+    /// `at` is the middle of the curve, see [`Curve::middle`].
+    pub curves: Vec<Change<CurveAt>>,
     pub titles: Titles,
 }
 
@@ -249,23 +262,11 @@ pub(crate) fn barlines(
             .iter()
             .find(|s| s.staves.contains(&home))
             .map_or(home..home + 1, |s| s.staves.clone());
-        // On a tilted page, barlines are not vertical.
-        let slant = {
-            let g = &views[home].geometry;
-            let u = g.from_page(on.0, on.1).0;
-            let (a, b) = (g.to_page(u, g.line_y(0)), g.to_page(u, g.line_y(LINES - 1)));
-            (b.0 - a.0) / (b.1 - a.1)
-        };
-        let below = |(x, y): Point, i: usize| {
-            let there = views[i].staff.center_y(x);
-            let x = x + slant * (there - y);
-            (x, views[i].staff.center_y(x))
-        };
         for i in system {
             let s = views[i].staff.spacing_at(on.0);
             let near = |b: &Barline, x: f32, reach: f32| b.staff == i && (b.x - x).abs() < reach * s;
             if let Some(at) = change.at {
-                let x = below(at, i).0;
+                let x = continued(views, home, at, i).0;
                 let distance = |b: &Barline| (b.x - x).abs();
                 let old = (0..barlines.len())
                     .filter(|&k| near(&barlines[k], x, 1.0))
@@ -273,7 +274,7 @@ pub(crate) fn barlines(
                 old.map(|k| barlines.remove(k));
             }
             if let Some((p, kind)) = change.new {
-                let (x, y) = below(p, i);
+                let (x, y) = continued(views, home, p, i);
                 let u = views[i].geometry.from_page(x, y).0;
                 let half = if kind == BarlineKind::Single { 0.1 } else { 0.4 } * views[i].spacing;
                 barlines.retain(|b| !near(b, x, 0.6));
@@ -487,4 +488,53 @@ pub(crate) fn notes(heads: &mut Vec<NoteHead>, changes: &[Change<NoteAt>], views
         let place = a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x));
         place.then(a.step.cmp(&b.step))
     });
+}
+
+/// Ties between different steps are slurs.
+pub(crate) fn curves(
+    curves: &mut Vec<Curve>,
+    changes: &[Change<CurveAt>],
+    views: &[CleanStaff],
+    systems: &[System],
+    heads: &[NoteHead],
+) {
+    let distance = |c: &Curve, p: Point| {
+        let m = c.middle();
+        (m.0 - p.0).hypot(m.1 - p.1) / spacing(views, c.staff, m.0)
+    };
+    let head_at = |p: Point| {
+        let distance = |h: &NoteHead| (h.x - p.0).hypot(h.y - p.1) / spacing(views, h.staff, h.x);
+        let near = heads.iter().map(distance).enumerate().filter(|h| h.1 < 0.6);
+        near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
+    };
+    let place = |h: usize| {
+        let system = systems.iter().position(|s| s.staves.contains(&heads[h].staff));
+        (system, heads[h].x)
+    };
+    let make = |old: Option<&Curve>, new: &CurveAt, _: &[Curve]| {
+        let (mut from, mut to) = (head_at(new.from)?, head_at(new.to)?);
+        if place(to) < place(from) {
+            (from, to) = (to, from);
+        }
+        let (a, b) = (&heads[from], &heads[to]);
+        let same_chord = a.staff == b.staff && (a.x - b.x).abs() < 0.8 * spacing(views, a.staff, a.x);
+        if same_chord {
+            return None;
+        }
+        let above = new.above.unwrap_or(a.stem != Some(StemDirection::Up));
+        let printed = old.filter(|o| (o.from, o.to, o.above) == (from, to, above));
+        Some(Curve {
+            staff: a.staff,
+            kind: if a.step == b.step { new.kind } else { CurveKind::Slur },
+            above,
+            from,
+            to,
+            parts: printed.map_or_else(|| drawn(views, a, b, above), |o| o.parts.clone()),
+            score: 1.0,
+            manual: true,
+        })
+    };
+    let same = |a: &Curve, b: &Curve| (a.from, a.to) == (b.from, b.to);
+    apply(curves, changes, distance, make, same);
+    curves.sort_by_key(|c| (c.from, c.to));
 }

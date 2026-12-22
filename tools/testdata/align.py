@@ -102,12 +102,39 @@ def main(binary, lines, notes, out):
         for mi, measure in enumerate(system["measures"]):
             left, right = found[mi], found[mi + 1]
             bars.append({"measure": measure["name"], "system": si, "x0": left, "x1": right, "bar": measure["bar"]})
+            first = len(heads)
             align_measure(ink, group, clefs, measure, left, right, si * len(clefs), heads, accidentals, dynamics, rests, warnings)
-    json.dump({"signature": truth["signature"], "heads": heads, "measures": bars, "accidentals": accidentals, "dynamics": dynamics, "rests": rests, "warnings": warnings}, open(out, "w"), indent=1)
+            for h in heads[first:]:
+                h["order"] = (len(bars), h["t"])
+    curves = connect(heads)
+    json.dump({"signature": truth["signature"], "heads": heads, "curves": curves, "measures": bars, "accidentals": accidentals, "dynamics": dynamics, "rests": rests, "warnings": warnings}, open(out, "w"), indent=1)
     scores = [h["score"] for h in heads]
+    print(f"{len(curves)} ties and slurs")
     print(f"{len(heads)} noteheads mapped, weakest match {min(scores):.2f}, mean {np.mean(scores):.2f}")
     for w in warnings:
         print("WARNING", w)
+
+
+def connect(heads):
+    """Ties and slurs with the indices of the heads they connect. The side of a tie is not part of the transcription."""
+    order = sorted(range(len(heads)), key=lambda i: heads[i]["order"])
+    curves, open_slurs, open_ties = [], {}, {}
+    for i in order:
+        h = heads[i]
+        slurs, tie, tie_stop = h.pop("marks")
+        h.pop("order")
+        pitch = (h["staff"], h["voice"], h["step"])
+        if tie_stop:
+            curves.append({"kind": "tie", "from": open_ties.pop(pitch), "to": i, "above": None})
+        if tie:
+            open_ties[pitch] = i
+        for s in sorted(slurs, key=lambda s: s["start"]):
+            key = (h["staff"], s["label"])
+            if s["start"]:
+                open_slurs[key] = i
+            else:
+                curves.append({"kind": "slur", "from": open_slurs.pop(key), "to": i, "above": int(s["label"]) % 2 == 1})
+    return curves
 
 
 def align_measure(ink, group, clefs, measure, left, right, first_staff, heads, accidentals, dynamics, rests, warnings):
@@ -175,6 +202,8 @@ def align_measure(ink, group, clefs, measure, left, right, first_staff, heads, a
                 "measure": measure["name"], "t": t, "staff": item["staff"], "staffIndex": first_staff + item["staff"] - 1, "step": up, "voice": item["voice"], "kind": item["kind"], "value": item["value"], "dots": item["dots"],
                 "name": p["name"], "x": round(x, 1), "y": round(float(staff.y(up, x)), 1), "s": round(float(s) * (CUE if item["cue"] else 1.0), 2),
                 "score": round(score, 2),
+                # Only until the ties and slurs are connected
+                "marks": (item["slurs"] if p is item["pitches"][0] else [], p["tie"], p["tieStop"]),
             })
             if p.get("accidental"):
                 # Position of the note; the sign itself is to the left of it.

@@ -40,6 +40,17 @@ pub fn detect_barlines(staves: &[CleanStaff]) -> Vec<Barline> {
         .collect()
 }
 
+/// Stroke through the whole staff at about `x` on the page, whatever is printed beside it: ties across a barline
+/// enclose white fields that look like noteheads.
+pub(crate) fn stroke_at(staff: &CleanStaff, index: usize, x: f32) -> Option<Barline> {
+    let finder = Finder::new(staff, index);
+    let found = finder.strokes().into_iter().map(|s| finder.classify(&[s]));
+    let distance = |b: &Barline| (b.x - x).abs() / staff.staff.spacing_at(x);
+    found
+        .filter(|b| distance(b) < 0.6)
+        .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+}
+
 /// Measure of a point: the number of barlines to its left in the same staff.
 pub fn measure_index(barlines: &[Barline], staff: usize, x: f32) -> usize {
     barlines.iter().filter(|b| b.staff == staff && b.x < x).count()

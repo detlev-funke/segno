@@ -1,11 +1,12 @@
 //! Corrects pages by hand, the way the editor does it, and compares the result with the original score.
 
-use omr_core::corrections::{AccidentalAt, Change, Corrections, DynamicAt, Joint, NoteAt, RestAt, StaffFrame};
+use omr_core::corrections::{AccidentalAt, Change, Corrections, CurveAt, DynamicAt, Joint, NoteAt, RestAt, StaffFrame};
 use omr_core::{
-    AccidentalKind, BarlineKind, ClefKind, NoteHead, Page, Recognizer, Staff, StemDirection, confidence, to_musicxml,
+    AccidentalKind, BarlineKind, ClefKind, CurveKind, NoteHead, Page, Recognizer, Staff, StemDirection, confidence,
+    to_musicxml,
 };
-use omr_testkit::score::{difference, notes};
-use omr_testkit::{CASES, Page as Truth, TruthSign, load};
+use omr_testkit::score::{curves, difference, notes};
+use omr_testkit::{CASES, Page as Truth, TruthCurveKind, TruthSign, load};
 
 fn page(name: &str, case: &str) -> Truth {
     let distort = CASES.iter().find(|c| c.0 == case).expect("known case").1;
@@ -358,4 +359,112 @@ fn rests_and_dynamics() {
     let found = recognizer.run(&by_hand);
     assert_eq!(found.dynamics.len(), first.dynamics.len() + 1);
     assert!(to_musicxml(&found).contains("<mp/>"));
+}
+
+#[test]
+fn ties_and_slurs() {
+    let truth = page("slurs", "clean");
+    let measures = truth.barlines.len() / truth.signature.clefs.len();
+    let mut original = curves(&truth.musicxml);
+    original.retain(|c| c.to.0 < measures);
+    let mut recognizer = Recognizer::new(&truth.image);
+    let first = recognizer.run(&Corrections::default());
+    let head = |i: usize| {
+        let t = &truth.heads[i];
+        let same = |h: &NoteHead| h.staff == t.staff && h.step == t.step && (h.x - t.x).abs() < 7.0;
+        first
+            .heads
+            .iter()
+            .position(same)
+            .expect("all heads of this page are found")
+    };
+    let known: Vec<_> = truth
+        .curves
+        .iter()
+        .filter_map(|c| Some((c.kind == TruthCurveKind::Tie, head(c.from?), head(c.to?), c.above)))
+        .collect();
+    let center = |i: usize| (first.heads[i].x, first.heads[i].y);
+    let near = |a: usize, b: usize| {
+        let (a, b) = (&first.heads[a], &first.heads[b]);
+        a.staff == b.staff && (a.x - b.x).abs() < 18.0
+    };
+
+    // Removing all and drawing them by hand gives the original score.
+    let mut by_hand = Corrections::default();
+    for c in &first.curves {
+        by_hand.curves.push(Change {
+            at: Some(c.middle()),
+            new: None,
+        });
+    }
+    let none = recognizer.run(&by_hand);
+    assert_eq!((none.curves.len(), curves(&to_musicxml(&none))), (0, Vec::new()));
+    for &(tie, from, to, above) in &known {
+        let kind = if tie { CurveKind::Tie } else { CurveKind::Slur };
+        let (from, to) = (center(from), center(to));
+        by_hand.curves.push(Change {
+            at: None,
+            new: Some(CurveAt { kind, above, from, to }),
+        });
+    }
+    let drawn = recognizer.run(&by_hand);
+    assert_eq!(
+        difference(&original, &curves(&to_musicxml(&drawn))),
+        (Vec::new(), Vec::new())
+    );
+    assert_eq!(errors(&truth, &drawn), (0, 0));
+
+    // Only correcting what is wrong does as well.
+    let mut by_hand = Corrections::default();
+    let mut missing = known.clone();
+    for c in &first.curves {
+        let same = |k: &(bool, usize, usize, Option<bool>)| {
+            k.0 == (c.kind == CurveKind::Tie) && near(k.1, c.from) && near(k.2, c.to) && (!k.0 || k.1 == c.from)
+        };
+        match missing.iter().position(same) {
+            Some(i) => drop(missing.remove(i)),
+            None => by_hand.curves.push(Change {
+                at: Some(c.middle()),
+                new: None,
+            }),
+        }
+    }
+    for (tie, from, to, above) in missing {
+        let kind = if tie { CurveKind::Tie } else { CurveKind::Slur };
+        let (from, to) = (center(from), center(to));
+        by_hand.curves.push(Change {
+            at: None,
+            new: Some(CurveAt { kind, above, from, to }),
+        });
+    }
+    println!("{} changes", by_hand.curves.len());
+    assert!((1..6).contains(&by_hand.curves.len()));
+    let repaired = recognizer.run(&by_hand);
+    assert_eq!(
+        difference(&original, &curves(&to_musicxml(&repaired))),
+        (Vec::new(), Vec::new())
+    );
+
+    // Different pitches cannot be tied, and a removed note takes its curves with it.
+    let slur = first.curves.iter().find(|c| {
+        let step = |h: usize| first.heads[h].step;
+        c.kind == CurveKind::Slur && step(c.from) != step(c.to)
+    });
+    let slur = slur.expect("page with slurs");
+    let mut by_hand = Corrections::default();
+    by_hand.curves.push(Change {
+        at: Some(slur.middle()),
+        new: Some(CurveAt {
+            kind: CurveKind::Tie,
+            above: Some(slur.above),
+            from: center(slur.to),
+            to: center(slur.from),
+        }),
+    });
+    assert_eq!(to_musicxml(&recognizer.run(&by_hand)), to_musicxml(&first));
+    by_hand.notes.push(Change {
+        at: Some(center(slur.from)),
+        new: None,
+    });
+    assert!(recognizer.run(&by_hand).curves.iter().all(|c| !c.manual));
 }

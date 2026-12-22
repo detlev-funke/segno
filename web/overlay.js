@@ -5,6 +5,7 @@ export const LAYERS = [
   ['notes', 'Notes'],
   ['values', 'Note values'],
   ['rests', 'Rests'],
+  ['curves', 'Ties and slurs'],
   ['signatures', 'Clefs and time signature'],
   ['accidentals', 'Accidentals'],
   ['dynamics', 'Dynamics'],
@@ -33,6 +34,11 @@ export const SHAPES = {
   },
   measures: ({ from: [x0, a, b], to: [x1, c, d] }) => el('polygon', { points: `${x0},${a} ${x1},${c} ${x1},${d} ${x0},${b}`, 'fill-opacity': 0.35 }),
   barlines: (b) => el('line', { x1: b.x, x2: b.x, y1: b.y - 2.2 * b.s, y2: b.y + 2.2 * b.s, 'stroke-width': b.s * 0.4 }),
+  curves: (c) => {
+    const g = el('g', { fill: 'none', 'stroke-width': Math.max(2, c.s * 0.26), 'stroke-linecap': 'round' });
+    g.append(...c.parts.map((p) => el('polyline', { points: p.join(' ') })));
+    return g;
+  },
   signatures: centered,
   dynamics: centered,
   rests: centered,
@@ -51,8 +57,8 @@ export function shade(sure) {
 export function draw(svg, page) {
   svg.replaceChildren();
   if (!page) return;
-  for (const name of ['measures', 'staves', 'barlines', 'signatures', 'dynamics', 'rests', 'accidentals', 'notes']) {
-    const line = name === 'staves' || name === 'barlines';
+  for (const name of ['measures', 'staves', 'barlines', 'curves', 'signatures', 'dynamics', 'rests', 'accidentals', 'notes']) {
+    const line = ['staves', 'barlines', 'curves'].includes(name);
     const g = el('g', { id: `layer-${name}`, stroke: `var(--${name})`, fill: line ? 'none' : `var(--${name})`, 'stroke-width': 2 });
     for (const item of page[name]) {
       const shape = SHAPES[name](item);
@@ -87,7 +93,18 @@ const DISTANCE = {
   dynamics: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   accidentals: (a, x, y) => outside(x, y, a.x - a.w, a.y - a.above, a.x + a.w, a.y + a.below),
   barlines: (b, x, y) => outside(x, y, b.x, b.y - 2.2 * b.s, b.x, b.y + 2.2 * b.s),
+  curves: (c, x, y) => Math.max(0, Math.min(...c.parts.map((p) => along(p, x, y))) - 0.15 * c.s),
 };
+/** Distance from a line through several points. */
+const along = (points, x, y) =>
+  Math.min(
+    ...points.slice(1).map(([bx, by], i) => {
+      const [ax, ay] = points[i];
+      const [dx, dy] = [bx - ax, by - ay];
+      const t = Math.min(1, Math.max(0, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+      return Math.hypot(ax + t * dx - x, ay + t * dy - y);
+    }),
+  );
 const outside = (x, y, x0, y0, x1, y1) => Math.hypot(Math.max(x0 - x, x - x1, 0), Math.max(y0 - y, y - y1, 0));
 
 /** Closest symbol of the given layers within `reach`, as { layer, index }. */
@@ -114,6 +131,11 @@ export const corner = (staff, [end, line]) => {
   return [x, lineY(staff, line, x)];
 };
 
+/** Both ends of a curve. */
+export const tips = (curve) => [curve.parts[0][0], curve.parts.at(-1).at(-1)];
+/** Arch between two points, as the shape of a new curve. */
+export const arch = ([ax, ay], [bx, by], s) => el('path', { d: `M${ax} ${ay}Q${(ax + bx) / 2} ${Math.min(ay, by) - Math.max(s, 0.25 * Math.abs(bx - ax))} ${bx} ${by}`, class: 'arch', 'stroke-width': 0.3 * s });
+
 /** Marks the selected symbol. `radius`: size of the handles of a staff. */
 export function drawSelection(svg, page, selection, radius) {
   const g = svg.querySelector('#selection');
@@ -125,12 +147,15 @@ export function drawSelection(svg, page, selection, radius) {
   shape.classList.add('outline');
   if (selection.layer !== 'staves') {
     // A larger area is easier to grab.
-    const grip = shape.cloneNode();
+    const grip = shape.cloneNode(true);
     grip.setAttribute('class', 'grip');
     grip.setAttribute('stroke-width', radius * 2);
     g.append(grip);
   }
   g.append(shape);
+  if (selection.layer === 'curves') {
+    for (const [cx, cy] of tips(item)) g.append(el('circle', { cx, cy, r: radius * 0.6, class: 'handle' }));
+  }
   if (selection.layer === 'staves') {
     CORNERS.forEach((c) => {
       const [cx, cy] = corner(item, c);
@@ -151,6 +176,10 @@ export function ghost(svg, page, layer, place) {
       const y = (e) => e[1] + ((e[2] - e[1]) * k) / 4;
       g.append(el('line', { x1: left[0], y1: y(left), x2: right[0], y2: y(right) }));
     }
+    return;
+  }
+  if (layer === 'curves') {
+    g.append(arch(place.from, place.to, place.s));
     return;
   }
   const staff = page.staves[place.staff];

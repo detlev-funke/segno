@@ -1,7 +1,7 @@
 //! Heuristic recognition of printed sheet music, without ML.
 //!
-//! Status: milestone 3 – staves, systems, clefs, key and time signatures, barlines, accidentals, rests, dynamics
-//! and notes, written as MusicXML.
+//! Status: milestone 3 – staves, systems, clefs, key and time signatures, barlines, accidentals, rests, dynamics,
+//! notes, ties and slurs, written as MusicXML.
 //! The overall concept is in `docs/OMR-DESIGN.md`.
 
 pub mod accidentals;
@@ -9,6 +9,7 @@ pub mod barlines;
 pub mod binarize;
 pub mod confidence;
 pub mod corrections;
+pub mod curves;
 pub mod debug;
 pub mod dewarp;
 pub mod durations;
@@ -32,6 +33,7 @@ pub use barlines::{Barline, BarlineKind, detect_barlines, measure_index};
 pub use binarize::{Binarization, BinaryImage, binarize, level};
 pub use confidence::{Confidence, confidence};
 pub use corrections::Corrections;
+pub use curves::{Curve, CurveKind, detect_curves};
 pub use dewarp::{DewarpOptions, StaffImage, dewarp};
 pub use durations::detect_durations;
 pub use dynamics::{Dynamic, detect_dynamics};

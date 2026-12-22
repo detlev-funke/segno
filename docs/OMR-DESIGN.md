@@ -64,7 +64,13 @@ Goal: recognize printed sheet music directly in the browser and in an app, **wit
   - Time signature changes
   - Two errors can cancel each other out. Flag measures whose probability is close.
 
-### 9. Output
+### 9. Ties and slurs
+- Searched last, because all other symbols are known by then and can be masked
+- Ties: a flat arch between two neighboring heads of the same pitch, compared with a template
+- Slurs: thin strokes that follow a parabola, continued across the staff lines, then connected to the closest chords
+- At the end of a line, both halves are joined
+
+### 10. Output
 - Generate MusicXML
 - Mark uncertain places so that the UI can highlight them
 

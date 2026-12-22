@@ -113,6 +113,7 @@ export function inspector(page, selection, act) {
         (cue) => change({ cue }),
       ),
       row(button('Add to chord', act.chord), button('Insert note after', () => act.insert('notes')), button('Insert rest after', () => act.insert('rests'))),
+      row(button('Tie or slur to the next note', act.link)),
       row(button('Delete note', remove, 'delete')),
     ],
     rests: () => [
@@ -139,6 +140,25 @@ export function inspector(page, selection, act) {
       select('Kind', BARS.map((b) => [b, b[0].toUpperCase() + b.slice(1)]), item.kind, (kind) => change({ kind })),
       row(button('Delete barline', remove, 'delete')),
     ],
+    curves: () => {
+      const [from, to] = [page.notes[item.from], page.notes[item.to]];
+      const sides = [
+        [true, 'Above'],
+        [false, 'Below'],
+      ];
+      const kinds = [
+        [true, 'Tie'],
+        [false, 'Slur'],
+      ];
+      return [
+        heading(`${item.tie ? 'Tie' : 'Slur'} from ${from.name} to ${to.name}`, `${place(item)}. Drag an end to another note to move it.`),
+        from.pitch === to.pitch && from.alter === to.alter && choice('Kind', kinds, item.tie, (tie) => change({ tie })),
+        choice('Side', sides, item.above, (above) => change({ above })),
+        row(button('Start earlier', () => act.shift('from', -1)), button('Start later', () => act.shift('from', 1))),
+        row(button('End earlier', () => act.shift('to', -1)), button('End later', () => act.shift('to', 1))),
+        row(button(`Delete ${item.tie ? 'tie' : 'slur'}`, remove, 'delete')),
+      ];
+    },
     staves: () => staff(page, selection, act),
   };
   return forms[selection.layer]().filter(Boolean);
