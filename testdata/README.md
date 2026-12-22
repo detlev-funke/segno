@@ -1,7 +1,12 @@
 # Testdaten
 
 - `fixtures/`: synthetische Seiten aus `tools/testdata/generate.mjs`.
-- `private/<name>/`: echte Scans und Fotos. Nicht eingecheckt, weil Notenausgaben geschützt sein können.
+- `private/<name>/`: echte Scans und Fotos. Sie liegen im privaten Repo `segno-testdata`, weil Notenausgaben
+  geschützt sein können. Wer Zugriff hat, klont es neben dieses Repo und verlinkt es:
+
+```bash
+ln -s ../../segno-testdata testdata/private
+```
 
 ## Echte Seite aufnehmen
 
