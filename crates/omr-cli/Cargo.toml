@@ -1,0 +1,13 @@
+[package]
+name = "omr-cli"
+description = "Kommandozeile zum Testen der Notenblatt-Erkennung"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "segno"
+path = "src/main.rs"
+
+[dependencies]
+omr-core.workspace = true
+image = { workspace = true, features = ["png", "jpeg", "tiff", "bmp", "webp"] }

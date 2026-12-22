@@ -1,0 +1,11 @@
+[package]
+name = "omr-core"
+description = "Heuristische Notenblatt-Erkennung (ohne ML)"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+image.workspace = true
+
+[dev-dependencies]
+omr-testkit.workspace = true

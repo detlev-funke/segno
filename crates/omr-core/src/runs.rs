@@ -1,0 +1,140 @@
+//! Vertikale Lauflängen und daraus geschätzte Grundmaße des Notensatzes.
+
+use crate::binarize::BinaryImage;
+
+/// Zusammenhängender schwarzer Lauf in einer Spalte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub start: u32,
+    pub len: u32,
+}
+
+impl Run {
+    /// Mitte des Laufs; Pixel y deckt dabei den Bereich [y, y+1) ab.
+    pub fn center(&self) -> f32 {
+        self.start as f32 + self.len as f32 / 2.0
+    }
+}
+
+/// Alle schwarzen vertikalen Läufe, spaltenweise und von oben nach unten sortiert.
+pub struct ColumnRuns {
+    runs: Vec<Run>,
+    offsets: Vec<usize>,
+}
+
+impl ColumnRuns {
+    pub fn new(img: &BinaryImage) -> Self {
+        let mut columns: Vec<Vec<Run>> = vec![Vec::new(); img.width()];
+        let mut open: Vec<Option<u32>> = vec![None; img.width()];
+        // Zeilenweise durchlaufen ist deutlich cachefreundlicher als spaltenweise.
+        for y in 0..img.height() {
+            for x in 0..img.width() {
+                match (img.get(x, y), open[x]) {
+                    (true, None) => open[x] = Some(y as u32),
+                    (false, Some(start)) => {
+                        columns[x].push(Run { start, len: y as u32 - start });
+                        open[x] = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut runs = Vec::new();
+        let mut offsets = vec![0];
+        for (mut column, open) in columns.into_iter().zip(open) {
+            if let Some(start) = open {
+                column.push(Run { start, len: img.height() as u32 - start });
+            }
+            runs.extend(column);
+            offsets.push(runs.len());
+        }
+        Self { runs, offsets }
+    }
+
+    pub fn width(&self) -> usize {
+        self.offsets.len() - 1
+    }
+
+    pub fn column(&self, x: usize) -> &[Run] {
+        &self.runs[self.offsets[x]..self.offsets[x + 1]]
+    }
+}
+
+/// Grundmaße in Pixeln.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scale {
+    /// Dicke einer Notenlinie.
+    pub thickness: f32,
+    /// Abstand von Linienmitte zu Linienmitte.
+    pub spacing: f32,
+}
+
+/// Schätzt Liniendicke und -abstand der Seite.
+///
+/// Statt schwarze und weiße Läufe getrennt zu zählen, wird die häufigste *Summe* benachbarter
+/// Läufe gesucht: Sie bleibt stabil, auch wenn die Liniendicke durch den Schwellwert schwankt.
+/// Der Wert ist nur ein Startpunkt; die Linienerkennung misst den Abstand lokal nach.
+pub fn estimate_scale(runs: &ColumnRuns) -> Option<Scale> {
+    const MIN_SPACING: usize = 5;
+    const MAX_SPACING: usize = 200;
+    const MIN_SAMPLES: u32 = 200;
+    let mut hist = vec![0u32; MAX_SPACING + 2];
+    let pairs = || {
+        (0..runs.width()).flat_map(|x| {
+            runs.column(x).windows(2).flat_map(|w| {
+                let period = w[1].start - w[0].start;
+                let period_below = w[1].start + w[1].len - w[0].start - w[0].len;
+                [(period, w[0].len), (period_below, w[1].len)]
+            })
+        })
+    };
+    for (period, _) in pairs() {
+        if (MIN_SPACING..=MAX_SPACING).contains(&(period as usize)) {
+            hist[period as usize] += 1;
+        }
+    }
+    let smooth = |i: usize| hist[i - 1] + 2 * hist[i] + hist[i + 1];
+    let mode = (MIN_SPACING..=MAX_SPACING).max_by_key(|&i| smooth(i))?;
+    let near = mode - 1..=mode + 1;
+    let count: u32 = hist[near.clone()].iter().sum();
+    if count < MIN_SAMPLES {
+        return None;
+    }
+    let spacing = near.clone().map(|i| i as f32 * hist[i] as f32).sum::<f32>() / count as f32;
+
+    let mut thick = vec![0u32; mode + 2];
+    for (period, black) in pairs() {
+        if near.contains(&(period as usize)) && (black as usize) <= mode / 2 {
+            thick[black as usize] += 1;
+        }
+    }
+    let t = (1..=mode / 2).max_by_key(|&i| thick[i])?;
+    let lo = t.saturating_sub(1).max(1);
+    let n: u32 = thick[lo..=t + 1].iter().sum();
+    let thickness = (lo..=t + 1).map(|i| i as f32 * thick[i] as f32).sum::<f32>() / n.max(1) as f32;
+    Some(Scale { thickness: thickness.max(1.0), spacing })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runs_include_image_borders() {
+        let img = BinaryImage::from_fn(1, 6, |_, y| matches!(y, 0 | 3 | 4 | 5));
+        assert_eq!(ColumnRuns::new(&img).column(0), &[Run { start: 0, len: 1 }, Run { start: 3, len: 3 }]);
+    }
+
+    #[test]
+    fn scale_of_clean_staff() {
+        let img = BinaryImage::from_fn(300, 100, |_, y| (20..80).contains(&y) && (y - 20) % 12 < 2);
+        let s = estimate_scale(&ColumnRuns::new(&img)).unwrap();
+        assert!((s.spacing - 12.0).abs() < 0.01 && (s.thickness - 2.0).abs() < 0.01, "{s:?}");
+    }
+
+    #[test]
+    fn no_scale_on_empty_page() {
+        let img = BinaryImage::from_fn(300, 100, |_, _| false);
+        assert!(estimate_scale(&ColumnRuns::new(&img)).is_none());
+    }
+}

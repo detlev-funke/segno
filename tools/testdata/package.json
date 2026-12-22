@@ -1,0 +1,11 @@
+{
+  "name": "segno-testdata",
+  "private": true,
+  "type": "module",
+  "description": "Erzeugt synthetische Notenseiten (PNG) mit Ground Truth (JSON) aus MusicXML",
+  "scripts": { "generate": "node generate.mjs" },
+  "dependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "verovio": "^6.5.0"
+  }
+}

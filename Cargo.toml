@@ -1,0 +1,17 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+omr-core = { path = "crates/omr-core" }
+omr-testkit = { path = "crates/omr-testkit" }
+# Ohne Codecs: der Kern arbeitet nur auf Pixeln, Dateiformate sind Sache der Frontends.
+image = { version = "0.25", default-features = false }
+
+# Bildverarbeitung ist unoptimiert zu langsam für die Tests.
+[profile.dev]
+opt-level = 2
