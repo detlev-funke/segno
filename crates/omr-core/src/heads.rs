@@ -6,7 +6,7 @@
 
 use crate::barlines::{Barline, measure_index};
 use crate::dewarp::DewarpOptions;
-use crate::symbols::{CleanStaff, Span, spans};
+use crate::symbols::{CleanStaff, Cover, Span, spans};
 
 /// Possible value with its probability; decisions are left to the rhythm solver.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,7 +55,7 @@ const HEAD: (f32, f32) = (0.62, 0.46);
 const WHOLE: (f32, f32) = (0.85, 0.48);
 const CUE_SIZE: f32 = 0.75;
 /// Clef at the start of the line; no note can come before it.
-const CLEF_WIDTH: f32 = 3.0;
+const CLEF_WIDTH: f32 = 3.6;
 
 /// Searches the heads between the barlines, which are already known.
 pub fn detect_heads(staves: &[CleanStaff], barlines: &[Barline]) -> Vec<NoteHead> {
@@ -106,6 +106,7 @@ pub(crate) struct Template {
     size: f32,
     pub inside: Vec<Span>,
     core: Vec<Span>,
+    rim: Vec<Span>,
     /// To the left and right of the head.
     pub left: Vec<Span>,
     pub right: Vec<Span>,
@@ -131,6 +132,7 @@ impl Template {
             size,
             inside: spans(reach, |x, y| d(x, y) <= 0.9),
             core: spans(reach, |x, y| d(x, y) <= 0.65),
+            rim: spans(reach, |x, y| (0.75..=1.0).contains(&d(x, y))),
             left: spans(reach, |x, y| side(-x, y)),
             right: spans(reach, side),
             left_corners: spans(reach, |x, y| x < 0.0 && corner(x, y)),
@@ -157,6 +159,8 @@ struct StaffFinder<'a> {
     whole: Template,
     steps: std::ops::RangeInclusive<i32>,
     first_x: f32,
+    /// Width of the dark horizontal run at each pixel, 0 on paper.
+    runs: Vec<u16>,
 }
 
 /// Minimum quality of a head on a stem and of a whole note.
@@ -164,6 +168,10 @@ const MIN_SCORE: f32 = 0.72;
 const MIN_WHOLE: f32 = 0.8;
 /// Cue size is rare and easily confused with parts of other symbols.
 const MIN_CUE: f32 = 0.86;
+/// Minimum ink coverage of the rim around the hole of half and whole notes.
+const MIN_RIM: f32 = 0.7;
+/// Coverage from which a pixel can belong to a stem. Thin strokes are pale in blurred photos.
+const MIN_INK: f32 = 0.3;
 
 impl<'a> StaffFinder<'a> {
     fn new(staff: &'a CleanStaff, index: usize, bars: Vec<Barline>) -> Self {
@@ -180,19 +188,21 @@ impl<'a> StaffFinder<'a> {
             index,
             s,
             first_x,
+            runs: run_widths(&staff.cover),
         }
     }
 
     fn find(&self) -> Vec<NoteHead> {
         let mut found: Vec<NoteHead> = Vec::new();
-        let mut stems = self.stems();
+        let strokes = self.strokes();
+        let mut stems = without_accidentals(&strokes, self.s);
         stems.retain(|m| !self.on_barline(m.x));
         for stem in &stems {
             for head in self.heads_on(stem) {
                 self.merge(&mut found, head);
             }
         }
-        for head in self.whole_notes(&stems) {
+        for head in self.whole_notes(&strokes) {
             self.merge(&mut found, head);
         }
         found.retain(|h| !self.on_barline(h.x));
@@ -223,29 +233,11 @@ impl<'a> StaffFinder<'a> {
     }
 
     /// Long, thin vertical strokes, usually stems.
-    fn stems(&self) -> Vec<Stem> {
+    fn strokes(&self) -> Vec<Stem> {
         const MIN_STROKE: f32 = 1.6;
-        const MAX_WIDTH: f32 = 0.32;
         const MAX_GAP: usize = 4;
-        let img = &self.staff.ink;
-        let (w, h) = (img.width(), img.height());
-        // Width of the horizontal run at each position
-        let mut width = vec![0u16; w * h];
-        for y in 0..h {
-            let mut x = 0;
-            while x < w {
-                let start = x;
-                while x < w && img.get(x, y) {
-                    x += 1;
-                }
-                (start..x).for_each(|i| width[y * w + i] = (x - start) as u16);
-                x += 1;
-            }
-        }
-        let thin = |x: usize, y: usize| {
-            let n = width[y * w + x] as f32;
-            n > 0.0 && n <= (MAX_WIDTH * self.s).max(3.0)
-        };
+        let cover = &self.staff.cover;
+        let (w, h) = (cover.width(), cover.height());
         struct Column {
             stem: Stem,
             weight: usize,
@@ -253,23 +245,39 @@ impl<'a> StaffFinder<'a> {
         let mut columns: Vec<Column> = Vec::new();
         for x in 1..w - 1 {
             // Slightly slanted stems: neighboring columns count too.
-            let black = |y: usize| img.get(x - 1, y) || img.get(x, y) || img.get(x + 1, y);
+            let black = |y: usize| self.runs[y * w + x - 1..=y * w + x + 1].iter().any(|&n| n > 0);
             let mut y = 0;
             while y < h {
-                if !black(y) {
+                if !black(y) || !cover.known(y) {
                     y += 1;
                     continue;
                 }
-                let (start, mut end) = (y, y);
-                while y < h && y - end <= MAX_GAP {
-                    if black(y) {
-                        end = y;
+                // At line height it is always dark, so a stroke can neither start, end nor break there.
+                let (start, mut end, mut gap) = (y, y, 0);
+                while y < h && gap <= MAX_GAP {
+                    if cover.known(y) {
+                        if black(y) {
+                            (end, gap) = (y, 0);
+                        } else {
+                            gap += 1;
+                        }
                     }
                     y += 1;
                 }
-                let thin_rows = (start..=end).filter(|&y| (x - 1..=x + 1).any(|x| thin(x, y))).count();
-                if (end - start) as f32 >= MIN_STROKE * self.s && thin_rows as f32 >= 1.4 * self.s {
-                    let weight = (start..=end).filter(|&y| thin(x, y)).count();
+                // Strokes ending at a line reach at least into it.
+                let band = (0.15 * self.s) as usize;
+                let (mut start, mut end) = (start, end);
+                if start > band && !cover.known(start - 1) {
+                    start -= band;
+                }
+                if end + band < h - 1 && !cover.known(end + 1) {
+                    end += band;
+                }
+                let thin_rows = (start..=end)
+                    .filter(|&y| (x - 1..=x + 1).any(|x| self.thin(x, y)))
+                    .count();
+                if (end - start) as f32 >= MIN_STROKE * self.s && thin_rows as f32 >= 1.0 * self.s {
+                    let weight = (start..=end).filter(|&y| self.thin(x, y)).count();
                     columns.push(Column {
                         stem: Stem {
                             x: x as f32 + 0.5,
@@ -291,17 +299,34 @@ impl<'a> StaffFinder<'a> {
             }
         }
         stems.sort_by(|a, b| a.x.total_cmp(&b.x));
-        // Sharps and naturals: two short strokes close together.
-        let twins = |a: &Stem, b: &Stem| {
-            let overlap = a.bottom.min(b.bottom) - a.top.max(b.top);
-            let short = |s: &Stem| s.bottom - s.top < 3.2 * self.s;
-            (0.3 * self.s..0.8 * self.s).contains(&(a.x - b.x).abs()) && overlap > 1.2 * self.s && short(a) && short(b)
-        };
         stems
-            .iter()
-            .filter(|a| !stems.iter().any(|b| twins(a, b)))
-            .copied()
-            .collect()
+    }
+
+    /// Is the dark run at this pixel narrow enough for a stem?
+    fn thin(&self, x: usize, y: usize) -> bool {
+        const MAX_WIDTH: f32 = 0.32;
+        let n = self.runs[y * self.staff.cover.width() + x] as f32;
+        n > 0.0 && n <= (MAX_WIDTH * self.s).max(3.0)
+    }
+
+    /// Next to the last head, a stem is a thin line. Rests and letters are thick there.
+    fn leaves_head_thin(&self, stem: &Stem, y: f32, size: f32, up: bool) -> bool {
+        const CLEARANCE: f32 = 0.7;
+        const LENGTH: f32 = 0.6;
+        const MIN_THIN: f32 = 0.6;
+        let s = self.s;
+        let sign = if up { -1.0 } else { 1.0 };
+        let x = stem.x as usize;
+        let (mut thin, mut n) = (0, 0);
+        for d in 0..(LENGTH * s) as i32 {
+            let y = y + sign * (CLEARANCE * size * s + d as f32);
+            if y < 0.0 || y as usize >= self.staff.cover.height() || !self.staff.cover.known(y as usize) {
+                continue;
+            }
+            n += 1;
+            thin += (x - 1..=x + 1).any(|x| self.thin(x, y as usize)) as i32;
+        }
+        thin as f32 >= MIN_THIN * n as f32
     }
 
     /// Best head on a step near `x`. `far_left`: the left side has to be white.
@@ -317,7 +342,16 @@ impl<'a> StaffFinder<'a> {
         for dy in -jy..=jy {
             for dx in -jx..=jx {
                 let (x, y) = (x + dx as f32, y0 + dy as f32);
-                let inside = self.staff.cover_solid.mean(x, y, &t.inside);
+                let mut inside = self.staff.cover_solid.mean(x, y, &t.inside);
+                // Small gaps in the rim let the hole leak, so that it is not filled. Then the rim alone counts.
+                if 1.0 - self.staff.cover.mean(x, y, &t.core) > 0.35 {
+                    let rim = self.staff.cover.mean(x, y, &t.rim);
+                    inside = inside.max(rim + 0.1);
+                    // Gaps between other symbols can be filled as well, but have no rim.
+                    if rim < MIN_RIM {
+                        continue;
+                    }
+                }
                 if inside < 0.6 {
                     continue;
                 }
@@ -326,9 +360,10 @@ impl<'a> StaffFinder<'a> {
                 } else {
                     (&t.right, &t.right_corners)
                 };
-                let far = self.staff.cover_solid.mean(x, y, far);
+                // Not `cover_solid`: the gap between a head and an accidental can be filled like a hole.
+                let far = self.staff.cover.mean(x, y, far);
                 // Beams and thick strokes also fill the corners next to the oval.
-                let corners = self.staff.cover_solid.mean(x, y, corners);
+                let corners = self.staff.cover.mean(x, y, corners);
                 let score = inside - 0.6 * far - 0.7 * corners - 0.004 * (dx.abs() + dy.abs()) as f32;
                 if score > best.score {
                     best = Hit { step, x, y, score };
@@ -357,14 +392,14 @@ impl<'a> StaffFinder<'a> {
 
     /// Heads of a chord on a stem with the given direction.
     fn chord(&self, stem: &Stem, direction: StemDirection, t: &Template) -> Vec<Hit> {
-        const END_TOLERANCE: f32 = 0.7;
+        const END_TOLERANCE: f32 = 0.85;
         let s = self.s;
         let up = direction == StemDirection::Up;
         // Cue notes have shorter stems, but have to match better in return.
         let (min_score, min_length, min_free) = if t.size < 1.0 {
             (MIN_CUE, 1.6, 1.1)
         } else {
-            (MIN_SCORE, 2.3, 1.6)
+            (MIN_SCORE, 1.6, 1.3)
         };
         if stem.bottom - stem.top < min_length * s {
             return Vec::new();
@@ -401,6 +436,12 @@ impl<'a> StaffFinder<'a> {
         if !main.iter().any(|h| (h.y - end).abs() <= END_TOLERANCE * s) {
             return Vec::new();
         }
+        let short = |h: &Hit| stem.bottom - stem.top < 2.3 * s || (h.y - free).abs() < 1.6 * s;
+        // A broken or cramped stem is only trusted next to a head that clearly is one.
+        let clear = |h: &Hit| h.score >= 0.8 && 1.0 - self.staff.cover.mean(h.x, h.y, &t.core) > 0.3;
+        if t.size == 1.0 && main.iter().any(|h| short(h) && !clear(h)) {
+            return Vec::new();
+        }
         // Seconds: the neighboring head is on the other side of the stem.
         let mut hits = main.clone();
         for h in score(other_x, !up).into_iter().flatten() {
@@ -408,12 +449,21 @@ impl<'a> StaffFinder<'a> {
                 hits.push(h);
             }
         }
+        let last = hits
+            .iter()
+            .min_by(|a, b| (a.y - free).abs().total_cmp(&(b.y - free).abs()));
+        let long = stem.bottom - stem.top >= 3.0 * s;
+        if !long && !last.is_some_and(|h| self.leaves_head_thin(stem, h.y, t.size, up)) {
+            return Vec::new();
+        }
         hits
     }
 
     /// Outside the staff there has to be a ledger line at every line position up to the head.
     fn has_ledgers(&self, h: &Hit, t: &Template) -> bool {
         const MIN_SHARE: f32 = 0.75;
+        /// Thin lines are pale in blurred photos; this much ink counts as a complete line.
+        const FULL: f32 = 0.4;
         let half = (0.75 * t.size * self.s) as i32;
         let sign = h.step.signum();
         (6..=h.step.abs()).step_by(2).all(|k| {
@@ -425,13 +475,14 @@ impl<'a> StaffFinder<'a> {
                 .map(|dx| {
                     let x = (h.x as i32 + dx).clamp(0, self.staff.ink.width() as i32 - 1) as usize;
                     let reach = (0.16 * self.s) as i32;
-                    (-reach..=reach).any(|dy| {
-                        let y = y as i32 + dy;
-                        y >= 0 && (y as usize) < self.staff.ink.height() && self.staff.ink.get(x, y as usize)
-                    })
+                    (-reach..=reach)
+                        .map(|dy| y as i32 + dy)
+                        .filter(|&y| y >= 0 && (y as usize) < self.staff.cover.height())
+                        .fold(0.0f32, |m, y| m.max(self.staff.cover.at(x, y as usize)))
+                        .min(1.0)
                 })
                 .collect::<Vec<_>>();
-            covered.iter().filter(|&&c| c).count() as f32 >= MIN_SHARE * covered.len() as f32
+            covered.iter().map(|c| (c / FULL).min(1.0)).sum::<f32>() >= MIN_SHARE * covered.len() as f32
         })
     }
 
@@ -470,7 +521,7 @@ impl<'a> StaffFinder<'a> {
     }
 
     /// Ovals with a hole, without a stem and with free space around them.
-    fn whole_notes(&self, stems: &[Stem]) -> Vec<NoteHead> {
+    fn whole_notes(&self, strokes: &[Stem]) -> Vec<NoteHead> {
         let t = &self.whole;
         let s = self.s;
         let mut out: Vec<NoteHead> = Vec::new();
@@ -494,9 +545,10 @@ impl<'a> StaffFinder<'a> {
                 let corners = [&t.left_corners, &t.right_corners].map(|c| self.staff.cover_solid.mean(x, y, c));
                 let score = inside - 0.6 * sides - 0.4 * corners[0].max(corners[1]);
                 let white = 1.0 - self.staff.cover.mean(x, y, &t.core);
-                if score >= MIN_WHOLE && (0.12..0.8).contains(&white) {
+                let rim = self.staff.cover.mean(x, y, &t.rim);
+                if score >= MIN_WHOLE && (0.12..0.8).contains(&white) && rim >= MIN_RIM {
                     let h = Hit { step, x, y, score };
-                    let stemmed = stems
+                    let stemmed = strokes
                         .iter()
                         .any(|m| (m.x - x).abs() < 1.1 * s && m.top - 0.5 * s < y && m.bottom + 0.5 * s > y);
                     if !stemmed && self.has_ledgers(&h, t) {
@@ -508,6 +560,40 @@ impl<'a> StaffFinder<'a> {
         }
         out
     }
+}
+
+/// Drops the strokes of sharps and naturals: two short ones close together.
+fn without_accidentals(strokes: &[Stem], s: f32) -> Vec<Stem> {
+    let twins = |a: &Stem, b: &Stem| {
+        let overlap = a.bottom.min(b.bottom) - a.top.max(b.top);
+        let short = |m: &Stem| m.bottom - m.top < 3.2 * s;
+        // A stem and its flag run side by side too, but are not equally long.
+        let shift = (a.top - b.top).abs().max((a.bottom - b.bottom).abs());
+        (0.3 * s..0.8 * s).contains(&(a.x - b.x).abs()) && overlap > 1.2 * s && shift < 0.8 * s && short(a) && short(b)
+    };
+    strokes
+        .iter()
+        .filter(|a| !strokes.iter().any(|b| twins(a, b)))
+        .copied()
+        .collect()
+}
+
+/// For each pixel, the width of the dark horizontal run it belongs to.
+fn run_widths(cover: &Cover) -> Vec<u16> {
+    let (w, h) = (cover.width(), cover.height());
+    let mut out = vec![0u16; w * h];
+    for y in 0..h {
+        let mut x = 0;
+        while x < w {
+            let start = x;
+            while x < w && cover.at(x, y) >= MIN_INK {
+                x += 1;
+            }
+            (start..x).for_each(|i| out[y * w + i] = (x - start) as u16);
+            x += 1;
+        }
+    }
+    out
 }
 
 /// Best selection without two heads on neighboring steps (they would overlap).

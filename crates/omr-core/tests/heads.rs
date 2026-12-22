@@ -92,16 +92,12 @@ fn evaluate(label: &str, page: &Page) -> Score {
     score
 }
 
-/// Dense chords in degraded images still lose too many heads. Raise these limits as detection improves.
-const KNOWN_WEAK: [(&str, f32); 2] = [("piano/scan", 0.94), ("piano/photo", 0.945)];
-
 fn check(name: &str) {
     let mut failures = Vec::new();
     for (case, distort) in CASES {
         let label = format!("{name}/{case}");
         let r = evaluate(&label, &distort(load(name)));
-        let min_recall = KNOWN_WEAK.iter().find(|w| w.0 == label).map_or(0.97, |w| w.1);
-        if r.recall() < min_recall || r.precision() < 0.97 || r.kinds() < 0.97 {
+        if r.recall() < 0.98 || r.precision() < 0.97 || r.kinds() < 0.99 {
             failures.push(label);
         }
     }
@@ -137,7 +133,7 @@ fn real_pages() {
     for (name, page) in pages {
         let r = evaluate(&name, &page);
         assert!(
-            r.recall() >= 0.95 && r.precision() >= 0.95 && r.kinds() >= 0.95,
+            r.recall() >= 0.99 && r.precision() >= 0.99 && r.kinds() >= 0.99,
             "{name}: not accurate enough"
         );
     }

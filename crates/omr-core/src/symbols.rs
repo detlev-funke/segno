@@ -68,6 +68,11 @@ impl Cover {
         self.height
     }
 
+    /// `false` at the height of staff and ledger lines.
+    pub fn known(&self, y: usize) -> bool {
+        self.known[y]
+    }
+
     pub fn at(&self, x: usize, y: usize) -> f32 {
         let row = y * (self.width + 1);
         self.sums[row + x + 1] - self.sums[row + x]
