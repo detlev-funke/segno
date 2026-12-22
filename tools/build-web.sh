@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Builds the web page into dist/: static files, the recognition as WASM and the synthetic pages as examples.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+cargo build --release -p omr-wasm --target wasm32-unknown-unknown
+rm -rf dist
+mkdir -p dist/examples
+cp web/* dist/
+cp target/wasm32-unknown-unknown/release/omr_wasm.wasm dist/
+# Listed one by one: only these generated pages may be published.
+for page in melody rhythm lyrics piano ledger; do
+  cp "testdata/fixtures/$page.png" dist/examples/
+done
+cargo run --release -q -p omr-testkit --example distort -- rhythm photo dist/examples/rhythm-photo.jpg
+du -sh dist

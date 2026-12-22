@@ -1,7 +1,7 @@
-//! Measures notes, rests and accidentals against the ground truth.
+//! Measures all symbols except the staves against the ground truth, with a single recognition per page.
 
-use omr_core::{Accidental, AccidentalKind, HeadKind, NoteHead, Rest, recognize};
-use omr_testkit::{CASES, Page, TruthHead, TruthKind, TruthSign, load, load_real};
+use omr_core::{Accidental, AccidentalKind, Barline, BarlineKind, Dynamic, HeadKind, NoteHead, Rest, Staff, recognize};
+use omr_testkit::{CASES, Page, TruthBar, TruthBarline, TruthHead, TruthKind, TruthSign, load, load_real};
 
 #[derive(Default)]
 struct Score {
@@ -15,6 +15,9 @@ struct Score {
     accidental_errors: usize,
     /// The same for rests; wrong value or dots count as both too.
     rest_errors: usize,
+    /// Missing, spurious and misclassified barlines and dynamics.
+    barline_errors: usize,
+    dynamics_errors: usize,
     /// Heads with a wrong note value or number of dots.
     wrong_values: usize,
 }
@@ -44,6 +47,71 @@ fn same_kind(t: TruthKind, k: HeadKind) -> bool {
     )
 }
 
+fn same_bar(t: TruthBar, k: BarlineKind) -> bool {
+    matches!(
+        (t, k),
+        (TruthBar::Single, BarlineKind::Single)
+            | (TruthBar::Double, BarlineKind::Double)
+            | (TruthBar::Final, BarlineKind::Final)
+            | (TruthBar::RepeatStart, BarlineKind::RepeatStart)
+            | (TruthBar::RepeatEnd, BarlineKind::RepeatEnd)
+    )
+}
+
+/// Missing, spurious and misclassified barlines.
+fn barline_errors(label: &str, page: &Page, staves: &[Staff], mut found: Vec<Barline>) -> usize {
+    let (mut missed, mut wrong): (Vec<&TruthBarline>, Vec<(&TruthBarline, BarlineKind)>) = Default::default();
+    for t in &page.barlines {
+        let s = staves[t.staff].spacing_at(t.x);
+        match found
+            .iter()
+            .position(|b| b.staff == t.staff && (b.x - t.x).abs() < 0.5 * s)
+        {
+            Some(i) => {
+                let b = found.swap_remove(i);
+                if !same_bar(t.kind, b.kind) {
+                    wrong.push((t, b.kind));
+                }
+            }
+            None => missed.push(t),
+        }
+    }
+    println!(
+        "{label:32} {} barlines: {} missing, {} spurious, {} wrong kind",
+        page.barlines.len(),
+        missed.len(),
+        found.len(),
+        wrong.len()
+    );
+    missed.iter().for_each(|t| println!("   no bar   {t:?}"));
+    found.iter().for_each(|b| println!("   bad bar  {b:?}"));
+    wrong.iter().for_each(|w| println!("   bar kind {w:?}"));
+    missed.len() + found.len() + wrong.len()
+}
+
+/// Missing and spurious marks; a wrong mark counts as both.
+fn dynamics_errors(label: &str, page: &Page, mut found: Vec<Dynamic>, s: f32) -> usize {
+    let reach = if page.exact { (0.8, 0.8) } else { (4.5, 12.0) };
+    let mut missed = Vec::new();
+    for t in &page.dynamics {
+        let near = |x: f32, y: f32| (x - t.x).abs() < reach.0 * s && (y - t.y).abs() < reach.1 * s;
+        match found.iter().position(|d| d.mark == t.mark && near(d.x, d.y)) {
+            Some(i) => drop(found.swap_remove(i)),
+            None => missed.push(t),
+        }
+    }
+    println!(
+        "{label:32} {} dynamics: {} missing, {} spurious",
+        page.dynamics.len(),
+        missed.len(),
+        found.len()
+    );
+    missed.iter().for_each(|t| println!("   no mark  {t:?}"));
+    found.iter().for_each(|d| println!("   bad mark {d:?}"));
+    missed.len() + found.len()
+}
+
+/// Missing and spurious accidentals.
 fn accidental_errors(label: &str, page: &Page, mut found: Vec<Accidental>, s: f32) -> usize {
     // On real pages, only the note to the right of the sign is known.
     let reach = if page.exact { -0.5 * s..0.5 * s } else { -9.0 * s..0.0 };
@@ -106,6 +174,13 @@ fn evaluate(label: &str, page: &Page) -> Score {
             label,
             page,
             result.accidentals,
+            staves[0].spacing_at(page.image.width() as f32 / 2.0),
+        ),
+        barline_errors: barline_errors(label, page, staves, result.barlines),
+        dynamics_errors: dynamics_errors(
+            label,
+            page,
+            result.dynamics,
             staves[0].spacing_at(page.image.width() as f32 / 2.0),
         ),
         rest_errors: rest_errors(
@@ -182,6 +257,8 @@ fn check(name: &str) {
             || r.values() < 0.95
             || r.accidental_errors > 4
             || r.rest_errors > 0
+            || r.barline_errors > 0
+            || r.dynamics_errors > 0
         {
             failures.push(label);
         }
@@ -228,7 +305,9 @@ fn real_pages() {
                 && r.kinds() >= 0.99
                 && r.values() >= 0.99
                 && r.accidental_errors == 0
-                && r.rest_errors == 0,
+                && r.rest_errors == 0
+                && r.barline_errors == 0
+                && r.dynamics_errors == 0,
             "{name}: not accurate enough"
         );
     }

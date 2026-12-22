@@ -1,0 +1,132 @@
+//! Recognition for the browser: gray pixels in, JSON out. See `web/worker.js` for the calling side.
+
+use image::GrayImage;
+use omr_core::{AccidentalKind, BarlineKind, HeadKind, Page, Staff, StemDirection, recognize};
+use serde_json::{Value, json};
+use std::cell::RefCell;
+
+thread_local! {
+    static PIXELS: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static RESULT: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+/// Makes room for the gray image and returns its address.
+#[unsafe(no_mangle)]
+pub extern "C" fn pixels(len: usize) -> *mut u8 {
+    PIXELS.with_borrow_mut(|p| {
+        p.clear();
+        p.resize(len, 255);
+        p.as_mut_ptr()
+    })
+}
+
+/// Recognizes the image written to [`pixels`] and returns the length of the JSON at [`result`].
+#[unsafe(no_mangle)]
+pub extern "C" fn run(width: u32, height: u32) -> usize {
+    let raw = PIXELS.take();
+    let json = GrayImage::from_raw(width, height, raw).map_or_else(String::new, |img| to_json(&recognize(&img)));
+    RESULT.with_borrow_mut(|r| {
+        *r = json;
+        r.len()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn result() -> *const u8 {
+    RESULT.with_borrow(|r| r.as_ptr())
+}
+
+fn round(v: f32) -> f64 {
+    (v as f64 * 10.0).round() / 10.0
+}
+
+/// Lines from top to bottom as points at the same x positions.
+fn staff_lines(s: &Staff) -> Value {
+    let n = ((s.x1 - s.x0) / (4.0 * s.spacing_at(s.x0)).max(1.0)).ceil().max(1.0) as usize;
+    let xs = (0..=n).map(|i| s.x0 + (s.x1 - s.x0) * i as f32 / n as f32);
+    let xs: Vec<f32> = xs.collect();
+    let line = |t: i32| -> Vec<[f64; 2]> { xs.iter().map(|&x| [round(x), round(s.y_at(t as f32, x))]).collect() };
+    (-2..=2).map(line).collect()
+}
+
+fn accidental(kind: AccidentalKind) -> &'static str {
+    match kind {
+        AccidentalKind::Flat => "flat",
+        AccidentalKind::Natural => "natural",
+        AccidentalKind::Sharp => "sharp",
+    }
+}
+
+pub fn to_json(page: &Page) -> String {
+    let spacing = |staff: usize, x: f32| page.staves[staff].spacing_at(x);
+    let bar = |k: BarlineKind| match k {
+        BarlineKind::Single => "single",
+        BarlineKind::Double => "double",
+        BarlineKind::Final => "final",
+        BarlineKind::RepeatStart => "repeat start",
+        BarlineKind::RepeatEnd => "repeat end",
+        BarlineKind::RepeatBoth => "repeat end and start",
+    };
+    let staves: Vec<Value> = page
+        .staves
+        .iter()
+        .map(|s| json!({"lines": staff_lines(s), "s": round(s.spacing_at((s.x0 + s.x1) / 2.0))}))
+        .collect();
+    let barlines: Vec<Value> = page
+        .barlines
+        .iter()
+        .map(|b| {
+            json!({"staff": b.staff, "x": round(b.x), "y": round(b.y), "s": round(spacing(b.staff, b.x)), "kind": bar(b.kind)})
+        })
+        .collect();
+    let dynamics: Vec<Value> = page
+        .dynamics
+        .iter()
+        .map(|d| {
+            json!({"staff": d.staff, "x": round(d.x), "y": round(d.y), "w": round(d.half_width), "h": round(d.half_height), "mark": d.mark})
+        })
+        .collect();
+    let accidentals: Vec<Value> = page
+        .accidentals
+        .iter()
+        .map(|a| {
+            json!({"staff": a.staff, "x": round(a.x), "y": round(a.y), "w": round(a.half_width), "above": round(a.above),
+                "below": round(a.below), "kind": accidental(a.kind), "step": a.step})
+        })
+        .collect();
+    let rests: Vec<Value> = page
+        .rests
+        .iter()
+        .map(|r| {
+            json!({"staff": r.staff, "measure": r.measure, "x": round(r.x), "y": round(r.y), "w": round(r.half_width),
+                "h": round(r.half_height), "value": r.value, "dots": r.dots})
+        })
+        .collect();
+    let notes: Vec<Value> = page
+        .heads
+        .iter()
+        .map(|h| {
+            let stem = h.stem.map(|s| if s == StemDirection::Up { "up" } else { "down" });
+            json!({"staff": h.staff, "measure": h.measure, "x": round(h.x), "y": round(h.y),
+                "s": round(h.size * spacing(h.staff, h.x)), "step": h.step, "filled": h.kind[0].value == HeadKind::Filled,
+                "value": h.value, "dots": h.dots, "beam": h.beam, "cue": h.size < 0.9, "stem": stem,
+                "accidental": h.accidental.map(accidental)})
+        })
+        .collect();
+    json!({"staves": staves, "barlines": barlines, "dynamics": dynamics, "accidentals": accidentals, "rests": rests,
+        "notes": notes})
+    .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_page_gives_empty_lists() {
+        let page = recognize(&GrayImage::from_pixel(300, 300, image::Luma([255])));
+        let json: Value = serde_json::from_str(&to_json(&page)).unwrap();
+        assert_eq!(json["notes"], json!([]));
+        assert_eq!(json["staves"], json!([]));
+    }
+}

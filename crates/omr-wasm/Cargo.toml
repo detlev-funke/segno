@@ -1,0 +1,13 @@
+[package]
+name = "omr-wasm"
+description = "Recognition for the browser, with plain exports instead of generated bindings"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+omr-core.workspace = true
+image.workspace = true
+serde_json = "1"

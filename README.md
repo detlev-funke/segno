@@ -12,6 +12,7 @@ Clefs, time signatures and the MusicXML output are still missing.
 |---|---|
 | `crates/omr-core` | Recognition, without file I/O, meant to build for WASM too |
 | `crates/omr-cli` | Command line tool `segno` with debug images |
+| `crates/omr-wasm`, `web` | Test page that runs the recognition in the browser |
 | `crates/omr-testkit` | Loads test pages and distorts them (rotation, curl, perspective, noise, shadow) |
 | `testdata/fixtures` | Synthetic pages: MusicXML, PNG and the true positions of lines, barlines and heads |
 | `testdata/private` | Real scans and photos, not checked in because they may be copyrighted |
@@ -34,6 +35,15 @@ Draws what is still wrong on a test page:
 ```bash
 cargo run --release -p omr-core --example errors -- piano scan errors.png
 ```
+
+Builds the browser version into `dist/`; a local web server such as `python3 -m http.server -d dist` shows it:
+
+```bash
+tools/build-web.sh
+```
+
+Every push to `main` runs the tests and then deploys this page to GitHub Pages, see `.github/workflows/pages.yml`.
+In the repository settings, *Pages → Source* has to be set to *GitHub Actions* once.
 
 ## Third-party material
 
