@@ -1,4 +1,4 @@
-// MusicXML -> Verovio (SVG) -> PNG + ground truth for staff lines, barlines, noteheads and dynamics.
+// MusicXML -> Verovio (SVG) -> PNG + ground truth for staff lines, barlines, noteheads, accidentals and dynamics.
 // Usage: npm run generate   (writes to testdata/fixtures)
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -117,6 +117,7 @@ function pageTruth(svg, pxWidth) {
     staves: staves.map((s) => ({ x0: round((s.x0 + tx) * k), x1: round((s.x1 + tx) * k), ys: s.ys.map((y) => round((y + ty) * k)) })),
     barlines: barlineTruth(margin, staves).map((b) => ({ ...b, x: round((b.x + tx) * k) })),
     dynamics: dynamicTruth(root, margin).map((d) => ({ ...d, x: round((d.x + tx) * k), y: round((d.y + ty) * k) })),
+    accidentals: accidentalTruth(margin, staves).map((a) => ({ ...a, x: round((a.x + tx) * k), y: round((a.y + ty) * k) })),
     heads: headTruth(margin, staves).map((h) => ({ ...h, x: round((h.x + tx) * k), y: round((h.y + ty) * k) })),
   };
 }
@@ -186,6 +187,28 @@ function headTruth(margin, staves) {
   return heads;
 }
 
+/** SMuFL accidentals with their width in staff spacings (Leipzig). */
+const ACCIDENTALS = { E260: ['flat', 0.8], E261: ['natural', 0.7], E262: ['sharp', 1.0] };
+
+/** Accidentals of notes and key signatures: center, with y at the height of the pitch. */
+function accidentalTruth(margin, staves) {
+  const out = [];
+  for (const staff of [...walk(margin)].filter((n) => hasClass(n, 'staff'))) {
+    const top = Number(staff.children.find((c) => c.tag === 'path').attrs.d.match(/-?[\d.]+/g)[1]);
+    const index = staves.findIndex((s) => s.ys[0] === top);
+    const { ys } = staves[index];
+    const spacing = (ys[4] - ys[0]) / 4;
+    for (const sign of [...walk(staff)].filter((n) => hasClass(n, 'accid') || hasClass(n, 'keyAccid'))) {
+      for (const use of sign.children.filter((c) => c.tag === 'use')) {
+        const [kind, width] = ACCIDENTALS[use.attrs['xlink:href'].slice(1, 5)];
+        const [x, y] = use.attrs.transform.match(/-?[\d.]+/g).map(Number);
+        out.push({ staff: index, step: Math.round((2 * (ys[2] - y)) / spacing), kind, x: x + (width * spacing) / 2, y });
+      }
+    }
+  }
+  return out;
+}
+
 const tk = new VerovioToolkit(await createVerovioModule());
 mkdirSync(OUT, { recursive: true });
 for (const score of SCORES) {
@@ -209,5 +232,5 @@ for (const score of SCORES) {
       .replace(/\[\s+([-\d.,\s]+?)\s+\]/g, (_, v) => `[${v.replace(/\s+/g, ' ')}]`)
       .replace(/\{\s+("(?:staff|mark)"[^}]*?)\s+\}/g, (_, v) => `{ ${v.replace(/\s+/g, ' ')} }`) + '\n',
   );
-  console.log(`${score.name}: ${png.width}x${png.height}, ${truth.staves.length} staves, ${truth.barlines.length} barlines, ${truth.heads.length} heads, ${truth.dynamics.length} dynamics, ${tk.getPageCount()} page(s)`);
+  console.log(`${score.name}: ${png.width}x${png.height}, ${truth.staves.length} staves, ${truth.barlines.length} barlines, ${truth.heads.length} heads, ${truth.dynamics.length} dynamics, ${truth.accidentals.length} accidentals, ${tk.getPageCount()} page(s)`);
 }

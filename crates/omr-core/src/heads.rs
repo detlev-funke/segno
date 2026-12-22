@@ -4,6 +4,7 @@
 //! head on the left, stem down: head on the right), and the staff lines fix the possible heights. What is left
 //! is to check for each step whether a head fits there. Whole notes have no stem and are searched separately.
 
+use crate::accidentals::{Accidental, AccidentalKind};
 use crate::barlines::{Barline, measure_index};
 use crate::dewarp::DewarpOptions;
 use crate::dynamics::Dynamic;
@@ -47,6 +48,8 @@ pub struct NoteHead {
     /// By descending probability.
     pub kind: Vec<Candidate<HeadKind>>,
     pub stem: Option<StemDirection>,
+    /// Printed accidental, see [`crate::accidentals::assign_accidentals`].
+    pub accidental: Option<AccidentalKind>,
     /// Quality of the match, 0..1.
     pub score: f32,
 }
@@ -58,14 +61,20 @@ const CUE_SIZE: f32 = 0.75;
 /// Clef at the start of the line; no note can come before it.
 const CLEF_WIDTH: f32 = 3.6;
 
-/// Searches the heads between the barlines and outside the dynamics, which are already known.
-pub fn detect_heads(staves: &[CleanStaff], barlines: &[Barline], dynamics: &[Dynamic]) -> Vec<NoteHead> {
+/// Searches the heads between the barlines and outside the dynamics and accidentals, which are already known.
+pub fn detect_heads(
+    staves: &[CleanStaff],
+    barlines: &[Barline],
+    dynamics: &[Dynamic],
+    accidentals: &[Accidental],
+) -> Vec<NoteHead> {
     let mut all = Vec::new();
     for (i, staff) in staves.iter().enumerate() {
         let bars = barlines.iter().filter(|b| b.staff == i).copied().collect();
-        all.extend(StaffFinder::new(staff, i, bars, dynamics).find());
+        all.extend(StaffFinder::new(staff, i, bars, dynamics).find(accidentals));
     }
     all.retain(|h: &NoteHead| !dynamics.iter().any(|d| d.contains(h.x, h.y)));
+    all.retain(|h: &NoteHead| !accidentals.iter().any(|a| a.contains(h.x, h.y)));
     let mut heads = resolve_neighbours(all, staves);
     for h in &mut heads {
         h.measure = measure_index(barlines, h.staff, h.x);
@@ -194,11 +203,11 @@ impl<'a> StaffFinder<'a> {
         }
     }
 
-    fn find(&self) -> Vec<NoteHead> {
+    fn find(&self, accidentals: &[Accidental]) -> Vec<NoteHead> {
         let mut found: Vec<NoteHead> = Vec::new();
         let strokes = self.strokes();
         let mut stems = without_accidentals(&strokes, self.s);
-        stems.retain(|m| !self.on_barline(m.x));
+        stems.retain(|m| !self.on_barline(m.x) && !self.in_accidental(m, accidentals));
         for stem in &stems {
             for head in self.heads_on(stem) {
                 self.merge(&mut found, head);
@@ -213,6 +222,22 @@ impl<'a> StaffFinder<'a> {
             (h.x, h.y) = self.staff.geometry.to_page(h.x, h.y);
         }
         found
+    }
+
+    /// Stroke of an accidental: hardly longer than the sign itself.
+    fn in_accidental(&self, stem: &Stem, accidentals: &[Accidental]) -> bool {
+        let margin = 0.4 * self.s;
+        let top = self
+            .staff
+            .geometry
+            .to_page(stem.x, (stem.top + margin).min(stem.bottom));
+        let bottom = self
+            .staff
+            .geometry
+            .to_page(stem.x, (stem.bottom - margin).max(stem.top));
+        accidentals
+            .iter()
+            .any(|a| a.contains(top.0, top.1) && a.contains(bottom.0, bottom.1))
     }
 
     fn on_barline(&self, u: f32) -> bool {
@@ -518,6 +543,7 @@ impl<'a> StaffFinder<'a> {
             size: t.size,
             kind,
             stem,
+            accidental: None,
             score: h.score.clamp(0.0, 1.0),
         }
     }

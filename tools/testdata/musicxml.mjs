@@ -76,6 +76,7 @@ const SYLLABLES = ['la', 'ri', 'do', 'sol', 'mein', 'Herz', 'und', 'Licht', 'der
  * low/high are diatonic steps (octave * 7 + step).
  */
 export function makeScore(opts) {
+  let accidentals = 0;
   const r = rng(opts.seed);
   const measureLen = (opts.beats * 4 * DIVISIONS) / opts.beatType;
   const parts = opts.parts.map((part, pi) => {
@@ -110,14 +111,17 @@ export function makeScore(opts) {
             }
             pos[si] = Math.max(s.low, Math.min(s.high, pos[si] + r.pick([-3, -2, -1, -1, 1, 1, 2, 3])));
             const alter = r.chance(0.08) ? r.pick([-1, 1]) : null;
-            const accidental = alter === null ? '' : `<accidental>${alter > 0 ? 'sharp' : 'flat'}</accidental>`;
+            // Every third one is a natural; counting keeps the random sequence as it is.
+            const natural = alter !== null && ++accidentals % 3 === 0;
+            const name = natural ? 'natural' : alter > 0 ? 'sharp' : 'flat';
+            const accidental = alter === null ? '' : `<accidental>${name}</accidental>`;
             const pitch = (d, a) =>
               `<pitch><step>${STEPS[d % 7]}</step>${a === null ? '' : `<alter>${a}</alter>`}<octave>${Math.floor(d / 7)}</octave></pitch>`;
             const lyric =
               part.lyrics && si === 0
                 ? `<lyric><syllabic>single</syllabic><text>${r.pick(SYLLABLES)}</text></lyric>`
                 : '';
-            xml += `<note>${pitch(pos[si], alter)}${tail}${accidental}<staff>${si + 1}</staff>${beamTags(cell, i)}${lyric}</note>`;
+            xml += `<note>${pitch(pos[si], natural ? 0 : alter)}${tail}${accidental}<staff>${si + 1}</staff>${beamTags(cell, i)}${lyric}</note>`;
             if (s.chords && r.chance(0.5)) {
               for (const d of r.pick([[2], [2, 4], [4]])) {
                 xml += `<note><chord/>${pitch(pos[si] + d, null)}${tail}<staff>${si + 1}</staff></note>`;

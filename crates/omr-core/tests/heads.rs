@@ -1,10 +1,10 @@
-//! Measures notehead detection against the ground truth.
+//! Measures noteheads and accidentals against the ground truth.
 
 use omr_core::{
-    Binarization, BinaryImage, HeadKind, NoteHead, clean_staves, detect_barlines, detect_dynamics, detect_heads,
-    detect_staves, level,
+    Accidental, AccidentalKind, Binarization, BinaryImage, HeadKind, NoteHead, assign_accidentals, clean_staves,
+    detect_accidentals, detect_barlines, detect_dynamics, detect_heads, detect_staves, level,
 };
-use omr_testkit::{CASES, Page, TruthHead, TruthKind, load, load_real};
+use omr_testkit::{CASES, Page, TruthHead, TruthKind, TruthSign, load, load_real};
 
 #[derive(Default)]
 struct Score {
@@ -14,6 +14,8 @@ struct Score {
     correct: usize,
     /// Of these, filled/half/whole is right too.
     kind: usize,
+    /// Missing and spurious accidentals; one with the wrong kind or step counts as both.
+    accidental_errors: usize,
 }
 
 impl Score {
@@ -37,6 +39,32 @@ fn same_kind(t: TruthKind, k: HeadKind) -> bool {
     )
 }
 
+fn accidental_errors(label: &str, page: &Page, mut found: Vec<Accidental>, s: f32) -> usize {
+    // On real pages, only the note to the right of the sign is known.
+    let reach = if page.exact { -0.5 * s..0.5 * s } else { -9.0 * s..0.0 };
+    let mut missed = Vec::new();
+    for t in &page.accidentals {
+        let kind = match t.kind {
+            TruthSign::Flat => AccidentalKind::Flat,
+            TruthSign::Natural => AccidentalKind::Natural,
+            TruthSign::Sharp => AccidentalKind::Sharp,
+        };
+        let same =
+            |a: &Accidental| a.staff == t.staff && a.step == t.step && a.kind == kind && reach.contains(&(a.x - t.x));
+        match found.iter().position(same) {
+            Some(i) => drop(found.swap_remove(i)),
+            None => missed.push(t),
+        }
+    }
+    let (n, missing, spurious) = (page.accidentals.len(), missed.len(), found.len());
+    println!("{label:32} {n} accidentals: {missing} missing, {spurious} spurious");
+    if std::env::var_os("OMR_VERBOSE").is_some() {
+        missed.iter().for_each(|t| println!("   no sign  {t:?}"));
+        found.iter().for_each(|a| println!("   bad sign {a:?}"));
+    }
+    missing + spurious
+}
+
 fn evaluate(label: &str, page: &Page) -> Score {
     let start = std::time::Instant::now();
     let gray = level(&page.image, Binarization::Auto);
@@ -44,11 +72,19 @@ fn evaluate(label: &str, page: &Page) -> Score {
     let t1 = start.elapsed();
     let views = clean_staves(&gray, &staves);
     let barlines = detect_barlines(&views);
-    let mut found: Vec<NoteHead> = detect_heads(&views, &barlines, &detect_dynamics(&views));
+    let signs = detect_accidentals(&views, &barlines);
+    let mut found: Vec<NoteHead> = detect_heads(&views, &barlines, &detect_dynamics(&views), &signs);
+    let signs = assign_accidentals(&mut found, signs, &views);
     let t2 = start.elapsed();
     let mut score = Score {
         truth: page.heads.len(),
         found: found.len(),
+        accidental_errors: accidental_errors(
+            label,
+            page,
+            signs,
+            staves[0].spacing_at(page.image.width() as f32 / 2.0),
+        ),
         ..Score::default()
     };
     let mut missed: Vec<&TruthHead> = Vec::new();
@@ -98,7 +134,7 @@ fn check(name: &str) {
     for (case, distort) in CASES {
         let label = format!("{name}/{case}");
         let r = evaluate(&label, &distort(load(name)));
-        if r.recall() < 0.98 || r.precision() < 0.97 || r.kinds() < 0.99 {
+        if r.recall() < 0.98 || r.precision() < 0.97 || r.kinds() < 0.99 || r.accidental_errors > 4 {
             failures.push(label);
         }
     }
@@ -134,7 +170,7 @@ fn real_pages() {
     for (name, page) in pages {
         let r = evaluate(&name, &page);
         assert!(
-            r.recall() >= 0.99 && r.precision() >= 0.99 && r.kinds() >= 0.99,
+            r.recall() >= 0.99 && r.precision() >= 0.99 && r.kinds() >= 0.99 && r.accidental_errors == 0,
             "{name}: not accurate enough"
         );
     }

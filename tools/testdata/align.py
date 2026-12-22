@@ -86,7 +86,7 @@ def main(binary, lines, notes, out):
     staves = [Staff(s) for s in json.load(open(lines))["staves"]]
     truth = json.load(open(notes))
     clefs = truth["clefs"]
-    heads, bars, dynamics, warnings = [], [], [], []
+    heads, bars, accidentals, dynamics, warnings = [], [], [], [], []
     for si, system in enumerate(truth["systems"]):
         group = staves[si * len(clefs) : (si + 1) * len(clefs)]
         found = barlines(ink, group[0], group[-1])
@@ -94,18 +94,23 @@ def main(binary, lines, notes, out):
         if len(found) != need:
             warnings.append(f"System {si + 1}: found {len(found)} barlines, expected {need}")
             continue
+        for i, signs in enumerate(truth["key"]):
+            # Only roughly to the right of the key signature.
+            x = found[0] + 9 * group[i].spacing(found[0])
+            for sign in signs:
+                accidentals.append({"staff": si * len(clefs) + i, "step": sign["step"], "kind": sign["kind"], "x": round(x, 1), "y": round(float(group[i].y(sign["step"], x)), 1)})
         for mi, measure in enumerate(system["measures"]):
             left, right = found[mi], found[mi + 1]
             bars.append({"measure": measure["name"], "system": si, "x0": left, "x1": right, "bar": measure["bar"]})
-            align_measure(ink, group, clefs, measure, left, right, si * len(clefs), heads, dynamics, warnings)
-    json.dump({"heads": heads, "measures": bars, "dynamics": dynamics, "warnings": warnings}, open(out, "w"), indent=1)
+            align_measure(ink, group, clefs, measure, left, right, si * len(clefs), heads, accidentals, dynamics, warnings)
+    json.dump({"heads": heads, "measures": bars, "accidentals": accidentals, "dynamics": dynamics, "warnings": warnings}, open(out, "w"), indent=1)
     scores = [h["score"] for h in heads]
     print(f"{len(heads)} noteheads mapped, weakest match {min(scores):.2f}, mean {np.mean(scores):.2f}")
     for w in warnings:
         print("WARNING", w)
 
 
-def align_measure(ink, group, clefs, measure, left, right, first_staff, heads, dynamics, warnings):
+def align_measure(ink, group, clefs, measure, left, right, first_staff, heads, accidentals, dynamics, warnings):
     s = group[0].spacing((left + right) / 2)
     xs = np.arange(left + 1.0 * s, right - 0.6 * s, 1.0)
     onsets = measure["onsets"]
@@ -165,6 +170,9 @@ def align_measure(ink, group, clefs, measure, left, right, first_staff, heads, d
                 "name": p["name"], "x": round(x, 1), "y": round(float(staff.y(up, x)), 1), "s": round(float(s) * (CUE if item["cue"] else 1.0), 2),
                 "score": round(score, 2),
             })
+            if p.get("accidental"):
+                # Position of the note; the sign itself is to the left of it.
+                accidentals.append({"staff": first_staff + item["staff"] - 1, "step": up, "kind": p["accidental"], "x": round(x, 1), "y": round(float(staff.y(up, x)), 1)})
             if item.get("dynamic") and p is item["pitches"][0]:
                 # Position of the note; the mark itself is somewhere above or below it.
                 dynamics.append({"mark": item["dynamic"], "measure": measure["name"], "x": round(x, 1), "y": round(float(staff.y(up, x)), 1)})

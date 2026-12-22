@@ -264,6 +264,24 @@ ${xml}</part>
 `;
 }
 
+function keyAlter(score, step) {
+  const inKey = score.key < 0 ? SHARPS.slice(score.key) : SHARPS.slice(0, score.key);
+  return inKey.includes(step) ? Math.sign(score.key) : 0;
+}
+
+/** Accidental printed before the note, or undefined. */
+function printedAccidental(score, p) {
+  if (p.natural) return 'natural';
+  return p.alter === keyAlter(score, p.step) ? undefined : { '-1': 'flat', 1: 'sharp' }[p.alter];
+}
+
+/** Signs of a key signature with their step above the middle line. */
+function keySigns(key, clef) {
+  const steps = key < 0 ? [0, 3, -1, 2, -2, 1, -3] : [4, 1, 5, 2, -1, 3, 0];
+  const shift = { G: 0, F: -2, C: -1 }[clef];
+  return steps.slice(0, Math.abs(key)).map((s) => ({ kind: key < 0 ? 'flat' : 'sharp', step: s + shift }));
+}
+
 /** Onsets per measure in chronological order, the input for align.py. */
 export function toOnsets(score) {
   const systems = score.systems.map(() => ({ measures: [] }));
@@ -288,6 +306,7 @@ export function toOnsets(score) {
             octave: p.octave,
             name: p.step + ({ '-1': '♭', 1: '♯' }[p.alter] ?? (p.natural ? '♮' : '')) + p.octave,
             displaced: levels.includes(level(p) - 1),
+            accidental: printedAccidental(score, p),
           })),
         });
         t += n.duration;
@@ -300,5 +319,5 @@ export function toOnsets(score) {
       onsets,
     });
   }
-  return { clefs: score.clefs, systems };
+  return { clefs: score.clefs, key: score.clefs.map((c) => keySigns(score.key, c)), systems };
 }

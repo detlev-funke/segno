@@ -159,6 +159,7 @@ impl<'a> Finder<'a> {
     /// Is there a notehead anywhere along the stroke, including above or below the staff?
     fn carries_head(&self, stroke: &Stroke) -> bool {
         const MIN_INSIDE: f32 = 0.85;
+        const MIN_INK: f32 = 0.3;
         let Stroke { u0, u1 } = *stroke;
         let reach = 0.55 * self.s;
         let (cover, solid) = (&self.staff.cover, &self.staff.cover_solid);
@@ -190,6 +191,10 @@ impl<'a> Finder<'a> {
                         (-1..=1).any(|d| {
                             let x = x + d as f32 * 0.08 * self.s;
                             let inside = solid.mean(x, y, &self.head.inside);
+                            // White fields enclosed by barline, stem and lines are filled like the hole of a head.
+                            if cover.mean(x, y, &self.head.inside) < MIN_INK {
+                                return false;
+                            }
                             // An accidental may touch the far side; then the head itself has to be clear.
                             inside >= 0.93 || (inside >= MIN_INSIDE && solid.mean(x, y, far) < 0.3)
                         })
@@ -228,7 +233,7 @@ impl<'a> Finder<'a> {
         let dot = |x: f32, step: i32| {
             (-2..=2).any(|dy| {
                 let y = self.staff.step_y(step) + dy as f32;
-                self.staff.cover.mean(x, y, &self.dot) >= 0.75 && self.staff.cover.mean(x, y, &self.around_dot) <= 0.3
+                self.staff.cover.mean(x, y, &self.dot) >= 0.72 && self.staff.cover.mean(x, y, &self.around_dot) <= 0.3
             })
         };
         steps.into_iter().any(|d| {

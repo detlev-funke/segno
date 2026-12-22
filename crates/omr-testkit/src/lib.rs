@@ -32,16 +32,35 @@ pub const CASES: [(&str, Distortion); 12] = [
     }),
 ];
 
-/// Page with its true staff lines, noteheads, barlines and dynamics.
+/// Page with its true staff lines, noteheads, barlines, accidentals and dynamics.
 #[derive(Clone)]
 pub struct Page {
     pub image: GrayImage,
     pub staves: Vec<TruthStaff>,
     pub heads: Vec<TruthHead>,
     pub barlines: Vec<TruthBarline>,
+    pub accidentals: Vec<TruthAccidental>,
     pub dynamics: Vec<TruthDynamic>,
-    /// `false`: the positions of the dynamics are those of the notes they belong to.
-    pub exact_dynamics: bool,
+    /// `false`: accidentals and dynamics have the position of the notes they belong to.
+    pub exact: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TruthSign {
+    Flat,
+    Natural,
+    Sharp,
+}
+
+/// Accidental of a note or a key signature; `y` is the height of the pitch.
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct TruthAccidental {
+    pub staff: usize,
+    pub step: i32,
+    pub kind: TruthSign,
+    pub x: f32,
+    pub y: f32,
 }
 
 /// Center of a dynamic mark such as "mf".
@@ -101,6 +120,7 @@ struct Json {
     staves: Vec<JsonStaff>,
     heads: Vec<TruthHead>,
     barlines: Vec<JsonBarline>,
+    accidentals: Vec<TruthAccidental>,
     dynamics: Vec<TruthDynamic>,
 }
 
@@ -127,6 +147,7 @@ struct RealStaves {
 struct RealPositions {
     measures: Vec<RealMeasure>,
     heads: Vec<RealHead>,
+    accidentals: Vec<TruthAccidental>,
     dynamics: Vec<TruthDynamic>,
 }
 
@@ -190,8 +211,9 @@ pub fn load(name: &str) -> Page {
         staves,
         heads: truth.heads,
         barlines,
+        accidentals: truth.accidentals,
         dynamics: truth.dynamics,
-        exact_dynamics: true,
+        exact: true,
     }
 }
 
@@ -248,8 +270,9 @@ pub fn load_real() -> Vec<(String, Page)> {
                     staves: staves.staves,
                     heads,
                     barlines,
+                    accidentals: positions.accidentals,
                     dynamics: positions.dynamics,
-                    exact_dynamics: false,
+                    exact: false,
                 },
             )
         })
@@ -307,6 +330,14 @@ impl Page {
                 TruthBarline { x, y, ..*b }
             })
             .collect();
+        let accidentals = self
+            .accidentals
+            .iter()
+            .map(|a| {
+                let (x, y) = map(&(a.x, a.y));
+                TruthAccidental { x, y, ..*a }
+            })
+            .collect();
         let dynamics = self
             .dynamics
             .iter()
@@ -324,8 +355,9 @@ impl Page {
             staves,
             heads,
             barlines,
+            accidentals,
             dynamics,
-            exact_dynamics: self.exact_dynamics,
+            exact: self.exact,
         }
     }
 

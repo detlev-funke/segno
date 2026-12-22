@@ -12,7 +12,7 @@ fn errors(label: &str, page: &Page) -> usize {
     let mut found = detect_dynamics(&views);
     let ms = start.elapsed().as_millis();
     let s = staves[0].spacing_at(page.image.width() as f32 / 2.0);
-    let reach = if page.exact_dynamics { (0.8, 0.8) } else { (4.5, 12.0) };
+    let reach = if page.exact { (0.8, 0.8) } else { (4.5, 12.0) };
     let mut missed = Vec::new();
     for t in &page.dynamics {
         let near = |x: f32, y: f32| (x - t.x).abs() < reach.0 * s && (y - t.y).abs() < reach.1 * s;
