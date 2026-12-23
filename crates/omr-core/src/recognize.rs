@@ -151,6 +151,7 @@ impl Recognizer {
             accidentals: signs.iter().chain(&key_signs).copied().collect(),
             barlines,
             clefs: clefs.clone(),
+            old,
         };
         cache.heads.resize_with(views.len(), Memo::default);
         let found = cache.heads.iter_mut().enumerate();

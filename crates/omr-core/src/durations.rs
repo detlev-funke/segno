@@ -23,10 +23,18 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
     let mut others: Vec<Vec<(u32, u32)>> = vec![Vec::new(); heads.len()];
     for (i, staff) in staves.iter().enumerate() {
         let bars: Vec<&Barline> = known.barlines.iter().filter(|b| b.staff == i).collect();
-        let stems = stems(staff, i, heads);
+        let mut stems = stems(staff, i, heads);
         let mut occupied = occupied(staff, i, heads, known);
-        let old = known.clefs.iter().any(|c| c.old);
-        let marks = Marks { staff, bars: &bars };
+        let old = known.old;
+        let marks = Marks {
+            staff,
+            bars: &bars,
+            old,
+        };
+        if old {
+            stems.iter_mut().for_each(|stem| marks.reach_beam(stem));
+            marks.follow_beams(&mut stems);
+        }
         let beams = marks.beams(&stems);
         for (k, stem) in stems.iter().enumerate() {
             let (count, doubt) = if beams[k].count > 0 {
@@ -103,6 +111,18 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             h.dots = marks.dots(&occupied, edge, y, shifts, old);
             if h.dots == 0 && !old {
                 blurred.push((h.view, marks.dots(&occupied, edge, y, shifts, true)));
+            }
+        }
+        // The stem of a quarter next to a beam may be too broken to reach it.
+        for k in (0..stems.len()).filter(|&k| old && beams[k].count == 0) {
+            let beside = |n: usize| {
+                let near = |s: &Stem| s.sign == stems[k].sign && (s.x - stems[k].x).abs() < 6.0 * staff.spacing;
+                stems.get(n).is_some_and(near) && beams[n].count > 0
+            };
+            if k > 0 && beside(k - 1) || beside(k + 1) {
+                for &h in stems[k].heads.iter().filter(|&&h| heads[h].value == 4) {
+                    others[h].push((8, 2));
+                }
             }
         }
         // Most often a short beam belongs to a dotted neighbor.
@@ -228,12 +248,74 @@ struct Beams {
     next: bool,
 }
 
+/// Area around a pixel that includes a few of the white dots.
+const DOTTED: [Span; 3] = [
+    Span { dy: -1, x0: -3, x1: 4 },
+    Span { dy: 0, x0: -3, x1: 4 },
+    Span { dy: 1, x0: -3, x1: 4 },
+];
+const DARK_DOTTED: f32 = 0.5;
+
 struct Marks<'a> {
     staff: &'a CleanStaff,
     bars: &'a [&'a Barline],
+    /// Black areas of old prints are full of small white dots.
+    old: bool,
 }
 
 impl Marks<'_> {
+    /// Extends stems to the beam that starts at a neighbor.
+    fn follow_beams(&self, stems: &mut [Stem]) {
+        const MAX_LENGTH: f32 = 8.0;
+        const MAX_SLOPE: f32 = 0.25;
+        /// How far the stem may be from the beam.
+        const REACH: f32 = 2.5;
+        let s = self.staff.spacing;
+        let n = stems.len();
+        let pairs = (1..n).map(|i| (i - 1, i)).chain((1..n).rev().map(|i| (i, i - 1)));
+        for (from, to) in pairs.collect::<Vec<_>>() {
+            let (a, b) = (&stems[from], &stems[to]);
+            let length = (a.x - b.x).abs();
+            if a.sign != b.sign || length < 0.6 * s || length > MAX_LENGTH * s {
+                continue;
+            }
+            let half = a.sign * 0.5 * BEAM * s;
+            let start = (a.x, a.tip + half);
+            let steps = (MAX_SLOPE * length) as i32;
+            // The straightest band first
+            let mut slopes: Vec<i32> = (-steps..=steps).collect();
+            slopes.sort_by_key(|d| d.abs());
+            let end = slopes
+                .into_iter()
+                .map(|d| start.1 + d as f32)
+                .find(|&y| self.is_band(start, (b.x, y), a.size));
+            let Some(y) = end else { continue };
+            let tip = y - half;
+            // Outwards from the end of the stem that was found, and away from the head.
+            let missing = b.sign * (b.tip - tip);
+            if (0.3 * s..REACH * s).contains(&missing) && b.sign * (b.head - tip) > 1.5 * s {
+                stems[to].tip = tip;
+            }
+        }
+    }
+
+    /// Stems of old prints often end a little before their beam.
+    fn reach_beam(&self, stem: &mut Stem) {
+        const REACH: f32 = 1.1;
+        const WIDTH: f32 = 0.7;
+        let s = self.staff.spacing;
+        let band = |d: i32| {
+            let y = stem.tip - stem.sign * d as f32;
+            let side = |w: f32| self.is_band((stem.x, y), (stem.x + w * s, y), stem.size);
+            side(WIDTH) || side(-WIDTH)
+        };
+        let Some(first) = (0..=(REACH * s) as i32).find(|&d| band(d)) else {
+            return;
+        };
+        let last = (first..first + (2.0 * BEAM * s) as i32).take_while(|&d| band(d)).last();
+        stem.tip -= stem.sign * (last.unwrap_or(first) as f32 + 0.3 * BEAM * stem.size * s);
+    }
+
     fn beams(&self, stems: &[Stem]) -> Vec<Beams> {
         const MAX_LENGTH: f32 = 16.0;
         let s = self.staff.spacing;
@@ -352,7 +434,9 @@ impl Marks<'_> {
             dark += [-half, 0.0, half].iter().all(|d| {
                 let y = (y + d).floor();
                 let inside = x >= 0 && (x as usize) < cover.width() && y >= 0.0 && (y as usize) < cover.height();
-                inside && cover.at(x as usize, y as usize) >= DARK
+                inside
+                    && (cover.at(x as usize, y as usize) >= DARK
+                        || self.old && cover.mean_all(x, y as i32, &DOTTED) >= DARK_DOTTED)
             }) as i32;
             if (n - dark) as f32 > max_light + 0.001 {
                 return false;

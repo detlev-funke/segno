@@ -186,7 +186,8 @@ fn regular(connected: &[bool]) -> Vec<bool> {
     let agreement = |size: usize| {
         pattern(size).zip(connected).filter(|(a, b)| a == *b).count() as f32 / connected.len().max(1) as f32
     };
-    let best = (1..=n)
+    // Not a single system: with systems of different sizes, too, most staves are connected.
+    let best = (1..n)
         .filter(|&size| n.is_multiple_of(size))
         .max_by(|&a, &b| agreement(a).total_cmp(&agreement(b)));
     match best {
@@ -260,5 +261,8 @@ mod tests {
         assert_eq!(regular(&connected), expected);
         assert_eq!(split(0..6, |i| i != 2), vec![0..3, 3..6]);
         assert_eq!(regular(&[]), Vec::<bool>::new());
+        // Systems of three, seven and seven staves
+        let uneven: Vec<bool> = (0..16).map(|i| i != 2 && i != 9).collect();
+        assert_eq!(regular(&uneven), uneven);
     }
 }

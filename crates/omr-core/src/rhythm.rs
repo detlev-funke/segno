@@ -156,17 +156,20 @@ pub fn check_rhythm(
         }
     }
     let lengths = LENGTHS.map(|n| n * WHOLE / 16);
+    // A whole rest fits any length, so it says nothing.
+    let rests_only = |m: &&Measure| matches!(m.events.as_slice(), [only] if only.full_rest);
+    let telling: Vec<&Measure> = measures.iter().filter(|m| !rests_only(m)).collect();
     let supports = |with_triplets: bool| {
         lengths.map(|length| {
             let good =
                 |m: &&Measure| fits(&m.events, length) || with_triplets && choose_triplets(&m.events, length).is_some();
-            (length, measures.iter().filter(good).count())
+            (length, telling.iter().copied().filter(good).count())
         })
     };
     let plain = supports(false);
     let support = |length: u32| match plain.iter().find(|p| p.0 == length) {
         Some(p) => p.1,
-        None => measures.iter().filter(|m| fits(&m.events, length)).count(),
+        None => telling.iter().filter(|m| fits(&m.events, length)).count(),
     };
     let best = lengths.iter().copied().max_by_key(|&n| support(n));
     // The time signature wins unless the notes clearly contradict it.
@@ -174,7 +177,7 @@ pub fn check_rhythm(
     let printed = printed
         .map(|p| p.length)
         .filter(|&n| 2 * support(n) >= best.map_or(0, support));
-    let share = |n: u32| support(n) as f32 / measures.len().max(1) as f32;
+    let share = |n: u32| support(n) as f32 / telling.len().max(1) as f32;
     // Without a time signature, no other length may be nearly as good.
     let clear = |&n: &u32| {
         let others = lengths.iter().copied().filter(|&k| k != n);
@@ -185,7 +188,7 @@ pub fn check_rhythm(
     let length = length.or_else(|| {
         let mut all = supports(true);
         all.sort_by_key(|p| std::cmp::Reverse(p.1));
-        let share = |k: usize| all[k].1 as f32 / measures.len().max(1) as f32;
+        let share = |k: usize| all[k].1 as f32 / telling.len().max(1) as f32;
         (share(0) >= MIN_TRIPLETS && share(0) >= 1.5 * share(1)).then_some(all[0].0)
     });
     let checks = measures.into_iter().map(|m| {
