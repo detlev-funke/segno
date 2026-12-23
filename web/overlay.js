@@ -7,6 +7,7 @@ export const LAYERS = [
   ['rests', 'Rests'],
   ['curves', 'Ties and slurs'],
   ['signatures', 'Clefs and time signature'],
+  ['changes', 'Clef changes'],
   ['accidentals', 'Accidentals'],
   ['dynamics', 'Dynamics'],
   ['barlines', 'Barlines'],
@@ -40,6 +41,7 @@ export const SHAPES = {
     return g;
   },
   signatures: centered,
+  changes: centered,
   dynamics: centered,
   rests: centered,
   accidentals: (a) => box(a.x - a.w, a.y - a.above, 2 * a.w, a.above + a.below),
@@ -57,7 +59,7 @@ export function shade(sure) {
 export function draw(svg, page) {
   svg.replaceChildren();
   if (!page) return;
-  for (const name of ['measures', 'staves', 'barlines', 'curves', 'signatures', 'dynamics', 'rests', 'accidentals', 'notes']) {
+  for (const name of ['measures', 'staves', 'barlines', 'curves', 'signatures', 'changes', 'dynamics', 'rests', 'accidentals', 'notes']) {
     const line = ['staves', 'barlines', 'curves'].includes(name);
     const g = el('g', { id: `layer-${name}`, stroke: `var(--${name})`, fill: line ? 'none' : `var(--${name})`, 'stroke-width': 2 });
     for (const item of page[name]) {
@@ -90,6 +92,7 @@ const DISTANCE = {
   notes: (n, x, y) => Math.max(0, Math.hypot(n.x - x, (n.y - y) * 1.3) - 0.6 * n.s),
   rests: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   signatures: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
+  changes: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   dynamics: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   accidentals: (a, x, y) => outside(x, y, a.x - a.w, a.y - a.above, a.x + a.w, a.y + a.below),
   barlines: (b, x, y) => outside(x, y, b.x, b.y - 2.2 * b.s, b.x, b.y + 2.2 * b.s),
@@ -191,6 +194,7 @@ export function ghost(svg, page, layer, place) {
     rests: () => centered({ x, y, w: 0.5 * s, h: s }),
     accidentals: () => centered({ x, y, w: 0.45 * s, h: 1.3 * s }),
     dynamics: () => centered({ x, y, w: 1.2 * s, h: 0.9 * s }),
+    changes: () => centered({ x, y: centerY(staff, x), w: s, h: 2 * s }),
     barlines: () => SHAPES.barlines({ x, y: centerY(staff, x), s }),
   };
   g.append(shapes[layer]());

@@ -51,6 +51,11 @@ export function notation(page) {
       text('signatures', c.x, c.y + 1.85 * s, 2.6 * s, under, 'text-anchor="middle" font-weight="700"');
     }
   }
+  for (const c of page.changes) {
+    const s = spacing(c.staff, c.x);
+    const name = { G: 'clefG', F: 'clefF', C: 'clefC' }[c.clef[0]];
+    glyph('signatures', name, c.x - c.w, c.y + (3 - Number(c.clef.slice(1))) * s, 0.78 * s, 'Clef change');
+  }
   for (const r of page.rests) {
     const s = spacing(r.staff, r.x);
     const width = { 1: 1.2, 2: 1.2, 4: 1.0 }[r.value] ?? 1;

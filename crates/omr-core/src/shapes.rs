@@ -74,10 +74,18 @@ pub(crate) struct Shapes {
 
 impl Shapes {
     pub fn new(symbols: &[Symbol]) -> Self {
+        Self::with_sizes(symbols, 1.0, &SIZES)
+    }
+
+    /// `coarse`: size for the coarse search.
+    pub fn with_sizes(symbols: &[Symbol], coarse: f32, sizes: &[f32]) -> Self {
         let s = DewarpOptions::default().spacing;
         let sizes = symbols
             .iter()
-            .map(|k| (Shape::new(k, 1.0, s), SIZES.map(|size| Shape::new(k, size, s)).into()))
+            .map(|k| {
+                let fine = sizes.iter().map(|&size| Shape::new(k, size, s)).collect();
+                (Shape::new(k, coarse, s), fine)
+            })
             .collect();
         Self {
             symbols: symbols.to_vec(),

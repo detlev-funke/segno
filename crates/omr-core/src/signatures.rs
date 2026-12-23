@@ -6,7 +6,7 @@
 use crate::accidentals::{Accidental, AccidentalKind, best_sign, shapes};
 use crate::barlines::Barline;
 use crate::glyphs;
-use crate::shapes::{Match, Shapes, Symbol};
+use crate::shapes::{Match, Shapes, Symbol, find};
 use crate::symbols::CleanStaff;
 use crate::systems::System;
 
@@ -33,6 +33,8 @@ pub struct Clef {
     pub(crate) old: bool,
     /// Right edge in the straightened staff.
     pub(crate) end: f32,
+    /// Upper and lower edge on the page.
+    pub(crate) rows: [f32; 2],
 }
 
 impl Clef {
@@ -44,6 +46,11 @@ impl Clef {
             ClefKind::C => 28,
         };
         pitch - self.step
+    }
+
+    /// Is the point on the printed clef?
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        (x - self.x).abs() <= self.half_width && (self.rows[0]..=self.rows[1]).contains(&y)
     }
 }
 
@@ -108,6 +115,64 @@ const METERS: [(u32, u32); 14] = [
     (12, 8),
 ];
 
+/// Clefs within the lines, which are smaller. Each of them changes the clef that is valid there.
+pub fn detect_clef_changes(staves: &[CleanStaff], barlines: &[Barline], clefs: &[Clef]) -> Vec<Clef> {
+    const SIZES: [f32; 5] = [0.66, 0.73, 0.8, 0.88, 0.97];
+    const KINDS: [(ClefKind, i32); 2] = [(ClefKind::G, -2), (ClefKind::F, 2)];
+    /// Unlike at the start of the line, there are many other symbols.
+    const MIN_CHANGE: f32 = 0.3;
+    let shapes: [(f32, &'static [&'static str]); 2] = [
+        (glyphs::CLEF_G.0, &glyphs::CLEF_G.1),
+        (glyphs::CLEF_F.0, &glyphs::CLEF_F.1),
+    ];
+    let shapes = shapes.map(|(origin, rows)| {
+        let symbol = Symbol {
+            origin,
+            rows,
+            open: false,
+            ends: true,
+            min: MIN_CHANGE,
+            bonus: 0.0,
+        };
+        Shapes::with_sizes(&[symbol], 0.78, &SIZES)
+    });
+    let mut out = Vec::new();
+    for (i, staff) in staves.iter().enumerate() {
+        let bars: Vec<Barline> = barlines.iter().filter(|b| b.staff == i).copied().collect();
+        let places = shapes.iter().zip(KINDS).flat_map(|(shape, (kind, step))| {
+            let found = find(staff, shape, std::iter::once(step), &bars);
+            found.into_iter().map(move |m| (kind, m))
+        });
+        let mut places: Vec<(ClefKind, Match)> = places.collect();
+        places.retain(|(_, m)| m.x - m.half_width > clefs[i].end);
+        places.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+        let mut valid = (clefs[i].kind, clefs[i].step);
+        for (kind, m) in places {
+            if (kind, m.step) != valid {
+                valid = (kind, m.step);
+                out.push(clef(staff, i, kind, &m));
+            }
+        }
+    }
+    out
+}
+
+fn clef(staff: &CleanStaff, index: usize, kind: ClefKind, m: &Match) -> Clef {
+    let page = m.to_page(staff);
+    Clef {
+        staff: index,
+        kind,
+        step: m.step,
+        x: page.x,
+        y: page.y,
+        half_width: page.half_width,
+        score: m.score,
+        old: false,
+        end: m.x + m.half_width,
+        rows: [page.y - page.above, page.y + page.below],
+    }
+}
+
 /// The clef at the start of each staff. A staff without a readable one takes over that of the other systems.
 pub fn detect_clefs(staves: &[CleanStaff], systems: &[System]) -> Vec<Clef> {
     let symbol = |(origin, rows): (f32, &'static [&'static str])| Symbol {
@@ -133,17 +198,9 @@ pub fn detect_clefs(staves: &[CleanStaff], systems: &[System]) -> Vec<Clef> {
         };
         let hits = CLEFS.iter().filter_map(best);
         let (kind, m) = hits.max_by(|a, b| a.1.score.total_cmp(&b.1.score))?;
-        let page = m.to_page(staff);
         Some(Clef {
-            staff: i,
-            kind,
-            step: m.step,
-            x: page.x,
-            y: page.y,
-            half_width: page.half_width,
-            score: m.score,
             old: m.symbol == OLD_F,
-            end: m.x + m.half_width,
+            ..clef(staff, i, kind, &m)
         })
     };
     let found: Vec<Option<Clef>> = (0..staves.len()).map(find).collect();
@@ -170,6 +227,7 @@ pub fn detect_clefs(staves: &[CleanStaff], systems: &[System]) -> Vec<Clef> {
                     score: 0.0,
                     old: false,
                     end: 4.0 * staves[i].spacing,
+                    rows: [0.0; 2],
                 }
             })
         })
@@ -553,6 +611,7 @@ mod tests {
                 score: 1.0,
                 old: false,
                 end: 0.0,
+                rows: [0.0; 2],
             };
             for key in [-7, 7] {
                 let letter = |n| (clef.middle() + key_step(&clef, key < 0, n)).rem_euclid(7);

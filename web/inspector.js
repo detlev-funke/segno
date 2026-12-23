@@ -150,6 +150,11 @@ export function inspector(page, selection, act) {
       select('Kind', BARS.map((b) => [b, b[0].toUpperCase() + b.slice(1)]), item.kind, (kind) => change({ kind })),
       row(button('Delete barline', remove, 'delete')),
     ],
+    changes: () => [
+      heading('Clef change', `${place(item)}. For the notes to its right`),
+      select('Clef', Object.entries(CLEFS).map(([v, name]) => [v, `${name} clef`]), item.clef, (clef) => change({ clef })),
+      row(button('Delete clef change', remove, 'delete')),
+    ],
     curves: () => {
       const [from, to] = [page.notes[item.from], page.notes[item.to]];
       const sides = [

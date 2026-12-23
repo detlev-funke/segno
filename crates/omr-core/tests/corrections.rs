@@ -1,9 +1,11 @@
 //! Corrects pages by hand, the way the editor does it, and compares the result with the original score.
 
-use omr_core::corrections::{AccidentalAt, Change, Corrections, CurveAt, DynamicAt, Joint, NoteAt, RestAt, StaffFrame};
+use omr_core::corrections::{
+    AccidentalAt, Change, ClefAt, Corrections, CurveAt, DynamicAt, Joint, NoteAt, RestAt, StaffFrame,
+};
 use omr_core::{
     AccidentalKind, BarlineKind, ClefKind, CurveKind, NoteHead, Page, Recognizer, Staff, StemDirection, confidence,
-    to_musicxml,
+    sounds, to_musicxml,
 };
 use omr_testkit::score::{curves, difference, notes};
 use omr_testkit::{CASES, Page as Truth, TruthCurveKind, TruthSign, load};
@@ -291,6 +293,44 @@ fn barlines_go_through_the_whole_system() {
     });
     let changed = to_musicxml(&recognizer.run(&by_hand));
     assert_eq!(changed.matches("<repeat direction=\"backward\"/>").count(), 3);
+}
+
+#[test]
+fn clef_changes() {
+    let truth = page("melody", "clean");
+    let mut recognizer = Recognizer::new(&truth.image);
+    let first = recognizer.run(&Corrections::default());
+    assert!(first.clef_changes.is_empty());
+    let staff = &first.staves[0];
+    let middle = (staff.x0 + staff.x1) / 2.0;
+    let mut by_hand = Corrections::default();
+    by_hand.clef_changes.push(Change {
+        at: None,
+        new: Some(ClefAt {
+            on: on(staff, middle),
+            kind: ClefKind::F,
+            step: 2,
+        }),
+    });
+    let changed = recognizer.run(&by_hand);
+    let moved = |p: &Page| -> Vec<i32> { sounds(p).iter().map(|s| s.pitch).collect() };
+    for ((before, after), h) in moved(&first).iter().zip(moved(&changed)).zip(&changed.heads) {
+        let expected = if h.staff == 0 && h.x > middle {
+            before - 12
+        } else {
+            *before
+        };
+        assert_eq!(after, expected);
+    }
+    // The next line starts with the old clef again.
+    let clefs = |p: &Page| to_musicxml(p).matches("<clef ").count();
+    assert_eq!(clefs(&changed), clefs(&first) + 2);
+    let place = (middle, staff.center_y(middle));
+    by_hand.clef_changes.push(Change {
+        at: Some(place),
+        new: None,
+    });
+    assert_eq!(to_musicxml(&recognizer.run(&by_hand)), to_musicxml(&first));
 }
 
 #[test]

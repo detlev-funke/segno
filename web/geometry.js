@@ -33,6 +33,11 @@ export function staffAt(page, x, y, reach) {
 export const on = (page, staff, x) => [x, centerY(page.staves[staff], x)];
 
 const CLEF_MIDDLE = { G: 32, F: 24, C: 28 };
+/** The clef that is valid at a place in a staff. */
+export const clefAt = (staff, x) => staff.changes.filter((c) => c.x < x).at(-1)?.clef ?? staff.clef;
 /** Diatonic number (7 * octave + step from C) of a step on a staff. */
-export const pitchAt = (staff, step) => CLEF_MIDDLE[staff.clef[0]] - 2 * (Number(staff.clef.slice(1)) - 3) + step;
+export const pitchAt = (staff, step, x) => {
+  const clef = clefAt(staff, x);
+  return CLEF_MIDDLE[clef[0]] - 2 * (Number(clef.slice(1)) - 3) + step;
+};
 export const pitchName = (pitch, alter = 0) => `${'CDEFGAB'[((pitch % 7) + 7) % 7]}${{ '-1': '♭', 1: '♯' }[alter] ?? ''}${Math.floor(pitch / 7)}`;

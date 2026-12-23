@@ -93,7 +93,7 @@ impl<'a> Finder<'a> {
         let mut groups: Vec<Vec<Stroke>> = Vec::new();
         for (i, stroke) in strokes.iter().enumerate() {
             // Each stroke is judged on its own: a stem can stand right next to a barline.
-            if self.carries_head(&strokes, i) || self.is_ragged(&strokes, i) {
+            if self.is_ragged(&strokes, i) || !self.is_heavy(&strokes, i) && self.carries_head(&strokes, i) {
                 continue;
             }
             match groups.last_mut() {
@@ -259,6 +259,14 @@ impl<'a> Finder<'a> {
                     })
                 })
         })
+    }
+
+    /// No stem is as thick as the heavy line of a final or repeat barline, or as close to one as its thin line.
+    fn is_heavy(&self, strokes: &[Stroke], i: usize) -> bool {
+        const MAX_GAP: f32 = 0.7;
+        let heavy = |k: usize| self.is_thick(&strokes[k]) && !self.is_ragged(strokes, k);
+        let close = |a: usize, b: usize| strokes[b].u0 - strokes[a].u1 <= MAX_GAP * self.s;
+        heavy(i) || i > 0 && close(i - 1, i) && heavy(i - 1) || i + 1 < strokes.len() && close(i, i + 1) && heavy(i + 1)
     }
 
     fn is_thick(&self, stroke: &Stroke) -> bool {

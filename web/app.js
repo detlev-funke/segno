@@ -1,4 +1,4 @@
-import { centerY, ends, on, pitchAt, pitchName, spacingAt, staffAt, stepAt } from './geometry.js';
+import { centerY, clefAt, ends, on, pitchAt, pitchName, spacingAt, staffAt, stepAt } from './geometry.js';
 import { inspector, keyName, piece } from './inspector.js';
 import { curveElements, element, elements, frame, headAt, hitEngraved, labelOf, lineAt, placeOn, preview, staffUnder } from './engraving.js';
 import { CORNERS, LAYERS, corner, draw, drawSelection, ghost, hit, shade, tips } from './overlay.js';
@@ -21,6 +21,7 @@ const TOOLS = [
   ['curves', 'Tie or slur'],
   ['barlines', 'Barline'],
   ['dynamics', 'Dynamics'],
+  ['changes', 'Clef change'],
   ['staves', 'Staff'],
 ];
 const HINTS = {
@@ -30,6 +31,7 @@ const HINTS = {
   curves: 'Click the first note, then the last one.',
   barlines: 'Click where the measure ends.',
   dynamics: 'Click where the mark belongs.',
+  changes: 'Click where the other clef begins to apply.',
   staves: 'Drag from the left end of the top line to the right end of the bottom line.',
 };
 /** Larger images only take longer. */
@@ -302,6 +304,7 @@ const NEW = {
   accidentals: (a) => ({ on: on(page, a.staff, a.x), step: a.step, kind: a.kind }),
   dynamics: (d) => ({ on: on(page, d.staff, d.x), y: d.y, mark: d.mark }),
   barlines: (b) => ({ on: on(page, b.staff, b.x), kind: b.kind }),
+  changes: (c) => ({ on: on(page, c.staff, c.x), clef: c.clef }),
   // The recognition knows notes by their place.
   curves: (c) => ({ tie: c.tie, above: c.above ?? null, from: center(c.from), to: center(c.to) }),
 };
@@ -372,6 +375,7 @@ function add(layer, place) {
     if (chord) Object.assign(item, { x: chord.x, value: chord.value, dots: chord.dots, stem: chord.stem, beam: chord.beam, cue: chord.cue, triplet: chord.triplet });
     else Object.assign(item, { stem: item.value === 1 ? null : item.step < 0 ? 'up' : 'down', beam: false, cue: false, triplet: false });
   }
+  if (layer === 'changes') item.clef = clefAt(page.staves[item.staff], item.x) === 'G2' ? 'F4' : 'G2';
   item.y ??= centerY(page.staves[item.staff], item.x);
   commit([{ layer, at: null, new: NEW[layer](item) }], spot(layer, item));
 }
@@ -382,7 +386,7 @@ function move({ staff, x, y, step }) {
   const item = page[layer][index];
   const s = spacingAt(page.staves[staff], x);
   // Small movements to the side are not meant when a symbol is moved up or down.
-  const still = Math.abs(x - item.x) < 0.6 * s && layer !== 'barlines';
+  const still = Math.abs(x - item.x) < 0.6 * s && !['barlines', 'changes'].includes(layer);
   const changes = { staff, x: still ? item.x : x };
   if (step !== undefined) changes.step = step;
   if (layer === 'dynamics') changes.y = y;
@@ -631,8 +635,8 @@ function engrave() {
   const target = $('engraved');
   $('sheet').hidden = engraved;
   $('options').hidden = engraved;
-  // Staves and printed accidentals belong to the page; accidentals of a note are changed in the panel.
-  for (const layer of ['staves', 'accidentals']) document.querySelector(`[name=tool][value=${layer}]`).parentElement.hidden = engraved;
+  // Staves, clefs and printed accidentals belong to the page; accidentals of a note are changed in the panel.
+  for (const layer of ['staves', 'accidentals', 'changes']) document.querySelector(`[name=tool][value=${layer}]`).parentElement.hidden = engraved;
   target.hidden = !engraved || !page?.notes.length;
   if (!page?.notes.length) target.replaceChildren();
   if (!engraved || !page?.notes.length || target.xml === page.musicxml) return;
@@ -744,9 +748,9 @@ function nextProblem() {
 const DOUBTFUL = 50;
 /** Symbols that should be checked, the least certain first. */
 function doubtful() {
-  const layers = ['notes', 'rests', 'accidentals', 'curves', 'dynamics', 'barlines'];
+  const layers = ['notes', 'rests', 'accidentals', 'curves', 'dynamics', 'barlines', 'changes'];
   const all = layers.flatMap((layer) => page[layer].map((item, index) => ({ layer, index, item })));
-  const found = all.filter(({ layer, item }) => item.sure <= DOUBTFUL && !(isEngraved() && layer === 'accidentals'));
+  const found = all.filter(({ layer, item }) => item.sure <= DOUBTFUL && !(isEngraved() && ['accidentals', 'changes'].includes(layer)));
   return found.sort((a, b) => a.item.sure - b.item.sure || a.item.staff - b.item.staff || a.item.x - b.item.x);
 }
 function nextDoubtful() {
@@ -776,10 +780,10 @@ function placeAt(layer, x, y) {
   if (staff < 0) return null;
   const s = page.staves[staff];
   const step = stepAt(s, x, y);
-  if (layer === 'barlines') return { staff, x };
+  if (layer === 'barlines' || layer === 'changes') return { staff, x };
   if (layer === 'dynamics') return { staff, x, y, label: last.dynamics.mark };
   if (layer === 'rests') return { staff, x, step: Math.abs(step) < 5 ? 0 : 2 * Math.round(step / 2) };
-  return { staff, x, step, label: pitchName(pitchAt(s, step)) };
+  return { staff, x, step, label: pitchName(pitchAt(s, step, x)) };
 }
 
 /** Place of the dragged symbol. */
@@ -788,17 +792,17 @@ function moved(d, x, y) {
   const item = page[layer][index];
   const [px, py] = [item.x + x - d.x, item.y + y - d.y];
   const staff = page.staves[item.staff];
-  if (layer === 'barlines') return { staff: item.staff, x: px };
+  if (layer === 'barlines' || layer === 'changes') return { staff: item.staff, x: px };
   if (layer === 'dynamics') return { staff: item.staff, x: px, y: py, label: item.mark };
   // Inside the lines of another staff, the symbol changes to that one.
   const other = staffAt(page, x, y, 2.6);
   if (other >= 0 && other !== item.staff) {
     const step = stepAt(page.staves[other], px, py);
-    return { staff: other, x: px, step: layer === 'rests' ? 0 : step, label: layer === 'rests' ? '' : pitchName(pitchAt(page.staves[other], step)) };
+    return { staff: other, x: px, step: layer === 'rests' ? 0 : step, label: layer === 'rests' ? '' : pitchName(pitchAt(page.staves[other], step, px)) };
   }
   const steps = Math.round((-2 * (y - d.y)) / spacingAt(staff, x));
   const step = item.step + (layer === 'rests' ? 2 * Math.round(steps / 2) : steps);
-  return { staff: item.staff, x: px, step, label: layer === 'rests' ? '' : pitchName(pitchAt(staff, step)) };
+  return { staff: item.staff, x: px, step, label: layer === 'rests' ? '' : pitchName(pitchAt(staff, step, px)) };
 }
 
 const frameOf = (staff) => {

@@ -93,6 +93,15 @@ pub struct CurveAt {
     pub to: Point,
 }
 
+/// Another clef within a line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClefAt {
+    /// On the middle line of the staff.
+    pub on: Point,
+    pub kind: ClefKind,
+    pub step: i32,
+}
+
 /// Texts that are not read from the image.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Titles {
@@ -108,7 +117,9 @@ pub struct Corrections {
     pub staves: Vec<Change<StaffFrame>>,
     pub joints: Vec<(Point, Joint)>,
     pub barlines: Vec<Change<(Point, BarlineKind)>>,
+    /// Those at the start of the lines.
     pub clefs: Vec<(Point, ClefKind, i32)>,
+    pub clef_changes: Vec<Change<ClefAt>>,
     /// Number of sharps for the system at the point, negative for flats.
     pub keys: Vec<(Point, i32)>,
     /// `Some(None)`: there is no time signature.
@@ -308,6 +319,35 @@ pub(crate) fn clefs(clefs: &mut [Clef], changes: &[(Point, ClefKind, i32)], view
         (clef.kind, clef.step, clef.score) = (kind, step, 1.0);
         clef.y = staff.y_at(-step as f32 / 2.0, clef.x);
     }
+}
+
+pub(crate) fn clef_changes(clefs: &mut Vec<Clef>, changes: &[Change<ClefAt>], views: &[CleanStaff]) {
+    let distance = |c: &Clef, (x, y): Point| {
+        let staff = &views[c.staff].staff;
+        let s = staff.spacing_at(c.x);
+        ((c.x - x) / (1.5 * s)).hypot((staff.center_y(c.x) - y) / (3.0 * s))
+    };
+    let make = |_: Option<&Clef>, new: &ClefAt, _: &[Clef]| {
+        let i = on_view(views, new.on)?;
+        let staff = &views[i].staff;
+        let x = new.on.0;
+        let half_width = staff.spacing_at(x);
+        Some(Clef {
+            staff: i,
+            kind: new.kind,
+            step: new.step,
+            x,
+            y: staff.y_at(-new.step as f32 / 2.0, x),
+            half_width,
+            score: 1.0,
+            old: false,
+            end: views[i].geometry.from_page(x + half_width, staff.center_y(x)).0,
+            rows: [staff.y_at(-2.6, x), staff.y_at(2.6, x)],
+        })
+    };
+    let clash = |a: &Clef, b: &Clef| a.staff == b.staff && (a.x - b.x).abs() < a.half_width;
+    apply(clefs, changes, distance, make, clash);
+    clefs.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
 }
 
 /// Key of each system, if it was corrected.

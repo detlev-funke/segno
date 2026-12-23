@@ -164,6 +164,8 @@ pub struct Known {
     pub rests: Vec<Rest>,
     pub meter: Option<Meter>,
     pub clefs: Vec<Clef>,
+    /// Other clefs within the lines.
+    pub clef_changes: Vec<Clef>,
     /// Old print, with other clefs and rests and often with broken stems.
     pub(crate) old: bool,
 }
@@ -179,6 +181,7 @@ impl Known {
             rests: self.rests.iter().filter(|r| near(r.staff)).copied().collect(),
             meter: self.meter.clone(),
             clefs: self.clefs.iter().filter(|c| c.staff == staff).copied().collect(),
+            clef_changes: self.clef_changes.iter().filter(|c| near(c.staff)).copied().collect(),
             old: self.old,
         }
     }
@@ -188,6 +191,7 @@ impl Known {
         self.accidentals.iter().any(|a| a.contains(x, y))
             || self.rests.iter().any(|r| r.contains(x, y))
             || self.meter.iter().any(|m| m.contains(x, y))
+            || self.clef_changes.iter().any(|c| c.contains(x, y))
     }
 }
 
@@ -841,6 +845,9 @@ impl<'a> StaffFinder<'a> {
     /// Heads of a chord on a stem with the given direction.
     fn chord(&self, stem: &Stem, direction: StemDirection, t: &Template) -> Vec<Hit> {
         const END_TOLERANCE: f32 = 0.85;
+        const SURE_TOLERANCE: f32 = 3.0;
+        const SURE: f32 = 0.85;
+        const SURE_LENGTH: f32 = 2.5;
         let s = self.s;
         let up = direction == StemDirection::Up;
         // Cue notes have shorter stems, but have to match better in return.
@@ -909,10 +916,13 @@ impl<'a> StaffFinder<'a> {
             .min_by(|a, b| far(a).total_cmp(&far(b)))
             .is_some_and(|h| white(h) <= MIN_HOLE);
         main.retain(|h| !filled || white(h) <= MIN_HOLE);
-        if !main
-            .iter()
-            .any(|h| (h.y - end).abs() <= (END_TOLERANCE + 2.0 * self.play()) * s)
-        {
+        // The end of a slur at the head makes the stroke longer, so a head that fits well may be further from its end.
+        let at_end = |h: &Hit| {
+            let sure = t.size == 1.0 && h.score >= SURE && (h.y - free).abs() >= SURE_LENGTH * s;
+            let tolerance = if sure { SURE_TOLERANCE } else { END_TOLERANCE };
+            (h.y - end).abs() <= (tolerance + 2.0 * self.play()) * s
+        };
+        if !main.iter().any(at_end) {
             return Vec::new();
         }
         let short = |h: &Hit| stem.bottom - stem.top < 2.3 * s || (h.y - free).abs() < 1.6 * s;

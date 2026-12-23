@@ -262,4 +262,4 @@ export function frame(root, page, selection) {
 }
 
 /** Where a symbol of the page would be put when it is dropped on the screen. */
-export const labelOf = (page, { staff, step }) => pitchName(pitchAt(page.staves[staff], step));
+export const labelOf = (page, { staff, step, x }) => pitchName(pitchAt(page.staves[staff], step, x));

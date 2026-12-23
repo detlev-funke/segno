@@ -1,7 +1,7 @@
 //! Writes the recognized page as MusicXML.
 
 use crate::accidentals::AccidentalKind;
-use crate::barlines::{Barline, BarlineKind};
+use crate::barlines::{Barline, BarlineKind, measure_index};
 use crate::curves::{Curve, CurveKind};
 use crate::heads::{NoteHead, StemDirection};
 use crate::recognize::Page;
@@ -70,7 +70,7 @@ pub fn sounds(page: &Page) -> Vec<Sound> {
             let last = page.heads.iter().filter(|h| h.staff == staff).map(|h| h.measure).max();
             for measure in 0..last.map_or(0, |m| m + 1) {
                 let events = events(&page.staves[staff], staff, measure, &page.heads, &page.rests);
-                let pitches = pitches(page, &events, &page.clefs[staff], key);
+                let pitches = pitches(page, &events, key);
                 for event in &events {
                     chord += 1;
                     for h in &event.heads {
@@ -172,6 +172,13 @@ impl<'a> Writer<'a> {
                     previous = Some((key, clefs));
                 }
                 self.notes(&staves, measure.index, duration);
+                if let Some((_, clefs)) = &mut previous {
+                    for (clef, staff) in clefs.iter_mut().zip(staves.clone()) {
+                        if let Some(c) = self.clef_changes(staff, measure.index).last() {
+                            *clef = (c.kind, c.step);
+                        }
+                    }
+                }
                 match measure.ends {
                     Some(BarlineKind::Double) => self.barline("right", "light-light", None),
                     Some(BarlineKind::Final) => self.barline("right", "light-heavy", None),
@@ -291,17 +298,20 @@ impl<'a> Writer<'a> {
         }
         for (i, clef) in clefs.iter().enumerate() {
             if previous.is_none_or(|p| p.1.get(i) != Some(clef)) {
-                let (sign, line) = (["G", "F", "C"][clef.0 as usize], 3 + clef.1 / 2);
-                let _ = write!(
-                    xml,
-                    "<clef number=\"{}\"><sign>{sign}</sign><line>{line}</line></clef>",
-                    i + 1
-                );
+                xml.push_str(&clef_xml(i, *clef));
             }
         }
         if !xml.is_empty() {
             let _ = writeln!(self.out, "<attributes>{xml}</attributes>");
         }
+    }
+
+    fn clef_changes(&self, staff: usize, measure: usize) -> Vec<Clef> {
+        let page = self.page;
+        let own = page.clef_changes.iter().filter(|c| c.staff == staff);
+        own.filter(|c| measure_index(&page.barlines, staff, c.x) == measure)
+            .copied()
+            .collect()
     }
 
     fn notes(&mut self, staves: &Range<usize>, measure: usize, length: u32) {
@@ -311,6 +321,7 @@ impl<'a> Writer<'a> {
         for (k, staff) in staves.clone().enumerate() {
             let events = self.events(staff, measure);
             let marks = self.marks(staff, measure, &events);
+            let mut clefs = self.clef_changes(staff, measure).into_iter().peekable();
             for (v, voice) in self.placed(staff, &events).into_iter().enumerate() {
                 let mut beamed = false;
                 self.shift(&mut cursor, 0);
@@ -323,6 +334,9 @@ impl<'a> Writer<'a> {
                 let brackets = tuplets(&events, &order);
                 for (i, (onset, e, duration)) in voice.into_iter().enumerate() {
                     self.shift(&mut cursor, onset);
+                    while let Some(c) = clefs.next_if(|c| c.x < events[e].x) {
+                        self.clef(k, &c);
+                    }
                     for (_, mark, above) in marks.iter().filter(|m| m.0 == e) {
                         let place = if *above { "above" } else { "below" };
                         let _ = writeln!(
@@ -341,12 +355,19 @@ impl<'a> Writer<'a> {
                     self.event(&events[e], &context, &mut beamed);
                     cursor += duration;
                 }
+                clefs.by_ref().for_each(|c| self.clef(k, &c));
             }
+            clefs.for_each(|c| self.clef(k, &c));
         }
         // Readers expect the measure to end where its longest voice ends.
         if cursor < length {
             self.shift(&mut cursor, length);
         }
+    }
+
+    fn clef(&mut self, staff: usize, clef: &Clef) {
+        let xml = clef_xml(staff, (clef.kind, clef.step));
+        let _ = writeln!(self.out, "<attributes>{xml}</attributes>");
     }
 
     fn shift(&mut self, cursor: &mut u32, to: u32) {
@@ -367,7 +388,7 @@ impl<'a> Writer<'a> {
         let own = page
             .dynamics
             .iter()
-            .filter(|d| d.staff == staff && crate::barlines::measure_index(&page.barlines, staff, d.x) == measure);
+            .filter(|d| d.staff == staff && measure_index(&page.barlines, staff, d.x) == measure);
         own.filter_map(|d| {
             let distance = |e: &usize| (events[*e].x - d.x).abs();
             let e = (0..events.len()).min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
@@ -560,6 +581,13 @@ fn kind(value: u32, dots: u32, cue: bool) -> String {
     format!("<type{size}>{name}</type>{}", "<dot/>".repeat(dots as usize))
 }
 
+/// Clef of the staff with this index within its instrument.
+fn clef_xml(staff: usize, (kind, step): (ClefKind, i32)) -> String {
+    let (sign, line) = (["G", "F", "C"][kind as usize], 3 + step / 2);
+    let number = staff + 1;
+    format!("<clef number=\"{number}\"><sign>{sign}</sign><line>{line}</line></clef>")
+}
+
 /// Time signature for a page without one.
 fn common_meter(length: u32) -> (u32, u32, Option<MeterSymbol>) {
     let sixteenths = length * 16 / WHOLE;
@@ -572,13 +600,13 @@ fn common_meter(length: u32) -> (u32, u32, Option<MeterSymbol>) {
 
 /// Diatonic number (7 * octave + step from C) and alteration of each head. Accidentals are valid until the end
 /// of the measure.
-fn pitches(page: &Page, events: &[Event], clef: &Clef, key: i32) -> HashMap<usize, (i32, i32)> {
+fn pitches(page: &Page, events: &[Event], key: i32) -> HashMap<usize, (i32, i32)> {
     let mut altered: HashMap<i32, i32> = HashMap::new();
     let mut out = HashMap::new();
     for event in events {
         for &h in &event.heads {
             let head = &page.heads[h];
-            let pitch = clef.middle() + head.step;
+            let pitch = page.clef_at(head.staff, head.x).middle() + head.step;
             if let Some(a) = head.accidental {
                 let alter = match a {
                     AccidentalKind::Flat => -1,

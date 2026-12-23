@@ -4,8 +4,8 @@ mod edits;
 
 use image::GrayImage;
 use omr_core::{
-    AccidentalKind, BarlineKind, ClefKind, Corrections, CurveKind, Fit, HeadKind, MeterSymbol, Page, Recognizer, Staff,
-    StemDirection, confidence, sounds, to_musicxml, turned, turns,
+    AccidentalKind, BarlineKind, Clef, ClefKind, Corrections, CurveKind, Fit, HeadKind, MeterSymbol, Page, Recognizer,
+    Staff, StemDirection, confidence, sounds, to_musicxml, turned, turns,
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -84,6 +84,10 @@ fn accidental(kind: AccidentalKind) -> &'static str {
     }
 }
 
+fn clef_name(clef: &Clef) -> String {
+    format!("{:?}{}", clef.kind, 3 + clef.step / 2)
+}
+
 pub fn to_json(page: &Page) -> String {
     let sure = confidence(page);
     let percent = |v: f32| (v * 100.0).round() as i32;
@@ -110,7 +114,8 @@ pub fn to_json(page: &Page) -> String {
                 _ => "separate",
             };
             json!({"sure": percent(sure.staves[i]), "lines": staff_lines(s), "s": round(s.spacing_at((s.x0 + s.x1) / 2.0)), "system": system,
-                "joint": joint, "clef": format!("{:?}{}", clef.kind, 3 + clef.step / 2), "key": page.keys[system]})
+                "joint": joint, "clef": clef_name(clef),
+                "changes": page.clef_changes.iter().filter(|c| c.staff == i).map(|c| json!({"x": round(c.x), "clef": clef_name(c)})).collect::<Vec<_>>(), "key": page.keys[system]})
         })
         .collect();
     let barlines: Vec<Value> = page
@@ -184,6 +189,15 @@ pub fn to_json(page: &Page) -> String {
             json!({"staff": m.staff, "measure": m.measure, "from": edge(m.x0), "to": edge(m.x1), "sum": m.sum})
         })
         .collect();
+    let changes: Vec<Value> = page
+        .clef_changes
+        .iter()
+        .zip(&sure.clef_changes)
+        .map(|(c, &sure)| {
+            json!({"sure": percent(sure), "staff": c.staff, "x": round(c.x), "y": round(page.staves[c.staff].center_y(c.x)),
+                "w": round(c.half_width), "h": round(2.0 * spacing(c.staff, c.x)), "clef": clef_name(c)})
+        })
+        .collect();
     let clefs = page
         .clefs
         .iter()
@@ -213,7 +227,7 @@ pub fn to_json(page: &Page) -> String {
         None => format!("{}/{}", m.beats, m.beat_type),
     });
     let parts = page.systems.iter().map(|s| s.parts.len()).max().unwrap_or(0);
-    json!({"musicxml": to_musicxml(page), "signatures": signatures, "keys": page.keys, "parts": parts, "meter": meter, "measures": measures, "length": page.rhythm.length, "staves": staves, "barlines": barlines, "dynamics": dynamics, "accidentals": accidentals, "rests": rests,
+    json!({"musicxml": to_musicxml(page), "signatures": signatures, "changes": changes, "keys": page.keys, "parts": parts, "meter": meter, "measures": measures, "length": page.rhythm.length, "staves": staves, "barlines": barlines, "dynamics": dynamics, "accidentals": accidentals, "rests": rests,
         "notes": notes, "curves": curves})
     .to_string()
 }

@@ -12,7 +12,7 @@ use crate::heads::{Known, NoteHead, heads_on_staff, merge_heads};
 use crate::musicxml::sounds;
 use crate::rests::{Rest, detect_rests, free_doubtful, without_dashes};
 use crate::rhythm::{Printed, Rhythm, check_rhythm};
-use crate::signatures::{Clef, Meter, detect_clefs, detect_keys, detect_meter};
+use crate::signatures::{Clef, Meter, detect_clef_changes, detect_clefs, detect_keys, detect_meter};
 use crate::staff::Staff;
 use crate::symbols::{CleanStaff, clean_staves};
 use crate::systems::{System, complete_barlines, detect_systems, unify_barlines};
@@ -33,9 +33,21 @@ pub struct Page {
     pub systems: Vec<System>,
     /// One clef for each staff, one key for each system (number of sharps, negative for flats).
     pub clefs: Vec<Clef>,
+    /// Other clefs within the lines, from left to right for each staff.
+    pub clef_changes: Vec<Clef>,
     pub keys: Vec<i32>,
     pub meter: Option<Meter>,
     pub titles: Titles,
+}
+
+impl Page {
+    /// The clef that is valid at a place in a staff.
+    pub fn clef_at(&self, staff: usize, x: f32) -> &Clef {
+        let mut changes = self.clef_changes.iter();
+        changes
+            .rfind(|c| c.staff == staff && c.x < x)
+            .unwrap_or(&self.clefs[staff])
+    }
 }
 
 pub fn recognize(image: &GrayImage) -> Page {
@@ -60,6 +72,7 @@ struct Cache {
     barlines: Memo<(), Vec<Barline>>,
     dynamics: Memo<(), Vec<Dynamic>>,
     clefs: Memo<Vec<System>, Vec<Clef>>,
+    clef_changes: Memo<(Vec<Barline>, Vec<Clef>), Vec<Clef>>,
     accidentals: Memo<Vec<Barline>, Vec<Accidental>>,
     rests: Memo<(Vec<Barline>, bool), Vec<Rest>>,
     meter: Memo<MeterInput, Option<Meter>>,
@@ -126,8 +139,15 @@ impl Recognizer {
         unify_barlines(&systems, staves, &mut barlines);
         corrections::barlines(&mut barlines, &by_hand.barlines, views, &systems);
 
+        let input = (barlines.clone(), clefs.clone());
+        let changes = &mut cache.clef_changes;
+        let mut clef_changes = changes.get(input, |(bars, clefs)| detect_clef_changes(views, bars, clefs));
+        corrections::clef_changes(&mut clef_changes, &by_hand.clef_changes, views);
+        let on_clef = |x: f32, y: f32| clef_changes.iter().any(|c| c.contains(x, y));
+
         let accidentals = &mut cache.accidentals;
         let mut signs = accidentals.get(barlines.clone(), |bars| detect_accidentals(views, bars));
+        signs.retain(|a| !on_clef(a.x, a.y));
         corrections::accidentals(&mut signs, &by_hand.accidentals, views);
         let fixed = corrections::keys(&by_hand.keys, views, &systems);
         let (keys, key_signs) = detect_keys(views, &systems, &clefs, &mut signs, &fixed);
@@ -141,6 +161,7 @@ impl Recognizer {
         let old = clefs.iter().any(|c| c.old);
         let input = (barlines.clone(), old);
         let mut rests = cache.rests.get(input, |(bars, old)| detect_rests(views, bars, *old));
+        rests.retain(|r| !on_clef(r.x, r.y));
         let doubtful: Vec<Rest> = rests.extract_if(.., |r| r.doubtful).collect();
         corrections::rests(&mut rests, &by_hand.rests, views, &barlines);
 
@@ -151,6 +172,7 @@ impl Recognizer {
             accidentals: signs.iter().chain(&key_signs).copied().collect(),
             barlines,
             clefs: clefs.clone(),
+            clef_changes,
             old,
         };
         cache.heads.resize_with(views.len(), Memo::default);
@@ -186,6 +208,7 @@ impl Recognizer {
             heads,
             systems,
             clefs,
+            clef_changes: known.clef_changes,
             keys,
             meter: known.meter,
             titles: by_hand.titles.clone(),

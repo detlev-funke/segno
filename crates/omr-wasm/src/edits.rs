@@ -1,7 +1,7 @@
 //! Corrections as they come from the editor: one list in the order in which they were made.
 
 use omr_core::corrections::{
-    AccidentalAt, Change, Corrections, CurveAt, DynamicAt, Joint, NoteAt, Point, RestAt, StaffFrame, Titles,
+    AccidentalAt, Change, ClefAt, Corrections, CurveAt, DynamicAt, Joint, NoteAt, Point, RestAt, StaffFrame, Titles,
 };
 use omr_core::{AccidentalKind, BarlineKind, ClefKind, CurveKind, MeterSymbol, StemDirection};
 use serde::Deserialize;
@@ -25,6 +25,11 @@ pub enum Edit {
     Clefs {
         on: Point,
         clef: String,
+    },
+    /// Another clef within a line.
+    Changes {
+        at: Option<Point>,
+        new: Option<NewClef>,
     },
     Keys {
         on: Point,
@@ -74,6 +79,12 @@ pub enum JointName {
     Separate,
     System,
     Part,
+}
+
+#[derive(Deserialize)]
+pub struct NewClef {
+    on: Point,
+    clef: String,
 }
 
 #[derive(Deserialize)]
@@ -174,14 +185,13 @@ pub fn corrections(edits: Vec<Edit>) -> Corrections {
             }
             Edit::Barlines { at, new } => out.barlines.push(change(at, new, |b| (b.on, bar(&b.kind)))),
             Edit::Clefs { on, clef } => {
-                let kind = match clef.as_bytes().first() {
-                    Some(b'F') => ClefKind::F,
-                    Some(b'C') => ClefKind::C,
-                    _ => ClefKind::G,
-                };
-                let line = clef.get(1..).and_then(|l| l.parse::<i32>().ok()).unwrap_or(2);
-                out.clefs.push((on, kind, 2 * (line.clamp(1, 5) - 3)));
+                let (kind, step) = clef_kind(&clef);
+                out.clefs.push((on, kind, step));
             }
+            Edit::Changes { at, new } => out.clef_changes.push(change(at, new, |c| {
+                let (kind, step) = clef_kind(&c.clef);
+                ClefAt { on: c.on, kind, step }
+            })),
             Edit::Keys { on, key } => out.keys.push((on, key)),
             Edit::Meter { meter } => out.meter = Some(time(&meter)),
             Edit::Accidentals { at, new } => out.accidentals.push(change(at, new, |s| AccidentalAt {
@@ -236,6 +246,17 @@ pub fn corrections(edits: Vec<Edit>) -> Corrections {
 /// Note values are powers of two up to a 64th.
 fn value(v: u32) -> u32 {
     v.clamp(1, 64).next_power_of_two()
+}
+
+/// Letter and number of the line, counted from the bottom.
+fn clef_kind(name: &str) -> (ClefKind, i32) {
+    let kind = match name.as_bytes().first() {
+        Some(b'F') => ClefKind::F,
+        Some(b'C') => ClefKind::C,
+        _ => ClefKind::G,
+    };
+    let line = name.get(1..).and_then(|l| l.parse::<i32>().ok()).unwrap_or(2);
+    (kind, 2 * (line.clamp(1, 5) - 3))
 }
 
 fn bar(name: &str) -> BarlineKind {
