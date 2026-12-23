@@ -373,7 +373,8 @@ pub(crate) fn read_text(
         let word = |c: &&Chunk| Word {
             x0: c.x0,
             x1: c.x1,
-            text: c.text.clone(),
+            // No syllable begins like that, but a W can look like it.
+            text: c.text.replace("Vv", "W").replace("vv", "w"),
             score: ((c.score - UNSURE) / (SURE - UNSURE)).clamp(0.0, 1.0),
             hyphen: c.hyphen,
         };
@@ -829,11 +830,12 @@ fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32) {
     let x = 0.95 * x;
     let mut now = (0, 1.0, 0.4, 1.25, x);
     for f in 0..all.len() {
-        for width in [0.82, 0.92, 1.03] {
+        for width in [0.72, 0.82, 0.92, 1.03] {
             now = attempt(f, width, 0.4, 1.25, x);
         }
     }
-    for height in [0.93, 1.07] {
+    // Letters that touch each other can be taken for higher ones.
+    for height in [0.74, 0.83, 0.93, 1.07, 1.16] {
         now = attempt(now.0, now.1, now.2, now.3, height * x);
     }
     for f in 0..all.len() {
