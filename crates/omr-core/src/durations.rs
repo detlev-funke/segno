@@ -92,8 +92,10 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                     let more = (beams[k].count > 0).then(|| (4 << (count + 1), 2));
                     // Or are torn off their stem.
                     let torn = (old && count == 0 && beams[k].count == 0).then_some([(8, 3), (16, 3)]);
+                    let bow = beams[k].bow.then_some((4, 1));
                     let mut all: Vec<(u32, u32)> = flags
                         .into_iter()
+                        .chain(bow)
                         .chain(torn.into_iter().flatten())
                         .chain(merged)
                         .chain(fewer)
@@ -452,6 +454,28 @@ struct Beams {
     doubt: Option<u32>,
     /// Is there a beam to the next stem?
     next: bool,
+    /// It may be a slur.
+    bow: bool,
+}
+
+/// Square term of the parabola that fits the points best.
+fn bend(points: &[(f32, f32)]) -> f32 {
+    let n = points.len() as f32;
+    if points.len() < 6 {
+        return 0.0;
+    }
+    let mean = |f: &dyn Fn(&(f32, f32)) -> f32| points.iter().map(f).sum::<f32>() / n;
+    let center = mean(&|p| p.0);
+    let width = mean(&|p| (p.0 - center).powi(2)).sqrt().max(1.0);
+    // With x scaled, the sums stay small.
+    let u = |p: &(f32, f32)| (p.0 - center) / width;
+    let (u3, u4) = (mean(&|p| u(p).powi(3)), mean(&|p| u(p).powi(4)));
+    let (y, uy) = (mean(&|p| p.1), mean(&|p| u(p) * p.1));
+    // u² without its part along 1 and u
+    let rest = |p: &(f32, f32)| u(p).powi(2) - 1.0 - u3 * u(p);
+    let norm = u4 - 1.0 - u3 * u3;
+    let along = mean(&|p| rest(p) * (p.1 - y - uy * u(p)));
+    along / norm.max(1e-3) / (width * width)
 }
 
 /// Area around a pixel that includes a few of the white dots.
@@ -602,6 +626,9 @@ impl Marks<'_> {
             self.with_outer_beams(stems, &links, &mut sides);
         }
         self.without_slurs(stems, &links, &mut sides);
+        if self.staff.written {
+            self.mark_bows(stems, &links, &sides, &mut out);
+        }
         for (i, stem) in stems.iter().enumerate() {
             let [(left, left_slope, left_start), (right, right_slope, right_start)] = sides[i];
             let mut count = left.max(right);
@@ -657,6 +684,48 @@ impl Marks<'_> {
             out[i].doubt = Some(left.max(right)).filter(|&n| n < count);
         }
         out
+    }
+
+    /// By hand, a slur can run along the ends of the stems. Unlike most beams it bends towards the heads.
+    fn mark_bows(&self, stems: &[Stem], links: &[(usize, usize)], sides: &[[(u32, f32, f32); 2]], out: &mut [Beams]) {
+        const MIN_BEND: f32 = 0.1;
+        let s = self.staff.spacing;
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        for &(i, j) in links {
+            match groups.iter_mut().find(|g| g.last() == Some(&i)) {
+                Some(g) => g.push(j),
+                None => groups.push(vec![i, j]),
+            }
+        }
+        for g in groups.iter().filter(|g| g.len() > 2) {
+            let (a, b) = (&stems[g[0]], &stems[g[g.len() - 1]]);
+            let start = |k: usize| sides[k].iter().find(|b| b.0 > 0).map_or(0.0, |b| b.2);
+            let (ya, yb) = (a.tip + a.sign * start(g[0]), b.tip + b.sign * start(g[g.len() - 1]));
+            // How far the middle of the stroke is from a straight line in each column without a stem
+            let off = |x: usize| {
+                let x = x as f32;
+                if g.iter().any(|&k| (stems[k].x - x).abs() < 0.3 * s) {
+                    return None;
+                }
+                let line = ya + (yb - ya) * (x - a.x) / (b.x - a.x);
+                let ink = |d: &i32| self.staff.cover.at(x as usize, (line + *d as f32).max(0.0) as usize) >= DARK;
+                let near = (0.6 * s) as i32;
+                let first = (0..=near).flat_map(|d| [d, -d]).find(ink)?;
+                let (mut top, mut bottom) = (first, first);
+                while bottom - top < s as i32 && ink(&(top - 1)) {
+                    top -= 1;
+                }
+                while bottom - top < s as i32 && ink(&(bottom + 1)) {
+                    bottom += 1;
+                }
+                Some((x, (top + bottom) as f32 / 2.0))
+            };
+            let points: Vec<(f32, f32)> = (a.x as usize..b.x as usize).filter_map(off).collect();
+            let bend = -a.sign * bend(&points) * (b.x - a.x).powi(2) / 4.0;
+            if bend > MIN_BEND * s && g.iter().all(|&k| sides[k].iter().all(|b| b.0 < 2)) {
+                g.iter().for_each(|&k| out[k].bow = true);
+            }
+        }
     }
 
     /// A slur close to the beam can look like another beam outside of it. But only the outermost beam connects all

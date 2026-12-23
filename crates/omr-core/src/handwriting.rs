@@ -644,7 +644,10 @@ impl StaffFinder<'_> {
                 // Less than for the lowest notes: letters have holes as well.
                 score: 0.9,
             };
-            let fits = HOLE.contains(&area) && size.iter().all(|s| SIZE.contains(s));
+            // Gaps in the ink of a black head are scattered. Only a line through the hole leaves two parts far apart.
+            let filled = area * s * s / ((b[2] - b[0]) * (b[3] - b[1]));
+            let scattered = size[1] < 0.9 && filled < 0.45;
+            let fits = HOLE.contains(&area) && size.iter().all(|s| SIZE.contains(s)) && !scattered;
             fits.then_some(Blob {
                 hit,
                 shape,

@@ -1207,5 +1207,6 @@ fn tied(
         Some((off(step), h, *other))
     });
     let best = same.min_by(|a, b| a.0.total_cmp(&b.0))?;
-    (best.0 < 3.0).then_some((best.1, best.2))
+    let max = if views[a.staff].is_small() { 3.6 } else { 3.0 };
+    (best.0 < max).then_some((best.1, best.2))
 }
