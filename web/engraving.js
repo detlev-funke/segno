@@ -18,6 +18,26 @@ function curveOf(page, g) {
 }
 export const curveElements = (root, page, index) => [...root.querySelectorAll('.slur, .tie')].filter((g) => curveOf(page, g) === index);
 
+/** Syllable of the page that an engraved one stands for. */
+function syllableOf(page, g) {
+  const id = g.closest('.chord, .note')?.querySelector('[id^="note-"]')?.id ?? g.closest('[id^="note-"]')?.id;
+  const note = page.notes[Number(id?.split('-')[1])];
+  const verse = Number(g.closest('.verse')?.dataset.n ?? 1) - 1;
+  return note ? page.lyrics.findIndex((l) => l.written && l.verse === verse && page.notes[l.note].chord === note.chord) : -1;
+}
+
+/** Engraved syllable at a point, or null. */
+function syllableAt(root, page, x, y, reach) {
+  let best = null;
+  for (const g of root.querySelectorAll('.syl')) {
+    const box = g.getBoundingClientRect();
+    const d = Math.hypot(Math.max(box.left - x, x - box.right, 0), Math.max(box.top - y, y - box.bottom, 0));
+    if (d <= reach && (!best || d < best.d)) best = { g, d, box };
+  }
+  const index = best ? syllableOf(page, best.g) : -1;
+  return index < 0 ? null : { layer: 'lyrics', index, box: best.box };
+}
+
 /** Middle of a notehead on the screen. */
 export const headAt = (root, index) => middle(core(element(root, 'notes', index)));
 
@@ -153,6 +173,8 @@ export function hitEngraved(root, page, x, y, reach) {
     const c = Math.hypot(middle(box)[0] - x, middle(box)[1] - y);
     if (d <= reach && (!best || c < best.c)) best = { layer: g.id.startsWith('note') ? 'notes' : 'rests', index: Number(g.id.split('-')[1]), box, c };
   }
+  const text = syllableAt(root, page, x, y, best ? 0 : reach);
+  if (text) return text;
   if (best) return best;
   const curve = curveAt(root, page, x, y, reach + 2);
   if (curve) return curve;
@@ -234,6 +256,10 @@ export function* elements(root, page) {
     const i = curveOf(page, g);
     if (i >= 0) yield ['curves', i, g];
   }
+  for (const g of root.querySelectorAll('.syl')) {
+    const i = syllableOf(page, g);
+    if (i >= 0) yield ['lyrics', i, g];
+  }
   for (const g of root.querySelectorAll('.dynam, .breath')) {
     const i = dynamicAt(root, page, g);
     if (i >= 0) yield ['dynamics', i, g];
@@ -253,6 +279,13 @@ export function preview(layer, root, item) {
   const svg = el('svg', { class: 'preview', viewBox: `0 0 ${r.width} ${r.height}` });
   if (layer === 'curves') {
     svg.append(arch([item.from[0] - r.left, item.from[1] - r.top], [item.to[0] - r.left, item.to[1] - r.top], item.s));
+    root.append(svg);
+    return;
+  }
+  if (layer === 'lyrics') {
+    const [cx, cy] = [item.head[0] - r.left, item.head[1] - r.top];
+    svg.append(el('ellipse', { cx, cy, rx: 1.1 * line.s, ry: 0.8 * line.s, transform: `rotate(-22 ${cx} ${cy})` }));
+    if (label) svg.append(el('text', { x: x - r.left, y: y - r.top, 'font-size': Math.max(14, 1.6 * line.s), class: 'label' }, label));
     root.append(svg);
     return;
   }

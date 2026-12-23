@@ -75,6 +75,33 @@ const triplet = (item, change) => {
   ];
   return choice('Triplet', options, item.triplet, (v) => change({ triplet: v }));
 };
+/**
+ * Text field of a syllable. Enter saves it and goes on to the next one. `shown` is the text that was not typed by the
+ * user, `save(text, next)` stores the current one.
+ */
+function syllableField(text, save) {
+  const field = make('input', { type: 'text', id: 'syllable', value: text, autocomplete: 'off', spellcheck: false, enterKeyHint: 'next' });
+  field.setAttribute('autocapitalize', 'off');
+  Object.assign(field, { shown: text, save });
+  field.addEventListener('change', () => field.value !== field.shown && field.save(field.value, false));
+  field.addEventListener('keydown', (e) => {
+    if (e.isComposing || (e.key !== 'Enter' && e.key !== 'Escape')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === 'Enter') field.save(field.value, true);
+    else {
+      field.value = field.shown;
+      field.blur();
+    }
+  });
+  return make('label', { className: 'field' }, make('span', { textContent: 'Text' }), field);
+}
+/** Verses from 1 to the one after the last. */
+const verses = (page, own) => {
+  const count = Math.min(10, Math.max(own + 1, ...page.lyrics.map((l) => l.verse + 2)));
+  return Array.from({ length: count }, (_, i) => [i, `Verse ${i + 1}`]);
+};
+
 const timed = (item, what) => `${VALUES[item.value]}${['', ', dotted', ', double dotted', ', triple dotted'][item.dots]}${item.triplet ? ' triplet' : ''} ${what}`;
 const place = (item) => {
   const measure = item.measure === undefined ? '' : `, measure ${item.measure + 1} of the line`;
@@ -86,8 +113,11 @@ const place = (item) => {
 export function inspector(page, selection, act) {
   const item = page[selection.layer][selection.index];
   const { change, remove } = act;
+  const save = (text, next) => act.syllable(text, next, selection);
+  const own = selection.layer === 'notes' && page.lyrics.find((l) => page.notes[l.note]?.chord === item.chord);
   const forms = {
     notes: () => [
+
       heading(`${timed(item, 'note')} ${item.name}`, place(item)),
       row(button('Higher', () => change({ step: item.step + 1 })), button('Lower', () => change({ step: item.step - 1 }))),
       choice('Accidental', SIGNS, item.accidental ?? '', act.accidental),
@@ -124,7 +154,7 @@ export function inspector(page, selection, act) {
         (cue) => change({ cue }),
       ),
       row(button('Add to chord', act.chord), button('Insert note after', () => act.insert('notes')), button('Insert rest after', () => act.insert('rests'))),
-      row(button('Tie or slur to the next note', act.link)),
+      row(button('Tie or slur to the next note', act.link), button(own ? `Lyrics: ${own.text}` : 'Add lyrics', () => act.sing(selection.index, own?.verse))),
       row(button('Delete note', remove, 'delete')),
     ],
     rests: () => [
@@ -160,6 +190,33 @@ export function inspector(page, selection, act) {
       ),
       row(button(`Delete ${item.opens ? 'crescendo' : 'diminuendo'}`, remove, 'delete')),
     ],
+    lyrics: () => {
+      const note = page.notes[item.note];
+      const where = `Staff ${item.staff + 1}${note ? `, sung to ${note.name}` : ', without a note'}`;
+      const sure = item.manual ? ', set by hand' : `, confidence ${item.sure} %`;
+      const left = note ? 'Too doubtful for the score. Correct or confirm it.' : 'It is not in the score. Drag it to its note.';
+      const ends = [
+        [false, 'Ends here'],
+        [true, 'Goes on (hyphen)'],
+      ];
+      return [
+        heading('Syllable', `${where}${sure}.${item.written ? '' : ` ${left}`}`),
+        syllableField(item.text, save),
+        row(button('Previous syllable', () => act.step(-1)), button('Next syllable', () => act.step(1))),
+        !item.manual && item.sure <= 50 && row(button('This is right', () => save(item.text, true), 'main')),
+        choice('Word', ends, item.hyphen, (hyphen) => change({ hyphen })),
+        select('Verse', verses(page, item.verse), item.verse, (verse) => change({ verse: Number(verse) })),
+        row(button('To the note before', () => act.sway(-1)), button('To the note after', () => act.sway(1))),
+        row(button('Delete syllable', remove, 'delete')),
+      ];
+    },
+    /** A new syllable below the selected note. */
+    singing: () => [
+      heading(`New syllable below ${item.name}`, 'Enter goes on to the next note. A hyphen at the end joins the syllable to the next one.'),
+      syllableField('', save),
+      select('Verse', verses(page, selection.syllable), selection.syllable, (verse) => act.sing(selection.index, Number(verse))),
+      row(button('Previous note', () => act.step(-1)), button('Next note', () => act.step(1))),
+    ],
     barlines: () => [
       heading('Barline', `${place(item)}. Changes apply to all staves that are played together.`),
       select('Kind', BARS.map((b) => [b, b[0].toUpperCase() + b.slice(1)]), item.kind, (kind) => change({ kind })),
@@ -191,7 +248,7 @@ export function inspector(page, selection, act) {
     },
     staves: () => staff(page, selection, act),
   };
-  return forms[selection.layer]().filter(Boolean);
+  return forms[selection.syllable === undefined ? selection.layer : 'singing']().filter(Boolean);
 }
 
 function staff(page, { index, measure }, act) {

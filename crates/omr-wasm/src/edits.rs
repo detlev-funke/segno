@@ -2,7 +2,7 @@
 
 use omr_core::corrections::{
     AccidentalAt, Change, ClefAt, Corrections, CurveAt, DynamicAt, HairpinAt, Joint, NoteAt, Point, RestAt, StaffFrame,
-    Titles,
+    SyllableAt, Titles,
 };
 use omr_core::{AccidentalKind, BREATH, BarlineKind, ClefKind, CurveKind, HairpinKind, MeterSymbol, StemDirection};
 use serde::Deserialize;
@@ -63,6 +63,10 @@ pub enum Edit {
     Curves {
         at: Option<Point>,
         new: Option<Curve>,
+    },
+    Lyrics {
+        at: Option<Point>,
+        new: Option<Syllable>,
     },
     Titles {
         title: String,
@@ -160,6 +164,15 @@ pub struct Curve {
     above: Option<bool>,
     from: Point,
     to: Point,
+}
+
+/// `on` is the place of its note, `verse` counts from 0, and `hyphen` tells that the word goes on.
+#[derive(Deserialize)]
+pub struct Syllable {
+    on: Point,
+    verse: usize,
+    text: String,
+    hyphen: bool,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -261,11 +274,20 @@ pub fn corrections(edits: Vec<Edit>) -> Corrections {
                 from: c.from,
                 to: c.to,
             })),
+            Edit::Lyrics { at, new } => out.lyrics.push(change(at, new, |s| SyllableAt {
+                on: s.on,
+                verse: s.verse.min(MAX_VERSE),
+                text: s.text,
+                hyphen: s.hyphen,
+            })),
             Edit::Titles { title, composer, parts } => out.titles = Titles { title, composer, parts },
         }
     }
     out
 }
+
+/// The last verse, counted from 0.
+const MAX_VERSE: usize = 9;
 
 /// Note values are powers of two up to a 64th.
 fn value(v: u32) -> u32 {
@@ -317,6 +339,7 @@ mod tests {
             {"layer":"notes","at":null,"new":{"on":[1,2],"step":-3,"value":8,"dots":1,"stem":"up","beam":true,"cue":false}},
             {"layer":"curves","at":null,"new":{"tie":true,"above":null,"from":[1,2],"to":[3,4]}},
             {"layer":"hairpins","at":[5,6],"new":{"on":[1,2],"opens":false,"from":[1,8],"to":[9,8]}},
+            {"layer":"lyrics","at":[5,6],"new":{"on":[1,2],"verse":1,"text":"Glo","hyphen":true}},
             {"layer":"clefs","on":[1,2],"clef":"C4"},
             {"layer":"meter","meter":"6/8"},
             {"layer":"staves","at":null,"new":{"left":[1,2,3],"right":[9,2,3]}},
@@ -330,6 +353,11 @@ mod tests {
             Some((CurveKind::Tie, (3.0, 4.0)))
         );
         assert_eq!(c.hairpins[0].new.unwrap().kind, HairpinKind::Diminuendo);
+        let syllable = c.lyrics[0].new.as_ref().unwrap();
+        assert_eq!(
+            (syllable.text.as_str(), syllable.verse, syllable.hyphen),
+            ("Glo", 1, true)
+        );
         assert_eq!(c.clefs[0], ((1.0, 2.0), ClefKind::C, 2));
         assert_eq!((c.meter, c.staves.len()), (Some(Some((6, 8, None))), 1));
         assert_eq!((time("C|"), time("x")), (Some((2, 2, Some(MeterSymbol::Cut))), None));

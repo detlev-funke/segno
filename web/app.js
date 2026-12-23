@@ -22,6 +22,7 @@ const TOOLS = [
   ['barlines', 'Barline'],
   ['dynamics', 'Dynamics, breath'],
   ['hairpins', 'Crescendo'],
+  ['lyrics', 'Lyrics'],
   ['changes', 'Clef change'],
   ['staves', 'Staff'],
 ];
@@ -33,6 +34,7 @@ const HINTS = {
   barlines: 'Click where the measure ends.',
   dynamics: 'Click where the mark belongs. Choose which one it is in the panel.',
   hairpins: 'Click where the middle of the crescendo or diminuendo belongs, then drag its ends.',
+  lyrics: 'Click a note, then type its syllable.',
   changes: 'Click where the other clef begins to apply.',
   staves: 'Drag from the left end of the top line to the right end of the bottom line.',
 };
@@ -90,7 +92,7 @@ let stale = false;
 /** Name of the open file without its extension, for the download. */
 let name = '';
 /** Settings for the next new symbol: those of the last one. */
-const last = { notes: { value: 4, dots: 0 }, rests: { value: 4, dots: 0 }, accidentals: { kind: 'sharp' }, dynamics: { mark: 'mf' }, hairpins: { opens: true }, barlines: { kind: 'single' } };
+const last = { notes: { value: 4, dots: 0 }, rests: { value: 4, dots: 0 }, accidentals: { kind: 'sharp' }, dynamics: { mark: 'mf' }, hairpins: { opens: true }, barlines: { kind: 'single' }, lyrics: { verse: 0 } };
 
 function status(text, working = false) {
   $('status').textContent = text;
@@ -310,12 +312,17 @@ const NEW = {
   hairpins: (h) => ({ on: on(page, h.staff, h.from[0]), opens: h.opens, from: h.from, to: h.to }),
   // The recognition knows notes by their place.
   curves: (c) => ({ tie: c.tie, above: c.above ?? null, from: center(c.from), to: center(c.to) }),
+  lyrics: (l) => {
+    const { staff, x } = page.notes[l.note] ?? l;
+    return { on: on(page, staff, x), verse: l.verse, text: l.text, hyphen: l.hyphen };
+  },
 };
 const replace = (layer, item, changes) => ({ layer, at: [item.x, item.y], new: NEW[layer]({ ...item, ...changes }) });
 const removal = (layer, item) => ({ layer, at: [item.x, item.y], new: null });
 /** Place of a symbol, to select it again. */
 const spot = (layer, item) => {
   if (layer === 'curves') return { layer, from: center(item.from), to: center(item.to) };
+  if (layer === 'lyrics') return { layer, x: item.x, staff: item.staff, verse: item.verse };
   const staff = page.staves[item.staff];
   const y = item.step === undefined ? item.y : centerY(staff, item.x) - (item.step * spacingAt(staff, item.x)) / 2;
   return { layer, x: item.x, y };
@@ -351,6 +358,9 @@ function change(changes) {
     last.notes = { value, dots };
   } else {
     edits = [replace(layer, item, next)];
+    // Text that is not in the image, or not at this height, stands below its note.
+    const note = layer === 'lyrics' && page.notes[next.note];
+    if (note && (item.added || next.verse !== item.verse || note.staff !== item.staff)) Object.assign(next, { x: note.x, staff: note.staff });
     for (const k in last[layer]) last[layer][k] = next[k];
   }
   commit(edits, spot(layer, next));
@@ -400,9 +410,13 @@ function reshape(item, next) {
 }
 
 /** Changes that put the selected symbol at another place. */
-function move({ staff, x, y, step }) {
+function move({ staff, x, y, step, note }) {
   const { layer, index } = selection;
   const item = page[layer][index];
+  if (layer === 'lyrics') {
+    if (page.notes[note]?.chord !== page.notes[item.note]?.chord) change({ note });
+    return;
+  }
   if (layer === 'hairpins') {
     reshape(item, pulled(item, undefined, x - item.x, y - item.y));
     return;
@@ -440,11 +454,16 @@ function carried(item, next) {
   if (x === item.x && Math.abs(y - item.y) < 0.2 * s) return [];
   const index = page.notes.indexOf(item);
   const own = page.curves.filter((c) => (c.from === index || c.to === index) && (c.manual || far));
-  return own.map((c) => {
+  // Syllables that were set by hand stay at their note as well, unless others of the chord keep them.
+  const alone = !page.notes.some((n) => n !== item && n.chord === item.chord);
+  const sung = page.lyrics.filter((l) => alone && l.manual && l.note === index);
+  const lyrics = sung.map((l) => ({ ...replace('lyrics', l, {}), new: { ...NEW.lyrics(l), on: on(page, next.staff, next.x) } }));
+  const curves = own.map((c) => {
     const edit = replace('curves', c, {});
     edit.new[c.from === index ? 'from' : 'to'] = [x, y];
     return edit;
   });
+  return [...curves, ...lyrics];
 }
 
 /** Position of a note in reading order within its voice: line, then from left to right. */
@@ -459,6 +478,69 @@ function chordBeside(index, direction, voice = true) {
   const same = own.filter((n) => n.stem === note.stem);
   const next = (voice && same.length ? same : own).sort((a, b) => direction * inOrder(a, b))[0];
   return next ? page.notes.flatMap((n, i) => (n.chord === next.chord ? [i] : [])) : [];
+}
+
+// ---- Lyrics ----
+
+const field = () => $('syllable');
+const focusField = () => {
+  field()?.focus({ preventScroll: true });
+  field()?.select();
+};
+
+/** The syllable of a verse at a note, or else the form for a new one. */
+function singing(note, verse) {
+  const index = page.lyrics.findIndex((l) => l.verse === verse && page.notes[l.note]?.chord === page.notes[note].chord);
+  return index < 0 ? { layer: 'notes', index: note, syllable: verse } : { layer: 'lyrics', index };
+}
+/** Opens the syllable of a note to type it. */
+function sing(note, verse = last.lyrics.verse) {
+  last.lyrics.verse = verse;
+  if (settings.hidden.includes('lyrics')) $('show-lyrics').click();
+  pick(singing(note, verse));
+  focusField();
+}
+
+/** What follows the selected syllable: the next one of the text or, for a new one, the next note. */
+function syllableBeside(direction, from = selection) {
+  if (from.syllable !== undefined) {
+    const next = chordBeside(from.index, direction)[0];
+    return next === undefined ? null : singing(next, from.syllable);
+  }
+  const all = page.lyrics.map((item, index) => ({ item, index }));
+  all.sort(({ item: a }, { item: b }) => a.staff - b.staff || a.verse - b.verse || a.x - b.x);
+  const next = all[all.findIndex((o) => o.index === from.index) + direction];
+  return next ? { layer: 'lyrics', index: next.index } : null;
+}
+
+/** Saves the text of an old or a new syllable; `go`: and goes on to the next one. */
+function saveSyllable(typed, go, from) {
+  const hyphen = /\S\s*[-‐‑–]$/.test(typed.trim());
+  const text = typed.trim().replace(/\s*[-‐‑–]$/, '');
+  const { index, syllable: verse } = from;
+  const fresh = verse !== undefined;
+  const item = fresh ? { layer: 'notes', note: index, verse, staff: page.notes[index].staff, x: page.notes[index].x } : page.lyrics[index];
+  const next = go ? syllableBeside(1, from) : null;
+  if (field()) field().shown = field().value;
+  const edits = [];
+  if (!text) edits.push(...(fresh ? [] : [removal('lyrics', item)]));
+  else if (fresh) edits.push({ layer: 'lyrics', at: null, new: NEW.lyrics({ ...item, text, hyphen }) });
+  else if (text !== item.text || (hyphen && !item.hyphen) || (go && !item.manual && item.sure <= DOUBTFUL)) {
+    // Going on from a doubtful syllable without a change confirms it.
+    edits.push(replace('lyrics', item, { text, hyphen: hyphen || item.hyphen }));
+  }
+  const after = next ?? (fresh || !text ? null : from);
+  commit(edits, after ? remembered(after) : text ? spot('lyrics', item) : null);
+  if (!next) return;
+  select(next);
+  if (busy) wanted = remembered(next);
+  field()?.select();
+}
+
+/** Closest note to a place in a staff. */
+function noteNear(staff, x) {
+  const own = page.notes.flatMap((n, index) => (n.staff === staff ? [[Math.abs(n.x - x), index]] : []));
+  return own.sort((a, b) => a[0] - b[0])[0]?.[1];
 }
 
 /** Adds a tie between neighbors of the same pitch, otherwise a slur. */
@@ -516,6 +598,18 @@ const act = {
     const chord = chordBeside(curve[end], direction, false).sort((a, b) => page.notes[a].step - page.notes[b].step);
     attach(end, curve.above ? chord.at(-1) : chord[0]);
   },
+  sing,
+  syllable: saveSyllable,
+  step(direction) {
+    const next = syllableBeside(direction);
+    if (next) pick(next);
+  },
+  /** Moves the syllable to a neighboring note. */
+  sway(direction) {
+    const item = page.lyrics[selection.index];
+    const note = item.note === null ? noteNear(item.staff, item.x) : chordBeside(item.note, direction)[0];
+    if (note !== undefined) change({ note });
+  },
   clef: (clef) => commit([{ layer: 'clefs', on: here(), clef }], stay()),
   key: (value) => commit([{ layer: 'keys', on: here(), key: value }], stay()),
   joint: (joint) => commit([{ layer: 'joints', on: here(), joint }], stay()),
@@ -541,10 +635,25 @@ const here = (index = selection.index) => {
 };
 const stay = () => ({ layer: 'staves', x: here()[0], y: here()[1], measure: selection.measure });
 
-/** Selects the symbol at the wanted place, or the one that was selected before. */
+/** Where a selected symbol is found again after the next recognition. */
+function remembered(next) {
+  if (!next || next.layer === 'signatures') return null;
+  const item = page[next.layer][next.index];
+  if (next.layer === 'staves') {
+    const [x, y] = here(next.index);
+    return { layer: 'staves', x, y, measure: next.measure };
+  }
+  return { ...spot(next.layer, item), syllable: next.syllable };
+}
+
+/** Selects the symbol at the wanted place. */
 function reselect() {
   const w = wanted;
-  wanted = null;
+  find(w);
+  // More corrections are being applied already.
+  wanted = busy ? w : null;
+}
+function find(w) {
   if (!w) {
     select(null);
     return;
@@ -562,11 +671,13 @@ function reselect() {
   }
   let best = [Infinity, null];
   page[w.layer].forEach((item, index) => {
-    const d = Math.hypot(item.x - w.x, item.y - w.y);
+    if (w.layer === 'lyrics' && (item.staff !== w.staff || item.verse !== w.verse)) return;
+    const d = w.layer === 'lyrics' ? Math.abs(item.x - w.x) : Math.hypot(item.x - w.x, item.y - w.y);
     if (d < best[0]) best = [d, index];
   });
   const near = best[1] !== null && best[0] < 2 * spacingAt(page.staves[page[w.layer][best[1]].staff], w.x);
-  select(near ? { layer: w.layer, index: best[1] } : null);
+  if (near && w.syllable !== undefined) select(singing(best[1], w.syllable));
+  else select(near ? { layer: w.layer, index: best[1] } : null);
 }
 
 // ---- Showing ----
@@ -601,16 +712,37 @@ const pixel = () => size[0] / (svg.getBoundingClientRect().width || size[0]);
 function select(next) {
   selection = next;
   drawSelection(svg, page, selection, 11 * pixel());
-  $('info').replaceChildren(...(!page ? [] : selection ? inspector(page, selection, act) : piece(page, titles(), act)));
+  fill(!page ? [] : selection ? inspector(page, selection, act) : piece(page, titles(), act));
   document.body.classList.toggle('selected', Boolean(selection));
   markEngraved();
   original();
 }
 
+/** Shows the form in the panel. The text field stays while the user types, so that no key and no keyboard gets lost. */
+function fill(form) {
+  const info = $('info');
+  const old = field();
+  const row = form.find((e) => e.querySelector?.('#syllable'));
+  if (!old || !row || document.activeElement !== old) {
+    info.replaceChildren(...form);
+    return;
+  }
+  const own = old.closest('.field');
+  [...info.children].forEach((e) => e !== own && e.remove());
+  own.before(...form.slice(0, form.indexOf(row)));
+  own.after(...form.slice(form.indexOf(row) + 1));
+  const fresh = row.querySelector('#syllable');
+  if (old.value === old.shown) old.value = fresh.shown;
+  Object.assign(old, { shown: fresh.shown, save: fresh.save });
+}
+
 /** Selects what the user pointed at, and scrolls the panel to it. */
 function pick(next) {
   select(next);
+  // The result that is still to come must not go back to the symbol before.
+  if (busy) wanted = remembered(next);
   if (!next) return;
+  if (next.layer === 'lyrics' && matchMedia('(pointer: fine)').matches) focusField();
   const panel = document.querySelector('aside');
   const [top, bounds] = [$('info').getBoundingClientRect().top, panel.getBoundingClientRect()];
   if (top < bounds.top || top > bounds.bottom - 120) panel.scrollTop += top - bounds.top;
@@ -707,7 +839,7 @@ function markEngraved() {
   frame(target, page, selection);
   if (selection) element(target, selection.layer, selection.index)?.classList.add('on');
   if (selection?.layer === 'curves') curveElements(target, page, selection.index).forEach((e) => e.classList.add('on'));
-  if (['dynamics', 'hairpins'].includes(selection?.layer)) {
+  if (['dynamics', 'hairpins', 'lyrics'].includes(selection?.layer)) {
     for (const [layer, i, e] of elements(target, page)) if (layer === selection.layer && i === selection.index) e.classList.add('on');
   }
   if (selection?.layer === 'barlines') {
@@ -771,7 +903,7 @@ function nextProblem() {
 const DOUBTFUL = 50;
 /** Symbols that should be checked, the least certain first. */
 function doubtful() {
-  const layers = ['notes', 'rests', 'accidentals', 'curves', 'dynamics', 'hairpins', 'barlines', 'changes'];
+  const layers = ['notes', 'rests', 'accidentals', 'curves', 'dynamics', 'hairpins', 'barlines', 'changes', 'lyrics'];
   const all = layers.flatMap((layer) => page[layer].map((item, index) => ({ layer, index, item })));
   const found = all.filter(({ layer, item }) => item.sure <= DOUBTFUL && !(isEngraved() && ['accidentals', 'changes'].includes(layer)));
   return found.sort((a, b) => a.item.sure - b.item.sure || a.item.staff - b.item.staff || a.item.x - b.item.x);
@@ -781,7 +913,8 @@ function nextDoubtful() {
   const current = all.findIndex((o) => o.layer === selection?.layer && o.index === selection.index);
   const { layer, index, item } = all[(current + 1) % all.length];
   pick({ layer, index });
-  if (isEngraved()) $('engraved').querySelector('.on')?.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
+  const engraved = $('engraved').querySelector('.on') ?? element($('engraved'), 'notes', item.note);
+  if (isEngraved()) engraved?.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
   else reveal(item.x, item.y);
 }
 
@@ -801,6 +934,10 @@ const visible = () => LAYERS.map((l) => l[0]).filter((l) => !settings.hidden.inc
 function placeAt(layer, x, y) {
   const staff = staffAt(page, x, y, 10);
   if (staff < 0) return null;
+  if (layer === 'lyrics') {
+    const note = noteNear(staff, x);
+    return note === undefined ? null : { note };
+  }
   const s = page.staves[staff];
   const step = stepAt(s, x, y);
   if (layer === 'barlines' || layer === 'changes') return { staff, x };
@@ -816,6 +953,10 @@ function moved(d, x, y) {
   const item = page[layer][index];
   if (layer === 'hairpins') return pulled(item, d.end, x - d.x, y - d.y);
   const [px, py] = [item.x + x - d.x, item.y + y - d.y];
+  if (layer === 'lyrics') {
+    const note = hit(page, ['notes'], x, y, 14 * pixel())?.index ?? noteNear(item.staff, x);
+    return { note, x, y, label: item.text };
+  }
   const staff = page.staves[item.staff];
   if (layer === 'barlines' || layer === 'changes') return { staff: item.staff, x: px };
   if (layer === 'dynamics') return { staff: item.staff, x: px, y: py, label: item.mark };
@@ -850,7 +991,8 @@ function target(e, x, y) {
     if (c) return { target: selection, corner: c };
   }
   // Ties and slurs are drawn from note to note.
-  const found = hit(page, tool === 'curves' ? ['notes'] : tool ? [tool] : visible(), x, y, reach(e));
+  const layers = { curves: ['notes'], lyrics: ['lyrics', 'notes'] }[tool] ?? (tool ? [tool] : visible());
+  const found = hit(page, layers, x, y, reach(e));
   return { target: found && { layer: found.layer, index: found.index } };
 }
 
@@ -861,6 +1003,8 @@ svg.addEventListener('pointerdown', (e) => {
   const same = d.target && d.target.layer === selection?.layer && d.target.index === selection.index;
   // A finger scrolls the page unless it is on the selected symbol.
   d.movable = d.draws || d.corner || (d.target && d.target.layer !== 'signatures' && (same || e.pointerType === 'mouse'));
+  // This tool only points at notes.
+  if (tool === 'lyrics' && d.target?.layer === 'notes') d.movable = false;
   linking(d, e, tips, (i) => center(i));
   if (d.target?.layer === 'hairpins') {
     // Close to an end, only that end moves.
@@ -963,6 +1107,11 @@ function click(found, x, y) {
     chain(found);
     return;
   }
+  if (tool === 'lyrics' && found?.layer !== 'lyrics') {
+    const place = found ? { note: found.index } : placeAt(tool, x, y);
+    if (place) sing(place.note);
+    return;
+  }
   if (found?.layer === 'signatures') {
     pick({ layer: 'staves', index: page.signatures[found.index].staff });
     return;
@@ -995,6 +1144,11 @@ const current = () => page && paper.xml === page.musicxml;
 function drop(d, x, y) {
   const { layer, index } = d.target;
   const item = page[layer][index];
+  if (layer === 'lyrics') {
+    const under = hitEngraved(paper, page, x, y, 14);
+    const near = under?.layer === 'notes' ? under.index : engravedNote(x, y, item.staff);
+    return near === undefined ? null : { place: { note: near }, shown: { x, y, line: d.line, head: headAt(paper, near), label: item.text } };
+  }
   const [cx, cy] = [x + d.dx, y + d.dy];
   const under = staffUnder(paper, page, x, y);
   // Far above or below its lines, a note still belongs to its own staff.
@@ -1020,10 +1174,23 @@ function drop(d, x, y) {
   return { place, shown };
 }
 
+/** Note of the new engraving that is closest to a point, in the given or the closest staff. */
+function engravedNote(x, y, staff) {
+  const place = placeOn(paper, page, x, y);
+  if (!place) return undefined;
+  const own = staff !== undefined && page.staves[staff].system === page.staves[place.staff].system ? staff : place.staff;
+  const all = page.notes.flatMap((n, i) => (n.staff === own ? [[Math.abs(headAt(paper, i)[0] - x), i]] : []));
+  return all.sort((a, b) => a[0] - b[0])[0]?.[1];
+}
+
 /** Place for a new symbol in the new engraving. */
 function fresh(layer, x, y) {
   const place = placeOn(paper, page, x, y);
   if (!place) return null;
+  if (layer === 'lyrics') {
+    const note = engravedNote(x, y);
+    return note === undefined ? null : { place: { note }, shown: { x, y, line: place.line, head: headAt(paper, note) } };
+  }
   if (layer === 'rests') place.step = Math.abs(place.step) < 5 ? 0 : 2 * Math.round(place.step / 2);
   const shown = { ...place, x, y, label: layer === 'notes' ? labelOf(page, place) : layer === 'dynamics' ? last.dynamics.mark : '' };
   if (['dynamics', 'hairpins', 'barlines'].includes(layer)) delete shown.step;
@@ -1034,7 +1201,8 @@ paper.addEventListener('pointerdown', (e) => {
   if (!current() || e.button) return;
   const [x, y] = [e.clientX, e.clientY];
   let found = hitEngraved(paper, page, x, y, e.pointerType === 'mouse' ? 3 : 14);
-  if (tool && found && found.layer !== (tool === 'curves' ? 'notes' : tool)) found = null;
+  const wantedLayers = { curves: ['notes'], lyrics: ['lyrics', 'notes'] }[tool] ?? [tool];
+  if (tool && found && !wantedLayers.includes(found.layer)) found = null;
   const d = { x, y, target: found && { layer: found.layer, index: found.index, measure: found.measure } };
   if (found && found.layer !== 'staves') {
     const { box } = found;
@@ -1043,7 +1211,7 @@ paper.addEventListener('pointerdown', (e) => {
     // The staff the symbol belongs to, which is not always the closest one.
     d.line = lineAt(paper, page, item.staff, x, y);
     const same = selection?.layer === found.layer && selection.index === found.index;
-    d.movable = Boolean(d.line) && (same || e.pointerType === 'mouse');
+    d.movable = Boolean(d.line) && (same || e.pointerType === 'mouse') && !(tool === 'lyrics' && found.layer === 'notes');
   }
   linking(d, e, (c) => [headAt(paper, c.from), headAt(paper, c.to)], (i) => headAt(paper, i));
   drag = d;
@@ -1091,6 +1259,11 @@ paper.addEventListener('pointerup', (e) => {
     chain(d.target);
     return;
   }
+  if (tool === 'lyrics' && d.target?.layer !== 'lyrics') {
+    const note = d.target?.index ?? engravedNote(x, y);
+    if (note !== undefined) sing(note);
+    return;
+  }
   if (d.target) {
     pick(d.target.layer === 'staves' ? d.target : { layer: d.target.layer, index: d.target.index });
     return;
@@ -1107,7 +1280,7 @@ paper.addEventListener('pointerup', (e) => {
 function neighbor(direction) {
   const timed = selection.layer === 'notes' || selection.layer === 'rests';
   const all = (timed ? ['notes', 'rests'] : [selection.layer]).flatMap((layer) => page[layer].map((item, index) => ({ layer, index, item })));
-  all.sort((a, b) => a.item.staff - b.item.staff || a.item.x - b.item.x || (a.item.step ?? 0) - (b.item.step ?? 0));
+  all.sort((a, b) => a.item.staff - b.item.staff || (a.item.verse ?? 0) - (b.item.verse ?? 0) || a.item.x - b.item.x || (a.item.step ?? 0) - (b.item.step ?? 0));
   const i = all.findIndex((o) => o.layer === selection.layer && o.index === selection.index);
   const next = all[i + direction];
   if (next) select({ layer: next.layer, index: next.index });
@@ -1139,6 +1312,7 @@ addEventListener('keydown', (e) => {
   }
   if (layer === 'staves') return;
   const item = page[layer][selection.index];
+  if (k === 'enter' && layer === 'lyrics') run(focusField);
   if (k === 'arrowleft') run(() => neighbor(-1));
   if (k === 'arrowright') run(() => neighbor(1));
   const up = { arrowup: 1, arrowdown: -1 }[k];

@@ -12,6 +12,7 @@ export const LAYERS = [
   ['accidentals', 'Accidentals'],
   ['dynamics', 'Dynamics'],
   ['hairpins', 'Crescendo and diminuendo'],
+  ['lyrics', 'Lyrics'],
   ['barlines', 'Barlines'],
   ['measures', 'Measures that do not add up'],
   ['staves', 'Staves'],
@@ -47,6 +48,7 @@ export const SHAPES = {
   changes: centered,
   dynamics: centered,
   rests: centered,
+  lyrics: centered,
   accidentals: (a) => box(a.x - a.w, a.y - a.above, 2 * a.w, a.above + a.below),
   notes: (n) => el('ellipse', { cx: n.x, cy: n.y, rx: n.s * 0.72, ry: n.s * 0.52, transform: `rotate(-22 ${n.x} ${n.y})` }),
 };
@@ -62,17 +64,25 @@ export function shade(sure) {
 export function draw(svg, page) {
   svg.replaceChildren();
   if (!page) return;
-  for (const name of ['measures', 'staves', 'barlines', 'curves', 'hairpins', 'signatures', 'changes', 'dynamics', 'rests', 'accidentals', 'notes']) {
+  for (const name of ['measures', 'staves', 'barlines', 'curves', 'hairpins', 'signatures', 'changes', 'dynamics', 'lyrics', 'rests', 'accidentals', 'notes']) {
     const line = ['staves', 'barlines', 'curves', 'hairpins'].includes(name);
     const g = el('g', { id: `layer-${name}`, stroke: `var(--${name})`, fill: line ? 'none' : `var(--${name})`, 'stroke-width': 2 });
     for (const item of page[name]) {
-      const shape = SHAPES[name](item);
+      const shape = name === 'lyrics' ? syllable(item) : SHAPES[name](item);
       if (item.sure !== undefined) shape.style.setProperty('--sure', shade(item.sure));
       g.append(shape);
     }
     svg.append(g);
   }
   svg.append(values(page), el('g', { id: 'selection' }), el('g', { id: 'ghost' }));
+}
+
+/** The syllable that was read, below the printed one, or in its place if there is none. */
+function syllable(item) {
+  const g = el('g', {});
+  const { x, y, h } = item;
+  g.append(centered(item), el('text', { x, y: y + (item.added ? 0.5 : 2.2) * h, 'font-size': 1.35 * h }, `${item.text}${item.hyphen ? '-' : ''}`));
+  return g;
 }
 
 /** Notes of a chord share one label, on the side without the stem. */
@@ -97,6 +107,7 @@ const DISTANCE = {
   signatures: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   changes: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   dynamics: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
+  lyrics: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   accidentals: (a, x, y) => outside(x, y, a.x - a.w, a.y - a.above, a.x + a.w, a.y + a.below),
   barlines: (b, x, y) => outside(x, y, b.x, b.y - 2.2 * b.s, b.x, b.y + 2.2 * b.s),
   hairpins: (h, x, y) => outside(x, y, h.from[0], h.y - h.opening / 2, h.to[0], h.y + h.opening / 2),
@@ -160,6 +171,8 @@ export function drawSelection(svg, page, selection, radius) {
     g.append(grip);
   }
   g.append(shape);
+  const note = selection.layer === 'lyrics' && page.notes[item.note];
+  if (note) g.append(el('line', { x1: item.x, y1: item.y - item.h, x2: note.x, y2: note.y + 0.6 * note.s, class: 'link' }));
   if (selection.layer === 'curves' || selection.layer === 'hairpins') {
     for (const [cx, cy] of selection.layer === 'curves' ? tips(item) : [item.from, item.to]) g.append(el('circle', { cx, cy, r: radius * 0.6, class: 'handle' }));
   }
@@ -191,6 +204,12 @@ export function ghost(svg, page, layer, place) {
   }
   if (layer === 'hairpins') {
     g.append(SHAPES.hairpins(place));
+    return;
+  }
+  if (layer === 'lyrics') {
+    const { x, y, s } = page.notes[place.note];
+    g.append(SHAPES.notes({ x, y, s: 1.5 * s }));
+    if (place.label) g.append(el('text', { x: place.x, y: place.y, 'font-size': 1.6 * s, class: 'label' }, place.label));
     return;
   }
   const staff = page.staves[place.staff];

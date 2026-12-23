@@ -238,9 +238,9 @@ pub fn to_json(page: &Page) -> String {
     });
     let lyrics = page.lyrics.iter().map(|s| {
         let syllabic = format!("{:?}", s.syllabic).to_lowercase();
-        json!({"sure": percent(s.score), "staff": s.staff, "verse": s.verse, "x": round(s.x), "y": round(s.y),
-            "w": round(2.0 * s.half_width), "h": round(2.0 * s.half_height), "text": s.text, "syllabic": syllabic,
-            "note": s.head})
+        json!({"sure": percent(s.score), "manual": s.manual, "added": s.added, "written": s.is_certain(), "staff": s.staff, "verse": s.verse,
+            "x": round(s.x), "y": round(s.y), "w": round(s.half_width), "h": round(s.half_height), "text": s.text, "hyphen": s.hyphen,
+            "syllabic": syllabic, "note": s.head})
     });
     let lyrics: Vec<Value> = lyrics.collect();
     let parts = page.systems.iter().map(|s| s.parts.len()).max().unwrap_or(0);

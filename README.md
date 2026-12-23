@@ -6,12 +6,12 @@ Turns printed (and, to some extent, handwritten) sheet music into MusicXML with 
 **Status:** staves and systems, clefs, key and time signatures, barlines, accidentals, dynamics, breath marks, rests, notes in up
 to two voices per staff, ties, slurs and hairpins. The length of the measures is used to check and correct the note values.
 Printed lyrics are read by comparing them with the letters of some free book fonts and assigned to the notes; expect wrong
-letters in small or worn print. Still missing: handwritten lyrics, grace notes, and changes of clef, key or time in the middle of a line.
+letters in small or worn print. Still missing: handwritten lyrics, grace notes, and changes of key or time in the middle of a line.
 
 ## Correcting a page
 
 On the test page, every step of the recognition can be corrected by hand: staves, barlines, clefs, key and time
-signatures, accidentals, rests, dynamics, breath marks, notes, ties, slurs and hairpins. Symbols are moved by drag and drop, on the page as well as in the
+signatures, accidentals, rests, dynamics, breath marks, notes, ties, slurs, hairpins and lyrics. Symbols are moved by drag and drop, on the page as well as in the
 new engraving of the result. Colors can show how sure the recognition is about every symbol, see
 `crates/omr-core/src/confidence.rs`: what the shape says, and above all whether the measure adds up. A correction
 refers to a place on the page and is applied right after the step it belongs to, so the later steps build on it and
