@@ -217,7 +217,7 @@ fn barlines_run_through(level: &GrayImage, staves: &[Staff], barlines: &[Barline
 /// The dark margin of a copy looks like a line that joins the staves, but it is dotted all over. To the right of a real
 /// line the paper is white.
 fn is_dirty(level: &GrayImage, a: &Staff, b: &Staff, from: (f32, f32), to: (f32, f32)) -> bool {
-    const MAX_INK: f32 = 0.08;
+    const MAX_INK: f32 = 0.1;
     const STRIPS: usize = 4;
     let s = a.spacing_at(from.0);
     let (y0, y1) = (a.y_at(2.0, from.0) + 0.5 * s, b.y_at(-2.0, to.0) - 0.5 * s);

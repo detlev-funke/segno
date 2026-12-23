@@ -452,6 +452,12 @@ pub fn check_rhythm(
         MeasureCheck { fit, ..m.check }
     });
     let checks: Vec<MeasureCheck> = checks.collect();
+    // A whole note that fills the measure has no dot, that is the end of a slur.
+    for h in heads.iter_mut().filter(|h| h.value == 1 && h.dots > 0 && !h.manual) {
+        if length_at(h.staff) == Some(WHOLE) {
+            h.dots = 0;
+        }
+    }
     let largest = pieces.iter().max_by_key(|p| p.staves.len());
     Rhythm {
         length: largest.and_then(|p| p.length),
