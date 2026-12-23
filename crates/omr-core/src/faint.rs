@@ -4,7 +4,7 @@
 use crate::binarize::{Binarization, BinaryImage, level};
 use crate::corrections::Corrections;
 use crate::recognize::Recognizer;
-use crate::rhythm::Fit;
+use crate::rhythm::{Fit, MeasureCheck};
 use crate::runs::{ColumnRuns, estimate_scale};
 use crate::signatures::detect_clefs;
 use crate::staff::{Polyline, Staff, detect_staves};
@@ -85,6 +85,8 @@ fn joined(mut staves: Vec<Staff>) -> Vec<Staff> {
 pub fn turns(image: &GrayImage) -> u32 {
     /// Clefs that decide on their own are this much better than those of the page upside down.
     const MIN_RATIO: f32 = 2.0;
+    /// So many measures do not add up by chance.
+    const CLEAR_FIT: usize = 8;
     let staves = |image: &GrayImage| {
         let level = level(image, Binarization::Auto);
         let staves = joined(detect_staves(&BinaryImage::from_level(&level)));
@@ -118,16 +120,27 @@ pub fn turns(image: &GrayImage) -> u32 {
     let upright = if a.max(b) > MIN_RATIO * a.min(b) {
         a > b
     } else {
-        // The clefs are not legible. Upside down, there are hardly any measures that add up.
-        let fitting = |image: &GrayImage| {
-            let page = Recognizer::new(image).run(&Corrections::default());
-            page.rhythm
-                .measures
-                .iter()
-                .filter(|m| matches!(m.fit, Fit::Exact | Fit::Corrected))
-                .count()
+        // The clefs are not legible. Upside down, there are hardly any measures that add up. That takes the whole
+        // page: parts of it can fit better upside down.
+        let fitting = |upright: bool| {
+            let page = if upright {
+                Recognizer::new(&turned).run(&Corrections::default())
+            } else {
+                Recognizer::new(&rotate180(&turned)).run(&Corrections::default())
+            };
+            let fits = |m: &&MeasureCheck| matches!(m.fit, Fit::Exact | Fit::Corrected);
+            let fit = page.rhythm.measures.iter().filter(fits).count();
+            (fit, page.rhythm.measures.len())
         };
-        fitting(&turned) >= fitting(&rotate180(&turned))
+        // If nearly all of them add up the way that is more likely, there is no need to try the other one.
+        let likely = a >= b;
+        let (fit, all) = fitting(likely);
+        if fit >= CLEAR_FIT && 5 * fit >= 4 * all {
+            likely
+        } else {
+            let (other, _) = fitting(!likely);
+            fit == other || (fit > other) == likely
+        }
     };
     if upright { 1 } else { 3 }
 }
