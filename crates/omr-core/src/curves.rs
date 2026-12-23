@@ -5,6 +5,7 @@
 //! from them, so the pieces on both sides are joined if one smooth curve fits both. Hairpins and ledger lines
 //! are straight, beams are thick, and of everything else that is bent only ties and slurs begin and end at notes.
 
+use crate::components::{Component, components};
 use crate::hairpins::Hairpin;
 use crate::heads::{Known, NoteHead, StemDirection};
 use crate::rests::Rest;
@@ -12,6 +13,7 @@ use crate::rhythm::{Event, Rhythm, WHOLE, events, voices};
 use crate::staff::LINES;
 use crate::symbols::CleanStaff;
 use crate::systems::System;
+use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CurveKind {
@@ -56,6 +58,11 @@ const MIN_LENGTH: f32 = 0.7;
 const MIN_ARCH: (f32, f32) = (0.12, 0.025);
 /// Largest total distance of both ends from their notes.
 const MAX_COST: f32 = 2.2;
+/// By hand, curves are drawn flatter and farther from the notes.
+const WRITTEN_ARCH: (f32, f32) = (0.08, 0.025);
+const WRITTEN_COST: f32 = 3.2;
+/// Lengths of the slurs by hand that are searched as a whole.
+const SHORT: Range<f32> = 0.9..3.4;
 
 /// Part of a stroke: height in each column where it is visible.
 #[derive(Clone, Debug)]
@@ -556,12 +563,13 @@ fn arcs(view: &CleanStaff, taken: &Taken) -> Vec<Stroke> {
         }
     }
     let mut all = kept;
+    let min_arch = if view.written { WRITTEN_ARCH } else { MIN_ARCH };
     all.retain(|a| {
         let length = a.last().0 - a.first().0;
         let arch = a.arch().abs();
         length >= MIN_LENGTH * s
             && !ledger_line(view, a)
-            && arch >= (MIN_ARCH.0 * s).max(MIN_ARCH.1 * length)
+            && arch >= (min_arch.0 * s).max(min_arch.1 * length)
             && a.one_sided() > 0.9
             && smooth(a) < 0.2 * s
     });
@@ -579,6 +587,7 @@ struct Chord {
     tip: Option<(f32, f32)>,
     stem: Option<StemDirection>,
     voice: usize,
+    beam: bool,
 }
 
 /// Chords of a staff from left to right.
@@ -597,6 +606,7 @@ fn chords(view: &CleanStaff, staff: usize, heads: &[NoteHead], rests: &[Rest], l
         tip: h.tip,
         stem: h.stem,
         voice: 0,
+        beam: h.beam,
     }));
     let last = heads.iter().filter(|h| h.staff == staff).map(|h| h.measure).max();
     for measure in 0..last.map_or(0, |m| m + 1) {
@@ -625,6 +635,7 @@ fn chords(view: &CleanStaff, staff: usize, heads: &[NoteHead], rests: &[Rest], l
                 tip,
                 stem: event.stem,
                 voice: voices.iter().position(|v| v.contains(&e)).unwrap_or(0),
+                beam: event.heads.iter().any(|&h| heads[h].beam),
             });
         }
     }
@@ -791,6 +802,7 @@ pub fn detect_curves(
     let all: Vec<Vec<Chord>> = (0..views.len())
         .map(|i| chords(&views[i], i, heads, &known.rests, rhythm.length_at(i).unwrap_or(WHOLE)))
         .collect();
+    let beams: Vec<Beam> = all.iter().zip(views).flat_map(|(c, v)| beams(c, v)).collect();
     let mut found = Vec::new();
     let mut tied = Vec::new();
     for (staff, view) in views.iter().enumerate() {
@@ -798,9 +810,18 @@ pub fn detect_curves(
         let ties = ties(view, &taken, staff, &all[staff], heads);
         taken.ties.extend(ties.iter().map(|t| t.0.arc.clone()));
         tied.extend(ties);
-        for arc in arcs(view, &taken) {
-            found.extend(connect(view, staff, &all[staff], arc));
+        let mut own: Vec<Found> = arcs(view, &taken)
+            .into_iter()
+            .filter_map(|a| connect(view, staff, &all[staff], a))
+            .collect();
+        if view.written {
+            let short = short_slurs(view, &taken, staff, &all[staff]);
+            let new = |f: &Found| !own.iter().any(|o| overlap(&f.arc, &o.arc, view.spacing));
+            let short: Vec<Found> = short.into_iter().filter(new).collect();
+            own.extend(short);
+            own.retain(|f| !on_beam(&f.arc, view, &beams));
         }
+        found.extend(own);
     }
     // Between two staves, a curve is visible in both views: it belongs to the closer notes.
     found.sort_by(|a, b| a.cost.total_cmp(&b.cost));
@@ -842,6 +863,157 @@ pub fn detect_curves(
     out
 }
 
+/// Both ends on the page of the part of a beam between two notes
+type Beam = [(f32, f32); 2];
+
+fn beams(chords: &[Chord], view: &CleanStaff) -> Vec<Beam> {
+    let page = |p: (f32, f32)| view.geometry.to_page(p.0, p.1);
+    let part = |(i, a): (usize, &Chord)| {
+        let b = chords[i + 1..].iter().find(|b| b.stem == a.stem)?;
+        // The last note of a beam is not marked.
+        let joined = a.beam && b.x - a.x < 9.0 * view.spacing;
+        joined.then_some([page(a.tip?), page(b.tip?)])
+    };
+    chords.iter().enumerate().filter_map(part).collect()
+}
+
+/// Beams drawn by hand can be as thin as curves.
+fn on_beam(arc: &Stroke, view: &CleanStaff, beams: &[Beam]) -> bool {
+    let close = |p: &&(f32, f32)| {
+        let (x, y) = view.geometry.to_page(p.0, p.1);
+        let s = view.staff.spacing_at(x);
+        beams.iter().any(|[a, b]| {
+            let level = a.1 + (x - a.0) / (b.0 - a.0).max(1.0) * (b.1 - a.1);
+            (a.0 - 0.3 * s..b.0 + 0.3 * s).contains(&x) && (y - level).abs() < 0.4 * s
+        })
+    };
+    arc.points.iter().filter(close).count() as f32 > 0.7 * arc.points.len() as f32
+}
+
+/// Of two voices, the upper one has its curves above and the lower one below. Costs more if it is not that one.
+fn other_voice(chords: &[Chord], i: usize, above: bool, s: f32) -> f32 {
+    let own = if above { StemDirection::Up } else { StemDirection::Down };
+    let better = |c: &Chord| (c.x - chords[i].x).abs() < 1.2 * s && c.stem == Some(own);
+    if chords[i].stem != Some(own) && chords.iter().any(better) {
+        0.5
+    } else {
+        0.0
+    }
+}
+
+fn overlap(a: &Stroke, b: &Stroke, s: f32) -> bool {
+    let near = |p: &(f32, f32)| b.points.iter().any(|q| (p.0 - q.0).hypot(p.1 - q.1) < 0.4 * s);
+    a.points.iter().any(near)
+}
+
+/// Short slurs between neighboring notes of a handwritten staff. They are too steep at their ends to be followed
+/// column by column, and a staff line can hide their middle. But they stand alone between the two notes.
+fn short_slurs(view: &CleanStaff, taken: &Taken, staff: usize, chords: &[Chord]) -> Vec<Found> {
+    let s = view.spacing;
+    let free = |c: &Component| {
+        let (w, h) = (c.width() / s, c.height() / s);
+        let covered = |r: &&(usize, usize, usize)| taken.contains(((r.1 + r.2) as f32 / 2.0, r.0 as f32 + 0.5));
+        w < SHORT.end
+            && h < 2.2
+            && c.area >= 0.03 * s * s
+            && (c.rows.iter().filter(covered).count() as f32) < 0.2 * c.rows.len() as f32
+    };
+    let pieces: Vec<Component> = components(view, 0.0..view.cover.height() as f32)
+        .into_iter()
+        .filter(free)
+        .collect();
+    // Two pieces at the same staff line can be the ends of one slur.
+    let line = |y: f32| (0..LINES).find(|&l| (view.geometry.line_y(l) - y).abs() < 0.3 * s);
+    let ends = |c: &Component| [(line(c.top), true), (line(c.bottom), false)];
+    let mut groups: Vec<(Vec<&Component>, Option<f32>)> = pieces.iter().map(|c| (vec![c], None)).collect();
+    for a in &pieces {
+        for b in pieces.iter().filter(|b| b.left > a.right && b.left - a.right < 1.5 * s) {
+            let touch = |x: &(Option<usize>, bool)| x.0.is_some() && ends(b).contains(x);
+            if let Some((Some(l), _)) = ends(a).into_iter().find(touch) {
+                groups.push((vec![a, b], Some(view.geometry.line_y(l))));
+            }
+        }
+    }
+    let mut out: Vec<Found> = Vec::new();
+    for (group, hidden) in groups {
+        let Some((arc, off)) = bow(&group, hidden, s) else {
+            continue;
+        };
+        let above = arc.arch() < 0.0;
+        let (from, to) = (arc.first(), arc.last());
+        let mut best: Option<(f32, usize, usize)> = None;
+        for (i, a) in chords.iter().enumerate() {
+            let Some(j) = (i + 1..chords.len()).find(|&j| chords[j].voice == a.voice && chords[j].x > a.x + 0.8 * s)
+            else {
+                continue;
+            };
+            let b = &chords[j];
+            if from.0 < a.x || to.0 > b.x + 0.2 * s || b.x - a.x > 7.0 * s {
+                continue;
+            }
+            let other = other_voice(chords, i, above, s) + other_voice(chords, j, above, s);
+            let cost = distance(a, from, above, 1.0, s) + distance(b, to, above, -1.0, s) + other;
+            if best.is_none_or(|b| cost < b.0) {
+                best = Some((cost, i, j));
+            }
+        }
+        let Some((cost, i, j)) = best.filter(|b| b.0 <= 1.2 * MAX_COST) else {
+            continue;
+        };
+        out.push(Found {
+            staff,
+            arc,
+            from: End::Chord(i),
+            to: End::Chord(j),
+            cost: (cost / 2.0 + 4.0 * off).min(MAX_COST),
+            above,
+        });
+    }
+    // The longer one is the whole slur.
+    out.sort_by_key(|f| std::cmp::Reverse(f.arc.points.len()));
+    let mut kept: Vec<Found> = Vec::new();
+    for f in out {
+        if !kept.iter().any(|k| overlap(&f.arc, &k.arc, s)) {
+            kept.push(f);
+        }
+    }
+    kept
+}
+
+/// The curve through these pieces if they are a thin bow, and how far they are away from it. `hidden`: height of the
+/// staff line that hides what is between them.
+fn bow(pieces: &[&Component], hidden: Option<f32>, s: f32) -> Option<(Stroke, f32)> {
+    let left = pieces.iter().map(|c| c.left).fold(f32::MAX, f32::min);
+    let right = pieces.iter().map(|c| c.right).fold(0.0, f32::max);
+    if !SHORT.contains(&((right - left) / s)) {
+        return None;
+    }
+    // Center of each column
+    let mut columns = vec![(0.0f32, 0.0f32); (right - left) as usize];
+    for r in pieces.iter().flat_map(|c| &c.rows) {
+        for c in &mut columns[r.1 - left as usize..r.2 - left as usize] {
+            *c = (c.0 + r.0 as f32 + 0.5, c.1 + 1.0);
+        }
+    }
+    let height = |c: &(f32, f32)| if c.1 > 0.0 { Some(c.0 / c.1) } else { hidden };
+    let points: Vec<(f32, f32)> = (columns.iter().enumerate())
+        .filter_map(|(i, c)| Some((left + i as f32 + 0.5, height(c)?)))
+        .collect();
+    let (c, off) = parabola(&points, left);
+    let curve = Stroke {
+        points: (0..columns.len())
+            .map(|i| (left + i as f32 + 0.5, value(&c, i as f32 + 0.5)))
+            .collect(),
+    };
+    let steps = curve
+        .points
+        .windows(2)
+        .map(|p| (p[1].0 - p[0].0).hypot(p[1].1 - p[0].1));
+    let thick = pieces.iter().map(|c| c.area).sum::<f32>() / steps.sum::<f32>();
+    let bent = curve.arch().abs() >= 0.12 * s;
+    (off < 0.14 * s && thick < 0.45 * s && bent).then_some((curve, off / s))
+}
+
 fn view_gap(views: &[CleanStaff], staff: usize) -> f32 {
     views[staff].spacing
 }
@@ -856,11 +1028,18 @@ fn is_tie_pair(a: &Found, b: &Found, s: f32) -> bool {
 fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke) -> Option<Found> {
     let s = view.spacing;
     let above = arc.arch() < 0.0;
+    let other = |i: usize| {
+        if view.written {
+            other_voice(chords, i, above, s)
+        } else {
+            0.0
+        }
+    };
     let nearest = |p: (f32, f32), side: f32| {
         let all = chords
             .iter()
             .enumerate()
-            .map(|(i, c)| (distance(c, p, above, side, s), End::Chord(i)));
+            .map(|(i, c)| (distance(c, p, above, side, s) + other(i), End::Chord(i)));
         all.min_by(|a, b| a.0.total_cmp(&b.0))
     };
     let (first, last) = (chords.first()?, chords.last()?);
@@ -883,7 +1062,8 @@ fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke) -> Op
         (End::Open, End::Open) => false,
         _ => true,
     };
-    (forward && cost <= MAX_COST).then_some(Found {
+    let max_cost = if view.written { WRITTEN_COST } else { MAX_COST };
+    (forward && cost <= max_cost).then_some(Found {
         staff,
         arc,
         from: from.1,
@@ -956,7 +1136,7 @@ fn finish(
             from,
             to,
             parts,
-            score: 1.0 - cost / (2.0 * MAX_COST),
+            score: (1.0 - cost / (2.0 * MAX_COST)).max(0.1),
             manual: false,
         });
     }
