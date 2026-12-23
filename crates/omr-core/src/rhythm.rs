@@ -544,10 +544,22 @@ fn corrected_triplets(events: &[Event], length: u32, heads: &mut [NoteHead], res
 
 /// Does one voice fill the measure while the other one has fewer notes? Its rests are often not printed.
 fn second_voice_pauses(events: &[Event], length: u32) -> bool {
+    // Small notes that fill the measure are a voice of their own.
+    let (cue, normal): (Vec<Event>, Vec<Event>) = events.iter().cloned().partition(|e| e.cue);
+    if !normal.is_empty() && cue.iter().map(|e| e.duration).sum::<u32>() == length {
+        return fill(&normal, length) || main_voice_fills(&normal, length);
+    }
+    main_voice_fills(events, length)
+}
+
+/// Do the notes of one direction fill the measure, while the others only take part of it?
+fn main_voice_fills(events: &[Event], length: u32) -> bool {
     let sum = |d: StemDirection| -> u32 { events.iter().filter(|e| e.stem == Some(d)).map(|e| e.duration).sum() };
     let (up, down) = (sum(StemDirection::Up), sum(StemDirection::Down));
-    let single = events.iter().all(|e| e.stem.is_some());
-    single && up.max(down) == length && (1..length).contains(&up.min(down))
+    // The rests belong to one of the voices, all of them to the same one.
+    let rests: u32 = events.iter().filter(|e| e.stem.is_none()).map(|e| e.duration).sum();
+    let pauses = |main: u32, other: u32| main + rests == length && (1..length).contains(&other);
+    pauses(up, down) || pauses(down, up)
 }
 
 fn fill(events: &[Event], length: u32) -> bool {

@@ -132,7 +132,12 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                 .iter()
                 .find(|r| r.0 == h.view)
                 .map_or(0.0, |r| (r.1 - x).max(0.0));
-            let edge = edge + if shift < 1.5 * s && !old { shift } else { 0.0 };
+            let edge = edge
+                + if shift < 1.5 * staff.spacing && !old {
+                    shift
+                } else {
+                    0.0
+                };
             let find = |shape: DotShape| marks.dots(&occupied, edge, y, shifts, shape);
             let flagged = h.value >= 8 && h.stem == Some(StemDirection::Up) && !beamed.contains(&k);
             let shape = match flagged {
@@ -151,7 +156,20 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
         for stem in stems.iter().filter(|s| s.heads.len() > 1) {
             let dotted = stem.heads.iter().filter(|&&h| heads[h].dots > 0).count();
             let most = stem.heads.iter().map(|&h| heads[h].dots).max().unwrap_or(0);
-            let dots = if 3 * dotted <= stem.heads.len() { 0 } else { most };
+            // Each of two heads that are far enough apart has its own dot.
+            let steps = stem.heads.iter().map(|&h| heads[h].step);
+            let apart = steps.clone().max().unwrap_or(0) - steps.min().unwrap_or(0) >= 2;
+            let joined = stem.heads.iter().any(|h| beamed.contains(h));
+            let digit = !old && joined && dotted == 1 && stem.heads.len() == 2 && apart;
+            let dots = if 3 * dotted <= stem.heads.len() || digit {
+                0
+            } else {
+                most
+            };
+            if digit {
+                blurred.retain(|b| !stem.heads.iter().any(|&h| heads[h].view == b.0));
+                blurred.extend(stem.heads.iter().map(|&h| (heads[h].view, most)));
+            }
             for &h in &stem.heads {
                 if !heads[h].manual {
                     heads[h].dots = dots;
@@ -184,6 +202,19 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                         .iter_mut()
                         .filter(|o| o.0 > 4 << beams[k].count)
                         .for_each(|o| o.1 = 1);
+                }
+            }
+        }
+        // A short extra beam without a dotted neighbor may just be a thick place of the main beam.
+        for k in (0..stems.len()).filter(|&k| beams[k].count > 1) {
+            let fewer = beams[k].count - 1;
+            let before = k > 0 && beams[k - 1].next;
+            let joined = [(before, k.wrapping_sub(1)), (beams[k].next, k + 1)];
+            let mut joined = joined.iter().filter(|j| j.0).map(|j| j.1).peekable();
+            if joined.peek().is_some() && joined.all(|n| beams.get(n).is_some_and(|b| b.count <= fewer) && !dotted(n)) {
+                for &h in &stems[k].heads {
+                    others[h].retain(|o| o.0 != 4 << fewer);
+                    others[h].push((4 << fewer, 1));
                 }
             }
         }
