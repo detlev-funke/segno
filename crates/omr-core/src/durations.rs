@@ -762,11 +762,12 @@ impl Marks<'_> {
         /// In small images worn beams are hardly thicker than one pixel.
         const THIN: f32 = 0.24;
         let cover = &self.staff.cover;
-        let half = if self.coarse { THIN } else { 0.3 } * BEAM * size * self.staff.spacing;
+        let uneven = self.coarse || self.staff.written;
+        let half = if uneven { THIN } else { 0.3 } * BEAM * size * self.staff.spacing;
         let (a, b) = if a.0 <= b.0 { (a, b) } else { (b, a) };
         let slope = (b.1 - a.1) / (b.0 - a.0).max(1.0);
         let (mut dark, mut n) = (0, 0);
-        let min_share = if self.coarse { MIN_COARSE_SHARE } else { MIN_SHARE };
+        let min_share = if uneven { MIN_COARSE_SHARE } else { MIN_SHARE };
         let max_light = (1.0 - min_share) * (b.0.round() - a.0.round() + 1.0);
         for x in a.0.round() as i32..=b.0.round() as i32 {
             let y = a.1 + slope * (x as f32 - a.0);
@@ -902,6 +903,10 @@ impl Marks<'_> {
         // Whatever goes on at the left is a dash or a hairpin.
         if counts_left[3] >= count {
             return (0, Some(count));
+        }
+        // Lyrics written by hand often touch the stem.
+        if self.staff.written && count > 1 {
+            return (0, Some(1));
         }
         (count, other)
     }
@@ -1133,6 +1138,8 @@ impl Marks<'_> {
         const MIN_CONTRAST: f32 = 0.5;
         let s = self.staff.spacing;
         let inside: Vec<Span> = spans(s as i32, |x, y| x.hypot(y) <= 0.15 * s);
+        // Dots written by hand are larger than specks on the paper.
+        let core: Vec<Span> = spans(s as i32, |x, y| x.hypot(y) <= 0.18 * s);
         // White on each of the four sides: a stem is as narrow as a dot, but goes on above and below.
         let sides = [(0.29, 0.4), (0.36, 0.46)].map(|(from, to): (f32, f32)| -> [Vec<Span>; 4] {
             let ring = |x: f32, y: f32| (from * s..to * s).contains(&x.hypot(y));
@@ -1170,7 +1177,8 @@ impl Marks<'_> {
                     _ => max_light,
                 };
                 let ring = |ring: &[Vec<Span>; 4]| ring.iter().all(|p| self.staff.cover.mean(x, y, p) <= light);
-                dark >= if clear { 0.65 } else { 0.7 } && sides[..1 + large as usize].iter().any(ring)
+                let large_enough = !self.staff.written || self.staff.cover.mean(x, y, &core) >= 0.65;
+                large_enough && dark >= if clear { 0.65 } else { 0.7 } && sides[..1 + large as usize].iter().any(ring)
             })
         };
         // The end of a flag goes on upwards without a gap.

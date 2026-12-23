@@ -45,6 +45,10 @@ Goal: recognize printed sheet music directly in the browser and in an app, **wit
 - Flags, dots, accidentals, clefs, rests: template matching
 - **Templates:** glyphs from the SMuFL font **Bravura** (SIL OFL), scaled to the measured staff spacing
 - The result is **not** a fixed class, but e.g. `filled 0.7 / hollow 0.3`
+- **Pages written by hand** are recognized by their small noteheads, which vary in size. There, templates do not fit:
+  - Search round heads first, wherever they are, filled ones and rings
+  - Then give each stem the head near its end, even if they do not touch. Two voices can share one stroke.
+  - Find sharps and naturals by how their strokes lie. A clear head with a stem wins over a doubtful sign.
 
 ### 7. Pitch
 - y position of the notehead in half staff spacings, plus clef, key signature and accidentals (valid until the end of the measure)
@@ -61,7 +65,7 @@ Goal: recognize printed sheet music directly in the browser and in an app, **wit
   - Pickup and final measures are incomplete on purpose
   - Whole rest = full measure in every time signature
   - Grace notes do not count
-  - Time signature changes
+  - Time signature changes; several pieces on one page each have their own
   - Two errors can cancel each other out. Flag measures whose probability is close.
 
 ### 9. Ties and slurs

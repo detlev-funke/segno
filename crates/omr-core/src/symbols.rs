@@ -25,6 +25,8 @@ pub struct CleanStaff {
     pub line_widths: [f32; 2],
     /// Size of the noteheads compared with the usual one, the same on the whole page.
     pub head_size: f32,
+    /// The notes of the page are written by hand.
+    pub written: bool,
 }
 
 /// Share of ink per pixel (0 = paper, 1 = full ink), queried by horizontal spans.
@@ -172,8 +174,10 @@ pub fn spans(reach: i32, contains: impl Fn(f32, f32) -> bool) -> Vec<Span> {
 pub fn clean_staves(level: &GrayImage, staves: &[Staff]) -> Vec<CleanStaff> {
     let verticals = Verticals::estimate(&BinaryImage::from_level(level), staves);
     let mut views: Vec<CleanStaff> = staves.iter().map(|s| CleanStaff::new(level, s, &verticals)).collect();
-    let size = head_size(&views);
-    views.iter_mut().for_each(|v| v.head_size = size);
+    let (size, written) = head_size(&views);
+    views
+        .iter_mut()
+        .for_each(|v| (v.head_size, v.written) = (size, written));
     views
 }
 
@@ -191,6 +195,7 @@ impl CleanStaff {
         };
         Self {
             head_size: self.head_size,
+            written: self.written,
             ..Self::with_options(level, &self.staff, &self.geometry.verticals, &options)
         }
     }
@@ -238,6 +243,7 @@ impl CleanStaff {
             cover,
             cover_solid,
             head_size: 1.0,
+            written: false,
         }
     }
 

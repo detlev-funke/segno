@@ -136,6 +136,9 @@ impl<'a> Writer<'a> {
             let Some(staves) = system.parts.get(part).cloned() else {
                 continue;
             };
+            let length = page.rhythm.length_at(system.staves.start);
+            let changed = previous.is_some() && length.is_some_and(|n| n != self.length);
+            self.length = length.unwrap_or(self.length);
             for (i, measure) in self.measures(&system.staves).into_iter().enumerate() {
                 let duration = self.duration(&system.staves, measure.index);
                 let short = duration < self.length;
@@ -170,6 +173,11 @@ impl<'a> Writer<'a> {
                         .collect();
                     self.attributes(previous.as_ref(), key, &clefs);
                     previous = Some((key, clefs));
+                    if changed {
+                        let (beats, beat_type, _) = common_meter(self.length);
+                        let time = format!("<beats>{beats}</beats><beat-type>{beat_type}</beat-type>");
+                        let _ = writeln!(self.out, "<attributes><time>{time}</time></attributes>");
+                    }
                 }
                 self.notes(&staves, measure.index, duration);
                 if let Some((_, clefs)) = &mut previous {

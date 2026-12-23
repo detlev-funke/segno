@@ -4,13 +4,18 @@
 //! head on the left, stem down: head on the right), and the staff lines fix the possible heights. What is left
 //! is to check for each step whether a head fits there. Whole notes have no stem and are searched separately.
 
+#[path = "handwriting.rs"]
+mod handwriting;
+
 use crate::accidentals::{Accidental, AccidentalKind};
 use crate::barlines::{Barline, measure_index};
 use crate::dewarp::DewarpOptions;
 use crate::dynamics::Dynamic;
 use crate::rests::Rest;
+use crate::rhythm::sections;
 use crate::signatures::{Clef, Meter};
 use crate::symbols::{CleanStaff, Span, spans};
+use crate::systems::System;
 
 /// Possible value with its probability; decisions are left to the rhythm solver.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -117,10 +122,18 @@ const MIN_WIDE_HOLE: f32 = 0.4;
 const CLEF_WIDTH: f32 = 3.6;
 
 /// Measures how large the noteheads are printed compared with [`HEAD`].
-pub(crate) fn head_size(staves: &[CleanStaff]) -> f32 {
+/// Also tells whether they are written by hand.
+pub(crate) fn head_size(staves: &[CleanStaff]) -> (f32, bool) {
     const SIZES: [f32; 5] = [0.86, 0.91, 0.96, 1.01, 1.06];
     /// Fewer heads than this say nothing about the print.
     const MIN_HEADS: usize = 8;
+    /// Handwritten heads are as small as those of cue notes.
+    const MIN_WRITTEN: usize = 20;
+    const MIN_SMALL: f32 = 0.5;
+    /// If all of them are small, it is a print with small heads.
+    const MAX_SMALL: f32 = 0.92;
+    let mut small = 0;
+    let mut filled = 0;
     let mut sums = [0.0f32; SIZES.len()];
     let mut heads = 0;
     for staff in staves {
@@ -141,16 +154,26 @@ pub(crate) fn head_size(staves: &[CleanStaff]) -> f32 {
                 };
                 sums.iter_mut().zip(&edges).for_each(|(sum, e)| *sum += sharpness(e));
                 heads += 1;
+                if h.kind[0].value == HeadKind::Filled {
+                    filled += 1;
+                    small += (h.size < 1.0) as usize;
+                }
             }
         }
     }
     let best = (0..SIZES.len()).max_by(|&a, &b| sums[a].total_cmp(&sums[b])).unwrap();
     // The usual outline is a bit larger than the template, which leaves room for small gaps in the ink.
-    if heads < MIN_HEADS {
+    let coarse = staves
+        .iter()
+        .any(|v| v.staff.spacing_at((v.staff.x0 + v.staff.x1) / 2.0) < COARSE);
+    let share = small as f32 / filled.max(1) as f32;
+    let written = !coarse && filled >= MIN_WRITTEN && (MIN_SMALL..MAX_SMALL).contains(&share);
+    let size = if heads < MIN_HEADS {
         1.0
     } else {
         SIZES[best] / SIZES[SIZES.len() - 1]
-    }
+    };
+    (size, written)
 }
 
 /// Outline of a head: dark just inside, white just outside.
@@ -219,6 +242,124 @@ impl Known {
     }
 }
 
+/// Stems written by hand can run through the whole staff like a barline, and so can the C of the time signature.
+/// A real barline is in the other staves of the system as well.
+pub(crate) fn without_written_stems(staves: &[CleanStaff], systems: &[System], barlines: &mut Vec<Barline>) {
+    /// Clef, key and time signature
+    const START: f32 = 9.0;
+    let nothing = Known::default();
+    let all = barlines.clone();
+    barlines.retain(|b| {
+        let staff = &staves[b.staff];
+        let spacing = staff.staff.spacing_at(b.x);
+        let confirmed = |o: &Barline| {
+            let system = systems.iter().find(|s| s.staves.contains(&b.staff));
+            o.staff != b.staff
+                && system.is_some_and(|s| s.staves.contains(&o.staff))
+                && (o.x - b.x).abs() < 1.2 * spacing
+        };
+        if !staff.written || all.iter().any(confirmed) {
+            return true;
+        }
+        let finder = StaffFinder::new(staff, b.staff, Vec::new(), &nothing);
+        b.x - staff.staff.x0 > START * spacing && !finder.has_written_head((b.u0 + b.u1) / 2.0)
+    });
+    let mut added = Vec::new();
+    for system in systems {
+        for i in system.staves.clone().filter(|&i| staves[i].written) {
+            let near = |o: &Barline, b: &Barline| (o.x - b.x).abs() < 1.5 * staves[i].staff.spacing_at(b.x);
+            let others = barlines
+                .iter()
+                .filter(|b| b.staff != i && system.staves.contains(&b.staff));
+            let missing = others.filter(|b| !barlines.iter().any(|o| o.staff == i && near(o, b)));
+            let finder = StaffFinder::new(&staves[i], i, Vec::new(), &nothing);
+            added.extend(missing.filter_map(|b| finder.written_barline(b.x)));
+        }
+    }
+    barlines.extend(added);
+    barlines.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
+}
+
+/// Capital letters of the lyrics written by hand look like a head with a stem that goes down.
+pub(crate) fn without_written_lyrics(heads: &mut Vec<NoteHead>, staves: &[CleanStaff], systems: &[System]) {
+    const MIN_SURE: f32 = 0.93;
+    let all = heads.clone();
+    heads.retain(|h| {
+        let last = systems.iter().any(|s| s.staves.end == h.staff + 1);
+        if !staves[h.staff].written || !last || h.step > -5 || h.stem != Some(StemDirection::Down) {
+            return true;
+        }
+        let s = staves[h.staff].staff.spacing_at(h.x);
+        let above = |o: &NoteHead| {
+            o.staff == h.staff && o.step > h.step && o.stem != Some(StemDirection::Up) && (o.x - h.x).abs() < 1.3 * s
+        };
+        (h.step == -5 || h.score >= MIN_SURE) && !all.iter().any(above)
+    });
+}
+
+/// The time signature at the start of a piece written by hand looks like one or two notes, but a larger space follows.
+pub(crate) fn without_written_meter(
+    heads: &mut Vec<NoteHead>,
+    staves: &[CleanStaff],
+    systems: &[System],
+    barlines: &[Barline],
+) {
+    /// Where the time signature ends at the latest, and the space behind it, in staff spacings
+    const END: f32 = 7.6;
+    const SPACE: f32 = 2.0;
+    let pieces = sections(staves.len(), systems, barlines, heads);
+    let has_notes = |s: &&System| heads.iter().any(|h| s.staves.contains(&h.staff));
+    let first = pieces.iter().filter_map(|p| {
+        let mut own = systems.iter().filter(|s| p.contains(&s.staves.start));
+        own.find(has_notes)
+    });
+    let mut signs = Vec::new();
+    for system in first {
+        let place = |h: &NoteHead| (h.x - staves[h.staff].staff.x0) / staves[h.staff].staff.spacing_at(h.x);
+        let own = |h: &&NoteHead| staves[h.staff].written && system.staves.contains(&h.staff);
+        let first: Vec<&NoteHead> = heads.iter().filter(own).filter(|h| place(h) < END).collect();
+        let last = first.iter().map(|h| place(h)).fold(0.0, f32::max);
+        let next = heads
+            .iter()
+            .filter(own)
+            .map(place)
+            .filter(|&x| x >= END)
+            .fold(f32::MAX, f32::min);
+        if next - last >= SPACE {
+            signs.extend(first.iter().map(|h| (h.staff, h.x)));
+        }
+    }
+    heads.retain(|h| !signs.contains(&(h.staff, h.x)));
+}
+
+/// Adds the sharps and naturals written by hand, which look different from printed ones.
+pub(crate) fn add_written_signs(staves: &[CleanStaff], signs: &mut Vec<Accidental>) {
+    let nothing = Known::default();
+    // Only the flat is similar in both.
+    signs.retain(|a| !staves[a.staff].written || a.kind == AccidentalKind::Flat);
+    for (i, staff) in staves.iter().enumerate().filter(|(_, s)| s.written) {
+        let found = StaffFinder::new(staff, i, Vec::new(), &nothing).written_signs();
+        for a in found {
+            if !signs.iter().any(|o| o.contains(a.x, a.y) || a.contains(o.x, o.y)) {
+                signs.push(a);
+            }
+        }
+    }
+}
+
+/// Signs written by hand are not exactly in front of their note.
+pub(crate) fn move_to_heads(staves: &[CleanStaff], signs: &mut [Accidental], heads: &[NoteHead]) {
+    for a in signs.iter_mut().filter(|a| staves[a.staff].written && !a.manual) {
+        let s = staves[a.staff].staff.spacing_at(a.x);
+        let behind = |h: &&NoteHead| h.staff == a.staff && (0.7 * s..3.0 * s).contains(&(h.x - a.x));
+        let distance = |h: &NoteHead| (h.y - a.y).abs() + 0.3 * (h.x - a.x);
+        let near = heads.iter().filter(behind).filter(|h| (h.y - a.y).abs() < 1.3 * s);
+        if let Some(h) = near.min_by(|a, b| distance(a).total_cmp(&distance(b))) {
+            a.step = h.step;
+        }
+    }
+}
+
 /// Searches the heads between the symbols that are already known.
 pub fn detect_heads(staves: &[CleanStaff], known: &Known) -> Vec<NoteHead> {
     let found = (0..staves.len()).map(|i| heads_on_staff(staves, i, &known.around(i)));
@@ -226,6 +367,22 @@ pub fn detect_heads(staves: &[CleanStaff], known: &Known) -> Vec<NoteHead> {
 }
 
 /// Heads in the view of one staff. `known`: see [`Known::around`].
+/// On pages written by hand, a clear head is more certain than the accidental whose shape it resembles.
+fn outdoes(h: &NoteHead, a: &Accidental, s: f32) -> bool {
+    const MIN_STEMMED: f32 = 0.85;
+    const MIN_WHOLE: f32 = 0.85;
+    match h.stem_end {
+        Some((_, y)) => h.score >= MIN_STEMMED && (y < a.y - a.above - 0.6 * s || y > a.y + a.below + 0.6 * s),
+        None => h.score >= MIN_WHOLE,
+    }
+}
+
+/// Removes the accidentals that turned out to be heads.
+pub(crate) fn without_written_heads(staves: &[CleanStaff], signs: &mut Vec<Accidental>, heads: &[NoteHead]) {
+    let is_head = |a: &Accidental| heads.iter().any(|h| h.staff == a.staff && a.contains(h.x, h.y));
+    signs.retain(|a| !staves[a.staff].written || a.manual || !is_head(a));
+}
+
 pub(crate) fn heads_on_staff(staves: &[CleanStaff], i: usize, known: &Known) -> Vec<NoteHead> {
     let bars = known.barlines.iter().filter(|b| b.staff == i).copied().collect();
     let mut finder = StaffFinder::new(&staves[i], i, bars, known);
@@ -250,7 +407,12 @@ pub(crate) fn heads_on_staff(staves: &[CleanStaff], i: usize, known: &Known) -> 
     let from_sign: Vec<bool> = found.iter().map(from_sign).collect();
     let mut signs = from_sign.into_iter();
     found.retain(|_| !signs.next().unwrap());
-    found.retain(|h| !known.on_sign((h.x, h.y)) && !known.dynamics.iter().any(|d| d.contains(h.x, h.y)));
+    let written = |h: &NoteHead| {
+        let mut signs = known.accidentals.iter().filter(|a| a.contains(h.x, h.y));
+        staves[i].written && signs.all(|a| outdoes(h, a, spacing(h.x)))
+    };
+    let on_sign = |h: &NoteHead| known.on_sign((h.x, h.y)) && !written(h);
+    found.retain(|h| !on_sign(h) && !known.dynamics.iter().any(|d| d.contains(h.x, h.y)));
     found
 }
 
@@ -456,6 +618,8 @@ const MIN_WHOLE_RIM: f32 = 0.6;
 const OPEN_WHOLE: f32 = 0.9;
 /// Coverage from which a pixel can belong to a stem. Thin strokes are pale in blurred photos.
 const MIN_INK: f32 = 0.3;
+/// Largest width of a stem.
+const MAX_STEM: f32 = 0.32;
 
 impl<'a> StaffFinder<'a> {
     fn new(staff: &'a CleanStaff, index: usize, bars: Vec<Barline>, known: &'a Known) -> Self {
@@ -481,6 +645,9 @@ impl<'a> StaffFinder<'a> {
     }
 
     fn find(&self) -> Vec<NoteHead> {
+        if self.staff.written {
+            return self.written_heads();
+        }
         let known = self.known;
         let mut found: Vec<NoteHead> = Vec::new();
         let strokes = self.strokes();
@@ -1415,12 +1582,18 @@ impl<'a> StaffFinder<'a> {
 
     /// Long, thin vertical strokes, usually stems.
     fn strokes(&self) -> Vec<Stem> {
+        /// Thin part of the stroke. Two flags leave little of a stem.
+        const MIN_THIN: f32 = 0.6;
+        const MAX_WRITTEN: f32 = 0.45;
+        self.strokes_with(MIN_THIN, if self.staff.written { MAX_WRITTEN } else { MAX_STEM })
+    }
+
+    /// `min_thin`: length of the part that is thinner than `max_width`
+    fn strokes_with(&self, min_thin: f32, max_width: f32) -> Vec<Stem> {
         const MIN_STROKE: f32 = 1.6;
         /// Largest gap in staff spacings; stems of old prints often come in pieces.
         const MAX_GAP: f32 = 0.2;
         const MAX_OLD_GAP: f32 = 0.35;
-        /// Thin part of the stroke. Two flags leave little of a stem.
-        const MIN_THIN: f32 = 0.6;
         // Far from the staff, the next stroke is often a letter or a note of the neighboring staff.
         let staff = self.staff.step_y(9)..self.staff.step_y(-9);
         let max_gap = |y: usize| {
@@ -1471,10 +1644,10 @@ impl<'a> StaffFinder<'a> {
                     end += band;
                 }
                 let thin_rows = (start..=end)
-                    .filter(|&y| (x - 1..=x + 1).any(|x| self.thin(x, y)))
+                    .filter(|&y| (x - 1..=x + 1).any(|x| self.is_thin(x, y, max_width)))
                     .count();
-                if (end - start) as f32 >= MIN_STROKE * self.s && thin_rows as f32 >= MIN_THIN * self.s {
-                    let thin = (start..=end).filter(|&y| self.thin(x, y));
+                if (end - start) as f32 >= MIN_STROKE * self.s && thin_rows as f32 >= min_thin * self.s {
+                    let thin = (start..=end).filter(|&y| self.is_thin(x, y, max_width));
                     // Pale pixels count less, but the darkest ones must not outweigh the length.
                     let weight = thin.map(|y| (100.0 * cover.at(x, y).min(0.5)) as usize).sum();
                     columns.push(Column {
@@ -1560,11 +1733,14 @@ impl<'a> StaffFinder<'a> {
 
     /// Is the dark run at this pixel narrow enough for a stem?
     fn thin(&self, x: usize, y: usize) -> bool {
-        const MAX_WIDTH: f32 = 0.32;
+        self.is_thin(x, y, MAX_STEM)
+    }
+
+    fn is_thin(&self, x: usize, y: usize, max_width: f32) -> bool {
         /// Compared with the staff lines, which are blurred just as much.
         const MAX_RATIO: f32 = 1.5;
         let n = self.runs[y * self.staff.cover.width() + x] as f32;
-        n > 0.0 && n <= (MAX_WIDTH * self.s).max(MAX_RATIO * self.staff.line_widths[0] + 1.0)
+        n > 0.0 && n <= (max_width * self.s).max(MAX_RATIO * self.staff.line_widths[0] + 1.0)
     }
 
     /// Next to the last head, a stem is a thin line. Rests and letters are thick there.

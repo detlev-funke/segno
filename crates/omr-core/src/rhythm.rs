@@ -8,6 +8,7 @@ use crate::heads::{Alternative, HeadKind, NoteHead, StemDirection};
 use crate::rests::Rest;
 use crate::staff::Staff;
 use crate::systems::System;
+use std::ops::Range;
 
 /// Durations are counted in 768ths of a whole note, so that triplets come out even.
 pub const WHOLE: u32 = 768;
@@ -51,6 +52,54 @@ pub struct Rhythm {
     /// Length of a measure in 768ths of a whole note; `None` if the measures do not agree.
     pub length: Option<u32>,
     pub measures: Vec<MeasureCheck>,
+    /// Several pieces on one page can have different time signatures.
+    pub(crate) pieces: Vec<Piece>,
+}
+
+/// Staves of a piece and the length of its measures.
+#[derive(Clone, Debug)]
+pub(crate) struct Piece {
+    staves: Range<usize>,
+    length: Option<u32>,
+}
+
+impl Rhythm {
+    pub fn length_at(&self, staff: usize) -> Option<u32> {
+        length_at(&self.pieces, staff)
+    }
+}
+
+fn length_at(pieces: &[Piece], staff: usize) -> Option<u32> {
+    pieces.iter().find(|p| p.staves.contains(&staff))?.length
+}
+
+/// Divides the page after systems that end with a double barline.
+pub(crate) fn sections(
+    staves: usize,
+    systems: &[System],
+    barlines: &[Barline],
+    heads: &[NoteHead],
+) -> Vec<Range<usize>> {
+    let ends = |system: &System| {
+        system.staves.clone().all(|i| {
+            let last = barlines.iter().rfind(|b| b.staff == i);
+            let closes = |b: &Barline| {
+                matches!(
+                    b.kind,
+                    BarlineKind::Double | BarlineKind::Final | BarlineKind::RepeatEnd
+                )
+            };
+            last.is_some_and(|b| closes(b) && !heads.iter().any(|h| h.staff == i && h.x > b.x))
+        })
+    };
+    let mut out = Vec::new();
+    let mut start = 0;
+    for pair in systems.windows(2).filter(|p| ends(&p[0])) {
+        out.push(start..pair[1].staves.start);
+        start = pair[1].staves.start;
+    }
+    out.push(start..staves);
+    out
 }
 
 pub fn duration(value: u32, dots: u32) -> u32 {
@@ -165,48 +214,88 @@ pub fn check_rhythm(
     let lengths = LENGTHS.map(|n| n * WHOLE / 16);
     // A whole rest fits any length, so it says nothing.
     let rests_only = |m: &&Measure| matches!(m.events.as_slice(), [only] if only.full_rest);
-    let telling: Vec<&Measure> = measures.iter().filter(|m| !rests_only(m)).collect();
-    let supports = |with_triplets: bool| {
-        lengths.map(|length| {
-            let good =
-                |m: &&Measure| fits(&m.events, length) || with_triplets && choose_triplets(&m.events, length).is_some();
-            (length, telling.iter().copied().filter(good).count())
+    // Two whole notes next to each other can be two voices or two halves of a long measure.
+    let wholes_only =
+        |m: &&Measure| m.events.len() == 2 && m.events.iter().all(|e| e.stem.is_none() && e.duration == WHOLE);
+    let estimate = |telling: &[&Measure], printed: Option<Printed>| -> Option<u32> {
+        let supports = |with_triplets: bool| {
+            lengths.map(|length| {
+                let good = |m: &&Measure| {
+                    fits(&m.events, length) || with_triplets && choose_triplets(&m.events, length).is_some()
+                };
+                (length, telling.iter().copied().filter(good).count())
+            })
+        };
+        let plain = supports(false);
+        let support = |length: u32| match plain.iter().find(|p| p.0 == length) {
+            Some(p) => p.1,
+            None => telling.iter().filter(|m| fits(&m.events, length)).count(),
+        };
+        let best = lengths.iter().copied().max_by_key(|&n| support(n));
+        // The time signature wins unless the notes clearly contradict it.
+        let certain = printed.filter(|p| p.certain).map(|p| p.length);
+        let printed = printed
+            .map(|p| p.length)
+            .filter(|&n| 2 * support(n) >= best.map_or(0, support));
+        let share = |n: u32| support(n) as f32 / telling.len().max(1) as f32;
+        // Notes are more often missed than invented, so many longer measures contradict a length.
+        let contradicted = |n: u32| {
+            let explained = |m: &Measure| fits(&m.events, n) || choose_triplets(&m.events, n).is_some();
+            let longer = telling.iter().filter(|m| 2 * m.check.sum >= 3 * n && !explained(m));
+            longer.count() > telling.iter().filter(|m| explained(m)).count()
+        };
+        let possible: Vec<u32> = lengths.iter().copied().filter(|&n| !contradicted(n)).collect();
+        let best = possible.iter().copied().max_by_key(|&n| support(n));
+        // Without a time signature, no other length may be nearly as good.
+        let clear = |&n: &u32| {
+            // Two voices of the same length also look like a single one that is twice as long.
+            let share = |k: u32| {
+                let doubled = |m: &&&Measure| k == 2 * n && fits(&m.events, n);
+                let own = telling.iter().filter(|m| fits(&m.events, k) && !doubled(m)).count();
+                own as f32 / telling.len().max(1) as f32
+            };
+            let others = possible.iter().copied().filter(|&k| k != n);
+            share(n) >= MIN_SHARE || share(n) >= MIN_CLEAR && share(n) >= 2.5 * others.map(share).fold(0.0, f32::max)
+        };
+        let length = certain.or_else(|| printed.filter(|&n| share(n) >= MIN_PRINTED).or(best.filter(clear)));
+        // Triplets without a printed 3 leave few measures that fit as they are.
+        length.or_else(|| {
+            let mut all = supports(true).to_vec();
+            all.retain(|p| possible.contains(&p.0));
+            all.sort_by_key(|p| std::cmp::Reverse(p.1));
+            let share = |k: usize| all.get(k).map_or(0, |p| p.1) as f32 / telling.len().max(1) as f32;
+            // `all` is empty if the notes contradict every length.
+            let first = all.first().map(|p| p.0);
+            first.filter(|_| share(0) >= MIN_TRIPLETS && share(0) >= 1.5 * share(1))
         })
     };
-    let plain = supports(false);
-    let support = |length: u32| match plain.iter().find(|p| p.0 == length) {
-        Some(p) => p.1,
-        None => telling.iter().filter(|m| fits(&m.events, length)).count(),
+    let telling = |staves: &Range<usize>| -> Vec<&Measure> {
+        let within = |m: &&Measure| staves.contains(&m.check.staff) && !rests_only(m) && !wholes_only(m);
+        measures.iter().filter(within).collect()
     };
-    let best = lengths.iter().copied().max_by_key(|&n| support(n));
-    // The time signature wins unless the notes clearly contradict it.
-    let certain = printed.filter(|p| p.certain).map(|p| p.length);
-    let printed = printed
-        .map(|p| p.length)
-        .filter(|&n| 2 * support(n) >= best.map_or(0, support));
-    let share = |n: u32| support(n) as f32 / telling.len().max(1) as f32;
-    // Notes are more often missed than invented, so many longer measures contradict a length.
-    let contradicted = |n: u32| {
-        let explained = |m: &Measure| fits(&m.events, n) || choose_triplets(&m.events, n).is_some();
-        let longer = telling.iter().filter(|m| 2 * m.check.sum >= 3 * n && !explained(m));
-        longer.count() > telling.iter().filter(|m| explained(m)).count()
+    let pieces: Vec<Piece> = {
+        let sections = sections(staves.len(), systems, barlines, heads);
+        let main = sections.iter().max_by_key(|s| telling(s).len()).cloned();
+        let main = main.unwrap_or(0..staves.len());
+        let length = estimate(&telling(&main), printed);
+        let own = |section: &Range<usize>| {
+            const MIN_MEASURES: usize = 3;
+            let own = telling(section);
+            let support = |n: u32| own.iter().filter(|m| fits(&m.events, n)).count();
+            let differs = |&n: &u32| support(n) >= MIN_MEASURES && support(n) > 2 * length.map_or(0, support);
+            let length = if *section == main {
+                length
+            } else {
+                estimate(&own, None).filter(differs).or(length)
+            };
+            Piece {
+                staves: section.clone(),
+                length,
+            }
+        };
+        sections.iter().map(own).collect()
     };
-    let possible: Vec<u32> = lengths.iter().copied().filter(|&n| !contradicted(n)).collect();
-    let best = possible.iter().copied().max_by_key(|&n| support(n));
-    // Without a time signature, no other length may be nearly as good.
-    let clear = |&n: &u32| {
-        let others = possible.iter().copied().filter(|&k| k != n);
-        share(n) >= MIN_SHARE || share(n) >= MIN_CLEAR && share(n) >= 2.5 * others.map(share).fold(0.0, f32::max)
-    };
-    let length = certain.or_else(|| printed.filter(|&n| share(n) >= MIN_PRINTED).or(best.filter(clear)));
-    // Triplets without a printed 3 leave few measures that fit as they are.
-    let length = length.or_else(|| {
-        let mut all = supports(true).to_vec();
-        all.retain(|p| possible.contains(&p.0));
-        all.sort_by_key(|p| std::cmp::Reverse(p.1));
-        let share = |k: usize| all.get(k).map_or(0, |p| p.1) as f32 / telling.len().max(1) as f32;
-        (share(0) >= MIN_TRIPLETS && share(0) >= 1.5 * share(1)).then_some(all[0].0)
-    });
+    let length_at = |staff: usize| length_at(&pieces, staff);
     // A line can end within a measure, which then goes on in the next system.
     let continued = |m: &Measure| {
         let system = systems.iter().position(|s| s.staves.contains(&m.check.staff))?;
@@ -218,7 +307,7 @@ pub fn check_rhythm(
     };
     let mut joined: Vec<Option<Fit>> = vec![None; measures.len()];
     for (k, m) in measures.iter().enumerate() {
-        let (Some(n), Some(begin)) = (length, continued(m)) else {
+        let (Some(n), Some(begin)) = (length_at(m.check.staff), continued(m)) else {
             continue;
         };
         let b = &measures[begin];
@@ -245,7 +334,7 @@ pub fn check_rhythm(
         (joined[k], joined[begin]) = (Some(fit), Some(fit));
     }
     let checks = measures.into_iter().zip(joined).map(|(m, joined)| {
-        let fit = match length {
+        let fit = match length_at(m.check.staff) {
             _ if joined.is_some() => joined.unwrap_or(Fit::Wrong),
             Some(n) if fits(&m.events, n) => Fit::Exact,
             Some(n) if correct(&m.all, n, heads, rests) || triplets(&m.events, n, heads, rests) => Fit::Corrected,
@@ -256,9 +345,12 @@ pub fn check_rhythm(
         };
         MeasureCheck { fit, ..m.check }
     });
+    let checks: Vec<MeasureCheck> = checks.collect();
+    let largest = pieces.iter().max_by_key(|p| p.staves.len());
     Rhythm {
-        measures: if length.is_some() { checks.collect() } else { Vec::new() },
-        length,
+        length: largest.and_then(|p| p.length),
+        measures: checks.into_iter().filter(|m| length_at(m.staff).is_some()).collect(),
+        pieces,
     }
 }
 
@@ -866,5 +958,74 @@ mod tests {
             cost: 1,
         })];
         assert!(corrected_triplets(&events, WHOLE / 2, &mut [], &mut []));
+    }
+
+    /// One staff per system. Each measure has this number of quarter rests; the last barline of a staff is final.
+    fn lengths(pages: &[&[u32]]) -> Vec<Option<u32>> {
+        const WIDTH: f32 = 100.0;
+        let line = |y: f32| crate::staff::Polyline {
+            points: vec![(0.0, y), (WIDTH * 10.0, y)],
+        };
+        let staff = Staff {
+            lines: [0.0, 10.0, 20.0, 30.0, 40.0].map(line),
+            spacing: vec![(0.0, 10.0), (WIDTH * 10.0, 10.0)],
+            x0: 0.0,
+            x1: WIDTH * 10.0,
+            thickness: 1.0,
+            confidence: 1.0,
+        };
+        let system = |i: usize| System {
+            staves: i..i + 1,
+            parts: vec![Range { start: i, end: i + 1 }],
+        };
+        let (mut barlines, mut rests) = (Vec::new(), Vec::new());
+        for (i, measures) in pages.iter().enumerate() {
+            for (m, &count) in measures.iter().enumerate() {
+                let x = m as f32 * WIDTH;
+                let last = m + 1 == measures.len();
+                barlines.push(Barline {
+                    staff: i,
+                    x: x + WIDTH,
+                    y: 20.0,
+                    kind: if last { BarlineKind::Final } else { BarlineKind::Single },
+                    u0: 0.0,
+                    u1: 0.0,
+                });
+                rests.extend((0..count).map(|k| Rest {
+                    staff: i,
+                    measure: m,
+                    step: 0,
+                    value: 4,
+                    dots: 0,
+                    triplet: false,
+                    x: x + WIDTH * (k + 1) as f32 / (count + 1) as f32,
+                    y: 20.0,
+                    half_width: 1.0,
+                    half_height: 1.0,
+                    view: (0.0, 0.0),
+                    view_half_width: 1.0,
+                    score: 1.0,
+                    doubtful: false,
+                    manual: false,
+                }));
+            }
+        }
+        let staves = vec![staff; pages.len()];
+        let systems: Vec<System> = (0..pages.len()).map(system).collect();
+        let rhythm = check_rhythm(&staves, &systems, &barlines, &mut [], &mut rests, None);
+        (0..pages.len()).map(|i| rhythm.length_at(i)).collect()
+    }
+
+    #[test]
+    fn pieces_on_one_page_have_their_own_length() {
+        let found = lengths(&[&[3, 3, 3, 3], &[4, 4, 4, 4, 4]]);
+        assert_eq!(found, [Some(3 * WHOLE / 4), Some(WHOLE)]);
+        // A few odd measures do not make another time signature.
+        assert_eq!(lengths(&[&[3, 4, 2], &[4, 4, 4, 4]]), [Some(WHOLE); 2]);
+    }
+
+    #[test]
+    fn measures_longer_than_any_length_leave_it_open() {
+        assert_eq!(lengths(&[&[13, 13, 13]]), [None]);
     }
 }

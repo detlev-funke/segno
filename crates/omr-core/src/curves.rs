@@ -756,9 +756,8 @@ pub fn detect_curves(
     known: &Known,
     rhythm: &Rhythm,
 ) -> Vec<Curve> {
-    let length = rhythm.length.unwrap_or(WHOLE);
     let all: Vec<Vec<Chord>> = (0..views.len())
-        .map(|i| chords(&views[i], i, heads, &known.rests, length))
+        .map(|i| chords(&views[i], i, heads, &known.rests, rhythm.length_at(i).unwrap_or(WHOLE)))
         .collect();
     let mut found = Vec::new();
     let mut tied = Vec::new();

@@ -9,7 +9,10 @@ use crate::curves::{Curve, CurveKind, detect_curves};
 use crate::durations::detect_durations;
 use crate::dynamics::{Dynamic, detect_dynamics};
 use crate::faint::find_staves;
-use crate::heads::{Known, NoteHead, StemDirection, heads_on_staff, merge_heads};
+use crate::heads::{
+    Known, NoteHead, StemDirection, add_written_signs, heads_on_staff, merge_heads, move_to_heads,
+    without_written_heads, without_written_lyrics, without_written_meter, without_written_stems,
+};
 use crate::musicxml::sounds;
 use crate::rests::{Rest, detect_rests, free_doubtful, without_dashes};
 use crate::rhythm::{Printed, Rhythm, check_rhythm};
@@ -165,6 +168,7 @@ impl Recognizer {
         corrections::clefs(&mut clefs, &by_hand.clefs, views);
         // The C clef contains strokes that look like a barline.
         barlines.retain(|b| b.u0 > clefs[b.staff].end || clefs[b.staff].score == 0.0);
+        without_written_stems(views, &systems, &mut barlines);
         complete_barlines(&self.level, &systems, views, &mut barlines);
         unify_barlines(&systems, staves, &mut barlines);
         corrections::barlines(&mut barlines, &by_hand.barlines, views, &systems);
@@ -177,6 +181,7 @@ impl Recognizer {
 
         let accidentals = &mut cache.accidentals;
         let mut signs = accidentals.get(barlines.clone(), |bars| detect_accidentals(views, bars));
+        add_written_signs(views, &mut signs);
         signs.retain(|a| !on_clef(a.x, a.y));
         corrections::accidentals(&mut signs, &by_hand.accidentals, views);
         let fixed = corrections::keys(&by_hand.keys, views, &systems);
@@ -221,9 +226,17 @@ impl Recognizer {
         let mut heads = merge_heads(found, views, &known.barlines);
         // No notes stand between the clef and the key signature.
         heads.retain(|h| !key_signs.iter().any(|k| k.staff == h.staff && h.x < k.x));
-        without_text_lines(&mut heads, &known.barlines, &clefs);
+        let written = views.iter().any(|v| v.written);
+        without_text_lines(&mut heads, &known.barlines, &clefs, written);
+        without_written_lyrics(&mut heads, views, &systems);
+        without_written_meter(&mut heads, views, &systems, &known.barlines);
         corrections::notes(&mut heads, &by_hand.notes, views, &known.barlines);
         without_dashes(&mut known.rests, &heads, views);
+        // On pages written by hand, those far from the staff are ties or letters.
+        let far = |r: &Rest| views[r.staff].written && r.step.abs() >= 8 && !r.manual;
+        known.rests.retain(|r| !far(r));
+        without_written_heads(views, &mut signs, &heads);
+        move_to_heads(views, &mut signs, &heads);
         known.accidentals = assign_accidentals(&mut heads, signs, views);
         known.accidentals.extend(key_signs);
         detect_durations(views, &mut known, &mut heads);
@@ -268,11 +281,12 @@ impl Recognizer {
 }
 
 /// Text written into an empty staff can look like whole notes. Such a staff has no clef, no barline and no stem.
-fn without_text_lines(heads: &mut Vec<NoteHead>, barlines: &[Barline], clefs: &[Clef]) {
+/// `written`: letters written by hand have stems as well.
+fn without_text_lines(heads: &mut Vec<NoteHead>, barlines: &[Barline], clefs: &[Clef], written: bool) {
     let empty = |i: usize| {
         clefs[i].score == 0.0
             && !barlines.iter().any(|b| b.staff == i)
-            && !heads.iter().any(|h| h.staff == i && h.stem.is_some())
+            && (written || !heads.iter().any(|h| h.staff == i && h.stem.is_some()))
     };
     let empty: Vec<bool> = (0..clefs.len()).map(empty).collect();
     // A page or a cut-out without any barline is left as it is.
