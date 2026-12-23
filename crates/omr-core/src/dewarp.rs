@@ -124,7 +124,7 @@ pub fn dewarp(page: &GrayImage, staff: &Staff, verticals: &Verticals, opts: &Dew
 }
 
 /// Bilinear; white outside the page.
-fn sample(img: &GrayImage, x: f32, y: f32) -> f32 {
+pub(crate) fn sample(img: &GrayImage, x: f32, y: f32) -> f32 {
     // Shifted by one so that the cast rounds down; `floor` is a slow library call on some targets.
     let (x, y) = ((x + 0.5).max(0.0), (y + 0.5).max(0.0));
     let (x1, y1) = (x as usize, y as usize);

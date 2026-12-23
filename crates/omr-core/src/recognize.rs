@@ -16,6 +16,7 @@ use crate::heads::{
     Known, NoteHead, StemDirection, add_written_signs, heads_on_staff, merge_heads, move_to_heads,
     without_written_heads, without_written_lyrics, without_written_meter, without_written_stems,
 };
+use crate::lyrics::{Surroundings, Syllable, detect_lyrics};
 use crate::musicxml::sounds;
 use crate::rests::{Rest, detect_rests, free_doubtful, without_dashes};
 use crate::rhythm::{Printed, Rhythm, check_rhythm};
@@ -46,6 +47,7 @@ pub struct Page {
     pub keys: Vec<i32>,
     pub meter: Option<Meter>,
     pub titles: Titles,
+    pub lyrics: Vec<Syllable>,
 }
 
 impl Page {
@@ -91,6 +93,7 @@ struct Cache {
     meter: Memo<MeterInput, Option<Meter>>,
     /// For each staff.
     heads: Vec<Memo<Known, Vec<NoteHead>>>,
+    lyrics: Memo<Surroundings, Vec<Syllable>>,
 }
 
 type MeterInput = (Vec<System>, Vec<Clef>, Vec<Accidental>, Vec<Barline>);
@@ -266,6 +269,10 @@ impl Recognizer {
         corrections::hairpins(&mut hairpins, &by_hand.hairpins, views);
         let mut curves = detect_curves(views, &systems, &heads, &known, &hairpins, &rhythm);
         corrections::curves(&mut curves, &by_hand.curves, views, &systems, &heads);
+        let around = Surroundings::new(views, &systems, &heads, &known, &curves);
+        let lyrics = cache
+            .lyrics
+            .get(around, |around| detect_lyrics(&self.level, views, around));
         let mut page = Page {
             rhythm,
             curves,
@@ -282,6 +289,7 @@ impl Recognizer {
             keys,
             meter: known.meter,
             titles: by_hand.titles.clone(),
+            lyrics,
         };
         // Only the same pitch can be tied.
         let sounds = sounds(&page);

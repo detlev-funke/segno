@@ -6,6 +6,7 @@ use crate::breaths::{BREATH, before_breaths};
 use crate::curves::{Curve, CurveKind};
 use crate::hairpins::{Hairpin, HairpinKind};
 use crate::heads::{NoteHead, StemDirection};
+use crate::lyrics::{Syllabic, Syllable};
 use crate::recognize::Page;
 use crate::rhythm::{Event, WHOLE, events, voices};
 use crate::signatures::{Clef, ClefKind, MeterSymbol, key_letters};
@@ -513,6 +514,24 @@ impl<'a> Writer<'a> {
         (tie, out)
     }
 
+    /// The syllables below the notes of a chord. Those that can hardly be read are left out.
+    fn lyrics(&self, heads: &[usize]) -> String {
+        const MIN_SCORE: f32 = 0.3;
+        let own = |s: &&Syllable| s.head.is_some_and(|h| heads.contains(&h)) && s.score >= MIN_SCORE;
+        let one = |s: &Syllable| {
+            let syllabic = match s.syllabic {
+                Syllabic::Single => "single",
+                Syllabic::Begin => "begin",
+                Syllabic::Middle => "middle",
+                Syllabic::End => "end",
+            };
+            let text = s.text.replace('&', "&amp;").replace('<', "&lt;");
+            let number = s.verse + 1;
+            format!("<lyric number=\"{number}\"><syllabic>{syllabic}</syllabic><text>{text}</text></lyric>")
+        };
+        self.page.lyrics.iter().filter(own).map(one).collect()
+    }
+
     fn event(&mut self, event: &Event, at: &Context, beamed: &mut bool) {
         let page = self.page;
         let &Context {
@@ -573,13 +592,18 @@ impl<'a> Writer<'a> {
             let _ = writeln!(
                 self.out,
                 "<note id=\"note-{h}\">{}<pitch><step>{letter}</step>{alter}<octave>{}</octave></pitch><duration>{duration}</duration>{tie}\
-                 <voice>{voice}</voice>{}{accidental}{}{stem}{}<staff>{staff}</staff>{}{notations}</note>",
+                 <voice>{voice}</voice>{}{accidental}{}{stem}{}<staff>{staff}</staff>{}{notations}{}</note>",
                 if i > 0 { "<chord/>" } else { "" },
                 pitch.div_euclid(7),
                 kind(head.value, head.dots, event.cue),
                 if event.triplet { TRIPLET } else { "" },
                 if head.cross { "<notehead>x</notehead>" } else { "" },
                 if i == 0 { beam } else { "" },
+                if i == 0 {
+                    self.lyrics(&event.heads)
+                } else {
+                    String::new()
+                },
             );
         }
     }
