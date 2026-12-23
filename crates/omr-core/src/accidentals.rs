@@ -6,8 +6,9 @@
 use crate::barlines::Barline;
 use crate::glyphs;
 use crate::heads::NoteHead;
-use crate::shapes::{self, Shapes, Symbol};
+use crate::shapes::{self, Match, Shapes, Symbol};
 use crate::symbols::CleanStaff;
+use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccidentalKind {
@@ -87,7 +88,8 @@ pub fn assign_accidentals(heads: &mut [NoteHead], signs: Vec<Accidental>, staves
 
 const KINDS: [AccidentalKind; 3] = [AccidentalKind::Flat, AccidentalKind::Natural, AccidentalKind::Sharp];
 
-fn shapes() -> Shapes {
+/// Shapes of flat, natural and sharp.
+pub(crate) fn shapes() -> Shapes {
     Shapes::new(&KINDS.map(|k| {
         let (origin, rows) = match k {
             AccidentalKind::Flat => (glyphs::FLAT.0, &glyphs::FLAT.1[..]),
@@ -108,24 +110,47 @@ fn shapes() -> Shapes {
 
 fn on_staff(staff: &CleanStaff, shapes: &Shapes, index: usize, bars: &[Barline]) -> Vec<Accidental> {
     let reach = (staff.ink.height() as f32 / staff.spacing) as i32 - 2;
-    shapes::find(staff, shapes, -reach..=reach, bars)
-        .into_iter()
-        .map(|m| {
-            let view = [m.x - m.half_width, m.y - m.above, m.x + m.half_width, m.y + m.below];
-            let m = m.to_page(staff);
-            Accidental {
-                staff: index,
-                step: m.step,
-                kind: KINDS[m.symbol],
-                x: m.x,
-                y: m.y,
-                half_width: m.half_width,
-                above: m.above,
-                below: m.below,
-                view,
-                score: m.score,
-                manual: false,
-            }
-        })
-        .collect()
+    let found = shapes::find(staff, shapes, -reach..=reach, bars);
+    found.into_iter().map(|m| Accidental::new(m, staff, index)).collect()
+}
+
+/// Best place of a sign that is expected at this step and in these columns.
+pub(crate) fn best_sign(
+    staff: &CleanStaff,
+    shapes: &Shapes,
+    kind: AccidentalKind,
+    step: i32,
+    min: f32,
+    columns: Range<i32>,
+) -> Option<Accidental> {
+    let symbol = KINDS.iter().position(|&k| k == kind)?;
+    let found = shapes.best_above(min, staff, symbol, step, columns);
+    found.map(|m| Accidental::new(m, staff, 0))
+}
+
+impl Accidental {
+    fn new(m: Match, staff: &CleanStaff, index: usize) -> Self {
+        let view = [m.x - m.half_width, m.y - m.above, m.x + m.half_width, m.y + m.below];
+        let m = m.to_page(staff);
+        Accidental {
+            staff: index,
+            step: m.step,
+            kind: KINDS[m.symbol],
+            x: m.x,
+            y: m.y,
+            half_width: m.half_width,
+            above: m.above,
+            below: m.below,
+            view,
+            score: m.score,
+            manual: false,
+        }
+    }
+
+    /// Do both signs have about the same place?
+    pub(crate) fn covers(&self, other: &Accidental) -> bool {
+        let middle = |a: &Accidental, i: usize| (a.view[i] + a.view[i + 2]) / 2.0;
+        let (w, h) = (self.view[2] - self.view[0], self.view[3] - self.view[1]);
+        (middle(self, 0) - middle(other, 0)).abs() < 0.5 * w && (middle(self, 1) - middle(other, 1)).abs() < 0.5 * h
+    }
 }

@@ -87,8 +87,19 @@ impl Shapes {
 
     /// Best place of a single symbol at the height of a step, with its center in the given columns.
     pub fn best(&self, staff: &CleanStaff, symbol: usize, step: i32, columns: Range<i32>) -> Option<Match> {
+        self.best_above(self.symbols[symbol].min, staff, symbol, step, columns)
+    }
+
+    /// The same with another minimum quality, for places where the symbol is expected.
+    pub fn best_above(
+        &self,
+        min: f32,
+        staff: &CleanStaff,
+        symbol: usize,
+        step: i32,
+        columns: Range<i32>,
+    ) -> Option<Match> {
         let y = staff.step_y(step).round() as i32;
-        let min = self.symbols[symbol].min;
         let mut best: Option<Match> = None;
         for f in &self.sizes[symbol].1 {
             for dy in -2..=2 {

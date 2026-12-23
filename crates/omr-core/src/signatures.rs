@@ -3,7 +3,7 @@
 //! All of them have a fixed place: they follow each other at the start of the line, and clefs and digits are at
 //! known heights. The staves of a system support each other.
 
-use crate::accidentals::{Accidental, AccidentalKind};
+use crate::accidentals::{Accidental, AccidentalKind, best_sign, shapes};
 use crate::barlines::Barline;
 use crate::glyphs;
 use crate::shapes::{Match, Shapes, Symbol};
@@ -191,7 +191,33 @@ pub fn detect_keys(
     };
     // Signs of the first note must not count, but once the key is known, a missing sign may leave a gap.
     let (close, all) = (chains(0.8), chains(1.6));
+    let shapes = shapes();
+    let places: Vec<[KeyPlaces; 2]> = (0..staves.len())
+        .map(|i| [true, false].map(|flat| KeyPlaces::new(&staves[i], &shapes, &clefs[i], i, flat)))
+        .collect();
+    // Another sign that fits better there belongs to the first note.
+    let mut places = places;
+    for (i, own) in places.iter_mut().enumerate() {
+        for place in own.iter_mut().flat_map(|p| &mut p.signs) {
+            let better = |m: &Accidental| {
+                let beats = |a: &Accidental| a.kind != m.kind && a.score > m.score && m.covers(a);
+                close[i].iter().any(beats)
+            };
+            *place = place.filter(|m| !better(m));
+        }
+    }
+    // A weak match can be chance, unless most lines have one in the same place.
+    for (kind, n) in (0..2).flat_map(|kind| (0..7).map(move |n| (kind, n))) {
+        let found = places.iter().filter(|p| p[kind].signs[n].is_some()).count();
+        if 2 * found < places.len() {
+            for p in &mut places {
+                p[kind].signs[n] = p[kind].signs[n].filter(|m| m.score >= SURE_SIGN);
+            }
+        }
+    }
+    let places = |i: usize, key: i32| &places[i][(key > 0) as usize];
     const KEYS: std::ops::RangeInclusive<i32> = -7..=7;
+    const SURE_SIGN: f32 = 0.25;
     // Support of each system for each key, averaged over its staves.
     let support = |system: &System| -> Vec<f32> {
         let n = system.staves.len() as f32;
@@ -199,7 +225,7 @@ pub fn detect_keys(
             system
                 .staves
                 .clone()
-                .map(|i| agreement(&close[i], &clefs[i], key))
+                .map(|i| agreement(&close[i], places(i, key), &clefs[i], key))
                 .sum::<f32>()
         };
         KEYS.map(|key| sum(key) / n).collect()
@@ -207,28 +233,47 @@ pub fn detect_keys(
     let supports: Vec<Vec<f32>> = systems.iter().map(support).collect();
     let page = |k: usize| supports.iter().map(|s| s[k]).sum::<f32>() / supports.len().max(1) as f32;
     let mut own = Vec::new();
+    let mut previous: Option<i32> = None;
     let keys: Vec<i32> = systems
         .iter()
         .zip(&supports)
         .enumerate()
         .map(|(n, (system, support))| {
             // Usually the key stays the same; that decides if a sign is missing.
-            let rank = |k: usize| support[k] + 0.5 * page(k);
+            let rank = |k: usize| support[k] + page(k);
             let best = (0..support.len())
                 .max_by(|&a, &b| rank(a).total_cmp(&rank(b)))
                 .unwrap_or(7);
-            let key = fixed.get(n).copied().flatten().unwrap_or(best as i32 - 7);
+            // Lines without a clef go on in the same key.
+            let bare = system
+                .staves
+                .clone()
+                .all(|i| clefs[i].score == 0.0 && close[i].is_empty());
+            let found = previous.filter(|_| bare).unwrap_or(best as i32 - 7);
+            let key = fixed.get(n).copied().flatten().unwrap_or(found);
+            previous = Some(key);
             for i in system.staves.clone() {
-                own.extend(matching(&all[i], &clefs[i], key));
+                let found = matching(&all[i], &clefs[i], key);
+                let expected = places(i, key).signs.iter().take(key.unsigned_abs() as usize);
+                let missed = expected.flatten().filter(|m| !found.iter().any(|a| a.step == m.step));
+                own.extend(missed.copied().collect::<Vec<_>>());
+                own.extend(found);
             }
             key
         })
         .collect();
-    signs.retain(|a| {
-        !own.iter()
-            .any(|o: &Accidental| o.staff == a.staff && o.x == a.x && o.y == a.y)
-    });
+    signs.retain(|a| !own.iter().any(|o: &Accidental| o.staff == a.staff && o.covers(a)));
     (keys, own)
+}
+
+/// Step of the `n`th sign of a key signature.
+fn key_step(clef: &Clef, flat: bool, n: usize) -> i32 {
+    /// With a treble clef.
+    const FLATS: [i32; 7] = [0, 3, -1, 2, -2, 1, -3];
+    const SHARPS: [i32; 7] = [4, 1, 5, 2, -1, 3, 0];
+    // In other clefs the whole pattern is moved.
+    let shift = (34 - clef.middle() + 3).rem_euclid(7) - 3;
+    shift + if flat { FLATS[n] } else { SHARPS[n] }
 }
 
 /// Letters (0 = C) of the signs of a key in their printed order.
@@ -279,12 +324,89 @@ fn matching(chain: &[Accidental], clef: &Clef, key: i32) -> Vec<Accidental> {
     key_letters(key).filter_map(find).collect()
 }
 
+/// The signs of a key have fixed places, so weaker matches are enough there.
+struct KeyPlaces {
+    /// Best match for each sign in the printed order.
+    signs: [Option<Accidental>; 7],
+    /// Is there any ink where the sign would be?
+    ink: [bool; 7],
+}
+
+impl KeyPlaces {
+    fn new(staff: &CleanStaff, shapes: &Shapes, clef: &Clef, index: usize, flat: bool) -> Self {
+        const MIN_SIGN: f32 = 0.12;
+        const INK: f32 = 0.35;
+        /// Usual distance between two signs in staff spacings.
+        const DISTANCE: f32 = 1.0;
+        let s = staff.spacing;
+        let mut out = Self {
+            signs: [None; 7],
+            ink: [false; 7],
+        };
+        let kind = if flat {
+            AccidentalKind::Flat
+        } else {
+            AccidentalKind::Sharp
+        };
+        let mut last = clef.end;
+        let mut missing = 0;
+        for n in 0..7 {
+            let step = key_step(clef, flat, n);
+            let first = out.signs.iter().all(Option::is_none);
+            let (from, to) = if first { (0.1, 2.2) } else { (0.5, 1.6) };
+            let columns = (last + from * s) as i32..(last + to * s) as i32;
+            let hit = best_sign(staff, shapes, kind, step, MIN_SIGN, columns.clone());
+            let y = staff.step_y(step);
+            let rows = (y - 1.5 * s).max(0.0) as usize..((y + 0.7 * s) as usize).min(staff.cover.height());
+            let dark = |x: usize| {
+                let known = rows.clone().filter(|&y| staff.cover.known(y));
+                known.map(|y| staff.cover.at(x, y)).fold(0.0, f32::max) > INK
+            };
+            out.ink[n] = columns
+                .filter(|&x| x >= 0 && dark((x as usize).min(staff.cover.width() - 1)))
+                .count() as f32
+                > 0.4 * s;
+            match hit {
+                Some(m) => {
+                    out.signs[n] = Some(Accidental { staff: index, ..m });
+                    last = (m.view[0] + m.view[2]) / 2.0;
+                    missing = 0;
+                }
+                None => {
+                    last += DISTANCE * s;
+                    missing += 1;
+                }
+            }
+            if missing > 1 {
+                break;
+            }
+        }
+        out
+    }
+}
+
 /// Number of signs that speak for the key minus those that are missing or too much.
-fn agreement(chain: &[Accidental], clef: &Clef, key: i32) -> f32 {
-    let found = matching(chain, clef, key).len() as f32;
-    let missing = key.abs() as f32 - found;
-    let extra = chain.len() as f32 - found;
-    found - missing - extra
+fn agreement(chain: &[Accidental], places: &KeyPlaces, clef: &Clef, key: i32) -> f32 {
+    /// Something is there, but it is not clear what.
+    const UNCLEAR: f32 = 0.2;
+    let own = matching(chain, clef, key);
+    let sign = |n: usize| {
+        let flat = key < 0;
+        if own.iter().any(|a| a.step == key_step(clef, flat, n)) || places.signs[n].is_some() {
+            1.0
+        } else if places.ink[n] {
+            -UNCLEAR
+        } else {
+            -1.0
+        }
+    };
+    let signs: f32 = (0..key.unsigned_abs() as usize).map(sign).sum();
+    // A match in the right place counts more than a sign at another step in the same place.
+    let known = |a: &&Accidental| {
+        let same = |o: &Accidental| o.covers(a);
+        own.iter().any(same) || places.signs[..key.unsigned_abs() as usize].iter().flatten().any(same)
+    };
+    signs - chain.iter().filter(|a| !known(a)).count() as f32
 }
 
 /// Time signature of the page. All staves of a system have to agree on it.
@@ -417,6 +539,30 @@ fn read(staff: &CleanStaff, shapes: &Shapes, columns: std::ops::Range<i32>) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signs_of_a_key_are_at_their_letters() {
+        for (kind, step) in [(ClefKind::G, -2), (ClefKind::F, 2), (ClefKind::C, 0)] {
+            let clef = Clef {
+                staff: 0,
+                kind,
+                step,
+                x: 0.0,
+                y: 0.0,
+                half_width: 0.0,
+                score: 1.0,
+                old: false,
+                end: 0.0,
+            };
+            for key in [-7, 7] {
+                let letter = |n| (clef.middle() + key_step(&clef, key < 0, n)).rem_euclid(7);
+                assert_eq!(
+                    (0..7).map(letter).collect::<Vec<_>>(),
+                    key_letters(key).collect::<Vec<_>>()
+                );
+            }
+        }
+    }
 
     #[test]
     fn keys_follow_the_circle_of_fifths() {
