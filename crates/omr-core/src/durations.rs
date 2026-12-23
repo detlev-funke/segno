@@ -629,6 +629,28 @@ impl Marks<'_> {
                 }
             }
         }
+        if self.old {
+            /// A slur gets thinner towards its ends.
+            const THIN: f32 = 0.8;
+            // A slur below the stems goes on beyond both of the two notes that it seems to connect.
+            let slur = |&(i, j): &(usize, usize)| {
+                let (n, slope, start) = sides[i][1];
+                let (a, b) = (&stems[i], &stems[j]);
+                let y = a.tip + a.sign * start;
+                let goes_on = |from: f32, to: f32| {
+                    let at = |x: f32, d: i32| (x, y + slope * (x - a.x) + 0.04 * d as f32 * s);
+                    (-8..=8).any(|d| self.is_band(at(from, d), at(to, d), THIN * a.size))
+                };
+                let alone = n == 1 && sides[i][0].0 == 0 && sides[j][1].0 == 0;
+                alone && goes_on(a.x - 1.2 * s, a.x - 0.3 * s) && goes_on(b.x + 0.3 * s, b.x + 1.2 * s)
+            };
+            let slurs: Vec<(usize, usize)> = links.iter().copied().filter(slur).collect();
+            for &(i, j) in &slurs {
+                (sides[i][1], sides[j][0]) = Default::default();
+                out[i].next = false;
+            }
+            links.retain(|l| !slurs.contains(l));
+        }
         if self.coarse {
             self.with_outer_beams(stems, &links, &mut sides);
         }
