@@ -59,15 +59,19 @@ const MIN_DOUBTFUL: f32 = 0.3;
 const MIN_COARSE_SHAPE: f32 = 0.4;
 
 /// Adds quarter and eighth rests that look like the best ones of the page. Every print has its own shapes.
-fn find_alike(staves: &[CleanStaff], bars: &dyn Fn(usize) -> Vec<Barline>, found: &mut [Vec<Match>]) {
+fn find_alike(staves: &[CleanStaff], bars: &dyn Fn(usize) -> Vec<Barline>, old: bool, found: &mut [Vec<Match>]) {
     const MIN_SAMPLE: f32 = 0.6;
     /// Rests reach 0.89, other symbols 0.85.
     const MIN_LIKENESS: f32 = 0.87;
     /// At the usual height in small photos, others only reach 0.72.
     const MIN_COARSE_LIKENESS: f32 = 0.76;
+    /// In old prints, all of them reach 0.84, other symbols 0.73.
+    const MIN_OLD: f32 = 0.8;
     /// Without the clef.
     const START: f32 = 2.6;
-    for symbol in [2, 3] {
+    let usual = if old { MIN_OLD } else { MIN_LIKENESS };
+    // An eighth rest of an old print is part of its sixteenth rest.
+    for symbol in if old { [2, 4] } else { [2, 3] } {
         let all = found
             .iter()
             .enumerate()
@@ -91,7 +95,7 @@ fn find_alike(staves: &[CleanStaff], bars: &dyn Fn(usize) -> Vec<Barline>, found
                 let min = if staff.is_coarse() && step == 0 {
                     MIN_COARSE_LIKENESS
                 } else {
-                    MIN_LIKENESS
+                    usual
                 };
                 for m in sample.find(staff, step, from, min, &bars(i)) {
                     let clash = |o: &Match| {
@@ -103,7 +107,7 @@ fn find_alike(staves: &[CleanStaff], bars: &dyn Fn(usize) -> Vec<Barline>, found
                         k => {
                             k.map(|k| found[i].remove(k));
                             // The likeness is always higher than the quality of the shape.
-                            let score = MIN_SHAPE + 2.0 * (m.score - MIN_LIKENESS).max(0.0);
+                            let score = MIN_SHAPE + 2.0 * (m.score - usual).max(0.0);
                             found[i].push(Match { symbol, score, ..m });
                         }
                     }
@@ -357,9 +361,7 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
     let bars = |i: usize| -> Vec<Barline> { barlines.iter().filter(|b| b.staff == i).copied().collect() };
     let find = |(i, staff): (usize, &CleanStaff)| shapes::find(staff, &shapes, (-REACH..=REACH).step_by(2), &bars(i));
     let mut found: Vec<Vec<Match>> = staves.iter().enumerate().map(find).collect();
-    if !old {
-        find_alike(staves, &bars, &mut found);
-    }
+    find_alike(staves, &bars, old, &mut found);
     for (i, (staff, found)) in staves.iter().zip(found).enumerate() {
         // Small photos are blurred, but there nothing else has the right height.
         let at_home = |m: &Match| staff.is_coarse() && m.step == 0 && is_alone(staff, m);
