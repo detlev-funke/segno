@@ -640,6 +640,8 @@ const OPEN_WHOLE: f32 = 0.9;
 const MIN_INK: f32 = 0.3;
 /// Largest width of a stem.
 const MAX_STEM: f32 = 0.32;
+/// In old prints, the stems of low bass notes are thicker.
+const MAX_THICK_STEM: f32 = 0.55;
 
 impl<'a> StaffFinder<'a> {
     fn new(staff: &'a CleanStaff, index: usize, bars: Vec<Barline>, known: &'a Known) -> Self {
@@ -1801,7 +1803,7 @@ impl<'a> StaffFinder<'a> {
         let away = (head.view.1 - note.view.1) * sign;
         let reaches = (tip - head.view.1) * sign > -0.6 * self.s;
         head.stem == note.stem
-            && (x - stem).abs() < 0.35 * self.s
+            && (x - stem).abs() < if head.size < 0.9 { 0.45 } else { 0.35 } * self.s
             && (own - tip).abs() > 0.1 * self.s
             && head.view.0 > stem
             && DISTANCE.contains(&(away / self.s))
@@ -1894,7 +1896,22 @@ impl<'a> StaffFinder<'a> {
         /// Thin part of the stroke. Two flags leave little of a stem.
         const MIN_THIN: f32 = 0.6;
         const MAX_WRITTEN: f32 = 0.45;
-        self.strokes_with(MIN_THIN, if self.staff.written { MAX_WRITTEN } else { MAX_STEM })
+        let mut stems = self.strokes_with(MIN_THIN, if self.staff.written { MAX_WRITTEN } else { MAX_STEM });
+        if self.known.old {
+            let below = self.staff.step_y(-5);
+            let new = |m: &Stem| {
+                let near = |o: &Stem| (o.x - m.x).abs() < 0.7 * self.s && o.top < m.bottom && m.top < o.bottom;
+                m.bottom > below + 2.0 * self.s && !stems.iter().any(near)
+            };
+            let thick = self.strokes_with(MIN_THIN, MAX_THICK_STEM);
+            let thick: Vec<Stem> = thick.into_iter().filter(new).collect();
+            // The heads are at the right side of such a stem.
+            let left = |m: &Stem| thick.iter().any(|o| (0.1..0.6 * self.s).contains(&(o.x - m.x)));
+            let thick: Vec<Stem> = thick.iter().filter(|m| !left(m)).copied().collect();
+            stems.extend(thick);
+            stems.sort_by(|a, b| a.x.total_cmp(&b.x));
+        }
+        stems
     }
 
     /// `min_thin`: length of the part that is thinner than `max_width`
@@ -2042,7 +2059,8 @@ impl<'a> StaffFinder<'a> {
 
     /// Is the dark run at this pixel narrow enough for a stem?
     fn thin(&self, x: usize, y: usize) -> bool {
-        self.is_thin(x, y, MAX_STEM)
+        let thick = self.known.old && y as f32 > self.staff.step_y(-5);
+        self.is_thin(x, y, if thick { MAX_THICK_STEM } else { MAX_STEM })
     }
 
     fn is_thin(&self, x: usize, y: usize, max_width: f32) -> bool {

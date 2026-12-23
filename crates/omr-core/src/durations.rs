@@ -1086,6 +1086,11 @@ impl Marks<'_> {
             let part = self.coarse && counts[1] > 0;
             return (0, (part || self.is_thin_flag(stem)).then_some(1));
         }
+        // The stems of low bass notes in old prints get thicker towards the end.
+        let wide = |i: i32| runs((stem.x + (0.65 + 0.05 * i as f32) * s) as usize) > 0;
+        if self.old && stem.sign < 0.0 && stem.tip > self.staff.step_y(-7) && !(0..4).any(wide) {
+            return (0, None);
+        }
         // Whatever goes on at the left is a dash or a hairpin.
         if counts_left[3] >= count {
             return (0, Some(count));
