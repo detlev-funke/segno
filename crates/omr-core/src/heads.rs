@@ -725,6 +725,17 @@ impl<'a> StaffFinder<'a> {
             self.merge(&mut found, head);
         }
         if known.old {
+            // The white between a head and its dot
+            let all = found.clone();
+            found.retain(|w| {
+                let left = |h: &NoteHead| {
+                    let beside = (0.9 * self.s..1.6 * self.s).contains(&(w.x - h.x));
+                    // A black one at the same height can belong to the other voice.
+                    let other = h.kind[0].value == HeadKind::Filled && h.step == w.step;
+                    h.stem.is_some() && beside && (h.step - w.step).abs() <= 1 && !other
+                };
+                w.stem.is_some() || !all.iter().any(left)
+            });
             self.without_rims(&mut found);
             let beside: Vec<NoteHead> = unused
                 .iter()
@@ -1993,9 +2004,37 @@ impl<'a> StaffFinder<'a> {
             self.add_other_size(stem, &mut best.1);
         }
         if self.known.old {
+            self.wide_instead(stem, &mut best.1);
             self.add_wide(stem, &mut best.1);
         }
         best.1
+    }
+
+    /// Half notes of old prints are wide: several that fit well outweigh a single normal one that does not.
+    fn wide_instead(&self, stem: &Stem, heads: &mut Vec<NoteHead>) {
+        const MIN_SCORE: f32 = 0.9;
+        const MIN_WHITE: f32 = 0.6;
+        let [only] = heads.as_slice() else { return };
+        let (Some(direction), Some(tip)) = (only.stem, only.tip) else {
+            return;
+        };
+        if only.kind[0].value != HeadKind::Hollow || only.score >= MIN_SCORE {
+            return;
+        }
+        let wide = self.chord(stem, direction, &self.wide);
+        if wide.len() > 1
+            && wide
+                .iter()
+                .all(|h| h.score >= MIN_SCORE && self.white(h, &self.wide) >= MIN_WHITE)
+        {
+            *heads = wide
+                .iter()
+                .map(|h| NoteHead {
+                    tip: Some(tip),
+                    ..self.note(h, &self.wide, Some(direction))
+                })
+                .collect();
+        }
     }
 
     /// The heads of a chord of half notes differ in width in old prints.
@@ -2296,7 +2335,7 @@ impl<'a> StaffFinder<'a> {
             .min_by(|a, b| (a.y - free).abs().total_cmp(&(b.y - free).abs()));
         let long = stem.bottom - stem.top >= 3.0 * s;
         // The stems of old prints are thick; a hollow head that fits this well needs no other proof.
-        let sure = |h: &Hit| h.score >= 0.9 && white(h) >= 0.6;
+        let sure = |h: &Hit| h.score >= 0.9 && white(h) >= 0.6 || h.score >= 0.8 && white(h) >= 0.8;
         let sure = self.known.old && wide && hits.iter().all(sure);
         // A pale stem that ends just before a clearly black head.
         let faded = |h: &Hit| black(h) && h.score >= 0.75 && (h.y - end) * if up { 1.0 } else { -1.0 } >= 0.3 * s;
@@ -2388,9 +2427,12 @@ impl<'a> StaffFinder<'a> {
         let size = t.size * t.width;
         let half = (0.75 * size * self.s) as i32;
         let sign = h.step.signum();
+        // In old prints one side is enough if the head leaves no doubt.
+        let sure = self.known.old && t.width > 1.0 && h.score >= 0.9 && h.step % 2 == 0;
         (6..=h.step.abs()).step_by(2).all(|k| {
             let y = self.staff.step_y(k * sign);
             let on_head = k == h.step.abs();
+            let min_share = if sure && on_head { 0.45 } else { MIN_SHARE };
             let covered = (-half..=half)
                 // If the head is on the line, only the protruding ends count.
                 .filter(|dx| !on_head || dx.abs() as f32 > 0.62 * size * self.s)
@@ -2404,7 +2446,7 @@ impl<'a> StaffFinder<'a> {
                         .min(1.0)
                 })
                 .collect::<Vec<_>>();
-            covered.iter().map(|c| (c / FULL).min(1.0)).sum::<f32>() >= MIN_SHARE * covered.len() as f32
+            covered.iter().map(|c| (c / FULL).min(1.0)).sum::<f32>() >= min_share * covered.len() as f32
         })
     }
 
@@ -2575,6 +2617,8 @@ impl<'a> StaffFinder<'a> {
     fn whole_hits(&self, t: &Template, strokes: &[Stem]) -> Vec<(Hit, f32)> {
         let s = self.s;
         let min_whole = if self.known.old { MIN_OLD_WHOLE } else { MIN_WHOLE };
+        // A whole note of the other voice can be right below the stem of a chord.
+        let beyond = if self.known.old { 0.1 * s } else { 0.5 * s };
         let mut hits: Vec<(Hit, f32)> = Vec::new();
         for step in self.steps.clone() {
             let y = self.staff.step_y(step);
@@ -2588,22 +2632,38 @@ impl<'a> StaffFinder<'a> {
                 // Between two lines, the hole is open above and below, so it is not filled.
                 let space = step.abs() <= 3 && step % 2 != 0;
                 let open = inside < min_whole && self.known.old && space && self.has_walls(x, y, t);
-                let (max_white, min_rim) = if open { (0.95, 0.5) } else { (0.8, MIN_WHOLE_RIM) };
+                let (max_white, min_rim) = if open { (0.98, 0.5) } else { (0.8, MIN_WHOLE_RIM) };
                 if open {
                     inside = OPEN_WHOLE;
+                }
+                let sides = [mean(&t.left), mean(&t.right)];
+                let (free, crowded) = (sides[0].min(sides[1]), sides[0].max(sides[1]));
+                let corners = [&t.left_corners, &t.right_corners].map(|c| self.staff.cover_solid.mean(x, y, c));
+                // A line through the middle leaves less of a thin rim.
+                let pale = self.known.old && step.abs() <= 4 && step % 2 == 0 && inside >= 0.7;
+                if pale && crowded <= 0.15 && corners[0].max(corners[1]) <= 0.15 {
+                    inside = inside.max(OPEN_WHOLE);
                 }
                 if inside < min_whole {
                     continue;
                 }
-                let alone = inside - 0.6 * mean(&t.left).max(mean(&t.right));
+                // A tie can begin right at an open one.
+                let alone = inside
+                    - if open {
+                        0.4 * free + 0.2 * crowded
+                    } else {
+                        0.6 * crowded
+                    };
                 let white = 1.0 - mean(&t.core);
                 if alone < min_whole || !(0.12..max_white).contains(&white) || mean(&t.rim) < min_rim {
                     continue;
                 }
-                let corners = [&t.left_corners, &t.right_corners].map(|c| self.staff.cover_solid.mean(x, y, c));
                 let score = alone - 0.4 * corners[0].max(corners[1]);
                 let h = Hit { step, x, y, score };
-                let on_stroke = |m: &Stem| (m.x - x).abs() < 1.1 * s && m.top - 0.5 * s < y && m.bottom + 0.5 * s > y;
+                // Heads are beside their stem, so one below the end of a stem belongs to another voice.
+                let below = |m: &Stem| open && (m.x - x).abs() < 0.4 * s && (m.bottom - y).abs() < 0.7 * s;
+                let on_stroke =
+                    |m: &Stem| !below(m) && (m.x - x).abs() < 1.1 * s && m.top - beyond < y && m.bottom + beyond > y;
                 if !strokes.iter().any(on_stroke) && self.has_ledgers(&h, t) {
                     hits.push((h, alone));
                 }
@@ -2633,8 +2693,9 @@ impl<'a> StaffFinder<'a> {
     fn select_wholes(&self, hits: &[(Hit, f32)], t: &Template, out: &mut Vec<NoteHead>) {
         let s = self.s;
         let min_whole = if self.known.old { MIN_OLD_WHOLE } else { MIN_WHOLE };
+        let reach = if self.known.old { 2..=3 } else { 2..=2 };
         for (h, alone) in hits {
-            let stacked = |o: &(Hit, f32)| (o.0.step - h.step).abs() == 2 && (o.0.x - h.x).abs() < 0.15 * s;
+            let stacked = |o: &(Hit, f32)| reach.contains(&(o.0.step - h.step).abs()) && (o.0.x - h.x).abs() < 0.15 * s;
             if h.score >= min_whole {
                 self.merge(out, self.note(h, t, None));
             } else if hits.iter().any(stacked) {

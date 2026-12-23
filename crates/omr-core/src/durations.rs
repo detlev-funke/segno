@@ -90,8 +90,11 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                     let fewer = flags_only.then(|| (4 << (count - 1), if count > 1 { 1 } else { 3 }));
                     // Short extra beams are easy to miss.
                     let more = (beams[k].count > 0).then(|| (4 << (count + 1), 2));
+                    // Or are torn off their stem.
+                    let torn = (old && count == 0 && beams[k].count == 0).then_some([(8, 3), (16, 3)]);
                     let mut all: Vec<(u32, u32)> = flags
                         .into_iter()
+                        .chain(torn.into_iter().flatten())
                         .chain(merged)
                         .chain(fewer)
                         .chain(hollow)

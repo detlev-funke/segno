@@ -320,8 +320,13 @@ pub fn check_rhythm(
     let known: Vec<Reference> = measures
         .iter()
         .filter_map(|m| {
-            let n = length_at(m.check.staff).filter(|&n| fits(&m.events, n))?;
-            let onsets = onsets(&m.events, n, &staves[m.check.staff]);
+            let n = length_at(m.check.staff)?;
+            let events = if fits(&m.events, n) {
+                m.events.clone()
+            } else {
+                with_triplets(&m.events, &choose_triplets(&m.events, n)?)
+            };
+            let onsets = onsets(&events, n, &staves[m.check.staff]);
             let (staff, measure) = (m.check.staff, m.check.measure);
             (onsets.len() > 1).then_some(Reference { staff, measure, onsets })
         })
@@ -369,6 +374,16 @@ pub fn check_rhythm(
     let checks = measures.into_iter().zip(joined).map(|(m, joined)| {
         let fit = match length_at(m.check.staff) {
             _ if joined.is_some() => joined.unwrap_or(Fit::Wrong),
+            // By chance, triplets can add up as normal notes, but then they do not stand below the other staves.
+            Some(n) if fits(&m.events, n) && contradictions(&m, &m.events, n) > 0 => {
+                match choose_triplets(&m.events, n) {
+                    Some(t) if contradictions(&m, &with_triplets(&m.events, &t), n) == 0 => {
+                        triplets(&m.events, n, heads, rests);
+                        Fit::Corrected
+                    }
+                    _ => Fit::Exact,
+                }
+            }
             Some(n) if fits(&m.events, n) => Fit::Exact,
             Some(n) if held(&m.events, n).is_some() => Fit::Partial,
             Some(n)
@@ -477,7 +492,9 @@ pub(crate) fn events(staff: &Staff, index: usize, measure: usize, heads: &[NoteH
 fn fits(events: &[Event], length: u32) -> bool {
     // Cue notes may only be an alternative or ornament.
     let without_cue: Vec<Event> = events.iter().filter(|e| !e.cue).cloned().collect();
-    fill(events, length) || without_cue.len() < events.len() && fill(&without_cue, length)
+    fill(events, length)
+        || without_cue.len() < events.len() && fill(&without_cue, length)
+        || lasting(events, length).is_some()
 }
 
 /// Index of a note that a third voice holds while another one goes on from the same head. Without it, one voice has to
@@ -680,6 +697,15 @@ fn triplet_groups(events: &[Event]) -> Vec<(Vec<usize>, u32)> {
     brackets.chain(out.into_iter().filter_map(triple)).collect()
 }
 
+/// `chosen`: indices of the events and their durations as normal notes
+fn with_triplets(events: &[Event], chosen: &[(usize, u32)]) -> Vec<Event> {
+    let mut out = events.to_vec();
+    for &(i, normal) in chosen {
+        out[i].duration = normal * 2 / 3;
+    }
+    out
+}
+
 /// Events that become triplets, and the normal duration of each, if the measure adds up only then.
 fn choose_triplets(events: &[Event], length: u32) -> Option<Vec<(usize, u32)>> {
     const MAX_GROUPS: usize = 6;
@@ -691,11 +717,7 @@ fn choose_triplets(events: &[Event], length: u32) -> Option<Vec<(usize, u32)>> {
         let own = groups.iter().enumerate().filter(move |(k, _)| set >> k & 1 == 1);
         own.flat_map(|(_, (group, duration))| group.iter().map(move |&i| (i, *duration)))
     };
-    let works = |set: u32| {
-        let mut changed = events.to_vec();
-        chosen(set).for_each(|(i, normal)| changed[i].duration = normal * 2 / 3);
-        fits(&changed, length)
-    };
+    let works = |set: u32| fits(&with_triplets(events, &chosen(set).collect::<Vec<_>>()), length);
     let all = (1u32 << groups.len()) - 1;
     let found: Vec<u32> = if works(all) {
         vec![all]
@@ -803,6 +825,28 @@ fn main_voice_fills(events: &[Event], length: u32) -> bool {
     let rests: u32 = events.iter().filter(|e| e.stem.is_none()).map(|e| e.duration).sum();
     let pauses = |main: u32, other: u32| main + rests == length && (1..length).contains(&other);
     pauses(up, down) || pauses(down, up)
+}
+
+/// A note without a stem that lasts the whole measure is a voice of its own next to two others.
+fn lasting(events: &[Event], length: u32) -> Option<usize> {
+    let both = [StemDirection::Up, StemDirection::Down];
+    if !both.iter().all(|&d| events.iter().any(|e| e.stem == Some(d))) || fill(events, length) {
+        return None;
+    }
+    (0..events.len()).find(|&i| {
+        let whole = events[i].stem.is_none() && events[i].rest.is_none() && events[i].duration == length;
+        let others = || {
+            events
+                .iter()
+                .enumerate()
+                .filter(|(k, _)| *k != i)
+                .map(|(_, e)| e.clone())
+        };
+        // It begins together with the first note of each of them.
+        let first = |d: StemDirection| events[..i].iter().filter(|e| e.stem == Some(d)).count() <= 1;
+        let begins = both.iter().all(|&d| first(d)) && events[..i].iter().all(|e| e.stem.is_some());
+        whole && begins && fill(&others().collect::<Vec<_>>(), length)
+    })
 }
 
 fn fill(events: &[Event], length: u32) -> bool {
@@ -934,9 +978,8 @@ fn uneven_split(events: &[Event], length: u32, near: impl Fn(&Event, &Event) -> 
 
 /// Divides the events of a measure into voices, as indices from left to right.
 pub(crate) fn voices(events: &[Event], length: u32, staff: &Staff) -> Vec<Vec<usize>> {
-    if !fits(events, length)
-        && let Some(third) = held(events, length)
-    {
+    let third = lasting(events, length).or_else(|| held(events, length).filter(|_| !fits(events, length)));
+    if let Some(third) = third {
         let mut others = events.to_vec();
         others.remove(third);
         let index = |i: usize| i + (i >= third) as usize;
