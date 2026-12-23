@@ -496,9 +496,24 @@ fn corrected_triplets(events: &[Event], length: u32, heads: &mut [NoteHead], res
         }
         out
     };
-    let mut works = choices
-        .iter()
-        .filter(|c| choose_triplets(&changed(c), length).is_some());
+    // The corrected note must not complete three notes to a triplet: too many measures would add up by chance.
+    let invented = |events: &[Event], c: &[(usize, usize)]| {
+        let groups = triplet_groups(events);
+        let small = |e: usize| {
+            groups
+                .iter()
+                .any(|(g, _)| g.len() < 5 && events[e].bracket == 0 && g.contains(&e))
+        };
+        c.iter().any(|&(e, _)| small(e))
+    };
+    let mut works = choices.iter().filter(|c| {
+        let events = changed(c);
+        choose_triplets(&events, length).is_some_and(|t| {
+            let made = |&&(e, _): &&(usize, usize)| t.iter().any(|&(i, _)| i == e);
+            let made: Vec<(usize, usize)> = c.iter().filter(made).copied().collect();
+            !invented(&events, &made)
+        })
+    });
     let (Some(choice), None) = (works.next(), works.next()) else {
         return false;
     };
@@ -725,5 +740,18 @@ mod tests {
         })];
         events.push(quarter);
         assert!(choose_triplets(&events, 3 * WHOLE / 8).is_none());
+        assert!(!corrected_triplets(&events, 3 * WHOLE / 8, &mut [], &mut []));
+    }
+
+    #[test]
+    fn corrections_combine_with_triplets_elsewhere() {
+        let mut events = beamed(&[8, 8, 8]);
+        events.push(event(Some(StemDirection::Down), 8, 0));
+        events[3].alternatives = vec![Change::note(Alternative {
+            value: 4,
+            dots: 0,
+            cost: 1,
+        })];
+        assert!(corrected_triplets(&events, WHOLE / 2, &mut [], &mut []));
     }
 }
