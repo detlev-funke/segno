@@ -321,7 +321,7 @@ impl Marks<'_> {
     /// Stems of old prints often end a little before their beam.
     fn reach_beam(&self, stem: &mut Stem) {
         const REACH: f32 = 1.1;
-        const WIDTH: f32 = 0.7;
+        const WIDTH: f32 = 1.3;
         let s = self.staff.spacing;
         let band = |d: i32| {
             let y = stem.tip - stem.sign * d as f32;
@@ -339,8 +339,8 @@ impl Marks<'_> {
         const MAX_LENGTH: f32 = 16.0;
         let s = self.staff.spacing;
         let mut out = vec![Beams::default(); stems.len()];
-        // Beams on the left and right side of each stem: number and slope.
-        let mut sides = vec![[(0u32, 0.0f32); 2]; stems.len()];
+        // Beams on the left and right side of each stem: number, slope and distance of the first one from the tip.
+        let mut sides = vec![[(0u32, 0.0f32, 0.0f32); 2]; stems.len()];
         for i in 0..stems.len() {
             let a = &stems[i];
             let next = (i + 1..stems.len()).find(|&j| stems[j].sign == a.sign && stems[j].x - a.x > 0.6 * s);
@@ -353,16 +353,20 @@ impl Marks<'_> {
             let (n, ya, yb) = self.levels((a.x, a.tip), (b.x, b.tip), a.sign, a.size);
             if n > 0 {
                 let slope = (yb - ya) / (b.x - a.x);
-                sides[i][1] = (n, slope);
-                sides[j][0] = (n, slope);
+                sides[i][1] = (n, slope, a.sign * (ya - a.tip));
+                sides[j][0] = (n, slope, b.sign * (yb - b.tip));
                 out[i].next = true;
             }
         }
         for (i, stem) in stems.iter().enumerate() {
-            let [(left, left_slope), (right, right_slope)] = sides[i];
+            let [(left, left_slope, left_start), (right, right_slope, right_start)] = sides[i];
             let mut count = left.max(right);
             // Short extra beams reach only a little to one side.
-            let mut last = self.offset(count.max(1) as usize - 1, stem.size);
+            // A stem can seem to go on beyond the beam, for instance into a slur.
+            let start = if left >= right { left_start } else { right_start };
+            // In small images the outermost beam is often too pale, and the one that was found is the second.
+            let start = if self.coarse { self.offset(0, stem.size) } else { start };
+            let mut last = start + count.saturating_sub(1) as f32 * BEAM_DISTANCE * stem.size * s;
             while count > 0 && (count as usize) < MAX_BEAMS {
                 let hook = |side: f32, slope: f32| {
                     let (x0, x1) = (stem.x + side * 0.2 * s, stem.x + side * 0.7 * s * stem.size);
@@ -378,7 +382,9 @@ impl Marks<'_> {
                             .any(|y| self.staff.cover.at(x as usize, y) < DARK)
                     };
                     let far = || (4..=8).map(step).find(|d| band(d) && free(*d));
-                    (-3..=3).map(step).find(band).or_else(far)
+                    // The thick beams of old prints look like two if the space between them does not have to be visible.
+                    let near = (-3..=3).map(step).find(|d| band(d) && (!self.old || free(*d)));
+                    near.or_else(far)
                 };
                 let left = (left > 0).then(|| hook(-1.0, left_slope)).flatten();
                 let Some(d) = left.or_else(|| (right > 0).then(|| hook(1.0, right_slope)).flatten()) else {
@@ -471,13 +477,17 @@ impl Marks<'_> {
     /// Number of flags to the right of the free end of a stem, and the number that is possible as well if they are
     /// blurred. They follow each other from the tip on.
     fn flags(&self, stem: &Stem) -> (u32, Option<u32>) {
+        /// The stems of old prints are so thick that they reach into the columns beside them.
+        const MAX_FLAG: f32 = 1.3;
         let cover = &self.staff.cover;
         let s = self.staff.spacing * stem.size;
         let length = ((stem.head - stem.tip).abs() - 0.7 * s).min(3.0 * s);
+        let start = if self.old { self.dash_at_tip(stem) } else { 0 };
         // Ink in the columns next to the stem, from the tip towards the head.
         let runs = |x: usize| {
             let (mut runs, mut run, mut last) = (0, 0.0, 0.0);
-            for d in 0..=length.max(0.0) as i32 {
+            let is_flag = |run: f32| run >= 0.3 * s && !(self.old && run > MAX_FLAG * s);
+            for d in start..=length.max(0.0) as i32 {
                 let y = stem.tip + stem.sign * d as f32;
                 let dark = y >= 0.0
                     && (y as usize) < cover.height()
@@ -486,7 +496,7 @@ impl Marks<'_> {
                 if dark {
                     run += 1.0;
                 } else {
-                    if run >= 0.3 * s {
+                    if is_flag(run) {
                         runs += 1;
                         last = d as f32;
                     }
@@ -496,7 +506,7 @@ impl Marks<'_> {
                     }
                 }
             }
-            runs + (run >= 0.3 * s) as u32
+            runs + is_flag(run) as u32
         };
         // Blurred flags merge in some of the columns, so two agreeing columns are enough.
         let counts = |side: f32| {
@@ -517,6 +527,25 @@ impl Marks<'_> {
             return (0, Some(count));
         }
         (count, other)
+    }
+
+    /// Rows from the tip of a stem to the stem itself if a tenuto dash at its end was taken for a part of it.
+    fn dash_at_tip(&self, stem: &Stem) -> i32 {
+        const MAX_DASH: f32 = 0.6;
+        const MIN_GAP: f32 = 0.25;
+        let cover = &self.staff.cover;
+        let s = self.staff.spacing;
+        let own = |d: i32| {
+            let y = stem.tip + stem.sign * d as f32;
+            let inside = y >= 0.0 && (y as usize) < cover.height();
+            let x = stem.x as usize;
+            inside && (x.saturating_sub(2)..(x + 3).min(cover.width())).any(|x| cover.at(x, y as usize) >= DARK_FLAG)
+        };
+        let from = (0..4).find(|&d| own(d)).unwrap_or(0);
+        let dash = (from..).take_while(|&d| own(d)).count() as i32;
+        let gap = (from + dash..from + dash + s as i32).take_while(|&d| !own(d)).count() as i32;
+        let is_dash = dash as f32 <= MAX_DASH * s && gap as f32 >= MIN_GAP * s;
+        if is_dash { from + dash + gap } else { 0 }
     }
 
     /// Is there a thin line that leaves the stem below its free end and goes on beside it?

@@ -203,6 +203,7 @@ pub fn check_rhythm(
         let fit = match length {
             Some(n) if fits(&m.events, n) => Fit::Exact,
             Some(n) if correct(&m.all, n, heads, rests) || triplets(&m.events, n, heads, rests) => Fit::Corrected,
+            Some(n) if corrected_triplets(&m.events, n, heads, rests) => Fit::Corrected,
             Some(n) if m.may_be_short && m.check.sum < n || second_voice_pauses(&m.events, n) => Fit::Partial,
             Some(n) if uneven_split(&m.events, n, near(&staves[m.check.staff])).is_some() => Fit::Partial,
             _ => Fit::Wrong,
@@ -371,11 +372,11 @@ fn triplet_groups(events: &[Event]) -> Vec<(Vec<usize>, u32)> {
         }
     }
     let normal = |e: &Event| e.duration * if e.triplet { 3 } else { 2 } / 2;
-    // One of six notes may have been misread. With only three, too many measures would add up by chance.
+    // One of six notes may have been misread, or one of five and a rest. With only three, too many measures would add up by chance.
     let equal = |g: &[usize]| {
         let like = |i: usize, d: u32| normal(&events[i]) == d || events[i].alternatives.iter().any(|a| a.duration == d);
         let misread = |d: u32| g.iter().filter(|&&i| normal(&events[i]) != d).count();
-        let all = |&d: &u32| g.iter().all(|&i| like(i, d)) && 6 * misread(d) <= g.len();
+        let all = |&d: &u32| g.iter().all(|&i| like(i, d)) && 6 * misread(d) <= g.len() + 1;
         g.iter().map(|&i| normal(&events[i])).find(all)
     };
     let short = |d: u32| d <= WHOLE / 8 && d.is_multiple_of(3) && (d / 3).is_power_of_two();
@@ -388,7 +389,7 @@ fn triplet_groups(events: &[Event]) -> Vec<(Vec<usize>, u32)> {
         if g.len() % 3 == 2 && g.len() < 6 {
             // Notes of the other voice can stand in between.
             let stem = events[first].stem;
-            let other = |i: &usize| events[*i].stem.is_some() && events[*i].stem != stem;
+            let other = |i: &usize| events[*i].rest.is_none() && events[*i].stem != stem;
             let before = (0..first).rev().find(|i| !other(i)).filter(rest);
             let after = (last + 1..events.len()).find(|i| !other(i)).filter(rest);
             g.push(before.or(after)?);
@@ -452,6 +453,42 @@ fn triplets(events: &[Event], length: u32, heads: &mut [NoteHead], rests: &mut [
         }
     }
     true
+}
+
+/// The same if one other note value is wrong as well, or if all whole notes are half notes with broken stems.
+fn corrected_triplets(events: &[Event], length: u32, heads: &mut [NoteHead], rests: &mut [Rest]) -> bool {
+    const MAX_COST: u32 = 2;
+    let half = |e: &Event| e.alternatives.iter().position(|a| a.duration == WHOLE / 2);
+    let whole = |e: &Event| !e.heads.is_empty() && e.duration == WHOLE;
+    let wholes = events.iter().enumerate().filter(|(_, e)| whole(e));
+    let halves: Vec<(usize, usize)> = wholes.filter_map(|(i, e)| Some((i, half(e)?))).collect();
+    let single = events.iter().enumerate().flat_map(|(i, e)| {
+        let likely = e.alternatives.iter().enumerate().filter(|(_, a)| a.cost <= MAX_COST);
+        likely.map(move |(k, _)| vec![(i, k)])
+    });
+    let mut choices: Vec<Vec<(usize, usize)>> = single.collect();
+    if halves.len() > 1 {
+        choices.push(halves);
+    }
+    let changed = |choice: &[(usize, usize)]| {
+        let mut out = events.to_vec();
+        for &(e, k) in choice {
+            out[e].duration = events[e].alternatives[k].duration;
+        }
+        out
+    };
+    let mut works = choices
+        .iter()
+        .filter(|c| choose_triplets(&changed(c), length).is_some());
+    let (Some(choice), None) = (works.next(), works.next()) else {
+        return false;
+    };
+    for &(e, k) in choice {
+        if let Some(other) = events[e].alternatives[k].note {
+            events[e].heads.iter().for_each(|&h| set_value(&mut heads[h], other));
+        }
+    }
+    triplets(&changed(choice), length, heads, rests)
 }
 
 /// Does one voice fill the measure while the other one has fewer notes? Its rests are often not printed.

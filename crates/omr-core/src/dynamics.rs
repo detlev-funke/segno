@@ -158,7 +158,9 @@ fn blobs(staff: &CleanStaff) -> Vec<Blob> {
     let img = &staff.ink;
     let s = staff.spacing;
     let (w, h) = (img.width(), img.height());
-    let (top, bottom) = (staff.step_y(4), staff.step_y(-4));
+    // A head on the outermost line with its stem looks like a p.
+    let margin = 0.8 * s;
+    let (top, bottom) = (staff.step_y(4) - margin, staff.step_y(-4) + margin);
     let mut seen = vec![false; w * h];
     let mut stack = Vec::new();
     let mut out = Vec::new();

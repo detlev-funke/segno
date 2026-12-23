@@ -189,6 +189,8 @@ impl Recognizer {
         let found = cache.heads.iter_mut().enumerate();
         let found = found.map(|(i, memo)| memo.get(known.around(i), |known| heads_on_staff(views, i, known)));
         let mut heads = merge_heads(found.collect(), views, &known.barlines);
+        // No notes stand between the clef and the key signature.
+        heads.retain(|h| !key_signs.iter().any(|k| k.staff == h.staff && h.x < k.x));
         corrections::notes(&mut heads, &by_hand.notes, views, &known.barlines);
         without_dashes(&mut known.rests, &heads, views);
         known.accidentals = assign_accidentals(&mut heads, signs, views);
