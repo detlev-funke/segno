@@ -2,7 +2,7 @@
 
 use crate::accidentals::{Accidental, assign_accidentals, detect_accidentals};
 use crate::barlines::{Barline, detect_barlines};
-use crate::binarize::{Binarization, BinaryImage, level};
+use crate::binarize::{Binarization, BinaryImage, fill_dots, level};
 use crate::corrections::{self, Change, Corrections, StaffFrame, Titles};
 use crate::curves::{Curve, CurveKind, detect_curves};
 use crate::durations::detect_durations;
@@ -62,6 +62,8 @@ pub struct Recognizer {
     staves: Vec<Staff>,
     /// Corrections that `staves` contain.
     changes: Vec<Change<StaffFrame>>,
+    /// The white dots in black areas of old prints are gone.
+    filled: bool,
     views: Vec<CleanStaff>,
     cache: Cache,
 }
@@ -114,6 +116,7 @@ impl Recognizer {
             detected,
             level,
             changes: Vec::new(),
+            filled: false,
             cache: Cache::default(),
         }
     }
@@ -132,6 +135,13 @@ impl Recognizer {
         let mut systems = detect_systems(&self.level, staves, &barlines);
         corrections::systems(&mut systems, &by_hand.joints, staves);
         let mut clefs = cache.clefs.get(systems.clone(), |systems| detect_clefs(views, systems));
+        if !self.filled && clefs.iter().any(|c| c.old) {
+            self.level = fill_dots(&fill_dots(&self.level));
+            self.views = clean_staves(&self.level, &self.staves);
+            self.cache = Cache::default();
+            self.filled = true;
+            return self.run(by_hand);
+        }
         corrections::clefs(&mut clefs, &by_hand.clefs, views);
         // The C clef contains strokes that look like a barline.
         barlines.retain(|b| b.u0 > clefs[b.staff].end || clefs[b.staff].score == 0.0);

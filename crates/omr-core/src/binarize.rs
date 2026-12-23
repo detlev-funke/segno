@@ -198,6 +198,21 @@ fn sauvola(img: &GrayImage) -> GrayImage {
     })
 }
 
+/// Closes white dots that are mostly surrounded by ink.
+pub(crate) fn fill_dots(level: &GrayImage) -> GrayImage {
+    const MIN_INK: u32 = 6;
+    let (w, h) = level.dimensions();
+    GrayImage::from_fn(w, h, |x, y| {
+        let own = level.get_pixel(x, y)[0];
+        if own < 128 || x == 0 || y == 0 || x + 1 == w || y + 1 == h {
+            return Luma([own]);
+        }
+        let around = (y - 1..=y + 1).flat_map(|y| (x - 1..=x + 1).map(move |x| (x, y)));
+        let dark = around.filter(|&(x, y)| level.get_pixel(x, y)[0] < 128).count() as u32;
+        Luma([if dark >= MIN_INK { 0 } else { own }])
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

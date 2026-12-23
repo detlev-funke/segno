@@ -95,6 +95,7 @@ const CLEFS: [(ClefKind, i32, usize); 5] = [
 const OLD_F: usize = 3;
 /// Clefs differ most between fonts, but there is nothing to confuse them with.
 const MIN_CLEF: f32 = 0.12;
+const MIN_C_CLEF: f32 = 0.22;
 /// Minimum of a single digit and of a whole time signature, averaged over the system.
 const MIN_DIGIT: f32 = 0.15;
 const MIN_METER: f32 = 0.3;
@@ -196,7 +197,9 @@ pub fn detect_clefs(staves: &[CleanStaff], systems: &[System]) -> Vec<Clef> {
         let best = |&(kind, step, shape): &(ClefKind, i32, usize)| {
             Some((kind, shapes.best(staff, shape, step, columns.clone())?))
         };
-        let hits = CLEFS.iter().filter_map(best);
+        // C clefs are rare and consist of strokes that other shapes have as well.
+        let sure = |(kind, m): &(ClefKind, Match)| *kind != ClefKind::C || m.score >= MIN_C_CLEF;
+        let hits = CLEFS.iter().filter_map(best).filter(sure);
         let (kind, m) = hits.max_by(|a, b| a.1.score.total_cmp(&b.1.score))?;
         Some(Clef {
             old: m.symbol == OLD_F,

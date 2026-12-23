@@ -476,14 +476,22 @@ impl Marks<'_> {
             runs + (run >= 0.3 * s) as u32
         };
         // Blurred flags merge in some of the columns, so two agreeing columns are enough.
-        let mut counts: Vec<u32> = (0..8)
-            .map(|i| runs((stem.x + (0.2 + 0.05 * i as f32) * s) as usize))
-            .collect();
-        counts.sort_unstable_by(|a, b| b.cmp(a));
+        let counts = |side: f32| {
+            let column = |i: i32| stem.x + side * (0.2 + 0.05 * i as f32) * s;
+            let mut counts: Vec<u32> = (0..8).map(|i| runs(column(i).max(0.0) as usize)).collect();
+            counts.sort_unstable_by(|a, b| b.cmp(a));
+            counts
+        };
+        let counts_left = counts(-1.0);
+        let counts = counts(1.0);
         let count = if counts[3] == 0 { 0 } else { counts[1] };
         let other = counts.iter().copied().find(|&n| n > 0 && n != count);
         if count == 0 {
             return (0, self.is_thin_flag(stem).then_some(1));
+        }
+        // Whatever goes on at the left is a dash or a hairpin.
+        if counts_left[3] >= count {
+            return (0, Some(count));
         }
         (count, other)
     }
