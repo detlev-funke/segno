@@ -807,6 +807,12 @@ impl<'a> StaffFinder<'a> {
                     self.merge(&mut found, head);
                 }
             }
+            for head in unused.iter().filter_map(|m| self.torn_half(m)) {
+                let beside = |h: &NoteHead| (h.x - head.x).abs() < 2.0 * self.s && (h.y - head.y).abs() < 5.0 * self.s;
+                if !found.iter().any(beside) {
+                    self.merge(&mut found, head);
+                }
+            }
         }
         found.retain(|h| !self.on_barline(h.x));
         if !known.old {
@@ -2299,6 +2305,79 @@ impl<'a> StaffFinder<'a> {
             return Vec::new();
         }
         hits
+    }
+
+    /// The hollow head at the end of a stem that has none, in photos that are too small for its usual shape: a wall on the
+    /// side away from the stem, white in between, and nothing above and below.
+    fn torn_half(&self, stem: &Stem) -> Option<NoteHead> {
+        const MIN_LENGTH: f32 = 3.0;
+        const MAX_WIDTH: f32 = 1.6;
+        const MIN_ROWS: f32 = 0.75;
+        let (s, cover) = (self.s, &self.staff.cover);
+        if stem.bottom - stem.top < MIN_LENGTH * s {
+            return None;
+        }
+        let at = |x: f32, y: f32| {
+            let inside = x >= 0.0 && y >= 0.0 && (x as usize) < cover.width() && (y as usize) < cover.height();
+            if inside { cover.at(x as usize, y as usize) } else { 0.0 }
+        };
+        let rows = |from: f32, to: f32| {
+            let rows = (from as i32..to as i32).filter(|&y| y >= 0 && (y as usize) < cover.height());
+            rows.filter(|&y| cover.known(y as usize)).map(|y| y as f32)
+        };
+        let ways = [
+            (StemDirection::Up, stem.bottom, stem.top, -1.0),
+            (StemDirection::Down, stem.top, stem.bottom, 1.0),
+        ];
+        let found = ways.into_iter().find_map(|(direction, end, tip, side)| {
+            let close = |k: &i32| (self.staff.step_y(*k) - end).abs();
+            let step = self.steps.clone().min_by(|a, b| close(a).total_cmp(&close(b)))?;
+            let y = self.staff.step_y(step);
+            // Distance of the outer wall from the stem in a row. The inner one bends away from the stem.
+            let wall = |y: f32| {
+                let dark = |d: &i32| at(stem.x + side * *d as f32, y) >= 0.5;
+                let inner = (-2..(0.8 * s) as i32).find(dark)?;
+                let white = |d: &i32| at(stem.x + side * *d as f32, y) < 0.4;
+                let mut hole = 0.0;
+                for d in inner..(MAX_WIDTH * s) as i32 {
+                    if dark(&d) && hole >= 0.25 * s {
+                        return Some(d as f32);
+                    }
+                    // Its edges are gray.
+                    hole += white(&d) as i32 as f32;
+                }
+                None
+            };
+            let all: Vec<f32> = rows(y - 0.4 * s, y + 0.4 * s).collect();
+            let walls: Vec<f32> = all.iter().filter_map(|&y| wall(y)).collect();
+            if all.len() < 6 || (walls.len() as f32) < MIN_ROWS * all.len() as f32 {
+                return None;
+            }
+            let ink = |from: f32, to: f32, x0: f32, x1: f32| {
+                let columns = (x0 * s) as i32..(x1 * s) as i32;
+                let all = rows(from, to).flat_map(|y| columns.clone().map(move |d| at(stem.x + side * d as f32, y)));
+                let (sum, n) = all.fold((0.0, 0), |a, c| (a.0 + c, a.1 + 1));
+                sum / n.max(1) as f32
+            };
+            let clear = ink(y - 1.4 * s, y - 0.65 * s, 0.35, 1.6) < 0.12
+                && ink(y + 0.65 * s, y + 1.4 * s, -0.3, 1.6) < 0.12
+                && ink(y - 0.4 * s, y + 0.4 * s, -0.9, -0.3) < 0.12;
+            let width = walls.iter().sum::<f32>() / walls.len() as f32;
+            clear.then_some((direction, tip, step, stem.x + side * width / 2.0, y))
+        });
+        let (direction, tip, step, x, y) = found?;
+        let hit = Hit { step, x, y, score: 0.6 };
+        if x < self.first_x || !self.has_ledgers(&hit, &self.normal) {
+            return None;
+        }
+        Some(NoteHead {
+            kind: vec![Candidate {
+                value: HeadKind::Hollow,
+                p: 1.0,
+            }],
+            tip: Some((stem.x, tip)),
+            ..self.note(&hit, &self.normal, Some(direction))
+        })
     }
 
     /// Outside the staff there has to be a ledger line at every line position up to the head.
