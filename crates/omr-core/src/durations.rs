@@ -1,8 +1,10 @@
 //! Note values: beams, flags and augmentation dots of the notes that have been found.
 
 use crate::barlines::{Barline, BarlineKind};
+use crate::components::{Component, components};
 use crate::heads::{Alternative, COARSE, HeadKind, Known, NoteHead, StemDirection, unison};
 use crate::symbols::{CleanStaff, Span, spans};
+use std::ops::Range;
 
 /// Coverage from which a pixel counts as ink.
 const DARK: f32 = 0.5;
@@ -140,9 +142,18 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             .filter(|&k| beams[k].count > 0)
             .flat_map(|k| stems[k].heads.iter().copied())
             .collect();
+        let written = if staff.written {
+            marks.written_dots(i, heads)
+        } else {
+            Vec::new()
+        };
         for (k, h) in heads.iter_mut().enumerate().filter(|(_, h)| h.staff == i && !h.manual) {
             if h.stem.is_none() {
                 h.value = 1;
+            }
+            if staff.written {
+                h.dots = written.contains(&k) as u32;
+                continue;
             }
             let (x, y) = h.view;
             // Dots stand in a space: next to the head, or above or below the line it is on.
@@ -1197,7 +1208,11 @@ impl Marks<'_> {
         };
         let find = |from: f32, to: f32, y: f32| {
             (from as i32..=to as i32).map(|x| x as f32).find(|&x| {
-                dot(x, y) && !repeat(x) && !taken(x, y) && !(shape == DotShape::BehindFlag && flag_end(x, y))
+                dot(x, y)
+                    && !self.is_stroke_end(x, y)
+                    && !repeat(x)
+                    && !taken(x, y)
+                    && !(shape == DotShape::BehindFlag && flag_end(x, y))
             })
         };
         shifts
@@ -1216,5 +1231,97 @@ impl Marks<'_> {
             })
             .max()
             .unwrap_or(0)
+    }
+
+    /// Heads with a dot on a page written by hand. There, a dot can be anywhere to the right of its head, also on a line.
+    fn written_dots(&self, index: usize, heads: &[NoteHead]) -> Vec<usize> {
+        const SIZE: Range<f32> = 0.2..0.76;
+        const MIN_FILLED: f32 = 0.55;
+        const DISTANCE: Range<f32> = 0.65..2.3;
+        const MAX_ASIDE: f32 = 0.8;
+        let s = self.staff.spacing;
+        let own: Vec<(usize, (f32, f32))> = heads
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| h.staff == index)
+            .map(|(k, h)| (k, h.view))
+            .collect();
+        let small = |c: &Component| {
+            SIZE.contains(&(c.width() / s)) && SIZE.contains(&(c.height() / s)) && c.filled() >= MIN_FILLED
+        };
+        let repeat = |x: f32| {
+            let mut bars = self.bars.iter().filter(|b| b.kind != BarlineKind::Single);
+            bars.any(|b| (b.u0 - 1.3 * s..b.u1 + 1.3 * s).contains(&x))
+        };
+        let cover = &self.staff.cover;
+        let mut dots = components(self.staff, 0.0..cover.height() as f32);
+        // Rows at the height of ledger lines are hidden, but beside ledger lines a dot is all there is in them.
+        for c in &mut dots {
+            let (x, aside) = (c.center().0 as usize, (0.2 * s) as usize);
+            let (left, right) = ((c.left as usize).saturating_sub(aside), c.right as usize + aside);
+            let more = |y: usize| {
+                let inside = y < cover.height() && right < cover.width() && !cover.known(y);
+                inside && cover.at(x, y) >= 0.5 && cover.at(left, y) < 0.3 && cover.at(right, y) < 0.3
+            };
+            while c.top >= 1.0 && more(c.top as usize - 1) {
+                c.top -= 1.0;
+            }
+            while more(c.bottom as usize) {
+                c.bottom += 1.0;
+            }
+        }
+        let dots = dots.iter().filter(|c| small(c)).map(|c| c.center());
+        let dots = dots.filter(|&(x, y)| {
+            let on_head = |h: &(f32, f32)| (h.0 - x).hypot(h.1 - y) < 0.5 * s;
+            !repeat(x) && !own.iter().any(|(_, h)| on_head(h))
+        });
+        let head = |(x, y): (f32, f32)| {
+            let near = own
+                .iter()
+                .filter(|(_, h)| DISTANCE.contains(&((x - h.0) / s)) && (y - h.1).abs() <= MAX_ASIDE * s);
+            let cost = |h: &(f32, f32)| (y - h.1).abs() + 0.5 * (x - h.0);
+            near.min_by(|a, b| cost(&a.1).total_cmp(&cost(&b.1))).map(|(k, _)| *k)
+        };
+        dots.filter_map(head).collect()
+    }
+
+    /// Is there more than a dot at this place? A tie or slur begins just where a dot could be.
+    fn is_stroke_end(&self, x: f32, y: f32) -> bool {
+        const RADIUS: f32 = 0.8;
+        const DARK: f32 = 0.5;
+        /// Dots can touch a staff line that is not quite straight. It goes on to both sides, a curve does not.
+        const LINE: f32 = 0.3;
+        let on_line =
+            |y: i32| (-2..=2).any(|k| (self.staff.step_y(2 * k) - y as f32).abs() < LINE * self.staff.spacing);
+        let cover = &self.staff.cover;
+        let radius = (RADIUS * self.staff.spacing) as i32;
+        let (x, y, width) = (x as i32, y as i32, 2 * radius + 1);
+        let mut seen = vec![false; (width * width) as usize];
+        let mut sides = [false; 2];
+        let mut next: Vec<(i32, i32)> = vec![(0, 0)];
+        while let Some((dx, dy)) = next.pop() {
+            if dx.abs().max(dy.abs()) > radius {
+                if dx.abs() <= radius || !on_line(y + dy) {
+                    return true;
+                }
+                sides[(dx > 0) as usize] = true;
+                continue;
+            }
+            let (px, py) = (x + dx, y + dy);
+            let inside = (0..cover.width() as i32).contains(&px) && (0..cover.height() as i32).contains(&py);
+            let place = ((dy + radius) * width + dx + radius) as usize;
+            // A single row is the rest of a staff line.
+            let row = |y: i32| {
+                let y = y as usize;
+                y < cover.height() && cover.known(y) && cover.at(px as usize, y) >= DARK
+            };
+            let dark = || row(py) && (row(py - 1) || row(py + 1));
+            if !inside || seen[place] || !dark() {
+                continue;
+            }
+            seen[place] = true;
+            next.extend([(dx - 1, dy), (dx + 1, dy), (dx, dy - 1), (dx, dy + 1)]);
+        }
+        sides[0] != sides[1]
     }
 }

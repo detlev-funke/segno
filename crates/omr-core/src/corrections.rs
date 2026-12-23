@@ -6,6 +6,7 @@
 use crate::accidentals::{Accidental, AccidentalKind};
 use crate::barlines::{Barline, BarlineKind, measure_index};
 use crate::binarize::BinaryImage;
+use crate::breaths::BREATH;
 use crate::curves::{Curve, CurveKind, drawn};
 use crate::dynamics::Dynamic;
 use crate::heads::{Candidate, HeadKind, NoteHead, StemDirection};
@@ -457,7 +458,11 @@ pub(crate) fn dynamics(marks: &mut Vec<Dynamic>, changes: &[Change<DynamicAt>], 
         let i = on_view(views, new.on)?;
         let s = spacing(views, i, new.on.0);
         let kept = old.filter(|o| o.mark == new.mark);
-        let size = kept.map_or((0.8 * new.mark.len() as f32 * s, s), |o| (o.half_width, o.half_height));
+        let usual = match new.mark.as_str() {
+            BREATH => (0.35 * s, 0.65 * s),
+            mark => (0.8 * mark.len() as f32 * s, s),
+        };
+        let size = kept.map_or(usual, |o| (o.half_width, o.half_height));
         Some(Dynamic {
             mark: new.mark.clone(),
             staff: i,
@@ -505,6 +510,7 @@ pub(crate) fn notes(heads: &mut Vec<NoteHead>, changes: &[Change<NoteAt>], views
         };
         Some(NoteHead {
             staff: i,
+            voice_staff: None,
             measure: measure_index(barlines, i, x),
             step: new.step,
             x,

@@ -40,9 +40,10 @@ writeFileSync(
 <label>Size <input id="zoom" type="range" min="40" max="300" value="100"></label>
 <button type="button" id="flip" aria-pressed="false">Original only</button>
 <details><summary>Layers</summary><div>${LAYERS.map(([k, t]) => `<label><input type="checkbox" value="${k}"${k === 'staves' ? '' : ' checked'}><i class="${k}"></i>${t}</label>`).join('')}</div></details>
-<button type="button" id="copy" disabled>Copy marks</button>
 </header>
-<p class="help">Everything in color was recognized. Hold the space bar to see only the original. Click a mistake to mark it, click the mark to remove it.</p>
-<main>${pages.join('\n')}</main><script>${script}</script></body></html>`,
+<p class="help">Everything in color was recognized. Click or tap a mistake to mark it, and the mark to remove it.</p>
+<main>${pages.join('\n')}</main>
+<aside id="found" aria-label="Marks" hidden><strong id="number"></strong><textarea id="text" readonly rows="3" aria-label="Places of the marks"></textarea>
+<div><button type="button" id="copy">Copy</button><button type="button" id="share" hidden>Share</button><button type="button" id="clear">Remove all</button></div><p id="done" role="status"></p></aside><script>${script}</script></body></html>`,
 );
 console.log(`${out}: ${pages.length} pages`);

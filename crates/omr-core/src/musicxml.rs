@@ -2,6 +2,7 @@
 
 use crate::accidentals::AccidentalKind;
 use crate::barlines::{Barline, BarlineKind, measure_index};
+use crate::breaths::{BREATH, before_breaths};
 use crate::curves::{Curve, CurveKind};
 use crate::heads::{NoteHead, StemDirection};
 use crate::recognize::Page;
@@ -67,7 +68,8 @@ pub fn sounds(page: &Page) -> Vec<Sound> {
     let mut chord = 0;
     for (system, &key) in page.systems.iter().zip(&page.keys) {
         for staff in system.staves.clone() {
-            let last = page.heads.iter().filter(|h| h.staff == staff).map(|h| h.measure).max();
+            let own = |h: &&NoteHead| h.voice_staff.unwrap_or(h.staff) == staff;
+            let last = page.heads.iter().filter(own).map(|h| h.measure).max();
             for measure in 0..last.map_or(0, |m| m + 1) {
                 let events = events(&page.staves[staff], staff, measure, &page.heads, &page.rests);
                 let pitches = pitches(page, &events, key);
@@ -109,6 +111,8 @@ struct Measure {
 struct Writer<'a> {
     page: &'a Page,
     sounds: Vec<Sound>,
+    /// Heads before a breath mark.
+    breaths: Vec<usize>,
     /// Number of each slur, so that those that overlap can be told apart.
     slurs: Vec<usize>,
     length: u32,
@@ -121,6 +125,7 @@ impl<'a> Writer<'a> {
         Self {
             page,
             sounds: sounds(page),
+            breaths: before_breaths(&page.dynamics, &page.heads),
             slurs: slur_numbers(page),
             length: page.rhythm.length.or(meter).unwrap_or(WHOLE),
             out: String::new(),
@@ -266,7 +271,7 @@ impl<'a> Writer<'a> {
             for e in voice {
                 // A voice with gaps follows the notes of the other one at the same place.
                 let beside = |o: &&(u32, usize, u32)| (events[o.1].x - events[e].x).abs() < s.spacing_at(events[e].x);
-                if !complete && let Some(o) = out.first().and_then(|first| first.iter().find(beside)) {
+                if !complete && let Some(o) = out.iter().flatten().find(beside) {
                     t = t.max(o.0);
                 }
                 placed.push((t, e, events[e].duration));
@@ -353,8 +358,10 @@ impl<'a> Writer<'a> {
                             k + 1
                         );
                     }
+                    // The notes of a voice can be on the neighboring staff.
+                    let own = events[e].heads.first().map_or(staff, |&h| page.heads[h].staff);
                     let context = Context {
-                        staff: k + 1,
+                        staff: own - staves.start + 1,
                         voice: 4 * k + v + 1,
                         duration,
                         tuplet: brackets[i],
@@ -396,7 +403,8 @@ impl<'a> Writer<'a> {
         let own = page
             .dynamics
             .iter()
-            .filter(|d| d.staff == staff && measure_index(&page.barlines, staff, d.x) == measure);
+            .filter(|d| d.mark != BREATH && d.staff == staff)
+            .filter(|d| measure_index(&page.barlines, staff, d.x) == measure);
         own.filter_map(|d| {
             let distance = |e: &usize| (events[*e].x - d.x).abs();
             let e = (0..events.len()).min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
@@ -424,6 +432,9 @@ impl<'a> Writer<'a> {
                     let _ = write!(out, "<slur type=\"{kind}\" number=\"{number}\"{side}/>");
                 }
             }
+        }
+        if chord.iter().any(|h| self.breaths.contains(h)) {
+            out.push_str("<articulations><breath-mark>comma</breath-mark></articulations>");
         }
         if !out.is_empty() || !tuplet.is_empty() {
             out = format!("<notations>{out}{tuplet}</notations>");

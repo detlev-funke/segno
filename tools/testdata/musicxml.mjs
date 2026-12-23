@@ -106,7 +106,7 @@ function withCurves(xml, struck, c) {
 
 /**
  * With `curves`, a staff has ties and slurs. `wedges` are hairpins of one measure each.
- * opts: { title, seed, measures, bars: { measure: 'double' | 'repeat-start' | 'repeat-end' }, dynamics: { measure: 'mf' }, wedges: { measure: 'crescendo' | 'diminuendo' }, beats, beatType, fifths, parts: [{ name, staves: [{ clef, low, high, style, chords, curves, rests: probability }], lyrics }] }
+ * opts: { title, seed, measures, bars: { measure: 'double' | 'repeat-start' | 'repeat-end' }, dynamics: { measure: 'mf' }, wedges: { measure: 'crescendo' | 'diminuendo' }, beats, beatType, fifths, parts: [{ name, staves: [{ clef, low, high, style, chords, curves, rests: probability, breaths: probability }], lyrics }] }
  * low/high are diatonic steps (octave * 7 + step).
  */
 export function makeScore(opts) {
@@ -115,6 +115,7 @@ export function makeScore(opts) {
   const r = rng(opts.seed);
   // Separate, so that the notes do not depend on the curves.
   const c = rng(opts.seed + 100);
+  const b = rng(opts.seed + 200);
   const measureLen = (opts.beats * 4 * DIVISIONS) / opts.beatType;
   const parts = opts.parts.map((part, pi) => {
     const pos = part.staves.map((s) => Math.round((s.low + s.high) / 2));
@@ -176,13 +177,14 @@ export function makeScore(opts) {
             const others = s.chords && r.chance(0.5) ? r.pick([[2], [2, 4], [4]]).map((d) => pos[si] + d) : [];
             const steps = again ? previous.steps : [pos[si], ...others];
             // Places for ties and slurs, which are only known at the end.
+            const breath = s.breaths && b.chance(s.breaths) ? '<notations><articulations><breath-mark>comma</breath-mark></articulations></notations>' : '';
             const id = ids++;
             const place = (what, k) => (s.curves ? `{${what}${id}.${k}}` : '');
             const timed = tail.replace('</duration>', (t) => t + '{}');
             steps.forEach((d, k) => {
               const own = timed.replace('{}', place('t', k));
               const first = k === 0;
-              xml += `<note>${first ? '' : '<chord/>'}${pitch(d)}${own}${first ? accidental : ''}<staff>${si + 1}</staff>${first ? beamTags(cell, i) : ''}${place('n', k)}${first ? lyric : ''}</note>`;
+              xml += `<note>${first ? '' : '<chord/>'}${pitch(d)}${own}${first ? accidental : ''}<staff>${si + 1}</staff>${first ? beamTags(cell, i) : ''}${place('n', k)}${first ? breath + lyric : ''}</note>`;
             });
             if (again) previous.tied = steps.length;
             struck[si].push({ id, steps, alters: steps.map(sounding), tied: 0, stop: again ? steps.length : 0 });

@@ -35,4 +35,14 @@ g[data-layer=measures]{fill:var(--measures);opacity:.28}
 g[data-layer=staves]{stroke:var(--staves)}
 g[data-layer] path,g[data-layer] circle,g[data-layer] text{stroke:none}
 text{font-family:Georgia,"Times New Roman",serif}
-.marks circle{fill:#ff000022;stroke:#d50000;stroke-width:3;cursor:pointer}
+.marks g{cursor:pointer}
+.marks circle{fill:#ff000022;stroke:#d50000;stroke-width:3}
+.marks text{fill:#d50000;stroke:#fff;stroke-width:4;paint-order:stroke;font-family:system-ui,sans-serif;font-weight:700}
+#found{position:fixed;z-index:3;inset:auto 0 0;display:grid;gap:8px;padding:10px 14px max(10px,env(safe-area-inset-bottom));background:#fff;border-top:1px solid #c4c7c5}
+#found[hidden]{display:none}
+#found div{display:flex;flex-wrap:wrap;gap:8px}
+#found button{min-height:44px}
+#found textarea{width:100%;border:1px solid #747775;border-radius:6px;padding:6px 8px;font:16px/1.4 system-ui,sans-serif;color:inherit;resize:none;user-select:text;-webkit-user-select:text}
+#done{margin:0}
+#done:empty{display:none}
+.marked main{padding-bottom:260px}

@@ -4,7 +4,9 @@ use crate::accidentals::{Accidental, assign_accidentals, detect_accidentals};
 use crate::barlines::{Barline, detect_barlines};
 use crate::binarize::{Binarization, BinaryImage, fill_dots, level};
 use crate::brackets::mark_brackets;
+use crate::breaths::detect_breaths;
 use crate::corrections::{self, Change, Corrections, StaffFrame, Titles};
+use crate::cross_staff::cross_staves;
 use crate::curves::{Curve, CurveKind, detect_curves};
 use crate::durations::detect_durations;
 use crate::dynamics::{Dynamic, detect_dynamics};
@@ -192,13 +194,15 @@ impl Recognizer {
         });
 
         let mut dynamics = cache.dynamics.get((), |_| detect_dynamics(views));
-        corrections::dynamics(&mut dynamics, &by_hand.dynamics, views);
+
         let old = clefs.iter().any(|c| c.old);
         let input = (barlines.clone(), old);
         let mut rests = cache.rests.get(input, |(bars, old)| detect_rests(views, bars, *old));
         rests.retain(|r| !on_clef(r.x, r.y));
         let doubtful: Vec<Rest> = rests.extract_if(.., |r| r.doubtful).collect();
         corrections::rests(&mut rests, &by_hand.rests, views, &barlines);
+        dynamics.extend(detect_breaths(views, &rests, &signs));
+        corrections::dynamics(&mut dynamics, &by_hand.dynamics, views);
 
         let mut known = Known {
             dynamics,
@@ -240,6 +244,7 @@ impl Recognizer {
         known.accidentals = assign_accidentals(&mut heads, signs, views);
         known.accidentals.extend(key_signs);
         detect_durations(views, &mut known, &mut heads);
+        cross_staves(views, &mut systems, !by_hand.joints.is_empty(), &mut known, &mut heads);
         mark_brackets(views, &mut heads);
         let printed = known.meter.as_ref().map(|m| Printed {
             length: m.length(),

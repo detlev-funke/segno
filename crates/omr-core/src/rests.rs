@@ -2,11 +2,13 @@
 
 use crate::accidentals::Accidental;
 use crate::barlines::{Barline, measure_index};
+use crate::components::{Component, components};
 use crate::glyphs;
 use crate::heads::{COARSE, Known, NoteHead};
 use crate::samples::Sample;
 use crate::shapes::{self, Match, Shapes, Symbol};
 use crate::symbols::{CleanStaff, Span};
+use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rest {
@@ -255,6 +257,61 @@ pub(crate) fn without_dashes(rests: &mut Vec<Rest>, heads: &[NoteHead], staves: 
     });
 }
 
+/// Whole and half rests written by hand: flat blocks that hang from a staff line or lie on it, with sloping sides.
+fn written_blocks(staff: &CleanStaff) -> impl Iterator<Item = Rest> {
+    const WIDTH: Range<f32> = 0.9..1.6;
+    const HEIGHT: Range<f32> = 0.3..0.65;
+    const MIN_FILLED: f32 = 0.74;
+    /// Distance from the middle of the line, and the least distance from the line on the other side.
+    const MAX_GAP: f32 = 0.28;
+    let s = staff.spacing;
+    let block = |c: &Component| {
+        let (x, y) = c.center();
+        let shaped = WIDTH.contains(&(c.width() / s)) && HEIGHT.contains(&(c.height() / s)) && c.filled() >= MIN_FILLED;
+        // Every second step is a line.
+        let near = |edge: f32| {
+            (-2..=2)
+                .map(|k| 2 * k)
+                .find(|&k| (staff.step_y(k) - edge).abs() <= MAX_GAP * s)
+        };
+        let (value, step) = match (near(c.top), near(c.bottom)) {
+            (None, Some(line)) => (2, line),
+            (Some(line), None) => (1, line),
+            _ => return None,
+        };
+        let page = staff.geometry.to_page(x, y);
+        let zoom = staff.staff.spacing_at(page.0) / s;
+        shaped.then_some(Rest {
+            staff: 0,
+            measure: 0,
+            step,
+            value,
+            dots: 0,
+            triplet: false,
+            x: page.0,
+            y: page.1,
+            half_width: c.width() / 2.0 * zoom,
+            half_height: c.height() / 2.0 * zoom,
+            view: (x, y),
+            view_half_width: c.width() / 2.0,
+            score: 1.0,
+            doubtful: false,
+            manual: false,
+        })
+    };
+    let all = components(staff, staff.step_y(6)..staff.step_y(-6));
+    // The line between the digits of a time signature looks the same.
+    let digits = |c: &Component| {
+        let near = |gap: f32, o: &Component| {
+            let common = o.right.min(c.right) - o.left.max(c.left);
+            (0.0..1.1 * s).contains(&gap) && o.height() > 0.6 * s && common > 0.25 * c.width()
+        };
+        all.iter().any(|o| near(c.top - o.bottom, o)) && all.iter().any(|o| near(o.top - c.bottom, o))
+    };
+    let rests: Vec<Rest> = all.iter().filter(|c| !digits(c)).filter_map(block).collect();
+    rests.into_iter()
+}
+
 /// Rests of all staves, sorted by staff and from left to right. `old`: with the shapes of old prints, where the quarter
 /// rest is a mirrored eighth rest.
 pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> Vec<Rest> {
@@ -289,7 +346,14 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
         find_alike(staves, &bars, &mut found);
     }
     for (i, (staff, found)) in staves.iter().zip(found).enumerate() {
-        for m in found {
+        if staff.written {
+            out.extend(written_blocks(staff).map(|b| Rest {
+                staff: i,
+                measure: measure_index(barlines, i, b.x),
+                ..b
+            }));
+        }
+        for m in found.into_iter().filter(|m| VALUES[m.symbol] > 2 || !staff.written) {
             if VALUES[m.symbol] <= 2 {
                 // Blurred blocks fit less well, but keep their corners. Ties do not have any.
                 let corner = match m.score {
@@ -310,6 +374,10 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
                 VALUES[m.symbol]
             };
             let view = (m.x, m.y + (m.below - m.above) / 2.0);
+            // Before the staff, there are only brackets and names.
+            if view.0 < staff.spacing {
+                continue;
+            }
             let page = m.to_page(staff);
             let (x, y) = staff.geometry.to_page(view.0, view.1);
             out.push(Rest {

@@ -6,6 +6,15 @@ const HEADS = { 1: 'whole', 2: 'half' };
 /** Width of a head in staff spacings. */
 const WIDTH = { whole: 1.62, half: 1.26, black: 1.26 };
 
+/** The mark of a place to breathe. It is kept with the dynamics. */
+export const BREATH = ',';
+
+/** Outline of a breath mark that fills its box. */
+function comma({ x, y, w, h }) {
+  const at = (dx, dy) => `${(x + dx * w).toFixed(1)} ${(y + dy * h).toFixed(1)}`;
+  return `M${at(-0.9, -0.55)}C${at(-0.9, -1.1)} ${at(1, -1.2)} ${at(1, -0.4)}C${at(1, 0.3)} ${at(0.2, 0.8)} ${at(-0.7, 1)}C${at(0, 0.5)} ${at(0.3, 0.2)} ${at(0.25, -0.05)}C${at(-0.4, 0.15)} ${at(-0.9, -0.1)} ${at(-0.9, -0.55)}Z`;
+}
+
 /** SVG markup of a page, in groups by layer. */
 export function notation(page) {
   const spacing = (staff, x) => {
@@ -64,7 +73,10 @@ export function notation(page) {
     dots('rests', r.dots, r.x + 0.9 * s, r.y - 0.5 * s, s);
   }
   for (const a of page.accidentals) glyph('accidentals', a.kind, a.x - a.w, a.y, spacing(a.staff, a.x), a.kind);
-  for (const d of page.dynamics) text('dynamics', d.x, d.y + 0.5 * d.h, 2 * d.h, d.mark, 'text-anchor="middle" font-style="italic" font-weight="700"');
+  for (const d of page.dynamics) {
+    if (d.mark === BREATH) groups.dynamics.push(`<path d="${comma(d)}"><title>Breath mark</title></path>`);
+    else text('dynamics', d.x, d.y + 0.5 * d.h, 2 * d.h, d.mark, 'text-anchor="middle" font-style="italic" font-weight="700"');
+  }
   for (const c of page.curves) for (const p of c.parts) groups.curves.push(`<polyline points="${p.join(' ')}" stroke-width="${(0.22 * c.s).toFixed(1)}"/>`);
 
   // Stems, flags and beams belong to a chord, heads to each note.

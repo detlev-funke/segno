@@ -1,5 +1,7 @@
 // Panel with everything that can be changed about the selected symbol.
 
+import { BREATH } from './notation.js';
+
 const VALUES = { 1: 'Whole', 2: 'Half', 4: 'Quarter', 8: 'Eighth', 16: 'Sixteenth', 32: 'Thirty-second', 64: 'Sixty-fourth' };
 const SIGNS = [
   ['', '–', 'No accidental'],
@@ -8,7 +10,7 @@ const SIGNS = [
   ['sharp', '♯', 'Sharp'],
 ];
 const BARS = ['single', 'double', 'final', 'repeat start', 'repeat end', 'repeat end and start'];
-const MARKS = ['pppp', 'ppp', 'pp', 'p', 'mp', 'mf', 'f', 'ff', 'fff', 'ffff', 'sf', 'sfz', 'fz', 'fp'];
+const MARKS = ['pppp', 'ppp', 'pp', 'p', 'mp', 'mf', 'f', 'ff', 'fff', 'ffff', 'sf', 'sfz', 'fz', 'fp', BREATH];
 const CLEFS = { G2: 'Treble', F4: 'Bass', C3: 'Alto', C4: 'Tenor', C1: 'Soprano', C2: 'Mezzo-soprano', F3: 'Baritone', G1: 'French violin' };
 const METERS = ['C', 'C|', '2/2', '3/2', '4/2', '2/4', '3/4', '4/4', '5/4', '6/4', '7/4', '3/8', '6/8', '7/8', '9/8', '12/8'];
 const METER_NAMES = { C: 'C (common time)', 'C|': 'C with a stroke (cut time)' };
@@ -141,8 +143,8 @@ export function inspector(page, selection, act) {
       row(button('Delete accidental', remove, 'delete')),
     ],
     dynamics: () => [
-      heading('Dynamics', place(item)),
-      select('Mark', (MARKS.includes(item.mark) ? MARKS : [item.mark, ...MARKS]).map((m) => [m, m]), item.mark, (mark) => change({ mark })),
+      heading(item.mark === BREATH ? 'Breath mark' : 'Dynamics', place(item)),
+      select('Mark', (MARKS.includes(item.mark) ? MARKS : [item.mark, ...MARKS]).map((m) => [m, m === BREATH ? 'Breath mark' : m]), item.mark, (mark) => change({ mark })),
       row(button('Delete mark', remove, 'delete')),
     ],
     barlines: () => [

@@ -3,7 +3,7 @@
 use omr_core::corrections::{
     AccidentalAt, Change, ClefAt, Corrections, CurveAt, DynamicAt, Joint, NoteAt, Point, RestAt, StaffFrame, Titles,
 };
-use omr_core::{AccidentalKind, BarlineKind, ClefKind, CurveKind, MeterSymbol, StemDirection};
+use omr_core::{AccidentalKind, BREATH, BarlineKind, ClefKind, CurveKind, MeterSymbol, StemDirection};
 use serde::Deserialize;
 
 /// `at` is the center of the symbol that is replaced or removed, `on` a point on the middle line of a staff.
@@ -211,7 +211,7 @@ pub fn corrections(edits: Vec<Edit>) -> Corrections {
                 triplet: r.triplet,
             })),
             Edit::Dynamics { at, new } => {
-                let new = new.filter(|m| MARKS.contains(&m.mark.as_str()));
+                let new = new.filter(|m| m.mark == BREATH || MARKS.contains(&m.mark.as_str()));
                 out.dynamics.push(change(at, new, |m| DynamicAt {
                     on: m.on,
                     y: m.y,

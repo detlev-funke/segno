@@ -25,7 +25,7 @@ const SCORES = [
     beats: 4,
     beatType: 4,
     fifths: 1,
-    parts: [{ name: 'Flute', staves: [treble] }],
+    parts: [{ name: 'Flute', staves: [{ ...treble, breaths: 0.07 }] }],
   },
   {
     name: 'lyrics',
@@ -184,7 +184,7 @@ function barlineTruth(margin, staves) {
 }
 
 /** Dynamics as one SMuFL glyph each. */
-const DYNAMICS = { E520: 'p', E522: 'f', E52B: 'pp', E52C: 'mp', E52D: 'mf', E52F: 'ff' };
+const DYNAMICS = { E520: 'p', E522: 'f', E52B: 'pp', E52C: 'mp', E52D: 'mf', E52F: 'ff', E4CE: ',' };
 
 /** Outlines of the glyphs by id, and the center of a glyph used on the page. */
 function glyphCenters(root) {
@@ -202,10 +202,10 @@ function glyphCenters(root) {
   };
 }
 
-/** Center of each dynamic mark. */
+/** Center of each dynamic mark and breath mark. */
 function dynamicTruth(root, margin) {
   const center = glyphCenters(root);
-  return [...walk(margin)].filter((n) => hasClass(n, 'dynam')).map((n) => {
+  return [...walk(margin)].filter((n) => hasClass(n, 'dynam') || hasClass(n, 'breath')).map((n) => {
     const { code, x, y } = center(n.children.find((c) => c.tag === 'use'));
     return { mark: DYNAMICS[code], x, y };
   });

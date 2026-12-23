@@ -4,8 +4,8 @@ use omr_core::corrections::{
     AccidentalAt, Change, ClefAt, Corrections, CurveAt, DynamicAt, Joint, NoteAt, RestAt, StaffFrame,
 };
 use omr_core::{
-    AccidentalKind, BarlineKind, ClefKind, CurveKind, NoteHead, Page, Recognizer, Staff, StemDirection, confidence,
-    sounds, to_musicxml,
+    AccidentalKind, BREATH, BarlineKind, ClefKind, CurveKind, NoteHead, Page, Recognizer, Staff, StemDirection,
+    confidence, sounds, to_musicxml,
 };
 use omr_testkit::score::{curves, difference, notes};
 use omr_testkit::{CASES, Page as Truth, TruthCurveKind, TruthSign, load};
@@ -410,6 +410,40 @@ fn rests_and_dynamics() {
     let found = recognizer.run(&by_hand);
     assert_eq!(found.dynamics.len(), first.dynamics.len() + 1);
     assert!(to_musicxml(&found).contains("<mp/>"));
+}
+
+#[test]
+fn breath_marks() {
+    let truth = page("melody", "clean");
+    let mut recognizer = Recognizer::new(&truth.image);
+    let first = recognizer.run(&Corrections::default());
+    let count = |r: &Page| r.dynamics.iter().filter(|d| d.mark == BREATH).count();
+    let in_xml = |r: &Page| to_musicxml(r).matches("<breath-mark").count();
+    let breath = first.dynamics.iter().find(|d| d.mark == BREATH).unwrap();
+    assert_eq!(in_xml(&first), count(&first));
+
+    let mut by_hand = Corrections::default();
+    by_hand.dynamics.push(Change {
+        at: Some((breath.x, breath.y)),
+        new: None,
+    });
+    let without = recognizer.run(&by_hand);
+    assert_eq!(
+        (count(&without), in_xml(&without)),
+        (count(&first) - 1, in_xml(&first) - 1)
+    );
+
+    let staff = &first.staves[breath.staff];
+    by_hand.dynamics.push(Change {
+        at: None,
+        new: Some(DynamicAt {
+            on: on(staff, breath.x),
+            y: breath.y,
+            mark: BREATH.into(),
+        }),
+    });
+    let again = recognizer.run(&by_hand);
+    assert_eq!((count(&again), in_xml(&again)), (count(&first), in_xml(&first)));
 }
 
 #[test]

@@ -3,6 +3,8 @@
 //! A barline runs without a gap from the top line to the bottom line. So do some stems, but unlike
 //! those a barline never carries a notehead.
 
+use crate::breaths::commas;
+use crate::components::Component;
 use crate::heads::Template;
 use crate::symbols::{CleanStaff, Span, spans};
 
@@ -63,6 +65,8 @@ struct Finder<'a> {
     head: Template,
     dot: Vec<Span>,
     around_dot: Vec<Span>,
+    /// Breath marks, often right above a barline
+    commas: Vec<Component>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -83,6 +87,7 @@ impl<'a> Finder<'a> {
             head: Template::normal(s * staff.head_size),
             dot: spans(s as i32, |x, y| x.hypot(y) <= 0.16 * s),
             around_dot: spans(s as i32, |x, y| (0.33 * s..0.42 * s).contains(&x.hypot(y))),
+            commas: commas(staff),
         }
     }
 
@@ -257,6 +262,10 @@ impl<'a> Finder<'a> {
         };
         let (line_top, line_bottom) = (self.staff.step_y(4), self.staff.step_y(-4));
         let (top, bottom) = (run(line_top, -1), run(line_bottom, 1));
+        let near = 0.2 * self.s;
+        let above = |c: &Component| u1 > c.left - near && u0 < c.right + near && c.top <= line_top && top < c.bottom;
+        let breath = self.commas.iter().any(above);
+        let top = if breath { line_top } else { top };
         // Strokes leaving the view connect two staves. Whatever is printed next to them there does not count.
         let margin = 0.7 * self.s;
         let connects_up = top < margin;
@@ -273,7 +282,7 @@ impl<'a> Finder<'a> {
         };
         let room_left = room(i.checked_sub(1).map(|i| &strokes[i]));
         let room_right = room(strokes.get(i + 1));
-        let from = if connects_up { line_top } else { top } - margin;
+        let from = if connects_up || breath { line_top } else { top } - if breath { 0.0 } else { margin };
         let to = if connects_down { line_bottom } else { bottom } + margin;
         (-16..=16).any(|step| {
             let y = self.staff.step_y(step);

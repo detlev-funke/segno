@@ -1,5 +1,6 @@
 // The new engraving as something to edit: which symbol or place of the page belongs to a point of the engraving.
 import { centerY, ends, pitchAt, pitchName, spacingAt } from './geometry.js';
+import { BREATH } from './notation.js';
 import { arch, el } from './overlay.js';
 
 const IDS = { notes: 'note', rests: 'rest' };
@@ -161,7 +162,7 @@ export function hitEngraved(root, page, x, y, reach) {
       const r = b.getBoundingClientRect();
       return x > r.left - reach - 2 && x < r.right + reach + 2 && y > r.top && y < r.bottom;
     });
-  const g = near.map((n) => n.closest('[id^="note-"], [id^="rest-"], .barLine, .dynam, .clef, .keySig, .meterSig')).find(Boolean) ?? bar();
+  const g = near.map((n) => n.closest('[id^="note-"], [id^="rest-"], .barLine, .dynam, .breath, .clef, .keySig, .meterSig')).find(Boolean) ?? bar();
   if (!g) return null;
   const box = g.getBoundingClientRect();
   if (g.id.startsWith('note-') || g.id.startsWith('rest-')) {
@@ -175,14 +176,14 @@ export function hitEngraved(root, page, x, y, reach) {
     const own = bars[measure(page, g.closest('.measure')).index];
     return own ? { layer: 'barlines', index: own.index, box } : null;
   }
-  if (g.matches('.dynam')) {
+  if (g.matches('.dynam, .breath')) {
     const index = dynamicAt(root, page, g);
     return index < 0 ? null : { layer: 'dynamics', index, box };
   }
   return { layer: 'staves', index: line.staff, measure: m.index, box };
 }
 
-/** The dynamic mark of the page that an engraved one stands for. */
+/** The dynamic mark or breath mark of the page that an engraved one stands for. */
 export function dynamicAt(root, page, g) {
   const [x, y] = middle(g.getBoundingClientRect());
   const m = measure(page, g.closest('.measure'));
@@ -191,7 +192,7 @@ export function dynamicAt(root, page, g) {
   let best = [Infinity, -1];
   page.dynamics.forEach((d, i) => {
     const line = m.staves.find((l) => l.staff === d.staff);
-    if (!line) return;
+    if (!line || (d.mark === BREATH) !== g.matches('.breath')) return;
     const s = spacingAt(page.staves[d.staff], d.x);
     // Marks are moved up and down in the engraving, but stay near their staff.
     const cost = Math.abs(d.x - px) / s + 0.5 * Math.max(0, Math.abs(y - line.y) / line.s - 4);
@@ -212,7 +213,7 @@ export function* elements(root, page) {
     const i = curveOf(page, g);
     if (i >= 0) yield ['curves', i, g];
   }
-  for (const g of root.querySelectorAll('.dynam')) {
+  for (const g of root.querySelectorAll('.dynam, .breath')) {
     const i = dynamicAt(root, page, g);
     if (i >= 0) yield ['dynamics', i, g];
   }

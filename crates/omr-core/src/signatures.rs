@@ -250,11 +250,16 @@ pub fn detect_clefs(staves: &[CleanStaff], systems: &[System]) -> Vec<Clef> {
                     .iter()
                     .find(|s| s.staves.contains(&i))
                     .map_or(0, |s| i - s.staves.start);
-                let others = systems
-                    .iter()
-                    .filter_map(|s| found.get(s.staves.start + place).copied()?);
+                let same = |s: &System| s.staves.clone().nth(place);
+                let others = systems.iter().filter_map(same).filter_map(|i| found[i]);
                 let model = others.max_by(|a, b| a.score.total_cmp(&b.score));
-                let (kind, step) = model.map_or((ClefKind::G, -2), |c| (c.kind, c.step));
+                let (kind, step) = model.map_or_else(
+                    || {
+                        let bass = staves[i].written && !below_staff(&staves[i]);
+                        if bass { (ClefKind::F, 2) } else { (ClefKind::G, -2) }
+                    },
+                    |c| (c.kind, c.step),
+                );
                 let staff = &staves[i].staff;
                 Clef {
                     staff: i,
@@ -361,6 +366,16 @@ pub fn detect_keys(
         .collect();
     signs.retain(|a| !own.iter().any(|o: &Accidental| o.staff == a.staff && o.covers(a)));
     (keys, own)
+}
+
+/// Does the clef reach below the staff? Only the treble clef does.
+fn below_staff(staff: &CleanStaff) -> bool {
+    /// In square staff spacings
+    const MIN_INK: f32 = 0.15;
+    let s = staff.spacing;
+    let columns = (1.5 * s) as i32..(4.5 * s) as i32;
+    let rows = (staff.step_y(-4) + 0.25 * s) as i32..(staff.step_y(-4) + 1.2 * s) as i32;
+    staff.cover.total(columns, rows) >= MIN_INK * s * s
 }
 
 /// Step of the `n`th sign of a key signature.

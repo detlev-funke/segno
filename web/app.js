@@ -20,7 +20,7 @@ const TOOLS = [
   ['accidentals', 'Accidental'],
   ['curves', 'Tie or slur'],
   ['barlines', 'Barline'],
-  ['dynamics', 'Dynamics'],
+  ['dynamics', 'Dynamics, breath'],
   ['changes', 'Clef change'],
   ['staves', 'Staff'],
 ];
@@ -30,7 +30,7 @@ const HINTS = {
   accidentals: 'Click to the left of the note, at its height.',
   curves: 'Click the first note, then the last one.',
   barlines: 'Click where the measure ends.',
-  dynamics: 'Click where the mark belongs.',
+  dynamics: 'Click where the mark belongs. Choose which one it is in the panel.',
   changes: 'Click where the other clef begins to apply.',
   staves: 'Drag from the left end of the top line to the right end of the bottom line.',
 };

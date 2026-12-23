@@ -146,6 +146,8 @@ pub(crate) struct Event {
     pub cue: bool,
     /// Is there a beam to the next note of the same voice?
     joined: bool,
+    /// A head of another voice at the same place.
+    unison: Option<usize>,
     /// One of three notes in the time of two.
     pub triplet: bool,
     /// See [`NoteHead::bracket`].
@@ -337,8 +339,10 @@ pub fn check_rhythm(
         let fit = match length_at(m.check.staff) {
             _ if joined.is_some() => joined.unwrap_or(Fit::Wrong),
             Some(n) if fits(&m.events, n) => Fit::Exact,
+            Some(n) if held(&m.events, n).is_some() => Fit::Partial,
             Some(n) if correct(&m.all, n, heads, rests) || triplets(&m.events, n, heads, rests) => Fit::Corrected,
             Some(n) if corrected_triplets(&m.events, n, heads, rests) => Fit::Corrected,
+            Some(n) if correct_until(|e| held(e, n).is_some(), &m.all, heads, rests) => Fit::Corrected,
             Some(n) if m.may_be_short && m.check.sum < n || second_voice_pauses(&m.events, n) => Fit::Partial,
             Some(n) if uneven_split(&m.events, n, near(&staves[m.check.staff])).is_some() => Fit::Partial,
             _ => Fit::Wrong,
@@ -357,7 +361,7 @@ pub fn check_rhythm(
 /// Notes, chords and rests of a measure from left to right.
 pub(crate) fn events(staff: &Staff, index: usize, measure: usize, heads: &[NoteHead], rests: &[Rest]) -> Vec<Event> {
     let mut notes: Vec<(&NoteHead, Event)> = Vec::new();
-    let own = |h: &NoteHead| h.staff == index && h.measure == measure;
+    let own = |h: &NoteHead| h.voice_staff.unwrap_or(h.staff) == index && h.measure == measure;
     for (k, h) in heads.iter().enumerate().filter(|(_, h)| own(h)) {
         let s = staff.spacing_at(h.x);
         let cue = |h: &NoteHead| h.size < 0.9;
@@ -383,6 +387,7 @@ pub(crate) fn events(staff: &Staff, index: usize, measure: usize, heads: &[NoteH
                 full_rest: false,
                 cue: cue(h),
                 joined: h.beam,
+                unison: None,
                 triplet: h.triplet,
                 bracket: h.bracket,
                 rest: None,
@@ -405,12 +410,28 @@ pub(crate) fn events(staff: &Staff, index: usize, measure: usize, heads: &[NoteH
             full_rest: r.value == 1,
             cue: false,
             joined: false,
+            unison: None,
             triplet: r.triplet,
             bracket: 0,
             rest: Some(k),
             heads: Vec::new(),
             alternatives: r.doubtful.then(|| Change::rest(r)).into_iter().collect(),
         });
+    for i in 0..notes.len() {
+        let shared = |a: &NoteHead, b: &NoteHead| {
+            a.step == b.step && a.stem != b.stem && (a.x - b.x).abs() < 0.2 * staff.spacing_at(a.x)
+        };
+        let own = &notes[i].1.heads;
+        let others = notes
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .flat_map(|(_, n)| &n.1.heads);
+        let unison = others
+            .copied()
+            .find(|&b| own.iter().any(|&a| shared(&heads[a], &heads[b])));
+        notes[i].1.unison = unison;
+    }
     let mut out: Vec<Event> = notes.into_iter().map(|n| n.1).chain(rests).collect();
     out.sort_by(|a, b| a.x.total_cmp(&b.x));
     out
@@ -423,8 +444,50 @@ fn fits(events: &[Event], length: u32) -> bool {
     fill(events, length) || without_cue.len() < events.len() && fill(&without_cue, length)
 }
 
+/// Index of a note that a third voice holds while another one goes on from the same head. Without it, one voice has to
+/// fill the measure, and the other one pauses without rests.
+fn held(events: &[Event], length: u32) -> Option<usize> {
+    const MAX_RESTS: usize = 6;
+    let fits = |without: usize| {
+        let others = || {
+            events
+                .iter()
+                .enumerate()
+                .filter(move |(i, _)| *i != without)
+                .map(|(_, e)| e)
+        };
+        let sum = |d: StemDirection| -> u32 { others().filter(|e| e.stem == Some(d)).map(|e| e.duration).sum() };
+        let rests: Vec<u32> = others().filter(|e| e.stem.is_none()).map(|e| e.duration).collect();
+        let total: u32 = rests.iter().sum();
+        let (up, down) = (sum(StemDirection::Up), sum(StemDirection::Down));
+        let divided = |set: u32| {
+            let own = rests.iter().enumerate().filter(|(i, _)| set >> i & 1 == 1);
+            let own: u32 = own.map(|r| r.1).sum();
+            let voices = [up + total - own, down + own];
+            voices.contains(&length) && voices.iter().all(|v| (1..=length).contains(v))
+        };
+        rests.len() <= MAX_RESTS && (0..1u32 << rests.len()).any(divided)
+    };
+    let longer = |i: usize| {
+        let a = &events[i];
+        let other = events.iter().find(|b| a.unison.is_some_and(|h| b.heads.contains(&h)));
+        !a.joined && other.is_some_and(|b| b.joined && a.duration >= 2 * b.duration)
+    };
+    (0..events.len()).find(|&i| longer(i) && fits(i))
+}
+
 /// Tries the alternative durations, the likely ones first, and applies them if the measure adds up then.
 fn correct(events: &[Event], length: u32, heads: &mut [NoteHead], rests: &mut [Rest]) -> bool {
+    correct_until(|e| fits(e, length), events, heads, rests)
+}
+
+/// The same with another condition than that the events fill the measure.
+fn correct_until(
+    good: impl Fn(&[Event]) -> bool,
+    events: &[Event],
+    heads: &mut [NoteHead],
+    rests: &mut [Rest],
+) -> bool {
     const MAX_COST: u32 = 4;
     /// With more doubtful notes, only small changes are tried.
     const MAX_DOUBTFUL: usize = 10;
@@ -440,7 +503,7 @@ fn correct(events: &[Event], length: u32, heads: &mut [NoteHead], rests: &mut [R
                 changed[e].duration = events[e].alternatives[k].duration;
             }
             changed.retain(|e| e.duration > 0);
-            if fits(&changed, length) {
+            if good(&changed) {
                 found.push(choice.to_vec());
             }
         });
@@ -797,6 +860,17 @@ fn uneven_split(events: &[Event], length: u32, near: impl Fn(&Event, &Event) -> 
 
 /// Divides the events of a measure into voices, as indices from left to right.
 pub(crate) fn voices(events: &[Event], length: u32, staff: &Staff) -> Vec<Vec<usize>> {
+    if !fits(events, length)
+        && let Some(third) = held(events, length)
+    {
+        let mut others = events.to_vec();
+        others.remove(third);
+        let index = |i: usize| i + (i >= third) as usize;
+        let mut out = voices(&others, length, staff);
+        out.iter_mut().flatten().for_each(|i| *i = index(*i));
+        out.push(vec![third]);
+        return out;
+    }
     let near = near(staff);
     // Notes that start later have to be further to the right.
     let contradictions = |second: &Vec<bool>| {
@@ -871,6 +945,7 @@ mod tests {
             full_rest: false,
             cue: false,
             joined: false,
+            unison: None,
             triplet: false,
             bracket: 0,
             rest: None,

@@ -61,6 +61,8 @@ impl StemDirection {
 pub struct NoteHead {
     /// Index of the staff.
     pub staff: usize,
+    /// The staff with the beam if the stem leads into the neighboring one, see [`crate::cross_staff`].
+    pub voice_staff: Option<usize>,
     /// Measure within the staff, from 0 (number of barlines to the left).
     pub measure: usize,
     /// Half staff spacings above the middle line.
@@ -348,16 +350,20 @@ pub(crate) fn add_written_signs(staves: &[CleanStaff], signs: &mut Vec<Accidenta
 }
 
 /// Signs written by hand are not exactly in front of their note.
-pub(crate) fn move_to_heads(staves: &[CleanStaff], signs: &mut [Accidental], heads: &[NoteHead]) {
-    for a in signs.iter_mut().filter(|a| staves[a.staff].written && !a.manual) {
+/// Without one, they are something else, for example the digit of a time signature.
+pub(crate) fn move_to_heads(staves: &[CleanStaff], signs: &mut Vec<Accidental>, heads: &[NoteHead]) {
+    signs.retain_mut(|a| {
+        if !staves[a.staff].written || a.manual {
+            return true;
+        }
         let s = staves[a.staff].staff.spacing_at(a.x);
         let behind = |h: &&NoteHead| h.staff == a.staff && (0.7 * s..3.0 * s).contains(&(h.x - a.x));
         let distance = |h: &NoteHead| (h.y - a.y).abs() + 0.3 * (h.x - a.x);
         let near = heads.iter().filter(behind).filter(|h| (h.y - a.y).abs() < 1.3 * s);
-        if let Some(h) = near.min_by(|a, b| distance(a).total_cmp(&distance(b))) {
-            a.step = h.step;
-        }
-    }
+        let own = near.min_by(|a, b| distance(a).total_cmp(&distance(b)));
+        a.step = own.map_or(a.step, |h| h.step);
+        own.is_some()
+    });
 }
 
 /// Searches the heads between the symbols that are already known.
@@ -695,6 +701,8 @@ impl<'a> StaffFinder<'a> {
             }
         }
         if known.old {
+            self.cut_at_text(&mut chords);
+            self.blurred_on_beam(&mut chords);
             for (stem, heads) in &mut chords {
                 self.without_false_stem(stem, heads);
                 if heads.is_empty() {
@@ -917,6 +925,89 @@ impl<'a> StaffFinder<'a> {
             tip: Some((stem.x, end)),
             ..self.note(&h, t, Some(direction))
         })
+    }
+
+    /// Lyrics of old prints touch the notes above, so that a stem seems to go on below its head.
+    fn cut_at_text(&self, chords: &mut [Chord]) {
+        const MIN_SCORE: f32 = 0.95;
+        let below = self.staff.step_y(-5);
+        let mut cut: Vec<Chord> = Vec::new();
+        for (stem, _) in chords.iter().filter(|c| c.1.is_empty() && c.0.bottom > below + self.s) {
+            let x = stem.x - 0.55 * self.s * self.staff.head_size;
+            let hits = self.steps.clone().map(|k| self.match_step(&self.normal, k, x, true));
+            let sure = |h: &Hit| {
+                h.score >= MIN_SCORE
+                    && h.y - stem.top >= 1.4 * self.s
+                    && h.y + self.s < stem.bottom
+                    && h.y > below - self.s
+            };
+            let best = hits.filter(sure).max_by(|a, b| a.score.total_cmp(&b.score));
+            let Some(h) = best else { continue };
+            let stem = Stem {
+                bottom: h.y + 0.1 * self.s,
+                ..*stem
+            };
+            let mut heads = self.heads_on(&stem);
+            if !heads.iter().any(|h| h.stem == Some(StemDirection::Up)) {
+                // Thick flags hide the upper part of the stem, so it seems too short.
+                let cover = &self.staff.cover;
+                let x = stem.x as usize;
+                let dark = |y: usize| !cover.known(y) || (x - 1..=x + 3).any(|x| cover.at(x, y) >= 0.5);
+                let rows = (0..stem.top as usize).rev().take_while(|&y| dark(y));
+                let top = rows.filter(|&y| cover.known(y)).last().map_or(stem.top, |y| y as f32);
+                heads = vec![NoteHead {
+                    tip: Some((stem.x, top.max(h.y - 3.5 * self.s))),
+                    ..self.note(&h, &self.normal, Some(StemDirection::Up))
+                }];
+            }
+            cut.push((stem, heads));
+        }
+        for (stem, heads) in cut {
+            // The letter itself looks like a stem that goes down.
+            let same = |h: &NoteHead| {
+                heads
+                    .iter()
+                    .any(|n| n.step == h.step && (n.x - h.x).abs() < 0.5 * self.s)
+            };
+            for c in chords.iter_mut().filter(|c| c.0.bottom > below + self.s) {
+                c.1.retain(|h| h.stem != Some(StemDirection::Down) || !same(h));
+            }
+            if let Some(c) = chords.iter_mut().find(|c| c.0.x == stem.x && c.1.is_empty()) {
+                *c = (stem, heads);
+            }
+        }
+    }
+
+    /// A stem that ends at the beam of its neighbors has a head, even if that is badly printed.
+    fn blurred_on_beam(&self, chords: &mut [Chord]) {
+        const MIN_SCORE: f32 = 0.78;
+        const MIN_LENGTH: f32 = 2.5;
+        let up = |c: &Chord| c.1.iter().any(|h| h.stem == Some(StemDirection::Up));
+        let tips: Vec<Stem> = chords.iter().filter(|c| up(c)).map(|c| c.0).collect();
+        for (stem, heads) in chords.iter_mut().filter(|c| c.1.is_empty()) {
+            let near = |sign: f32| {
+                let dx = |m: &Stem| (m.x - stem.x) * sign;
+                let mut own = tips.iter().filter(|m| (0.6 * self.s..4.0 * self.s).contains(&dx(m)));
+                own.any(|m| (m.top - stem.top).abs() < 0.4 * self.s)
+            };
+            if stem.bottom - stem.top < MIN_LENGTH * self.s || !(near(1.0) || near(-1.0)) {
+                continue;
+            }
+            let x = stem.x - 0.55 * self.s * self.staff.head_size;
+            let shapes = [&self.normal, &self.wide, &self.steep];
+            let all = shapes.iter().flat_map(|t| self.steps.clone().map(move |k| (*t, k)));
+            let hits = all.map(|(t, k)| (t, self.match_step(t, k, x, true)));
+            let fits = |h: &Hit| h.score >= MIN_SCORE && (h.y - stem.bottom).abs() < 0.6 * self.s;
+            let best = hits
+                .filter(|(_, h)| fits(h))
+                .max_by(|a, b| a.1.score.total_cmp(&b.1.score));
+            if let Some((t, h)) = best {
+                heads.push(NoteHead {
+                    tip: Some((stem.x, stem.top)),
+                    ..self.note(&h, t, Some(StemDirection::Up))
+                });
+            }
+        }
     }
 
     /// Prolongs a broken stem by the stroke that goes on in its direction.
@@ -2249,6 +2340,7 @@ impl<'a> StaffFinder<'a> {
         kind.sort_by(|a, b| b.p.total_cmp(&a.p));
         NoteHead {
             staff: self.index,
+            voice_staff: None,
             measure: 0,
             step: h.step,
             x: h.x,

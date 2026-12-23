@@ -7,7 +7,7 @@
 
 use crate::heads::{Known, NoteHead, StemDirection};
 use crate::rests::Rest;
-use crate::rhythm::{Rhythm, WHOLE, events, voices};
+use crate::rhythm::{Event, Rhythm, WHOLE, events, voices};
 use crate::staff::LINES;
 use crate::symbols::CleanStaff;
 use crate::systems::System;
@@ -568,11 +568,26 @@ struct Chord {
 /// Chords of a staff from left to right.
 fn chords(view: &CleanStaff, staff: usize, heads: &[NoteHead], rests: &[Rest], length: u32) -> Vec<Chord> {
     let mut out: Vec<Chord> = Vec::new();
+    // Notes that belong to a voice of the neighboring staff stand alone here.
+    let crossing = heads
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| h.staff == staff && h.voice_staff.is_some());
+    out.extend(crossing.map(|(i, h)| Chord {
+        x: h.view.0,
+        heads: vec![i],
+        top: view.step_y(h.step),
+        bottom: view.step_y(h.step),
+        tip: h.tip,
+        stem: h.stem,
+        voice: 0,
+    }));
     let last = heads.iter().filter(|h| h.staff == staff).map(|h| h.measure).max();
     for measure in 0..last.map_or(0, |m| m + 1) {
         let events = events(&view.staff, staff, measure, heads, rests);
         let voices = voices(&events, length, &view.staff);
-        for (e, event) in events.iter().enumerate().filter(|(_, e)| !e.heads.is_empty()) {
+        let here = |e: &Event| e.heads.iter().any(|&h| heads[h].staff == staff);
+        for (e, event) in events.iter().enumerate().filter(|(_, e)| here(e)) {
             let mut own = event.heads.clone();
             own.sort_by_key(|&h| heads[h].step);
             let y = |h: usize| view.step_y(heads[h].step);

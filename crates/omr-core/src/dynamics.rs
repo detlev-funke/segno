@@ -3,6 +3,7 @@
 //! The letters p, m and f are compared with their shapes from a music font, in several sizes. A mark has to
 //! explain all the ink of the spots it is made of: words, or heads with their stems, leave too much over.
 
+use crate::components::{Component, components};
 use crate::dewarp::DewarpOptions;
 use crate::glyphs;
 use crate::symbols::{CleanStaff, Cover, Span};
@@ -96,7 +97,14 @@ pub fn detect_dynamics(staves: &[CleanStaff]) -> Vec<Dynamic> {
         })
         .collect();
     let on_staves = staves.iter().enumerate();
-    let mut all: Vec<Dynamic> = on_staves.flat_map(|(i, s)| on_staff(s, &letters, i)).collect();
+    let find = |(i, staff): (usize, &CleanStaff)| {
+        if staff.written {
+            circled(staff, i)
+        } else {
+            on_staff(staff, &letters, i)
+        }
+    };
+    let mut all: Vec<Dynamic> = on_staves.flat_map(find).collect();
     // Marks between two staves show up in both views.
     all.sort_by(|a, b| b.score.total_cmp(&a.score));
     let mut kept: Vec<Dynamic> = Vec::new();
@@ -107,6 +115,104 @@ pub fn detect_dynamics(staves: &[CleanStaff]) -> Vec<Dynamic> {
     }
     kept.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
     kept
+}
+
+/// Marks written by hand with a circle around them. Their letters vary too much for a comparison with fixed shapes:
+/// a wide mark has an "m", and a "p" has a loop.
+fn circled(staff: &CleanStaff, index: usize) -> Vec<Dynamic> {
+    const SIZE: std::ops::Range<f32> = 2.6..5.5;
+    const RAYS: usize = 48;
+    const MIN_CLOSED: f32 = 0.95;
+    /// Radius within which the letters are.
+    const INSIDE: f32 = 0.72;
+    const WIDE: f32 = 2.1;
+    let s = staff.spacing;
+    let cover = &staff.cover;
+    let dark = |x: f32, y: f32| {
+        let within = x >= 0.0 && y >= 0.0 && (x as usize) < cover.width() && (y as usize) < cover.height();
+        within && cover.at(x as usize, y as usize) >= 0.5
+    };
+    let read = |c: &Component| {
+        let ((x, y), a, b) = (c.center(), c.width() / 2.0, c.height() / 2.0);
+        let outside = (y - staff.step_y(0)).abs() > 3.5 * s;
+        if !outside || !SIZE.contains(&(2.0 * a / s)) || !SIZE.contains(&(2.0 * b / s)) || c.filled() > 0.5 {
+            return None;
+        }
+        let closed = |k: &usize| {
+            let (sin, cos) = (*k as f32 / RAYS as f32 * std::f32::consts::TAU).sin_cos();
+            (0..=14).any(|r| {
+                let r = 0.77 + 0.02 * r as f32;
+                dark(x + r * a * cos, y + r * b * sin)
+            })
+        };
+        if ((0..RAYS).filter(closed).count() as f32) < MIN_CLOSED * RAYS as f32 {
+            return None;
+        }
+        let (columns, rows) = ((x - a) as usize..(x + a) as usize, (y - b) as usize..(y + b) as usize);
+        let inner = |i: usize, j: usize| ((i as f32 - x) / a).hypot((j as f32 - y) / b) <= INSIDE;
+        let ink: Vec<usize> = columns
+            .clone()
+            .filter(|&i| rows.clone().any(|j| inner(i, j) && dark(i as f32, j as f32)))
+            .collect();
+        let width = (ink.last()? - ink.first()?) as f32 / s;
+        // Paper that cannot be reached from the edge of the circle is in a loop.
+        let (w, h) = (columns.len(), rows.len());
+        let paper = |i: usize, j: usize| {
+            inner(columns.start + i, rows.start + j) && !dark((columns.start + i) as f32, (rows.start + j) as f32)
+        };
+        let mut seen = vec![false; w * h];
+        let mut areas: Vec<usize> = Vec::new();
+        for start in 0..w * h {
+            if seen[start] || !paper(start % w, start / w) {
+                continue;
+            }
+            (seen[start], areas) = (true, [areas, vec![0]].concat());
+            let mut open = vec![start];
+            while let Some(k) = open.pop() {
+                *areas.last_mut()? += 1;
+                let (i, j) = (k % w, k / w);
+                let next = [
+                    (i > 0, k.wrapping_sub(1)),
+                    (i + 1 < w, k + 1),
+                    (j > 0, k.wrapping_sub(w)),
+                    (j + 1 < h, k + w),
+                ];
+                for (_, n) in next.into_iter().filter(|n| n.0) {
+                    if !seen[n] && paper(n % w, n / w) {
+                        seen[n] = true;
+                        open.push(n);
+                    }
+                }
+            }
+        }
+        areas.sort_unstable();
+        let loops = areas
+            .iter()
+            .rev()
+            .skip(1)
+            .filter(|&&n| (0.05..0.8).contains(&(n as f32 / (s * s))))
+            .count();
+        let mark = format!(
+            "{}{}",
+            if width >= WIDE { "m" } else { "" },
+            if loops > 0 { "p" } else { "f" }
+        );
+        let page = staff.geometry.to_page(x, y);
+        let zoom = staff.staff.spacing_at(page.0) / s;
+        Some(Dynamic {
+            mark,
+            staff: index,
+            x: page.0,
+            y: page.1,
+            half_width: a * zoom,
+            half_height: b * zoom,
+            score: 0.62,
+        })
+    };
+    components(staff, 0.0..cover.height() as f32)
+        .iter()
+        .filter_map(read)
+        .collect()
 }
 
 fn on_staff(staff: &CleanStaff, letters: &[Letter], index: usize) -> Vec<Dynamic> {
