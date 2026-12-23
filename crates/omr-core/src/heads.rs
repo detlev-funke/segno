@@ -2069,6 +2069,13 @@ impl<'a> StaffFinder<'a> {
                     continue;
                 }
                 let mean = hits.iter().map(|h| h.score).sum::<f32>() / hits.len() as f32;
+                // In blurred photos, a small head fits between two steps as well as a usual one on the right step.
+                let between =
+                    |n: &NoteHead| n.stem == Some(direction) && n.size == 1.0 && (n.step - hits[0].step).abs() == 1;
+                let usual = self.staff.is_small() && t.size < 1.0 && hits.len() == 1 && best.1.len() == 1;
+                if usual && best.0 >= mean - 0.06 && between(&best.1[0]) {
+                    continue;
+                }
                 // A small head of the staff above or below at the end of a long stem does not outweigh a chord.
                 let single_cue = t.size < 1.0 && hits.len() == 1 && best.1.len() > 1;
                 // The white between a beam and a slur looks like a half note at the other end of the stem.

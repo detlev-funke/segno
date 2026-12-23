@@ -182,6 +182,12 @@ pub fn clean_staves(level: &GrayImage, staves: &[Staff]) -> Vec<CleanStaff> {
 }
 
 impl CleanStaff {
+    /// Photo in which everything is blurred.
+    pub(crate) fn is_small(&self) -> bool {
+        const SMALL: f32 = 12.0;
+        self.staff.spacing_at((self.staff.x0 + self.staff.x1) / 2.0) < SMALL
+    }
+
     /// Small photo, where thin lines are often broken.
     pub(crate) fn is_coarse(&self) -> bool {
         self.staff.spacing_at((self.staff.x0 + self.staff.x1) / 2.0) < COARSE

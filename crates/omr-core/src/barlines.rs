@@ -67,11 +67,9 @@ struct Finder<'a> {
     around_dot: Vec<Span>,
     /// Breath marks, often right above a barline
     commas: Vec<Component>,
+    /// The kind of the barlines has to be judged by blurred lines.
     small: bool,
 }
-
-/// Staff spacing in pixels of the image below which the kind of a barline is judged by blurred lines.
-const SMALL: f32 = 12.0;
 
 #[derive(Clone, Copy, Debug)]
 struct Stroke {
@@ -92,7 +90,7 @@ impl<'a> Finder<'a> {
             dot: spans(s as i32, |x, y| x.hypot(y) <= 0.16 * s),
             around_dot: spans(s as i32, |x, y| (0.33 * s..0.42 * s).contains(&x.hypot(y))),
             commas: commas(staff),
-            small: staff.staff.spacing_at((staff.staff.x0 + staff.staff.x1) / 2.0) < SMALL,
+            small: staff.is_small(),
         }
     }
 
