@@ -3,7 +3,7 @@
 use crate::accidentals::Accidental;
 use crate::barlines::{Barline, measure_index};
 use crate::glyphs;
-use crate::heads::{Known, NoteHead};
+use crate::heads::{COARSE, Known, NoteHead};
 use crate::samples::Sample;
 use crate::shapes::{self, Match, Shapes, Symbol};
 use crate::symbols::{CleanStaff, Span};
@@ -184,7 +184,10 @@ fn is_block(staff: &CleanStaff, m: &Match, min_corner: f32) -> bool {
         rows.any(|y| mean(x0, x1, y, y + 1.0) > MAX_ROW_BESIDE)
     };
     let tie = goes_on(-w - 0.6 * s, -w - 0.15 * s) && goes_on(w + 0.15 * s, w + 0.6 * s);
-    filled && !head && !beam && !tie && free(-w - 0.6 * s, -w - 0.15 * s) && free(w + 0.15 * s, w + 0.6 * s)
+    // A dot has white on both sides.
+    let dotted = || free(w + 0.15 * s, w + 0.35 * s) && free(w + 1.1 * s, w + 1.4 * s);
+    let right = free(w + 0.15 * s, w + 0.6 * s) || dotted();
+    filled && !head && !beam && !tie && free(-w - 0.6 * s, -w - 0.15 * s) && right
 }
 
 /// Is there nothing else in this part of the staff? Then even a pale block is a rest for the whole measure.
@@ -289,7 +292,12 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
         for m in found {
             if VALUES[m.symbol] <= 2 {
                 // Blurred blocks fit less well, but keep their corners. Ties do not have any.
-                let corner = if m.score < MIN_CLEAR_BLOCK { 0.78 } else { 0.6 };
+                let corner = match m.score {
+                    // The corners of small photos are ragged.
+                    _ if staff.staff.spacing_at(m.x) < COARSE => 0.3,
+                    ..MIN_CLEAR_BLOCK => 0.78,
+                    _ => 0.6,
+                };
                 let clear = m.score >= MIN_BLOCK && is_block(staff, &m, corner);
                 let pale = VALUES[m.symbol] == 1 && m.step == 2 && is_block(staff, &m, 0.3) && is_alone(staff, &m);
                 if !clear && !pale {

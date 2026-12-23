@@ -7,6 +7,7 @@ use crate::barlines::{Barline, BarlineKind};
 use crate::heads::{Alternative, HeadKind, NoteHead, StemDirection};
 use crate::rests::Rest;
 use crate::staff::Staff;
+use crate::systems::System;
 
 /// Durations are counted in 768ths of a whole note, so that triplets come out even.
 pub const WHOLE: u32 = 768;
@@ -116,6 +117,7 @@ pub struct Printed {
 /// Finds the length of the measures and corrects doubtful note values that contradict it.
 pub fn check_rhythm(
     staves: &[Staff],
+    systems: &[System],
     barlines: &[Barline],
     heads: &mut [NoteHead],
     rests: &mut [Rest],
@@ -127,6 +129,8 @@ pub fn check_rhythm(
         /// Including the doubtful rests, with no duration.
         all: Vec<Event>,
         may_be_short: bool,
+        /// There is no barline at the end of the line.
+        open: bool,
     }
     let mut measures = Vec::new();
     for (i, staff) in staves.iter().enumerate() {
@@ -154,6 +158,7 @@ pub fn check_rhythm(
                 events,
                 all,
                 may_be_short: first || last,
+                open: m == bars.len(),
             });
         }
     }
@@ -202,8 +207,46 @@ pub fn check_rhythm(
         let share = |k: usize| all.get(k).map_or(0, |p| p.1) as f32 / telling.len().max(1) as f32;
         (share(0) >= MIN_TRIPLETS && share(0) >= 1.5 * share(1)).then_some(all[0].0)
     });
-    let checks = measures.into_iter().map(|m| {
+    // A line can end within a measure, which then goes on in the next system.
+    let continued = |m: &Measure| {
+        let system = systems.iter().position(|s| s.staves.contains(&m.check.staff))?;
+        let (own, before) = (&systems[system].staves, &systems[system.checked_sub(1)?].staves);
+        let staff = before.start + m.check.staff - own.start;
+        let begins = |b: &Measure| b.open && b.check.staff == staff;
+        let begin = measures.iter().position(begins).filter(|_| own.len() == before.len())?;
+        (m.check.measure == 0).then_some(begin)
+    };
+    let mut joined: Vec<Option<Fit>> = vec![None; measures.len()];
+    for (k, m) in measures.iter().enumerate() {
+        let (Some(n), Some(begin)) = (length, continued(m)) else {
+            continue;
+        };
+        let b = &measures[begin];
+        let complete = |m: &Measure| m.check.sum >= n || fits(&m.events, n);
+        if complete(m) || complete(b) {
+            continue;
+        }
+        let shift = staves[b.check.staff].x1 - staves[m.check.staff].x0;
+        let join = |a: &[Event], b: &[Event]| -> Vec<Event> {
+            let moved = b.iter().cloned().map(|e| Event { x: e.x + shift, ..e });
+            a.iter().cloned().chain(moved).collect()
+        };
+        let (events, all) = (join(&b.events, &m.events), join(&b.all, &m.all));
+        let fit = if fits(&events, n) {
+            Fit::Exact
+        } else if triplets(&events, n, heads, rests)
+            || correct(&all, n, heads, rests)
+            || corrected_triplets(&events, n, heads, rests)
+        {
+            Fit::Corrected
+        } else {
+            continue;
+        };
+        (joined[k], joined[begin]) = (Some(fit), Some(fit));
+    }
+    let checks = measures.into_iter().zip(joined).map(|(m, joined)| {
         let fit = match length {
+            _ if joined.is_some() => joined.unwrap_or(Fit::Wrong),
             Some(n) if fits(&m.events, n) => Fit::Exact,
             Some(n) if correct(&m.all, n, heads, rests) || triplets(&m.events, n, heads, rests) => Fit::Corrected,
             Some(n) if corrected_triplets(&m.events, n, heads, rests) => Fit::Corrected,

@@ -39,7 +39,7 @@ pub fn detect_systems(level: &GrayImage, staves: &[Staff], barlines: &[Barline])
         let (a, b) = (&staves[i], &staves[i + 1]);
         let s = a.spacing_at(a.x0);
         let (from, to) = ((a.x0, a.center_y(a.x0)), (b.x0, b.center_y(b.x0)));
-        (a.x0 - b.x0).abs() < 2.0 * s && line_between(level, a, b, from, to, 0.8)
+        (a.x0 - b.x0).abs() < 2.0 * s && line_between(level, a, b, from, to, 0.8) && !is_dirty(level, a, b, from, to)
     };
     let barred: Vec<bool> = (0..gaps)
         .map(|i| barlines_run_through(level, staves, barlines, i))
@@ -214,6 +214,30 @@ fn barlines_run_through(level: &GrayImage, staves: &[Staff], barlines: &[Barline
 
 /// Is there a continuous line in the gap between the staves? It connects the given points on their middle lines,
 /// up to `reach` staff spacings to the side.
+/// The dark margin of a copy looks like a line that joins the staves, but it is dotted all over. To the right of a real
+/// line the paper is white.
+fn is_dirty(level: &GrayImage, a: &Staff, b: &Staff, from: (f32, f32), to: (f32, f32)) -> bool {
+    const MAX_INK: f32 = 0.08;
+    const STRIPS: usize = 4;
+    let s = a.spacing_at(from.0);
+    let (y0, y1) = (a.y_at(2.0, from.0) + 0.5 * s, b.y_at(-2.0, to.0) - 0.5 * s);
+    // Signs and braces have white next to them somewhere.
+    let strip = |k: usize| {
+        let (mut n, mut dark) = (0, 0);
+        for y in y0 as i32..y1 as i32 {
+            let x = from.0 + (to.0 - from.0) * (y as f32 - from.1) / (to.1 - from.1);
+            let left = |k: usize| (x + (0.8 + 0.4 * k as f32) * s) as i32;
+            for x in left(k)..left(k + 1) {
+                let inside = x >= 0 && y >= 0 && x < level.width() as i32 && y < level.height() as i32;
+                n += 1;
+                dark += (inside && level.get_pixel(x as u32, y as u32)[0] < INK_LEVEL) as i32;
+            }
+        }
+        dark as f32 / n.max(1) as f32
+    };
+    (0..STRIPS).map(strip).fold(1.0, f32::min) > MAX_INK
+}
+
 fn line_between(level: &GrayImage, a: &Staff, b: &Staff, from: (f32, f32), to: (f32, f32), reach: f32) -> bool {
     const MIN_INK: f32 = 0.9;
     ink_between(level, a, b, from, to, reach) >= MIN_INK

@@ -96,7 +96,7 @@ fn has_bracket(staff: &CleanStaff, notes: &[&NoteHead]) -> bool {
     let (line, last) = (staff.step_y(4), staff.step_y(-4));
     let above = ((top.min(line) - MAX_DISTANCE * s) as i32..(top.min(line) - 0.4 * s) as i32).rev();
     let below = (bottom.max(last) + 0.4 * s) as i32..(bottom.max(last) + MAX_DISTANCE * s) as i32;
-    above.chain(below).any(|y| {
+    let outside = above.chain(below).any(|y| {
         let y = y as f32;
         (-4..=4).any(|k| {
             let slope = k as f32 / 4.0 * MAX_SLOPE * s;
@@ -104,5 +104,69 @@ fn has_bracket(staff: &CleanStaff, notes: &[&NoteHead]) -> bool {
                 && is_line(middle + 1.0 * s, x1 - 0.2 * s, y, slope)
                 && (-3..=3).any(|d| digit(middle + 0.12 * d as f32 * s, y))
         })
+    });
+    outside || has_bracket_inside(staff, notes, (x0, x1))
+}
+
+/// The same for low notes whose bracket lies between the lines of the staff, which hide parts of it.
+fn has_bracket_inside(staff: &CleanStaff, notes: &[&NoteHead], (x0, x1): (f32, f32)) -> bool {
+    const MIN_LINE: f32 = 0.8;
+    const MAX_BESIDE: f32 = 0.2;
+    /// Share of the columns that no staff line hides.
+    const MIN_SEEN: f32 = 0.4;
+    const MAX_SLOPE: f32 = 1.2;
+    if notes.iter().any(|n| n.stem != Some(StemDirection::Up)) {
+        return false;
+    }
+    let s = staff.spacing;
+    let cover = &staff.cover;
+    let mut tips: Vec<f32> = notes.iter().filter_map(|n| n.tip.map(|t| t.1)).collect();
+    tips.sort_by(f32::total_cmp);
+    let Some(&tip) = tips.get(tips.len() / 2) else {
+        return false;
+    };
+    let middle = (x0 + x1) / 2.0;
+    // Darkest row around this height, `None` if it is hidden.
+    let ink = |x: f32, y: f32, reach: i32| {
+        let rows = (-reach..=reach).map(|d| y.round() as i32 + d);
+        let seen = rows.filter(|&y| y >= 0 && (y as usize) < cover.height() && cover.known(y as usize));
+        let column = (x as usize).min(cover.width() - 1);
+        seen.map(|y| cover.at(column, y as usize)).reduce(f32::max)
+    };
+    let columns = |from: f32, to: f32| (0..((to - from) / 2.0) as i32).map(move |k| from + 2.0 * k as f32);
+    let line = |y: f32, slope: f32| {
+        let at = |x: f32| y + slope * (x - middle) / (x1 - x0);
+        let parts = columns(x0 + 0.9 * s, middle - s).chain(columns(middle + s, x1 - 0.2 * s));
+        let (mut n, mut seen, mut dark, mut beside) = (0, 0, 0, 0);
+        for x in parts {
+            n += 1;
+            if let Some(v) = ink(x, at(x), 1) {
+                seen += 1;
+                dark += (v >= DARK) as i32;
+                let near = |d: f32| ink(x, at(x) + d * s, 0).is_some_and(|v| v >= DARK);
+                beside += (near(-0.4) || near(0.4)) as i32;
+            }
+        }
+        let seen = seen as f32;
+        seen >= MIN_SEEN * n as f32 && dark as f32 >= MIN_LINE * seen && beside as f32 <= MAX_BESIDE * seen
+    };
+    let digit = |x: f32, y: f32| {
+        let rows = (-0.5 * s) as i32..=(0.5 * s) as i32;
+        let wide = |d: i32| {
+            let values = (0..(0.8 * s) as i32).map(|dx| ink(x - 0.4 * s + dx as f32, y + d as f32, 0));
+            let values: Option<Vec<f32>> = values.collect();
+            values.map(|v| v.iter().filter(|&&v| v >= DARK).count())
+        };
+        let rows: Vec<usize> = rows.filter_map(wide).collect();
+        // Wider than a stem, at least in some rows.
+        let broad = rows.iter().filter(|&&n| n as f32 >= 0.35 * s).count();
+        let inked = rows.iter().filter(|&&n| n > 0).count();
+        rows.len() >= 6 && inked as f32 >= 0.9 * rows.len() as f32 && broad >= 3
+    };
+    let rows = (staff.step_y(4) - s) as i32..(tip - 0.4 * s) as i32;
+    rows.rev().any(|y| {
+        let y = y as f32;
+        (-3..=3).any(|d| digit(middle + 0.12 * d as f32 * s, y))
+            && (-4..=4).any(|k| line(y, k as f32 / 4.0 * MAX_SLOPE * s))
     })
 }

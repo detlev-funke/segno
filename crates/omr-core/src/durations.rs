@@ -1,7 +1,7 @@
 //! Note values: beams, flags and augmentation dots of the notes that have been found.
 
 use crate::barlines::{Barline, BarlineKind};
-use crate::heads::{Alternative, HeadKind, Known, NoteHead, StemDirection};
+use crate::heads::{Alternative, COARSE, HeadKind, Known, NoteHead, StemDirection};
 use crate::symbols::{CleanStaff, Span, spans};
 
 /// Coverage from which a pixel counts as ink.
@@ -299,6 +299,8 @@ struct Stem {
     /// Direction from the tip to the heads: 1 = down.
     sign: f32,
     size: f32,
+    /// See [`NoteHead::small`].
+    small: bool,
     heads: Vec<usize>,
 }
 
@@ -334,6 +336,7 @@ fn stems(staff: &CleanStaff, index: usize, heads: &[NoteHead]) -> Vec<Stem> {
                 head: h.view.1,
                 sign,
                 size: h.size,
+                small: h.small,
                 heads: vec![i],
             }),
         }
@@ -357,8 +360,8 @@ const DOTTED: [Span; 3] = [
     Span { dy: 0, x0: -3, x1: 4 },
     Span { dy: 1, x0: -3, x1: 4 },
 ];
-/// Staff spacing in pixels below which an image is coarse.
-const COARSE: f32 = 8.0;
+/// Copies of small photos are grainy, so beams are only dark on average.
+const GRAINY: [Span; 1] = [Span { dy: 0, x0: -3, x1: 4 }];
 const DARK_DOTTED: f32 = 0.5;
 
 struct Marks<'a> {
@@ -495,6 +498,9 @@ impl Marks<'_> {
                 links.push((i, j));
             }
         }
+        if self.coarse {
+            self.with_outer_beams(stems, &links, &mut sides);
+        }
         self.without_slurs(stems, &links, &mut sides);
         for (i, stem) in stems.iter().enumerate() {
             let [(left, left_slope, left_start), (right, right_slope, right_start)] = sides[i];
@@ -523,7 +529,9 @@ impl Marks<'_> {
                     };
                     let far = || (4..=8).map(step).find(|d| band(d) && free(*d));
                     // The thick beams of old prints look like two if the space between them does not have to be visible.
-                    let near = (-3..=3).map(step).find(|d| band(d) && (!self.old || free(*d)));
+                    let near = (-3..=3)
+                        .map(step)
+                        .find(|d| band(d) && (!self.old && !self.coarse || free(*d)));
                     near.or_else(far)
                 };
                 let left = (left > 0).then(|| hook(-1.0, left_slope)).flatten();
@@ -564,6 +572,36 @@ impl Marks<'_> {
         }
     }
 
+    /// The outermost beam connects all notes of a group. If it was found on one side of a stem, it is only too pale on
+    /// the other.
+    fn with_outer_beams(&self, stems: &[Stem], links: &[(usize, usize)], sides: &mut [[(u32, f32, f32); 2]]) {
+        for _ in 0..links.len() {
+            let mut changed = false;
+            for &(i, j) in links {
+                let s = stems[i].size * self.staff.spacing;
+                let own = (sides[i][1], sides[j][0]);
+                // Next to it, does a clear beam start further outside?
+                let outside = |k: usize, start: f32| {
+                    let &(a, b) = links.iter().find(|&&(a, b)| (a == k || b == k) && (a, b) != (i, j))?;
+                    let d = start - if a == k { sides[a][1].2 } else { sides[b][0].2 };
+                    let at = |m: &Stem, start: f32| (m.x, m.tip + m.sign * start);
+                    let (p, q) = (at(&stems[a], sides[a][1].2), at(&stems[b], sides[b][0].2));
+                    let clear = || self.is_thick((p.0 + 0.2 * s, q.0 - 0.2 * s), (p.1, q.1));
+                    ((0.5 * s..1.25 * s).contains(&d) && clear()).then_some(d)
+                };
+                if let Some(d) = outside(i, own.0.2).or_else(|| outside(j, own.1.2)) {
+                    let n = (own.0.0 + 1).min(MAX_BEAMS as u32);
+                    sides[i][1] = (n, own.0.1, own.0.2 - d);
+                    sides[j][0] = (n, own.1.1, own.1.2 - d);
+                    changed = true;
+                }
+            }
+            if !changed {
+                return;
+            }
+        }
+    }
+
     /// Distance between the tip of a stem and the center of a beam, 0 = outermost.
     fn offset(&self, level: usize, size: f32) -> f32 {
         (BEAM / 2.0 + level as f32 * BEAM_DISTANCE) * size * self.staff.spacing
@@ -595,18 +633,93 @@ impl Marks<'_> {
         };
         let first = self.offset(0, size) * sign;
         let near = |long: i32| find(a.1 + first, b.1 + first, 5, long);
-        let Some((ya, yb)) = near(0).or_else(|| near(9)) else {
+        // Pale stems can end before the beam, but the next staff line is not a beam: it goes on to both sides.
+        let beyond = || {
+            let found = self.coarse.then(|| find(a.1 + first, b.1 + first, 14, 0))??;
+            let slope = (found.1 - found.0) / (b.0 - a.0);
+            let part = |x: f32| (x, found.0 + slope * (x - a.0));
+            let goes_on = |from: f32, to: f32| self.is_band(part(from), part(to), size);
+            (!goes_on(a.0 - 1.2 * s, a.0 - 0.4 * s) || !goes_on(b.0 + 0.4 * s, b.0 + 1.2 * s)).then_some(found)
+        };
+        let Some((ya, yb)) = near(0).or_else(|| near(9)).or_else(beyond) else {
             return (0, 0.0, 0.0);
         };
         let mut n = 1;
         while (n as usize) < MAX_BEAMS {
             let d = n as f32 * BEAM_DISTANCE * size * s * sign;
-            if find(ya + d, yb + d, 2, 0).is_none() {
+            let Some(next) = find(ya + d, yb + d, 2, 0) else { break };
+            if self.coarse && !self.is_light_between((a.0 + margin, b.0 - margin), (ya, yb), next) {
                 break;
             }
             n += 1;
         }
+        // Pale stems can end at an inner beam.
+        let (mut ya, mut yb) = (ya, yb);
+        let ends = (a.0 + margin, b.0 - margin);
+        while self.coarse && (n as usize) < MAX_BEAMS {
+            let d = BEAM_DISTANCE * size * s * sign;
+            let outer = find(ya - d, yb - d, 3, 0);
+            let outer = outer.filter(|&o| self.is_light_between(ends, o, (ya, yb)) && self.is_thick(ends, o));
+            let Some(outer) = outer else { break };
+            (ya, yb) = outer;
+            n += 1;
+        }
         (n, ya, yb)
+    }
+
+    /// Two beams of a small photo have to be separated by a lighter row, or a thick one would count twice.
+    fn is_light_between(&self, (x0, x1): (f32, f32), a: (f32, f32), b: (f32, f32)) -> bool {
+        const MAX_SHARE: f32 = 0.6;
+        let cover = &self.staff.cover;
+        let rows = (b.0 - a.0).abs() as i32;
+        let share = |k: i32| {
+            let t = k as f32 / rows as f32;
+            let (ya, yb) = (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1));
+            let (mut n, mut dark) = (0, 0);
+            for x in x0 as i32..x1 as i32 {
+                let y = (ya + (yb - ya) * (x as f32 - x0) / (x1 - x0)) as i32;
+                if y >= 0 && (y as usize) < cover.height() && cover.known(y as usize) {
+                    n += 1;
+                    dark += (cover.mean_all(x, y, &GRAINY) >= DARK) as i32;
+                }
+            }
+            (n > 0).then(|| dark as f32 / n as f32)
+        };
+        let mut shares = (2..rows - 1).filter_map(share).peekable();
+        shares.peek().is_none() || shares.any(|s| s < MAX_SHARE)
+    }
+
+    /// A beam covers more rows than a staff line. `ya` and `yb` can be near its edge.
+    fn is_thick(&self, (x0, x1): (f32, f32), (ya, yb): (f32, f32)) -> bool {
+        const MIN_SHARE: f32 = 0.6;
+        const MIN_THICKNESS: f32 = 0.4;
+        let cover = &self.staff.cover;
+        // Share of dark columns, and is there no staff line that hides everything?
+        let row = |shift: i32| {
+            let (mut n, mut dark, mut known) = (0, 0, 0);
+            for x in x0 as i32..x1 as i32 {
+                let y = (ya + (yb - ya) * (x as f32 - x0) / (x1 - x0)) as i32 + shift;
+                if y >= 0 && (y as usize) < cover.height() {
+                    let is_dark = cover.mean_all(x, y, &GRAINY) >= DARK;
+                    let is_known = cover.known(y as usize);
+                    n += 1;
+                    dark += is_dark as i32;
+                    known += (is_dark && is_known) as i32 - (!is_dark && is_known) as i32;
+                }
+            }
+            (dark as f32 / n.max(1) as f32, known)
+        };
+        let s = self.staff.spacing;
+        let run = |sign: i32| {
+            (1..(0.6 * s) as i32)
+                .take_while(|d| row(sign * d).0 >= MIN_SHARE)
+                .count()
+        };
+        if (1 + run(-1) + run(1)) as f32 >= MIN_THICKNESS * s {
+            return true;
+        }
+        let reach = (0.2 * s) as i32;
+        (-reach..=reach).any(|center| (center - reach..=center + reach).map(|d| row(d).1).sum::<i32>() > 0)
     }
 
     /// Is there a dark band as thick as a beam between the two points?
@@ -629,7 +742,8 @@ impl Marks<'_> {
                 let y = (y + d).floor();
                 let inside = x >= 0 && (x as usize) < cover.width() && y >= 0.0 && (y as usize) < cover.height();
                 inside
-                    && (cover.at(x as usize, y as usize) >= DARK
+                    && (!self.coarse && cover.at(x as usize, y as usize) >= DARK
+                        || self.coarse && cover.mean_all(x, y as i32, &GRAINY) >= DARK
                         || self.old && cover.mean_all(x, y as i32, &DOTTED) >= DARK_DOTTED)
             }) as i32;
             if (n - dark) as f32 > max_light + 0.001 {
@@ -643,7 +757,14 @@ impl Marks<'_> {
     /// blurred. They follow each other from the tip on.
     fn flags(&self, stem: &Stem) -> (u32, Option<u32>) {
         const SHORT: f32 = 2.7;
+        /// Handwritten flags are sometimes as small as those of cue notes.
+        const SMALL: f32 = 0.75;
         let (count, other) = self.flags_up_to_tip(stem);
+        if stem.small && count == 0 {
+            let mut small = stem.clone();
+            small.size *= SMALL;
+            return self.flags_up_to_tip(&small);
+        }
         let s = self.staff.spacing * stem.size;
         let length = (stem.head - stem.tip).abs();
         if !self.old || count == 0 || length > SHORT * s {

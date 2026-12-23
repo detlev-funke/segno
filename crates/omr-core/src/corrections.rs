@@ -520,6 +520,7 @@ pub(crate) fn notes(heads: &mut Vec<NoteHead>, changes: &[Change<NoteAt>], views
             alternatives: Vec::new(),
             triplet: new.triplet,
             bracket: 0,
+            small: false,
             view: at,
             tip,
             stem_end: None,

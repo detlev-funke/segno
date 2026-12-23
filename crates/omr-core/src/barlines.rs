@@ -210,11 +210,24 @@ impl<'a> Finder<'a> {
         let Stroke { u0, u1, .. } = strokes[i];
         let free_left = i == 0 || u0 - strokes[i - 1].u1 > 0.4 * self.s;
         let free_right = i + 1 == strokes.len() || strokes[i + 1].u0 - u1 > 0.4 * self.s;
-        let share = |x: f32| {
-            let height = (4.0 * self.s) as i32;
-            let column: Vec<Span> = (0..height).map(|dy| Span { dy, x0: 0, x1: 1 }).collect();
+        // In photos barlines can lean a little. Then the columns next to them have to lean as well.
+        const LEANS: [f32; 5] = [0.0, -0.15, 0.15, -0.3, 0.3];
+        let height = (4.0 * self.s) as i32;
+        let column = |x: f32, lean: f32| {
+            let column: Vec<Span> = (0..height)
+                .map(|dy| {
+                    let x0 = (lean * self.s * (dy as f32 / height as f32 - 0.5)).round() as i32;
+                    Span { dy, x0, x1: x0 + 1 }
+                })
+                .collect();
             self.staff.cover.mean(x, self.staff.step_y(4), &column)
         };
+        let center = (u0 + u1) / 2.0;
+        let lean = LEANS.into_iter().fold((0.0, column(center, 0.0)), |best, lean| {
+            let dark = column(center, lean);
+            if dark > best.1 + 0.02 { (lean, dark) } else { best }
+        });
+        let share = |x: f32| column(x, lean.0);
         (free_left && share(u0 - 0.2 * self.s) > MAX_SHARE) || (free_right && share(u1 + 0.2 * self.s) > MAX_SHARE)
     }
 

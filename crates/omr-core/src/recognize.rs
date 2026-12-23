@@ -204,7 +204,7 @@ impl Recognizer {
         });
         let doubtful = free_doubtful(doubtful, &heads, &known, views);
         known.rests.extend(doubtful);
-        let rhythm = check_rhythm(staves, &known.barlines, &mut heads, &mut known.rests, printed);
+        let rhythm = check_rhythm(staves, &systems, &known.barlines, &mut heads, &mut known.rests, printed);
         known.rests.retain(|r| !r.doubtful);
         known
             .rests
