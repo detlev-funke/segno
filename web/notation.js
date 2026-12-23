@@ -87,7 +87,11 @@ export function notation(page) {
     }
     for (const c of chord) {
       const head = HEADS[c.value] ?? 'black';
-      glyph('notes', head, c.x - (WIDTH[head] * c.s) / 2, c.y, c.s, `${c.name ?? ''} 1/${c.value}${'.'.repeat(c.dots)}`);
+      if (c.cross) {
+        const r = 0.42 * c.s;
+        for (const k of [-1, 1]) line('notes', c.x - r, c.y - k * r, c.x + r, c.y + k * r, 0.12 * c.s);
+        if (c.value < 4) groups.notes.push(`<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${(0.55 * c.s).toFixed(1)}" fill="none" stroke-width="${(0.1 * c.s).toFixed(1)}"/>`);
+      } else glyph('notes', head, c.x - (WIDTH[head] * c.s) / 2, c.y, c.s, `${c.name ?? ''} 1/${c.value}${'.'.repeat(c.dots)}`);
       dots('notes', c.dots, c.x + 1.1 * c.s, c.step % 2 ? c.y : c.y - 0.5 * c.s, c.s);
       if (Math.abs(c.step) >= 6) {
         const staff = page.staves[c.staff];

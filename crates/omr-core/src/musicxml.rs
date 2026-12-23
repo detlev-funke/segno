@@ -483,11 +483,12 @@ impl<'a> Writer<'a> {
             let _ = writeln!(
                 self.out,
                 "<note id=\"note-{h}\">{}<pitch><step>{letter}</step>{alter}<octave>{}</octave></pitch><duration>{duration}</duration>{tie}\
-                 <voice>{voice}</voice>{}{accidental}{}{stem}<staff>{staff}</staff>{}{notations}</note>",
+                 <voice>{voice}</voice>{}{accidental}{}{stem}{}<staff>{staff}</staff>{}{notations}</note>",
                 if i > 0 { "<chord/>" } else { "" },
                 pitch.div_euclid(7),
                 kind(head.value, head.dots, event.cue),
                 if event.triplet { TRIPLET } else { "" },
+                if head.cross { "<notehead>x</notehead>" } else { "" },
                 if i == 0 { beam } else { "" },
             );
         }

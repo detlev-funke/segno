@@ -511,6 +511,7 @@ pub(crate) fn notes(heads: &mut Vec<NoteHead>, changes: &[Change<NoteAt>], views
             y,
             size,
             kind: vec![Candidate { value: kind, p: 1.0 }],
+            cross: old.is_some_and(|o| o.cross),
             stem,
             accidental: None,
             value: new.value,
