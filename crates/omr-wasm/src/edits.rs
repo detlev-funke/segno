@@ -103,6 +103,8 @@ pub struct Rest {
     step: i32,
     value: u32,
     dots: u32,
+    #[serde(default)]
+    triplet: bool,
 }
 
 #[derive(Deserialize)]
@@ -121,6 +123,9 @@ pub struct Note {
     stem: Option<StemName>,
     beam: bool,
     cue: bool,
+    /// Missing in corrections that were stored before triplets were read.
+    #[serde(default)]
+    triplet: bool,
 }
 
 /// Tie or slur between two heads, given by their centers.
@@ -192,7 +197,8 @@ pub fn corrections(edits: Vec<Edit>) -> Corrections {
                 on: r.on,
                 step: r.step,
                 value: value(r.value),
-                dots: r.dots.min(2),
+                dots: r.dots.min(3),
+                triplet: r.triplet,
             })),
             Edit::Dynamics { at, new } => {
                 let new = new.filter(|m| MARKS.contains(&m.mark.as_str()));
@@ -206,13 +212,14 @@ pub fn corrections(edits: Vec<Edit>) -> Corrections {
                 on: n.on,
                 step: n.step,
                 value: value(n.value),
-                dots: n.dots.min(2),
+                dots: n.dots.min(3),
                 stem: n.stem.map(|s| match s {
                     StemName::Up => StemDirection::Up,
                     StemName::Down => StemDirection::Down,
                 }),
                 beam: n.beam,
                 cue: n.cue,
+                triplet: n.triplet,
             })),
             Edit::Curves { at, new } => out.curves.push(change(at, new, |c| CurveAt {
                 kind: if c.tie { CurveKind::Tie } else { CurveKind::Slur },

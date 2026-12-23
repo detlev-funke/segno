@@ -86,6 +86,7 @@ fn repair(truth: &Truth, page: &Page, by_hand: &mut Corrections) {
                 stem: h.stem,
                 beam: h.beam,
                 cue: h.size < 0.9,
+                triplet: false,
             };
             by_hand.notes.push(Change {
                 at: Some((h.x, h.y)),
@@ -115,6 +116,7 @@ fn repair(truth: &Truth, page: &Page, by_hand: &mut Corrections) {
             stem: chord.map_or(Some(up), |h| h.stem),
             beam: false,
             cue: false,
+            triplet: false,
         };
         by_hand.notes.push(Change {
             at: None,
@@ -307,7 +309,7 @@ fn signatures_joints_and_texts() {
     by_hand.titles.parts = vec!["Organ".into()];
     let result = recognizer.run(&by_hand);
     assert_eq!((result.clefs[1].middle(), result.keys[1]), (26, -5));
-    assert_eq!(result.rhythm.length, Some(384));
+    assert_eq!(result.rhythm.length, Some(1152));
     let xml = to_musicxml(&result);
     for text in [
         "<beats>3</beats><beat-type>2</beat-type>",
@@ -342,6 +344,7 @@ fn rests_and_dynamics() {
         step: 0,
         value: 4,
         dots: rest.dots,
+        triplet: false,
     };
     by_hand.rests.push(Change {
         at: None,

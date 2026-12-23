@@ -10,7 +10,7 @@ use crate::dynamics::{Dynamic, detect_dynamics};
 use crate::faint::find_staves;
 use crate::heads::{Known, NoteHead, heads_on_staff, merge_heads};
 use crate::musicxml::sounds;
-use crate::rests::{Rest, detect_rests};
+use crate::rests::{Rest, detect_rests, without_dashes};
 use crate::rhythm::{Printed, Rhythm, check_rhythm};
 use crate::signatures::{Clef, Meter, detect_clefs, detect_keys, detect_meter};
 use crate::staff::Staff;
@@ -61,7 +61,7 @@ struct Cache {
     dynamics: Memo<(), Vec<Dynamic>>,
     clefs: Memo<Vec<System>, Vec<Clef>>,
     accidentals: Memo<Vec<Barline>, Vec<Accidental>>,
-    rests: Memo<Vec<Barline>, Vec<Rest>>,
+    rests: Memo<(Vec<Barline>, bool), Vec<Rest>>,
     meter: Memo<MeterInput, Option<Meter>>,
     /// For each staff.
     heads: Vec<Memo<Known, Vec<NoteHead>>>,
@@ -138,7 +138,9 @@ impl Recognizer {
 
         let mut dynamics = cache.dynamics.get((), |_| detect_dynamics(views));
         corrections::dynamics(&mut dynamics, &by_hand.dynamics, views);
-        let mut rests = cache.rests.get(barlines.clone(), |bars| detect_rests(views, bars));
+        let old = clefs.iter().any(|c| c.old);
+        let input = (barlines.clone(), old);
+        let mut rests = cache.rests.get(input, |(bars, old)| detect_rests(views, bars, *old));
         corrections::rests(&mut rests, &by_hand.rests, views, &barlines);
 
         let mut known = Known {
@@ -154,6 +156,7 @@ impl Recognizer {
         let found = found.map(|(i, memo)| memo.get(known.around(i), |known| heads_on_staff(views, i, known)));
         let mut heads = merge_heads(found.collect(), views, &known.barlines);
         corrections::notes(&mut heads, &by_hand.notes, views, &known.barlines);
+        without_dashes(&mut known.rests, &heads, views);
         known.accidentals = assign_accidentals(&mut heads, signs, views);
         known.accidentals.extend(key_signs);
         detect_durations(views, &mut known, &mut heads);
@@ -161,7 +164,7 @@ impl Recognizer {
             length: m.length(),
             certain: by_hand.meter.is_some(),
         });
-        let rhythm = check_rhythm(staves, &known.barlines, &mut heads, &known.rests, printed);
+        let rhythm = check_rhythm(staves, &known.barlines, &mut heads, &mut known.rests, printed);
         let mut curves = detect_curves(views, &systems, &heads, &known, &rhythm);
         corrections::curves(&mut curves, &by_hand.curves, views, &systems, &heads);
         let mut page = Page {

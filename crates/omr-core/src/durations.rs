@@ -24,7 +24,7 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
         let beams = marks.beams(&stems);
         for (k, stem) in stems.iter().enumerate() {
             let (count, doubt) = if beams[k].count > 0 {
-                (beams[k].count, None)
+                (beams[k].count, beams[k].doubt)
             } else {
                 marks.flags(stem)
             };
@@ -148,6 +148,8 @@ fn stems(staff: &CleanStaff, index: usize, heads: &[NoteHead]) -> Vec<Stem> {
 #[derive(Clone, Copy, Default)]
 struct Beams {
     count: u32,
+    /// Number without the short extra beams, which are easy to mistake.
+    doubt: Option<u32>,
     /// Is there a beam to the next stem?
     next: bool,
 }
@@ -203,6 +205,7 @@ impl Marks<'_> {
                 count += 1;
             }
             out[i].count = count;
+            out[i].doubt = Some(left.max(right)).filter(|&n| n < count);
         }
         out
     }
@@ -216,9 +219,15 @@ impl Marks<'_> {
     fn levels(&self, a: (f32, f32), b: (f32, f32), sign: f32, size: f32) -> (u32, f32, f32) {
         let s = self.staff.spacing;
         let margin = 0.2 * s;
-        let find = |ya: f32, yb: f32, reach: i32| {
+        // `long`: extra tolerance for stems that seem to go on beyond the beam, for instance into a slur.
+        let find = |ya: f32, yb: f32, reach: i32, long: i32| {
             let mut best: Option<(i32, f32, f32)> = None;
-            for (da, db) in (-reach..=reach).flat_map(|da| (-reach..=reach).map(move |db| (da, db))) {
+            let (from, to) = if sign > 0.0 {
+                (-reach, reach + long)
+            } else {
+                (-reach - long, reach)
+            };
+            for (da, db) in (from..=to).flat_map(|da| (from..=to).map(move |db| (da, db))) {
                 let (ya, yb) = (ya + da as f32 * 0.08 * s, yb + db as f32 * 0.08 * s);
                 let slope = (yb - ya) / (b.0 - a.0);
                 let from = (a.0 + margin, ya + margin * slope);
@@ -231,13 +240,14 @@ impl Marks<'_> {
             best.map(|b| (b.1, b.2))
         };
         let first = self.offset(0, size) * sign;
-        let Some((ya, yb)) = find(a.1 + first, b.1 + first, 5) else {
+        let near = |long: i32| find(a.1 + first, b.1 + first, 5, long);
+        let Some((ya, yb)) = near(0).or_else(|| near(9)) else {
             return (0, 0.0, 0.0);
         };
         let mut n = 1;
         while (n as usize) < MAX_BEAMS {
             let d = n as f32 * BEAM_DISTANCE * size * s * sign;
-            if find(ya + d, yb + d, 2).is_none() {
+            if find(ya + d, yb + d, 2, 0).is_none() {
                 break;
             }
             n += 1;
@@ -253,6 +263,7 @@ impl Marks<'_> {
         let (a, b) = if a.0 <= b.0 { (a, b) } else { (b, a) };
         let slope = (b.1 - a.1) / (b.0 - a.0).max(1.0);
         let (mut dark, mut n) = (0, 0);
+        let max_light = (1.0 - MIN_SHARE) * (b.0.round() - a.0.round() + 1.0);
         for x in a.0.round() as i32..=b.0.round() as i32 {
             let y = a.1 + slope * (x as f32 - a.0);
             n += 1;
@@ -261,6 +272,9 @@ impl Marks<'_> {
                 let inside = x >= 0 && (x as usize) < cover.width() && y >= 0.0 && (y as usize) < cover.height();
                 inside && cover.at(x as usize, y as usize) >= DARK
             }) as i32;
+            if (n - dark) as f32 > max_light + 0.001 {
+                return false;
+            }
         }
         dark as f32 >= MIN_SHARE * n as f32
     }
@@ -350,7 +364,11 @@ impl Marks<'_> {
                 let y = y + d * s;
                 match find(edge + REACH.0 * s, edge + REACH.1 * s, y) {
                     None => 0,
-                    Some(x) => 1 + find(x + 0.45 * s, x + 0.95 * s, y).is_some() as u32,
+                    Some(x) => {
+                        let next = |x: f32| find(x + 0.45 * s, x + 0.95 * s, y);
+                        let second = next(x);
+                        1 + second.is_some() as u32 + second.and_then(next).is_some() as u32
+                    }
                 }
             })
             .max()

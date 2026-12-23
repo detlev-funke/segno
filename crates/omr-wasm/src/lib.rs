@@ -144,7 +144,7 @@ pub fn to_json(page: &Page) -> String {
         .zip(&sure.rests)
         .map(|(r, &c)| {
             json!({"sure": percent(c), "manual": r.manual, "staff": r.staff, "measure": r.measure, "x": round(r.x), "y": round(r.y), "w": round(r.half_width),
-                "h": round(r.half_height), "step": r.step, "value": r.value, "dots": r.dots})
+                "h": round(r.half_height), "step": r.step, "value": r.value, "dots": r.dots, "triplet": r.triplet})
         })
         .collect();
     let notes: Vec<Value> = page
@@ -156,7 +156,7 @@ pub fn to_json(page: &Page) -> String {
             let stem = h.stem.map(|s| if s == StemDirection::Up { "up" } else { "down" });
             json!({"sure": percent(c), "manual": h.manual, "staff": h.staff, "measure": h.measure, "x": round(h.x), "y": round(h.y),
                 "s": round(h.size * spacing(h.staff, h.x)), "step": h.step, "filled": h.kind[0].value == HeadKind::Filled,
-                "value": h.value, "dots": h.dots, "beam": h.beam, "cue": h.size < 0.9, "stem": stem,
+                "value": h.value, "dots": h.dots, "beam": h.beam, "cue": h.size < 0.9, "triplet": h.triplet, "stem": stem,
                 "accidental": h.accidental.map(accidental), "pitch": sound.pitch, "alter": sound.alter,
                 "end": h.stem_end.map(|(x, y)| [round(x), round(y)]), "chord": sound.chord})
         })

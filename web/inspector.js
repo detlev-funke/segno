@@ -15,8 +15,8 @@ const METER_NAMES = { C: 'C (common time)', 'C|': 'C with a stroke (cut time)' }
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 export const keyName = (key) => (key === 0 ? 'No sharps or flats' : plural(Math.abs(key), key > 0 ? 'sharp' : 'flat'));
-/** Duration in quarters, given in 256ths of a whole note. */
-const beats = (n) => plural(+(n / 64).toFixed(2), 'quarter');
+/** Duration in quarters, given in 768ths of a whole note. */
+const beats = (n) => plural(+(n / 192).toFixed(2), 'quarter');
 
 const make = (tag, props = {}, ...children) => {
   const e = Object.assign(document.createElement(tag), props);
@@ -62,10 +62,18 @@ const dots = (item, change) => {
     [0, '–', 'No dot'],
     [1, '.', 'Dotted'],
     [2, '..', 'Double dotted'],
+    [3, '...', 'Triple dotted'],
   ];
   return choice('Dots', options, item.dots, (v) => change({ dots: v }));
 };
-const timed = (item, what) => `${VALUES[item.value]}${['', ', dotted', ', double dotted'][item.dots]} ${what}`;
+const triplet = (item, change) => {
+  const options = [
+    [false, 'No'],
+    [true, 'Three in the time of two'],
+  ];
+  return choice('Triplet', options, item.triplet, (v) => change({ triplet: v }));
+};
+const timed = (item, what) => `${VALUES[item.value]}${['', ', dotted', ', double dotted', ', triple dotted'][item.dots]}${item.triplet ? ' triplet' : ''} ${what}`;
 const place = (item) => {
   const measure = item.measure === undefined ? '' : `, measure ${item.measure + 1} of the line`;
   const sure = item.manual ? ', set by hand' : item.sure === undefined ? '' : `, confidence ${item.sure} %`;
@@ -103,6 +111,7 @@ export function inspector(page, selection, act) {
           item.beam,
           (beam) => change({ beam }),
         ),
+      triplet(item, change),
       choice(
         'Size',
         [
@@ -120,6 +129,7 @@ export function inspector(page, selection, act) {
       heading(timed(item, 'rest'), place(item)),
       value(item, change),
       dots(item, change),
+      triplet(item, change),
       row(button('Higher', () => change({ step: item.step + 2 })), button('Lower', () => change({ step: item.step - 2 }))),
       row(button('Insert note after', () => act.insert('notes')), button('Insert rest after', () => act.insert('rests'))),
       row(button('Delete rest', remove, 'delete')),

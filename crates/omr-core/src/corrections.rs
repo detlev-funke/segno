@@ -56,6 +56,8 @@ pub struct RestAt {
     pub step: i32,
     pub value: u32,
     pub dots: u32,
+    /// One of three in the time of two.
+    pub triplet: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -77,6 +79,8 @@ pub struct NoteAt {
     pub beam: bool,
     /// Small print.
     pub cue: bool,
+    /// One of three notes in the time of two.
+    pub triplet: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -390,6 +394,7 @@ pub(crate) fn rests(rests: &mut Vec<Rest>, changes: &[Change<RestAt>], views: &[
             step: new.step,
             value: new.value,
             dots: new.dots,
+            triplet: new.triplet,
             x,
             y,
             half_width: w * s,
@@ -471,6 +476,7 @@ pub(crate) fn notes(heads: &mut Vec<NoteHead>, changes: &[Change<NoteAt>], views
             dots: new.dots,
             beam: new.beam && new.value > 4,
             alternative: None,
+            triplet: new.triplet,
             view: at,
             tip,
             stem_end: None,

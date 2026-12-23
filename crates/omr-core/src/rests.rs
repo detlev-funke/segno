@@ -2,6 +2,7 @@
 
 use crate::barlines::{Barline, measure_index};
 use crate::glyphs;
+use crate::heads::NoteHead;
 use crate::shapes::{self, Match, Shapes, Symbol};
 use crate::symbols::{CleanStaff, Span};
 
@@ -16,6 +17,8 @@ pub struct Rest {
     /// 1 = whole, 4 = quarter, ... A whole rest can also stand for a whole measure.
     pub value: u32,
     pub dots: u32,
+    /// Part of a triplet, see [`crate::rhythm`].
+    pub triplet: bool,
     /// Center on the page.
     pub x: f32,
     pub y: f32,
@@ -49,6 +52,9 @@ const MIN_PALE_BLOCK: f32 = 0.4;
 fn is_block(staff: &CleanStaff, m: &Match, min_corner: f32) -> bool {
     const MAX_BESIDE: f32 = 0.15;
     const MAX_ROW_BESIDE: f32 = 0.22;
+    /// Old prints have very thin stems.
+    const MIN_STEM: f32 = 0.35;
+    const MAX_BEYOND: f32 = 0.4;
     let s = staff.spacing;
     let mean = |x0: f32, x1: f32, y0: f32, y1: f32| {
         let rows = (y0.round() as i32..y1.round() as i32).map(|dy| Span {
@@ -76,9 +82,14 @@ fn is_block(staff: &CleanStaff, m: &Match, min_corner: f32) -> bool {
     // Short beams end at a stem, which goes on above or below.
     let edge = |side: f32| (-1..=2).map(move |i| side * (w - i as f32 * 0.08 * s));
     let stem = |x: f32| {
-        let strip = |y0: f32, y1: f32| mean(x - 0.06 * s, x + 0.06 * s, y0, y1) >= min_corner;
+        let strip = |y0: f32, y1: f32| mean(x - 0.06 * s, x + 0.06 * s, y0, y1) >= MIN_STEM;
         strip(top - 1.1 * s, top - 0.2 * s) || strip(bottom + 0.2 * s, bottom + 1.1 * s)
     };
+    // Heads go on above or below the block.
+    let head = [top - 0.32 * s, bottom + 0.12 * s].iter().any(|&y| {
+        let (y0, y1) = (y, y + 0.2 * s);
+        mean(-0.5 * w, 0.5 * w, y0, y1) > MAX_BEYOND
+    });
     let beam = edge(-1.0).chain(edge(1.0)).any(stem);
     // The middle of a short tie looks like a block, but its thin ends go on at both sides.
     let goes_on = |x0: f32, x1: f32| {
@@ -87,7 +98,7 @@ fn is_block(staff: &CleanStaff, m: &Match, min_corner: f32) -> bool {
         rows.any(|y| mean(x0, x1, y, y + 1.0) > MAX_ROW_BESIDE)
     };
     let tie = goes_on(-w - 0.6 * s, -w - 0.15 * s) && goes_on(w + 0.15 * s, w + 0.6 * s);
-    filled && !beam && !tie && free(-w - 0.6 * s, -w - 0.15 * s) && free(w + 0.15 * s, w + 0.6 * s)
+    filled && !head && !beam && !tie && free(-w - 0.6 * s, -w - 0.15 * s) && free(w + 0.15 * s, w + 0.6 * s)
 }
 
 /// Is there nothing else in this part of the staff? Then even a pale block is a rest for the whole measure.
@@ -109,12 +120,29 @@ fn is_alone(staff: &CleanStaff, m: &Match) -> bool {
     mean(-far, -near) <= MAX_INK && mean(near, far) <= MAX_INK
 }
 
-/// Rests of all staves, sorted by staff and from left to right.
-pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline]) -> Vec<Rest> {
+/// Drops the dashes right above or below noteheads: the note is to be held for its full length.
+pub(crate) fn without_dashes(rests: &mut Vec<Rest>, heads: &[NoteHead], staves: &[CleanStaff]) {
+    /// Vertical distance of the centers in staff spacings.
+    const MAX_DISTANCE: f32 = 1.7;
+    rests.retain(|r| {
+        let s = staves[r.staff].staff.spacing_at(r.x);
+        let near = |h: &NoteHead| (h.x - r.x).abs() < 0.5 * s && (h.y - r.y).abs() < MAX_DISTANCE * s;
+        // Inside of the staff, rests of one voice can be close to the notes of the other one.
+        let dash = r.value <= 2 && r.step.abs() >= 4 && !r.manual;
+        !dash || !heads.iter().any(|h| h.staff == r.staff && near(h))
+    });
+}
+
+/// Rests of all staves, sorted by staff and from left to right. `old`: with the shapes of old prints, where the quarter
+/// rest is a mirrored eighth rest.
+pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> Vec<Rest> {
     let symbols = VALUES.map(|v| {
         let (origin, rows) = match v {
             1 => (glyphs::REST_WHOLE.0, &glyphs::REST_WHOLE.1[..]),
             2 => (glyphs::REST_HALF.0, &glyphs::REST_HALF.1[..]),
+            4 if old => (glyphs::OLD_REST_QUARTER.0, &glyphs::OLD_REST_QUARTER.1[..]),
+            8 if old => (glyphs::OLD_REST_EIGHTH.0, &glyphs::OLD_REST_EIGHTH.1[..]),
+            16 if old => (glyphs::OLD_REST_16TH.0, &glyphs::OLD_REST_16TH.1[..]),
             4 => (glyphs::REST_QUARTER.0, &glyphs::REST_QUARTER.1[..]),
             8 => (glyphs::REST_EIGHTH.0, &glyphs::REST_EIGHTH.1[..]),
             _ => (glyphs::REST_16TH.0, &glyphs::REST_16TH.1[..]),
@@ -150,6 +178,7 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline]) -> Vec<Rest> {
                 step: m.step,
                 value: VALUES[m.symbol],
                 dots: 0,
+                triplet: false,
                 x,
                 y,
                 half_width: page.half_width,

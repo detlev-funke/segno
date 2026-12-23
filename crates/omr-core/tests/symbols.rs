@@ -27,7 +27,7 @@ struct Score {
     /// Missing, spurious and misclassified barlines and dynamics.
     barline_errors: usize,
     dynamics_errors: usize,
-    /// Length of the measures in 256ths of a whole note, and measures reported as wrong.
+    /// Length of the measures in 768ths of a whole note, and measures reported as wrong.
     length: Option<u32>,
     wrong_measures: usize,
     /// Heads with a wrong note value or number of dots.
@@ -415,7 +415,7 @@ fn evaluate(label: &str, page: &Page) -> Score {
 const KNOWN_WEAK: [(&str, f32); 1] = [("rhythm/scan", 0.97)];
 
 fn check(name: &str) {
-    let length = if ["lyrics", "trio"].contains(&name) { 192 } else { 256 };
+    let length = if ["lyrics", "trio"].contains(&name) { 576 } else { 768 };
     let mut failures = Vec::new();
     for (case, distort) in CASES {
         let label = format!("{name}/{case}");
@@ -498,7 +498,7 @@ fn real_pages() {
                 && r.signature_errors == 0
                 && r.curve_errors == (0, 0)
                 && r.score_missing == 0.0
-                && r.rhythm_ok(256),
+                && r.rhythm_ok(768),
             "{name}: not accurate enough"
         );
     }

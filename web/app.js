@@ -297,8 +297,8 @@ const titles = () => ({ title: '', composer: '', parts: [], ...steps.flat().find
 
 const center = (note) => [page.notes[note].x, page.notes[note].y];
 const NEW = {
-  notes: (n) => ({ on: on(page, n.staff, n.x), step: n.step, value: n.value, dots: n.dots, stem: n.stem ?? null, beam: n.beam, cue: n.cue }),
-  rests: (r) => ({ on: on(page, r.staff, r.x), step: r.step, value: r.value, dots: r.dots }),
+  notes: (n) => ({ on: on(page, n.staff, n.x), step: n.step, value: n.value, dots: n.dots, stem: n.stem ?? null, beam: n.beam, cue: n.cue, triplet: n.triplet ?? false }),
+  rests: (r) => ({ on: on(page, r.staff, r.x), step: r.step, value: r.value, dots: r.dots, triplet: r.triplet ?? false }),
   accidentals: (a) => ({ on: on(page, a.staff, a.x), step: a.step, kind: a.kind }),
   dynamics: (d) => ({ on: on(page, d.staff, d.x), y: d.y, mark: d.mark }),
   barlines: (b) => ({ on: on(page, b.staff, b.x), kind: b.kind }),
@@ -333,10 +333,10 @@ function change(changes) {
       if (changes.value < 8) next.beam = false;
     }
     // Notes of a chord have everything in common except for their pitch.
-    const shared = ['value', 'dots', 'stem', 'beam', 'cue'].some((k) => k in changes);
-    const { value, dots, stem, beam, cue } = next;
+    const shared = ['value', 'dots', 'stem', 'beam', 'cue', 'triplet'].some((k) => k in changes);
+    const { value, dots, stem, beam, cue, triplet } = next;
     const chord = shared ? page.notes.filter((n) => n.chord === item.chord && n !== item) : [];
-    edits = [replace(layer, item, next), ...chord.map((n) => replace(layer, n, { value, dots, stem, beam, cue }))];
+    edits = [replace(layer, item, next), ...chord.map((n) => replace(layer, n, { value, dots, stem, beam, cue, triplet }))];
     const sign = signOf(item);
     if (sign && (next.step !== item.step || next.x !== item.x || next.staff !== item.staff)) {
       edits.push(replace('accidentals', sign, { step: next.step, staff: next.staff, x: sign.x + next.x - item.x }));
@@ -369,8 +369,8 @@ function add(layer, place) {
   if (layer === 'notes') {
     const s = spacingAt(page.staves[item.staff], item.x);
     const chord = page.notes.find((n) => n.staff === item.staff && Math.abs(n.x - item.x) < 0.8 * s);
-    if (chord) Object.assign(item, { x: chord.x, value: chord.value, dots: chord.dots, stem: chord.stem, beam: chord.beam, cue: chord.cue });
-    else Object.assign(item, { stem: item.value === 1 ? null : item.step < 0 ? 'up' : 'down', beam: false, cue: false });
+    if (chord) Object.assign(item, { x: chord.x, value: chord.value, dots: chord.dots, stem: chord.stem, beam: chord.beam, cue: chord.cue, triplet: chord.triplet });
+    else Object.assign(item, { stem: item.value === 1 ? null : item.step < 0 ? 'up' : 'down', beam: false, cue: false, triplet: false });
   }
   item.y ??= centerY(page.staves[item.staff], item.x);
   commit([{ layer, at: null, new: NEW[layer](item) }], spot(layer, item));
@@ -390,7 +390,7 @@ function move({ staff, x, y, step }) {
     // A note that is dropped on another one with the same value joins its chord.
     const other = page.notes.find((n) => n !== item && n.chord !== item.chord && n.staff === staff && Math.abs(n.x - x) < 0.8 * s);
     if (other) changes.x = other.x;
-    if (other && other.value === item.value && other.dots === item.dots) Object.assign(changes, { stem: other.stem, beam: other.beam, cue: other.cue });
+    if (other && other.value === item.value && other.dots === item.dots) Object.assign(changes, { stem: other.stem, beam: other.beam, cue: other.cue, triplet: other.triplet });
   }
   const same = Object.keys(changes).every((k) => changes[k] === item[k]);
   if (!same) commit(moveEdits(item, { ...item, ...changes }), spot(layer, { ...item, ...changes }));
@@ -1110,7 +1110,7 @@ addEventListener('keydown', (e) => {
   if (layer !== 'notes' && layer !== 'rests') return;
   const value = { 1: 1, 2: 2, 4: 4, 8: 8, 6: 16, 3: 32 }[k];
   if (value) run(() => change({ value }));
-  if (k === '.') run(() => change({ dots: (item.dots + 1) % 3 }));
+  if (k === '.') run(() => change({ dots: (item.dots + 1) % 4 }));
 });
 
 // ---- Controls ----

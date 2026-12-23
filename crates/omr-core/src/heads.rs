@@ -60,6 +60,8 @@ pub struct NoteHead {
     /// Value that is possible as well, for the rhythm check: if the note belonged to the beams that pass over it,
     /// or if its blurred flags were counted wrongly.
     pub alternative: Option<u32>,
+    /// One of three notes in the time of two, see [`crate::rhythm`].
+    pub triplet: bool,
     /// Center and free end of the stem in the straightened staff.
     pub(crate) view: (f32, f32),
     pub(crate) tip: Option<(f32, f32)>,
@@ -898,6 +900,7 @@ impl<'a> StaffFinder<'a> {
             dots: 0,
             beam: false,
             alternative: None,
+            triplet: false,
             view: (h.x, h.y),
             tip: None,
             stem_end: None,

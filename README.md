@@ -5,7 +5,7 @@ Turns printed sheet music into MusicXML with classic image processing and rules,
 
 **Status:** staves and systems, clefs, key and time signatures, barlines, accidentals, dynamics, rests, notes in up
 to two voices per staff, ties and slurs. The length of the measures is used to check and correct the note values.
-Still missing: lyrics, grace notes, triplets, and changes of clef, key or time in the middle of a line.
+Still missing: lyrics, grace notes, and changes of clef, key or time in the middle of a line.
 
 ## Correcting a page
 

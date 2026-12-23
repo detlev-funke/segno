@@ -29,6 +29,8 @@ pub struct Clef {
     pub half_width: f32,
     /// Quality of the match, 0..1; 0 if it was taken from the other systems.
     pub score: f32,
+    /// Shape of old prints, which also have other rests.
+    pub(crate) old: bool,
     /// Right edge in the straightened staff.
     pub(crate) end: f32,
 }
@@ -63,7 +65,7 @@ pub struct Meter {
 }
 
 impl Meter {
-    /// Length of a measure in 256ths of a whole note.
+    /// Length of a measure in 768ths of a whole note.
     pub fn length(&self) -> u32 {
         crate::rhythm::WHOLE * self.beats / self.beat_type
     }
@@ -75,7 +77,15 @@ impl Meter {
     }
 }
 
-const CLEFS: [(ClefKind, i32); 4] = [(ClefKind::G, -2), (ClefKind::F, 2), (ClefKind::C, 0), (ClefKind::C, 2)];
+/// Kind, step and index of the shape.
+const CLEFS: [(ClefKind, i32, usize); 5] = [
+    (ClefKind::G, -2, 0),
+    (ClefKind::F, 2, 1),
+    (ClefKind::C, 0, 2),
+    (ClefKind::C, 2, 2),
+    (ClefKind::F, 2, OLD_F),
+];
+const OLD_F: usize = 3;
 /// Clefs differ most between fonts, but there is nothing to confuse them with.
 const MIN_CLEF: f32 = 0.12;
 /// Minimum of a single digit and of a whole time signature, averaged over the system.
@@ -112,17 +122,16 @@ pub fn detect_clefs(staves: &[CleanStaff], systems: &[System]) -> Vec<Clef> {
         symbol((glyphs::CLEF_G.0, &glyphs::CLEF_G.1)),
         symbol((glyphs::CLEF_F.0, &glyphs::CLEF_F.1)),
         symbol((glyphs::CLEF_C.0, &glyphs::CLEF_C.1)),
+        symbol((glyphs::OLD_CLEF_F.0, &glyphs::OLD_CLEF_F.1)),
     ]);
     let find = |i: usize| -> Option<Clef> {
         let staff = &staves[i];
         let s = staff.spacing;
         let columns = (1.2 * s) as i32..(5.0 * s) as i32;
-        let hits = CLEFS.iter().filter_map(|&(kind, step)| {
-            let k = [ClefKind::G, ClefKind::F, ClefKind::C]
-                .iter()
-                .position(|&c| c == kind)?;
-            Some((kind, shapes.best(staff, k, step, columns.clone())?))
-        });
+        let best = |&(kind, step, shape): &(ClefKind, i32, usize)| {
+            Some((kind, shapes.best(staff, shape, step, columns.clone())?))
+        };
+        let hits = CLEFS.iter().filter_map(best);
         let (kind, m) = hits.max_by(|a, b| a.1.score.total_cmp(&b.1.score))?;
         let page = m.to_page(staff);
         Some(Clef {
@@ -133,6 +142,7 @@ pub fn detect_clefs(staves: &[CleanStaff], systems: &[System]) -> Vec<Clef> {
             y: page.y,
             half_width: page.half_width,
             score: m.score,
+            old: m.symbol == OLD_F,
             end: m.x + m.half_width,
         })
     };
@@ -158,6 +168,7 @@ pub fn detect_clefs(staves: &[CleanStaff], systems: &[System]) -> Vec<Clef> {
                     y: staff.center_y(staff.x0),
                     half_width: 0.0,
                     score: 0.0,
+                    old: false,
                     end: 4.0 * staves[i].spacing,
                 }
             })

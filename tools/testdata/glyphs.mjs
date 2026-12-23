@@ -14,6 +14,17 @@ const ACCIDENTALS = { FLAT: ['E260', 'f'], NATURAL: ['E261', 'n'], SHARP: ['E262
 const RESTS = { REST_WHOLE: ['E4E3', 1], REST_HALF: ['E4E4', 2], REST_QUARTER: ['E4E5', 4], REST_EIGHTH: ['E4E6', 8], REST_16TH: ['E4E7', 16] };
 const CLEFS = { CLEF_G: ['E050', 'G', 2], CLEF_F: ['E062', 'F', 4], CLEF_C: ['E05C', 'C', 3] };
 const METERS = { COMMON: ['E08A', 'common'], CUT: ['E08B', 'cut'] };
+// Shapes of old prints, drawn here because the font does not have them.
+const stem = (from, to) => `<path d="M0 ${from}V${to}" stroke="#000" stroke-width=".17"/>`;
+const knob = (side, y) => `<circle cx="${side * 0.85}" cy="${y}" r=".25"/><path d="M${side * 0.85} ${y + 0.12}H0" stroke="#000" stroke-width=".2"/>`;
+const OLD_RESTS = {
+  OLD_REST_QUARTER: [4, stem(-1, 1) + knob(1, -0.45)],
+  OLD_REST_EIGHTH: [8, stem(-1, 1) + knob(-1, -0.45)],
+  OLD_REST_16TH: [16, stem(-1, 2) + knob(-1, -0.45) + knob(-1, 0.55)],
+};
+const OLD_CLEF_F = `<circle cy=".05" r=".35"/><g fill="none" stroke="#000" stroke-width=".15"><path d="M-.35 .05C-.5 -.35 0 -.6 .35 -.35"/><circle cy=".2" r=".78"/>
+<path d="M.78 .1C.7 -1.35 -1.45 -1.35 -1.45 .4C-1.45 1.2 -.7 1.75 .15 1.75C.9 1.75 1.35 1.45 1.65 1.05"/></g>
+<path d="M-1.4 .7C-1 2.1 .9 2.2 1.65 1.05C.9 1.8 -.6 1.7 -1.4 .7Z"/><circle cx="1.42" cy="-.48" r=".18"/><circle cx="1.42" cy=".5" r=".18"/>`;
 const LETTERS = { P: ['E520', 'p'], M: ['E521', 'm'], F: ['E522', 'f'] };
 
 const tk = new VerovioToolkit(await createVerovioModule());
@@ -29,10 +40,12 @@ function outline(code, { letter = 'p', accid, rest, clef = ['G', 2], meter = '' 
   return path[1];
 }
 
-function bitmap(d, perSpace) {
+/** `d`: outline from the font. `drawn`: SVG in staff spacings instead, with y pointing down. */
+function bitmap(d, perSpace, drawn) {
   const k = perSpace / UNITS;
   const size = 12 * perSpace;
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}"><path transform="translate(${size / 2} ${size / 2}) scale(${k} ${-k})" d="${d}"/></svg>`;
+  const shape = drawn ? `<g transform="translate(${size / 2} ${size / 2}) scale(${perSpace})">${drawn}</g>` : `<path transform="translate(${size / 2} ${size / 2}) scale(${k} ${-k})" d="${d}"/>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}">${shape}</svg>`;
   const { pixels } = new Resvg(svg, { background: 'white' }).render();
   const rows = Array.from({ length: size }, (_, y) => Array.from({ length: size }, (_, x) => (pixels[4 * (y * size + x)] < 128 ? '#' : '.')).join(''));
   const used = rows.map((r, y) => (r.includes('#') ? y : -1)).filter((y) => y >= 0);
@@ -61,11 +74,16 @@ for (const [name, [code, value]] of Object.entries(RESTS)) {
   const { rows, origin } = bitmap(outline(code, { rest: value }), FINE);
   out += `\n/// Rest with value ${value}; the line it belongs to is at the height of row ${origin}.\npub const ${name}: (f32, [&str; ${rows.length}]) = (\n    ${origin}.0,\n    [\n${rows.map((r) => `        "${r}",`).join('\n')}\n    ],\n);\n`;
 }
+for (const [name, [value, drawn]] of Object.entries(OLD_RESTS)) {
+  const { rows, origin } = bitmap('', FINE, drawn);
+  out += `\n/// Rest with value ${value} in old prints; the line it belongs to is at the height of row ${origin}.\npub const ${name}: (f32, [&str; ${rows.length}]) = (\n    ${origin}.0,\n    [\n${rows.map((r) => `        "${r}",`).join('\n')}\n    ],\n);\n`;
+}
 const shape = (name, comment, { rows, origin }) =>
   `\n/// ${comment} at the height of row ${origin}.\npub const ${name}: (f32, [&str; ${rows.length}]) = (\n    ${origin}.0,\n    [\n${rows.map((r) => `        "${r}",`).join('\n')}\n    ],\n);\n`;
 for (const [name, [code, ...clef]] of Object.entries(CLEFS)) {
   out += shape(name, `${clef[0]} clef; the line of its pitch is`, bitmap(outline(code, { clef }), FINE));
 }
+out += shape('OLD_CLEF_F', 'F clef of old prints; the line of its pitch is', bitmap('', FINE, OLD_CLEF_F));
 for (const [name, [code, symbol]] of Object.entries(METERS)) {
   out += shape(name, 'Symbol of a time signature; its center is', bitmap(outline(code, { meter: `meter.sym="${symbol}"` }), FINE));
 }

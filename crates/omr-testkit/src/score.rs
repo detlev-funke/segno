@@ -2,7 +2,7 @@
 
 use roxmltree::{Document, Node, ParsingOptions};
 
-/// Note or rest with its place in the score. Times are in 256ths of a whole note.
+/// Note or rest with its place in the score. Times are in 768ths of a whole note.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Note {
     /// From 0, in the order of the file.
@@ -32,7 +32,7 @@ pub fn notes(musicxml: &str) -> Vec<Note> {
             for item in node.children() {
                 divisions = number(item, "divisions").unwrap_or(divisions);
                 staves = number(item, "staves").unwrap_or(staves);
-                let duration = number(item, "duration").unwrap_or(0) * 64 / divisions;
+                let duration = number(item, "duration").unwrap_or(0) * 192 / divisions;
                 match item.tag_name().name() {
                     "backup" => time -= duration,
                     "forward" => time += duration,
@@ -114,7 +114,7 @@ pub fn curves(musicxml: &str) -> Vec<Curve> {
             for item in node.children() {
                 divisions = number(item, "divisions").unwrap_or(divisions);
                 staves = number(item, "staves").unwrap_or(staves);
-                let duration = number(item, "duration").unwrap_or(0) * 64 / divisions;
+                let duration = number(item, "duration").unwrap_or(0) * 192 / divisions;
                 match item.tag_name().name() {
                     "backup" => time -= duration,
                     "forward" => time += duration,

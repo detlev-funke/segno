@@ -8,8 +8,8 @@ use crate::heads::{NoteHead, StemDirection};
 use crate::rests::Rest;
 use crate::staff::Staff;
 
-/// Durations are counted in 256ths of a whole note.
-pub const WHOLE: u32 = 256;
+/// Durations are counted in 768ths of a whole note, so that triplets come out even.
+pub const WHOLE: u32 = 768;
 /// Measure lengths in 16ths: 2/4, 3/8, 3/4, 6/8, 4/4, 5/4, 9/8, 6/4, 12/8, …
 const LENGTHS: [u32; 11] = [4, 6, 8, 10, 12, 14, 16, 18, 20, 24, 32];
 /// At least this share of the measures has to agree on the length.
@@ -45,7 +45,7 @@ pub struct MeasureCheck {
 
 #[derive(Clone, Debug, Default)]
 pub struct Rhythm {
-    /// Length of a measure in 256ths of a whole note; `None` if the measures do not agree.
+    /// Length of a measure in 768ths of a whole note; `None` if the measures do not agree.
     pub length: Option<u32>,
     pub measures: Vec<MeasureCheck>,
 }
@@ -65,6 +65,10 @@ pub(crate) struct Event {
     /// Whole rests also stand for a full measure of any length.
     pub full_rest: bool,
     pub cue: bool,
+    /// Is there a beam to the next note of the same voice?
+    joined: bool,
+    /// One of three notes in the time of two.
+    pub triplet: bool,
     /// Index of the rest or indices of the heads, and the duration they could have as well.
     pub rest: Option<usize>,
     pub heads: Vec<usize>,
@@ -83,7 +87,7 @@ pub fn check_rhythm(
     staves: &[Staff],
     barlines: &[Barline],
     heads: &mut [NoteHead],
-    rests: &[Rest],
+    rests: &mut [Rest],
     printed: Option<Printed>,
 ) -> Rhythm {
     struct Measure {
@@ -135,7 +139,7 @@ pub fn check_rhythm(
     let checks = measures.into_iter().map(|m| {
         let fit = match length {
             Some(n) if fits(&m.events, n) => Fit::Exact,
-            Some(n) if correct(&m.events, n, heads) => Fit::Corrected,
+            Some(n) if correct(&m.events, n, heads) || triplets(&m.events, n, heads, rests) => Fit::Corrected,
             Some(n) if m.may_be_short && m.check.sum < n || second_voice_pauses(&m.events, n) => Fit::Partial,
             Some(n) if uneven_split(&m.events, n, near(&staves[m.check.staff])).is_some() => Fit::Partial,
             _ => Fit::Wrong,
@@ -168,13 +172,16 @@ pub(crate) fn events(staff: &Staff, index: usize, measure: usize, heads: &[NoteH
         };
         if let Some(chord) = notes.iter_mut().find(|n| same(n.0)) {
             chord.1.heads.push(k);
+            chord.1.joined |= h.beam;
         } else {
             let event = Event {
                 x: h.x,
                 stem: h.stem,
-                duration: duration(h.value, h.dots),
+                duration: duration(h.value, h.dots) * if h.triplet { 2 } else { 3 } / 3,
                 full_rest: false,
                 cue: cue(h),
+                joined: h.beam,
+                triplet: h.triplet,
                 rest: None,
                 heads: vec![k],
                 alternative: h.alternative.map(|v| duration(v, h.dots)),
@@ -188,9 +195,11 @@ pub(crate) fn events(staff: &Staff, index: usize, measure: usize, heads: &[NoteH
         .map(|(k, r)| Event {
             x: r.x,
             stem: None,
-            duration: duration(r.value, r.dots),
+            duration: duration(r.value, r.dots) * if r.triplet { 2 } else { 3 } / 3,
             full_rest: r.value == 1,
             cue: false,
+            joined: false,
+            triplet: r.triplet,
             rest: Some(k),
             heads: Vec::new(),
             alternative: None,
@@ -240,6 +249,88 @@ fn correct(events: &[Event], length: u32, heads: &mut [NoteHead]) -> bool {
     }
     for h in chosen(set).flat_map(|e| events[e].heads.iter()) {
         heads[*h].value = heads[*h].alternative.unwrap_or(heads[*h].value);
+    }
+    true
+}
+
+/// Notes that can be triplets, although no 3 has been read: three equal notes under a beam, or several times three.
+/// With the normal duration of the notes.
+fn triplet_groups(events: &[Event]) -> Vec<(Vec<usize>, u32)> {
+    let mut out: Vec<Vec<usize>> = Vec::new();
+    for direction in [StemDirection::Up, StemDirection::Down] {
+        let mut group: Vec<usize> = Vec::new();
+        for i in (0..events.len()).filter(|&i| events[i].stem == Some(direction)) {
+            group.push(i);
+            if !events[i].joined {
+                out.push(std::mem::take(&mut group));
+            }
+        }
+    }
+    let normal = |e: &Event| e.duration * if e.triplet { 3 } else { 2 } / 2;
+    // A note that has been misread may become equal to the others.
+    let equal = |g: &[usize]| {
+        let like = |i: usize, d: u32| normal(&events[i]) == d || events[i].alternative == Some(d);
+        let misread = |d: u32| g.iter().filter(|&&i| normal(&events[i]) != d).count();
+        let all = |&d: &u32| g.iter().all(|&i| like(i, d)) && 3 * misread(d) <= g.len();
+        g.iter().map(|&i| normal(&events[i])).find(all)
+    };
+    let short = |d: u32| d <= WHOLE / 8 && d.is_multiple_of(3) && (d / 3).is_power_of_two();
+    let triple = |mut g: Vec<usize>| {
+        let duration = equal(&g).filter(|&d| short(d))?;
+        // Rests under the same beam, or one before or after it.
+        let (&first, &last) = (g.first()?, g.last()?);
+        let rest = |i: &usize| events[*i].rest.is_some() && normal(&events[*i]) == duration;
+        g.extend((first..last).filter(rest));
+        if g.len() % 3 == 2 && g.len() < 6 {
+            let next = |i: Option<usize>| i.filter(|&i| i < events.len() && rest(&i));
+            g.push(next(first.checked_sub(1)).or(next(Some(last + 1)))?);
+        }
+        g.sort_unstable();
+        g.len().is_multiple_of(3).then_some((g, duration))
+    };
+    // Beams can be missed, but a whole measure of equal notes says enough.
+    let all: Vec<usize> = (0..events.len()).filter(|&i| !events[i].heads.is_empty()).collect();
+    if all.len() >= 6
+        && let Some(whole) = triple(all)
+    {
+        return vec![whole];
+    }
+    out.into_iter().filter_map(triple).collect()
+}
+
+/// Makes groups of notes triplets if the measure adds up only then.
+fn triplets(events: &[Event], length: u32, heads: &mut [NoteHead], rests: &mut [Rest]) -> bool {
+    const MAX_GROUPS: usize = 6;
+    let groups = triplet_groups(events);
+    if groups.is_empty() || groups.len() > MAX_GROUPS {
+        return false;
+    }
+    let chosen = |set: u32| {
+        let own = groups.iter().enumerate().filter(move |(k, _)| set >> k & 1 == 1);
+        own.flat_map(|(_, (group, duration))| group.iter().map(move |&i| (i, *duration)))
+    };
+    let works = |set: u32| {
+        let mut changed = events.to_vec();
+        chosen(set).for_each(|(i, normal)| changed[i].duration = normal * 2 / 3);
+        fits(&changed, length)
+    };
+    let all = (1u32 << groups.len()) - 1;
+    let found: Vec<u32> = if works(all) {
+        vec![all]
+    } else {
+        (1..all).filter(|&set| works(set)).collect()
+    };
+    // If different groups could be the triplets, the measure stays marked.
+    let &[set] = found.as_slice() else { return false };
+    for (i, normal) in chosen(set) {
+        let misread = !events[i].triplet && events[i].duration != normal;
+        for &h in &events[i].heads {
+            heads[h].triplet = true;
+            heads[h].value = heads[h].alternative.filter(|_| misread).unwrap_or(heads[h].value);
+        }
+        if let Some(r) = events[i].rest {
+            rests[r].triplet = true;
+        }
     }
     true
 }
@@ -396,6 +487,8 @@ mod tests {
             duration: duration(value, dots),
             full_rest: false,
             cue: false,
+            joined: false,
+            triplet: false,
             rest: None,
             heads: Vec::new(),
             alternative: None,
@@ -404,7 +497,7 @@ mod tests {
 
     #[test]
     fn dots_prolong() {
-        assert_eq!([duration(4, 0), duration(4, 1), duration(4, 2)], [64, 96, 112]);
+        assert_eq!([duration(4, 0), duration(4, 1), duration(4, 2)], [192, 288, 336]);
     }
 
     #[test]

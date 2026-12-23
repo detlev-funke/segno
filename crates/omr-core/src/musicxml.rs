@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::fmt::Write;
 use std::ops::Range;
 
-/// Divisions of a quarter note, so that durations are in 256ths of a whole note.
+/// Divisions of a quarter note, so that durations are in 768ths of a whole note.
 const DIVISIONS: u32 = WHOLE / 4;
 const LETTERS: [char; 7] = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
 
@@ -320,6 +320,7 @@ impl<'a> Writer<'a> {
                     heads.any(|&h| page.heads[h].value > 4)
                 };
                 let order: Vec<usize> = voice.iter().map(|v| v.1).collect();
+                let brackets = tuplets(&events, &order);
                 for (i, (onset, e, duration)) in voice.into_iter().enumerate() {
                     self.shift(&mut cursor, onset);
                     for (_, mark, above) in marks.iter().filter(|m| m.0 == e) {
@@ -334,6 +335,7 @@ impl<'a> Writer<'a> {
                         staff: k + 1,
                         voice: 4 * k + v + 1,
                         duration,
+                        tuplet: brackets[i],
                         beamable: short(e) && order.get(i + 1).is_some_and(|&n| short(n)),
                     };
                     self.event(&events[e], &context, &mut beamed);
@@ -375,7 +377,7 @@ impl<'a> Writer<'a> {
     }
 
     /// Ties of a head, and the notations for them and for the slurs of its `chord`.
-    fn notations(&self, head: usize, chord: &[usize]) -> (String, String) {
+    fn notations(&self, head: usize, chord: &[usize], tuplet: &str) -> (String, String) {
         let (mut tie, mut out) = (String::new(), String::new());
         // Ends come before beginnings.
         for (kind, start) in [("stop", false), ("start", true)] {
@@ -394,8 +396,8 @@ impl<'a> Writer<'a> {
                 }
             }
         }
-        if !out.is_empty() {
-            out = format!("<notations>{out}</notations>");
+        if !out.is_empty() || !tuplet.is_empty() {
+            out = format!("<notations>{out}{tuplet}</notations>");
         }
         (tie, out)
     }
@@ -411,11 +413,16 @@ impl<'a> Writer<'a> {
             let (tag, kind) = if whole {
                 ("<rest measure=\"yes\"/>", String::new())
             } else {
-                ("<rest/>", kind(rest.value, rest.dots, false))
+                let triplet = if rest.triplet { TRIPLET } else { "" };
+                ("<rest/>", kind(rest.value, rest.dots, false) + triplet)
+            };
+            let notations = match at.tuplet {
+                "" => String::new(),
+                t => format!("<notations>{t}</notations>"),
             };
             let _ = writeln!(
                 self.out,
-                "<note id=\"rest-{r}\">{tag}<duration>{duration}</duration><voice>{voice}</voice>{kind}<staff>{staff}</staff></note>"
+                "<note id=\"rest-{r}\">{tag}<duration>{duration}</duration><voice>{voice}</voice>{kind}<staff>{staff}</staff>{notations}</note>"
             );
             return;
         }
@@ -447,14 +454,19 @@ impl<'a> Writer<'a> {
                 Some(StemDirection::Down) => "<stem>down</stem>",
                 None => "",
             };
-            let (tie, notations) = self.notations(*h, if i == 0 { &event.heads } else { &[] });
+            let (tie, notations) = self.notations(
+                *h,
+                if i == 0 { &event.heads } else { &[] },
+                if i == 0 { at.tuplet } else { "" },
+            );
             let _ = writeln!(
                 self.out,
                 "<note id=\"note-{h}\">{}<pitch><step>{letter}</step>{alter}<octave>{}</octave></pitch><duration>{duration}</duration>{tie}\
-                 <voice>{voice}</voice>{}{accidental}{stem}<staff>{staff}</staff>{}{notations}</note>",
+                 <voice>{voice}</voice>{}{accidental}{}{stem}<staff>{staff}</staff>{}{notations}</note>",
                 if i > 0 { "<chord/>" } else { "" },
                 pitch.div_euclid(7),
                 kind(head.value, head.dots, event.cue),
+                if event.triplet { TRIPLET } else { "" },
                 if i == 0 { beam } else { "" },
             );
         }
@@ -494,7 +506,38 @@ fn slur_numbers(page: &Page) -> Vec<usize> {
     out
 }
 
+const TRIPLET: &str =
+    "<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>";
+
+/// Where triplets start and stop, for each event of a voice.
+fn tuplets(events: &[Event], voice: &[usize]) -> Vec<&'static str> {
+    let mut out = vec![""; voice.len()];
+    let mut i = 0;
+    while i < voice.len() {
+        let run = voice[i..].iter().take_while(|&&e| events[e].triplet).count();
+        let unit = voice[i..i + run].iter().map(|&e| events[e].duration).min().unwrap_or(0);
+        let mut sum = 0;
+        for k in i..i + run {
+            if sum == 0 {
+                out[k] = "<tuplet type=\"start\"/>";
+            }
+            sum += events[voice[k]].duration;
+            if sum >= 3 * unit || k + 1 == i + run {
+                out[k] = if out[k].is_empty() {
+                    "<tuplet type=\"stop\"/>"
+                } else {
+                    ""
+                };
+                sum = 0;
+            }
+        }
+        i += run.max(1);
+    }
+    out
+}
+
 struct Context {
+    tuplet: &'static str,
     staff: usize,
     voice: usize,
     duration: u32,
