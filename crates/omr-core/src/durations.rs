@@ -1298,7 +1298,11 @@ impl Marks<'_> {
         let (x, y, width) = (x as i32, y as i32, 2 * radius + 1);
         let mut seen = vec![false; (width * width) as usize];
         let mut sides = [false; 2];
-        let mut next: Vec<(i32, i32)> = vec![(0, 0)];
+        // The place is a little beside the middle at times, which can be white.
+        let core = (0.15 * self.staff.spacing) as i32;
+        let mut next: Vec<(i32, i32)> = (-core..=core)
+            .flat_map(|dy| (-core..=core).map(move |dx| (dx, dy)))
+            .collect();
         while let Some((dx, dy)) = next.pop() {
             if dx.abs().max(dy.abs()) > radius {
                 if dx.abs() <= radius || !on_line(y + dy) {
@@ -1313,7 +1317,9 @@ impl Marks<'_> {
             // A single row is the rest of a staff line.
             let row = |y: i32| {
                 let y = y as usize;
-                y < cover.height() && cover.known(y) && cover.at(px as usize, y) >= DARK
+                // At the height of ledger lines, there usually is none.
+                let outside = (y as f32) < self.staff.step_y(5) || y as f32 > self.staff.step_y(-5);
+                y < cover.height() && (cover.known(y) || outside) && cover.at(px as usize, y) >= DARK
             };
             let dark = || row(py) && (row(py - 1) || row(py + 1));
             if !inside || seen[place] || !dark() {

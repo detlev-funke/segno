@@ -612,6 +612,7 @@ struct StaffFinder<'a> {
 const MIN_SCORE: f32 = 0.72;
 /// The same in small photos, where heads are ragged.
 const MIN_COARSE: f32 = 0.67;
+const MIN_DAMAGED: f32 = 0.68;
 const MIN_WHOLE: f32 = 0.74;
 const MIN_OLD_WHOLE: f32 = 0.8;
 /// Cue size is rare and easily confused with parts of other symbols.
@@ -2150,6 +2151,15 @@ impl<'a> StaffFinder<'a> {
         };
         // A black head at the end of the stem fits better than the white areas that a flag encloses next to it.
         let mut candidates = score(main_x, up);
+        // In old prints, a clear hollow head proves the stem, so that a damaged one at its end will do.
+        let clear = |h: &Hit| self.known.old && wide && h.score >= 0.9 && self.white(h, t) >= 0.6;
+        if candidates.iter().flatten().any(clear) {
+            for (hit, &step) in candidates.iter_mut().zip(&steps).filter(|(h, _)| h.is_none()) {
+                let h = self.match_step(t, step, main_x, up);
+                let at_end = (h.y - end).abs() <= 0.5 * s && h.score >= MIN_DAMAGED && self.white(&h, t) >= 0.6;
+                *hit = Some(h).filter(|h| at_end && self.has_ledgers(h, t));
+            }
+        }
         let black = |h: &Hit| self.white(h, t) <= 0.15;
         for hit in &mut candidates {
             *hit = hit.filter(|h| !(black(h) && self.is_short_beam(h, stem)));
@@ -2268,6 +2278,8 @@ impl<'a> StaffFinder<'a> {
             .flatten()
             .filter(|h| !filled || white(h) <= MIN_HOLE)
             .filter(|h| !wide || white(h) >= MIN_WIDE_HOLE)
+            // The white between a stem and a dot looks similar.
+            .filter(|h| !(self.known.old && wide) || h.score >= 0.85)
         {
             if main.iter().any(|m| (m.step - h.step).abs() == 1) && !main.iter().any(|m| m.step == h.step) {
                 hits.push(h);
