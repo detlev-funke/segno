@@ -3033,6 +3033,14 @@ impl<'a> StaffFinder<'a> {
             }
         }
         self.select_wholes(&self.whole_hits(&self.whole, strokes), &self.whole, &mut out);
+        if self.known.old {
+            for head in self.broken_wholes(strokes) {
+                let beside = |h: &NoteHead| h.step == head.step && (h.x - head.x).abs() < 1.2 * s;
+                if !out.iter().any(beside) {
+                    self.merge(&mut out, head);
+                }
+            }
+        }
         out
     }
 
@@ -3105,6 +3113,94 @@ impl<'a> StaffFinder<'a> {
             }
         }
         hits
+    }
+
+    /// Whole notes with gaps in their rim, which do not enclose their hole.
+    fn broken_wholes(&self, strokes: &[Stem]) -> Vec<NoteHead> {
+        const DARK: f32 = 0.5;
+        const ANGLES: usize = 24;
+        const MIN_CLOSED: f32 = 0.79;
+        const MAX_CORE: f32 = 0.2;
+        const TILT: f32 = 14.0;
+        let s = self.s;
+        let cover = &self.staff.cover;
+        let (rx, ry) = (
+            WIDE_HALF.0 * s * self.staff.head_size,
+            WIDE_HALF.1 * s * self.staff.head_size,
+        );
+        let (sin, cos) = TILT.to_radians().sin_cos();
+        let at = |x: f32, y: f32| {
+            let within = x >= 0.0 && y >= 0.0 && (x as usize) < cover.width() && (y as usize) < cover.height();
+            if within { cover.at(x as usize, y as usize) } else { 0.0 }
+        };
+        // Point of the ellipse at an angle, `r` times as large.
+        let point = |x: f32, y: f32, angle: usize, r: f32| {
+            let (b, a) = (angle as f32 / ANGLES as f32 * std::f32::consts::TAU).sin_cos();
+            let (a, b) = (r * rx * a, r * ry * b);
+            (x + a * cos + b * sin, y - a * sin + b * cos)
+        };
+        let mut hits: Vec<Hit> = Vec::new();
+        for step in self.steps.clone() {
+            let y = self.staff.step_y(step);
+            if y < s || y > cover.height() as f32 - s {
+                continue;
+            }
+            for x in self.first_x as i32..(cover.width() as f32 - 1.5 * s) as i32 {
+                let x = x as f32;
+                let core = cover.mean(x, y, &self.wide.core);
+                if core > MAX_CORE {
+                    continue;
+                }
+                let dark = |k: usize, from: usize, to: usize| {
+                    (from..=to).any(|r| {
+                        let p = point(x, y, k, 0.05 * r as f32);
+                        at(p.0, p.1) >= DARK
+                    })
+                };
+                // Staff lines close the gap between any two spots.
+                let on_paper = |k: &usize| cover.known(point(x, y, *k, 1.0).1.max(0.0) as usize);
+                let angles: Vec<usize> = (0..ANGLES).filter(on_paper).collect();
+                let closed = angles.iter().filter(|&&k| dark(k, 15, 24)).count() as f32 / angles.len().max(1) as f32;
+                let rim = cover.mean(x, y, &self.wide.wide_rim);
+                if closed < MIN_CLOSED || rim < MIN_WHOLE_RIM || angles.len() < ANGLES / 2 {
+                    continue;
+                }
+                // Both sides are thick, but no black heads.
+                let thick = |k: usize| {
+                    let is_dark = |r: &usize| {
+                        let p = point(x, y, k, 0.05 * *r as f32);
+                        at(p.0, p.1) >= DARK
+                    };
+                    (15..=24).filter(is_dark).count() >= 3 && !(22..=32).all(|r| is_dark(&r))
+                };
+                let sides = [[ANGLES - 1, 0, 1], [ANGLES / 2 - 1, ANGLES / 2, ANGLES / 2 + 1]];
+                let score = 0.5 * (closed + rim);
+                let h = Hit { step, x, y, score };
+                let on_stroke = |m: &Stem| {
+                    (m.x - x).abs() < 1.1 * s
+                        && m.top - 0.1 * s < y
+                        && m.bottom + 0.1 * s > y
+                        && m.bottom - m.top > 2.2 * s
+                };
+                let clear = |area: &[Span]| cover.mean(x, y, area) <= 0.35;
+                if sides.iter().all(|k| k.iter().filter(|&&k| thick(k)).count() >= 2)
+                    && (clear(&self.wide.left) || clear(&self.wide.right))
+                    && !strokes.iter().any(on_stroke)
+                    && self.has_ledgers(&h, &self.wide)
+                {
+                    hits.push(h);
+                }
+            }
+        }
+        hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+        let mut best: Vec<Hit> = Vec::new();
+        for h in hits {
+            let near = |o: &Hit| (o.x - h.x).abs() < 1.2 * s && (o.step - h.step).abs() < 2;
+            if !best.iter().any(near) {
+                best.push(h);
+            }
+        }
+        best.iter().map(|h| self.note(h, &self.whole, None)).collect()
     }
 
     /// Is there ink on the left and right of the place, but none in the middle?
