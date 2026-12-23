@@ -93,7 +93,7 @@ impl<'a> Finder<'a> {
         let mut groups: Vec<Vec<Stroke>> = Vec::new();
         for (i, stroke) in strokes.iter().enumerate() {
             // Each stroke is judged on its own: a stem can stand right next to a barline.
-            if self.carries_head(stroke) || self.is_ragged(&strokes, i) {
+            if self.carries_head(&strokes, i) || self.is_ragged(&strokes, i) {
                 continue;
             }
             match groups.last_mut() {
@@ -193,7 +193,8 @@ impl<'a> Finder<'a> {
     }
 
     /// Is there a notehead anywhere along the stroke, including above or below the staff?
-    fn carries_head(&self, stroke: &Stroke) -> bool {
+    fn carries_head(&self, strokes: &[Stroke], i: usize) -> bool {
+        let stroke = &strokes[i];
         const MIN_INK: f32 = 0.3;
         // Stems are much more frequent than pale barlines.
         let min_inside = if stroke.pale { 0.7 } else { 0.85 };
@@ -226,35 +227,49 @@ impl<'a> Finder<'a> {
         if (!connects_up && top < line_top - overhang) || (!connects_down && bottom > line_bottom + overhang) {
             return true;
         }
+        // There is no room for a head between the strokes of a repeat barline.
+        let narrow = 0.9 * self.s;
+        let room = |other: Option<&Stroke>| {
+            other.is_none_or(|o| (o.u0 - u1).max(u0 - o.u1) > narrow || !self.is_thick(o) && !self.is_thick(stroke))
+        };
+        let room_left = room(i.checked_sub(1).map(|i| &strokes[i]));
+        let room_right = room(strokes.get(i + 1));
         let from = if connects_up { line_top } else { top } - margin;
         let to = if connects_down { line_bottom } else { bottom } + margin;
         (-16..=16).any(|step| {
             let y = self.staff.step_y(step);
             (from..=to).contains(&y)
-                && [(u0 - reach, &self.head.left), (u1 + reach, &self.head.right)]
-                    .into_iter()
-                    .any(|(x, far)| {
-                        (0..12).any(|d| {
-                            let x = x + (d % 4 - 1) as f32 * 0.08 * self.s * if x < u0 { 1.0 } else { -1.0 };
-                            let y = y + (d / 4 - 1) as f32 * 0.12 * self.s;
-                            let inside = solid.mean(x, y, &self.head.inside);
-                            // White fields enclosed by barline, stem and lines are filled like the hole of a head.
-                            if cover.mean(x, y, &self.head.inside) < MIN_INK {
-                                return false;
-                            }
-                            // An accidental may touch the far side; then the head itself has to be clear.
-                            inside >= 0.93 || (inside >= min_inside && solid.mean(x, y, far) < 0.3)
-                        })
+                && [
+                    (u0 - reach, &self.head.left, room_left),
+                    (u1 + reach, &self.head.right, room_right),
+                ]
+                .into_iter()
+                .filter(|side| side.2)
+                .any(|(x, far, _)| {
+                    (0..12).any(|d| {
+                        let x = x + (d % 4 - 1) as f32 * 0.08 * self.s * if x < u0 { 1.0 } else { -1.0 };
+                        let y = y + (d / 4 - 1) as f32 * 0.12 * self.s;
+                        let inside = solid.mean(x, y, &self.head.inside);
+                        // White fields enclosed by barline, stem and lines are filled like the hole of a head.
+                        if cover.mean(x, y, &self.head.inside) < MIN_INK {
+                            return false;
+                        }
+                        // An accidental may touch the far side; then the head itself has to be clear.
+                        inside >= 0.93 || (inside >= min_inside && solid.mean(x, y, far) < 0.3)
                     })
+                })
         })
     }
 
-    fn classify(&self, group: &[Stroke]) -> Barline {
+    fn is_thick(&self, stroke: &Stroke) -> bool {
         const THICK: f32 = 0.3;
+        stroke.u1 - stroke.u0 >= (THICK * self.s).max(1.8 * self.staff.line_widths[1])
+    }
+
+    fn classify(&self, group: &[Stroke]) -> Barline {
         let (u0, u1) = (group[0].u0, group[group.len() - 1].u1);
-        let thick = |s: &Stroke| s.u1 - s.u0 >= (THICK * self.s).max(1.8 * self.staff.line_widths[1]);
         let (left, right) = (self.has_dots(u0, -1.0), self.has_dots(u1, 1.0));
-        let heavy = group.iter().any(thick);
+        let heavy = group.iter().any(|s| self.is_thick(s));
         let kind = match (left, right) {
             (true, true) => BarlineKind::RepeatBoth,
             (true, false) => BarlineKind::RepeatEnd,

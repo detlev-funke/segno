@@ -39,7 +39,7 @@ pub use dewarp::{DewarpOptions, StaffImage, dewarp};
 pub use durations::detect_durations;
 pub use dynamics::{Dynamic, detect_dynamics};
 pub use faint::{find_staves, turned, turns};
-pub use heads::{Candidate, HeadKind, Known, NoteHead, StemDirection, detect_heads};
+pub use heads::{Alternative, Candidate, HeadKind, Known, NoteHead, StemDirection, detect_heads};
 pub use musicxml::{Sound, sounds, to_musicxml};
 pub use recognize::{Page, Recognizer, recognize};
 pub use rests::{Rest, detect_rests};

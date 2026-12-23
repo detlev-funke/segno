@@ -10,7 +10,7 @@ use crate::dynamics::{Dynamic, detect_dynamics};
 use crate::faint::find_staves;
 use crate::heads::{Known, NoteHead, heads_on_staff, merge_heads};
 use crate::musicxml::sounds;
-use crate::rests::{Rest, detect_rests, without_dashes};
+use crate::rests::{Rest, detect_rests, free_doubtful, without_dashes};
 use crate::rhythm::{Printed, Rhythm, check_rhythm};
 use crate::signatures::{Clef, Meter, detect_clefs, detect_keys, detect_meter};
 use crate::staff::Staff;
@@ -122,7 +122,7 @@ impl Recognizer {
         corrections::clefs(&mut clefs, &by_hand.clefs, views);
         // The C clef contains strokes that look like a barline.
         barlines.retain(|b| b.u0 > clefs[b.staff].end || clefs[b.staff].score == 0.0);
-        complete_barlines(&systems, views, &mut barlines);
+        complete_barlines(&self.level, &systems, views, &mut barlines);
         unify_barlines(&systems, staves, &mut barlines);
         corrections::barlines(&mut barlines, &by_hand.barlines, views, &systems);
 
@@ -141,6 +141,7 @@ impl Recognizer {
         let old = clefs.iter().any(|c| c.old);
         let input = (barlines.clone(), old);
         let mut rests = cache.rests.get(input, |(bars, old)| detect_rests(views, bars, *old));
+        let doubtful: Vec<Rest> = rests.extract_if(.., |r| r.doubtful).collect();
         corrections::rests(&mut rests, &by_hand.rests, views, &barlines);
 
         let mut known = Known {
@@ -164,7 +165,13 @@ impl Recognizer {
             length: m.length(),
             certain: by_hand.meter.is_some(),
         });
+        let doubtful = free_doubtful(doubtful, &heads, &known, views);
+        known.rests.extend(doubtful);
         let rhythm = check_rhythm(staves, &known.barlines, &mut heads, &mut known.rests, printed);
+        known.rests.retain(|r| !r.doubtful);
+        known
+            .rests
+            .sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
         let mut curves = detect_curves(views, &systems, &heads, &known, &rhythm);
         corrections::curves(&mut curves, &by_hand.curves, views, &systems, &heads);
         let mut page = Page {

@@ -4,7 +4,7 @@
 //! The length is not read from the time signature, but is the one that most measures agree on.
 
 use crate::barlines::{Barline, BarlineKind};
-use crate::heads::{NoteHead, StemDirection};
+use crate::heads::{Alternative, HeadKind, NoteHead, StemDirection};
 use crate::rests::Rest;
 use crate::staff::Staff;
 
@@ -17,6 +17,8 @@ const MIN_SHARE: f32 = 0.5;
 /// Less is enough if the length is printed or no other one comes close.
 const MIN_PRINTED: f32 = 0.1;
 const MIN_CLEAR: f32 = 0.2;
+/// If triplets are counted as well.
+const MIN_TRIPLETS: f32 = 0.35;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fit {
@@ -55,6 +57,33 @@ pub fn duration(value: u32, dots: u32) -> u32 {
     2 * base - (base >> dots)
 }
 
+/// Another possible duration of an event.
+#[derive(Clone, Copy, Debug)]
+struct Change {
+    duration: u32,
+    cost: u32,
+    /// `None` for rests.
+    note: Option<Alternative>,
+}
+
+impl Change {
+    fn note(other: Alternative) -> Self {
+        Self {
+            duration: duration(other.value, other.dots),
+            cost: other.cost,
+            note: Some(other),
+        }
+    }
+
+    fn rest(rest: &Rest) -> Self {
+        Self {
+            duration: duration(rest.value, rest.dots),
+            cost: 1,
+            note: None,
+        }
+    }
+}
+
 /// Note, chord or rest.
 #[derive(Clone, Debug)]
 pub(crate) struct Event {
@@ -72,7 +101,7 @@ pub(crate) struct Event {
     /// Index of the rest or indices of the heads, and the duration they could have as well.
     pub rest: Option<usize>,
     pub heads: Vec<usize>,
-    alternative: Option<u32>,
+    alternatives: Vec<Change>,
 }
 
 /// Length of a measure according to the time signature. If it is certain, notes cannot contradict it.
@@ -93,13 +122,16 @@ pub fn check_rhythm(
     struct Measure {
         check: MeasureCheck,
         events: Vec<Event>,
+        /// Including the doubtful rests, with no duration.
+        all: Vec<Event>,
         may_be_short: bool,
     }
     let mut measures = Vec::new();
     for (i, staff) in staves.iter().enumerate() {
         let bars: Vec<&Barline> = barlines.iter().filter(|b| b.staff == i).collect();
         for m in 0..=bars.len() {
-            let events = events(staff, i, m, heads, rests);
+            let all = events(staff, i, m, heads, rests);
+            let events: Vec<Event> = all.iter().filter(|e| e.duration > 0).cloned().collect();
             if events.is_empty() {
                 continue;
             }
@@ -118,12 +150,25 @@ pub fn check_rhythm(
                     fit: Fit::Wrong,
                 },
                 events,
+                all,
                 may_be_short: first || last,
             });
         }
     }
-    let support = |length: u32| measures.iter().filter(|m| fits(&m.events, length)).count();
-    let best = LENGTHS.iter().map(|n| n * WHOLE / 16).max_by_key(|&n| support(n));
+    let lengths = LENGTHS.map(|n| n * WHOLE / 16);
+    let supports = |with_triplets: bool| {
+        lengths.map(|length| {
+            let good =
+                |m: &&Measure| fits(&m.events, length) || with_triplets && choose_triplets(&m.events, length).is_some();
+            (length, measures.iter().filter(good).count())
+        })
+    };
+    let plain = supports(false);
+    let support = |length: u32| match plain.iter().find(|p| p.0 == length) {
+        Some(p) => p.1,
+        None => measures.iter().filter(|m| fits(&m.events, length)).count(),
+    };
+    let best = lengths.iter().copied().max_by_key(|&n| support(n));
     // The time signature wins unless the notes clearly contradict it.
     let certain = printed.filter(|p| p.certain).map(|p| p.length);
     let printed = printed
@@ -132,14 +177,21 @@ pub fn check_rhythm(
     let share = |n: u32| support(n) as f32 / measures.len().max(1) as f32;
     // Without a time signature, no other length may be nearly as good.
     let clear = |&n: &u32| {
-        let others = LENGTHS.iter().map(|k| k * WHOLE / 16).filter(|&k| k != n);
+        let others = lengths.iter().copied().filter(|&k| k != n);
         share(n) >= MIN_SHARE || share(n) >= MIN_CLEAR && share(n) >= 2.5 * others.map(share).fold(0.0, f32::max)
     };
     let length = certain.or_else(|| printed.filter(|&n| share(n) >= MIN_PRINTED).or(best.filter(clear)));
+    // Triplets without a printed 3 leave few measures that fit as they are.
+    let length = length.or_else(|| {
+        let mut all = supports(true);
+        all.sort_by_key(|p| std::cmp::Reverse(p.1));
+        let share = |k: usize| all[k].1 as f32 / measures.len().max(1) as f32;
+        (share(0) >= MIN_TRIPLETS && share(0) >= 1.5 * share(1)).then_some(all[0].0)
+    });
     let checks = measures.into_iter().map(|m| {
         let fit = match length {
             Some(n) if fits(&m.events, n) => Fit::Exact,
-            Some(n) if correct(&m.events, n, heads) || triplets(&m.events, n, heads, rests) => Fit::Corrected,
+            Some(n) if correct(&m.all, n, heads, rests) || triplets(&m.events, n, heads, rests) => Fit::Corrected,
             Some(n) if m.may_be_short && m.check.sum < n || second_voice_pauses(&m.events, n) => Fit::Partial,
             Some(n) if uneven_split(&m.events, n, near(&staves[m.check.staff])).is_some() => Fit::Partial,
             _ => Fit::Wrong,
@@ -184,7 +236,7 @@ pub(crate) fn events(staff: &Staff, index: usize, measure: usize, heads: &[NoteH
                 triplet: h.triplet,
                 rest: None,
                 heads: vec![k],
-                alternative: h.alternative.map(|v| duration(v, h.dots)),
+                alternatives: h.alternatives.iter().map(|&a| Change::note(a)).collect(),
             };
             notes.push((h, event));
         }
@@ -195,14 +247,17 @@ pub(crate) fn events(staff: &Staff, index: usize, measure: usize, heads: &[NoteH
         .map(|(k, r)| Event {
             x: r.x,
             stem: None,
-            duration: duration(r.value, r.dots) * if r.triplet { 2 } else { 3 } / 3,
+            duration: match r.doubtful {
+                true => 0,
+                false => duration(r.value, r.dots) * if r.triplet { 2 } else { 3 } / 3,
+            },
             full_rest: r.value == 1,
             cue: false,
             joined: false,
             triplet: r.triplet,
             rest: Some(k),
             heads: Vec::new(),
-            alternative: None,
+            alternatives: r.doubtful.then(|| Change::rest(r)).into_iter().collect(),
         });
     let mut out: Vec<Event> = notes.into_iter().map(|n| n.1).chain(rests).collect();
     out.sort_by(|a, b| a.x.total_cmp(&b.x));
@@ -216,41 +271,79 @@ fn fits(events: &[Event], length: u32) -> bool {
     fill(events, length) || without_cue.len() < events.len() && fill(&without_cue, length)
 }
 
-/// Tries the alternative durations, as few as possible, and applies them if the measure adds up then.
-fn correct(events: &[Event], length: u32, heads: &mut [NoteHead]) -> bool {
-    const MAX_DOUBTFUL: usize = 6;
-    let doubtful: Vec<usize> = (0..events.len()).filter(|&i| events[i].alternative.is_some()).collect();
-    if doubtful.len() > MAX_DOUBTFUL {
-        return false;
+/// Tries the alternative durations, the likely ones first, and applies them if the measure adds up then.
+fn correct(events: &[Event], length: u32, heads: &mut [NoteHead], rests: &mut [Rest]) -> bool {
+    const MAX_COST: u32 = 4;
+    /// With more doubtful notes, only small changes are tried.
+    const MAX_DOUBTFUL: usize = 10;
+    let doubtful: Vec<usize> = (0..events.len())
+        .filter(|&i| !events[i].alternatives.is_empty())
+        .collect();
+    let max = if doubtful.len() > MAX_DOUBTFUL { 2 } else { MAX_COST };
+    for cost in 1..=max {
+        let mut found = Vec::new();
+        choose(events, &doubtful, cost, &mut Vec::new(), &mut |choice| {
+            let mut changed = events.to_vec();
+            for &(e, k) in choice {
+                changed[e].duration = events[e].alternatives[k].duration;
+            }
+            changed.retain(|e| e.duration > 0);
+            if fits(&changed, length) {
+                found.push(choice.to_vec());
+            }
+        });
+        // If several notes could be the wrong one, the measure stays marked.
+        if found.len() > 1 {
+            return false;
+        }
+        let Some(choice) = found.pop() else { continue };
+        for (e, k) in choice {
+            if let Some(r) = events[e].rest {
+                rests[r].doubtful = false;
+            }
+            if let Some(other) = events[e].alternatives[k].note {
+                events[e].heads.iter().for_each(|&h| set_value(&mut heads[h], other));
+            }
+        }
+        return true;
     }
-    let mut sets: Vec<u32> = (1..1 << doubtful.len()).collect();
-    sets.sort_by_key(|s| s.count_ones());
-    let chosen = |set: u32| {
-        doubtful
+    false
+}
+
+/// Calls `test` for all choices of alternatives (event, index) with exactly this total cost.
+fn choose(
+    events: &[Event],
+    doubtful: &[usize],
+    cost: u32,
+    choice: &mut Vec<(usize, usize)>,
+    test: &mut impl FnMut(&[(usize, usize)]),
+) {
+    if cost == 0 {
+        return test(choice);
+    }
+    for (i, &e) in doubtful.iter().enumerate() {
+        for (k, other) in events[e]
+            .alternatives
             .iter()
             .enumerate()
-            .filter(move |(i, _)| set >> i & 1 == 1)
-            .map(|(_, &e)| e)
-    };
-    let works = |set: &&u32| {
-        let mut changed = events.to_vec();
-        for e in chosen(**set) {
-            changed[e].duration = events[e].alternative.unwrap_or(events[e].duration);
+            .filter(|(_, a)| a.cost <= cost)
+        {
+            choice.push((e, k));
+            choose(events, &doubtful[i + 1..], cost - other.cost, choice, test);
+            choice.pop();
         }
-        fits(&changed, length)
-    };
-    let Some(&set) = sets.iter().find(works) else {
-        return false;
-    };
-    // If several notes could be the wrong one, the measure stays marked.
-    let equal = |other: &&u32| **other != set && other.count_ones() == set.count_ones() && works(other);
-    if sets.iter().any(|other| equal(&other)) {
-        return false;
     }
-    for h in chosen(set).flat_map(|e| events[e].heads.iter()) {
-        heads[*h].value = heads[*h].alternative.unwrap_or(heads[*h].value);
-    }
-    true
+}
+
+fn set_value(head: &mut NoteHead, other: Alternative) {
+    head.value = other.value;
+    head.dots = other.dots;
+    let kind = if other.value == 2 {
+        HeadKind::Hollow
+    } else {
+        HeadKind::Filled
+    };
+    head.kind.sort_by_key(|k| k.value != kind);
 }
 
 /// Notes that can be triplets, although no 3 has been read: three equal notes under a beam, or several times three.
@@ -267,11 +360,11 @@ fn triplet_groups(events: &[Event]) -> Vec<(Vec<usize>, u32)> {
         }
     }
     let normal = |e: &Event| e.duration * if e.triplet { 3 } else { 2 } / 2;
-    // A note that has been misread may become equal to the others.
+    // One of six notes may have been misread. With only three, too many measures would add up by chance.
     let equal = |g: &[usize]| {
-        let like = |i: usize, d: u32| normal(&events[i]) == d || events[i].alternative == Some(d);
+        let like = |i: usize, d: u32| normal(&events[i]) == d || events[i].alternatives.iter().any(|a| a.duration == d);
         let misread = |d: u32| g.iter().filter(|&&i| normal(&events[i]) != d).count();
-        let all = |&d: &u32| g.iter().all(|&i| like(i, d)) && 3 * misread(d) <= g.len();
+        let all = |&d: &u32| g.iter().all(|&i| like(i, d)) && 6 * misread(d) <= g.len();
         g.iter().map(|&i| normal(&events[i])).find(all)
     };
     let short = |d: u32| d <= WHOLE / 8 && d.is_multiple_of(3) && (d / 3).is_power_of_two();
@@ -282,8 +375,12 @@ fn triplet_groups(events: &[Event]) -> Vec<(Vec<usize>, u32)> {
         let rest = |i: &usize| events[*i].rest.is_some() && normal(&events[*i]) == duration;
         g.extend((first..last).filter(rest));
         if g.len() % 3 == 2 && g.len() < 6 {
-            let next = |i: Option<usize>| i.filter(|&i| i < events.len() && rest(&i));
-            g.push(next(first.checked_sub(1)).or(next(Some(last + 1)))?);
+            // Notes of the other voice can stand in between.
+            let stem = events[first].stem;
+            let other = |i: &usize| events[*i].stem.is_some() && events[*i].stem != stem;
+            let before = (0..first).rev().find(|i| !other(i)).filter(rest);
+            let after = (last + 1..events.len()).find(|i| !other(i)).filter(rest);
+            g.push(before.or(after)?);
         }
         g.sort_unstable();
         g.len().is_multiple_of(3).then_some((g, duration))
@@ -298,12 +395,12 @@ fn triplet_groups(events: &[Event]) -> Vec<(Vec<usize>, u32)> {
     out.into_iter().filter_map(triple).collect()
 }
 
-/// Makes groups of notes triplets if the measure adds up only then.
-fn triplets(events: &[Event], length: u32, heads: &mut [NoteHead], rests: &mut [Rest]) -> bool {
+/// Events that become triplets, and the normal duration of each, if the measure adds up only then.
+fn choose_triplets(events: &[Event], length: u32) -> Option<Vec<(usize, u32)>> {
     const MAX_GROUPS: usize = 6;
     let groups = triplet_groups(events);
     if groups.is_empty() || groups.len() > MAX_GROUPS {
-        return false;
+        return None;
     }
     let chosen = |set: u32| {
         let own = groups.iter().enumerate().filter(move |(k, _)| set >> k & 1 == 1);
@@ -321,12 +418,23 @@ fn triplets(events: &[Event], length: u32, heads: &mut [NoteHead], rests: &mut [
         (1..all).filter(|&set| works(set)).collect()
     };
     // If different groups could be the triplets, the measure stays marked.
-    let &[set] = found.as_slice() else { return false };
-    for (i, normal) in chosen(set) {
+    let &[set] = found.as_slice() else { return None };
+    Some(chosen(set).collect())
+}
+
+/// Makes groups of notes triplets if the measure adds up only then.
+fn triplets(events: &[Event], length: u32, heads: &mut [NoteHead], rests: &mut [Rest]) -> bool {
+    let Some(chosen) = choose_triplets(events, length) else {
+        return false;
+    };
+    for (i, normal) in chosen {
         let misread = !events[i].triplet && events[i].duration != normal;
         for &h in &events[i].heads {
             heads[h].triplet = true;
-            heads[h].value = heads[h].alternative.filter(|_| misread).unwrap_or(heads[h].value);
+            let other = events[i].alternatives.iter().find(|a| misread && a.duration == normal);
+            if let Some(other) = other.and_then(|a| a.note) {
+                set_value(&mut heads[h], other);
+            }
         }
         if let Some(r) = events[i].rest {
             rests[r].triplet = true;
@@ -375,7 +483,19 @@ fn splits(events: &[Event], length: u32) -> Vec<Vec<bool>> {
             let part: u32 = free.iter().filter(|&&i| second[i]).map(|&i| events[i].duration).sum();
             (up + total - part == length && down + part == length).then_some(second)
         })
+        .chain(shared_rests(events, length))
         .collect()
+}
+
+/// Two voices for which the same rests count.
+fn shared_rests(events: &[Event], length: u32) -> Option<Vec<bool>> {
+    let sum =
+        |stem: Option<StemDirection>| -> u32 { events.iter().filter(|e| e.stem == stem).map(|e| e.duration).sum() };
+    let shared = sum(None);
+    let rests = events.iter().filter(|e| e.stem.is_none()).all(|e| e.rest.is_some());
+    let voice = |d: StemDirection| sum(Some(d)) > 0 && sum(Some(d)) + shared == length;
+    let both = shared > 0 && rests && voice(StemDirection::Up) && voice(StemDirection::Down);
+    both.then(|| events.iter().map(|e| e.stem == Some(StemDirection::Down)).collect())
 }
 
 /// Do two events start at the same time?
@@ -491,7 +611,7 @@ mod tests {
             triplet: false,
             rest: None,
             heads: Vec::new(),
-            alternative: None,
+            alternatives: Vec::new(),
         }
     }
 
@@ -508,5 +628,34 @@ mod tests {
         let double = [event(up, 2, 0), event(down, 1, 0), event(None, 2, 0)];
         assert!(fill(&double, WHOLE));
         assert!(!fill(&double[..2], WHOLE));
+    }
+
+    /// Beamed notes with the stem down.
+    fn beamed(values: &[u32]) -> Vec<Event> {
+        let last = values.len() - 1;
+        let note = |(i, &value): (usize, &u32)| Event {
+            joined: i < last,
+            ..event(Some(StemDirection::Down), value, 0)
+        };
+        values.iter().enumerate().map(note).collect()
+    }
+
+    #[test]
+    fn triplets_come_from_the_measure_length() {
+        let quarter = event(Some(StemDirection::Down), 4, 0);
+        let mut events = beamed(&[8, 8, 8]);
+        events.push(quarter.clone());
+        let chosen = choose_triplets(&events, WHOLE / 2).unwrap();
+        assert_eq!(chosen, vec![(0, WHOLE / 8), (1, WHOLE / 8), (2, WHOLE / 8)]);
+        assert!(choose_triplets(&events, 5 * WHOLE / 8).is_none());
+        // A wrong note elsewhere must not turn an ordinary group into a triplet.
+        let mut events = beamed(&[16, 16, 8]);
+        events[2].alternatives = vec![Change::note(Alternative {
+            value: 16,
+            dots: 0,
+            cost: 1,
+        })];
+        events.push(quarter);
+        assert!(choose_triplets(&events, 3 * WHOLE / 8).is_none());
     }
 }

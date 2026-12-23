@@ -402,6 +402,7 @@ pub(crate) fn rests(rests: &mut Vec<Rest>, changes: &[Change<RestAt>], views: &[
             view: view.geometry.from_page(x, y),
             view_half_width: w * view.spacing,
             score: 1.0,
+            doubtful: false,
             manual: true,
         })
     };
@@ -475,7 +476,7 @@ pub(crate) fn notes(heads: &mut Vec<NoteHead>, changes: &[Change<NoteAt>], views
             value: new.value,
             dots: new.dots,
             beam: new.beam && new.value > 4,
-            alternative: None,
+            alternatives: Vec::new(),
             triplet: new.triplet,
             view: at,
             tip,

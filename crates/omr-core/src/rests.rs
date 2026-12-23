@@ -1,8 +1,9 @@
 //! Rests, detected before the noteheads: the hook of a quarter rest looks like a small head on a stem.
 
+use crate::accidentals::Accidental;
 use crate::barlines::{Barline, measure_index};
 use crate::glyphs;
-use crate::heads::NoteHead;
+use crate::heads::{Known, NoteHead};
 use crate::shapes::{self, Match, Shapes, Symbol};
 use crate::symbols::{CleanStaff, Span};
 
@@ -29,6 +30,8 @@ pub struct Rest {
     pub(crate) view_half_width: f32,
     /// Quality of the match, 0..1.
     pub score: f32,
+    /// Too vague to count, unless the measure needs exactly this rest.
+    pub(crate) doubtful: bool,
     /// Set by hand, see [`crate::corrections`].
     pub manual: bool,
 }
@@ -46,6 +49,9 @@ const REACH: i32 = 6;
 /// Minimum quality of whole and half rests; the lower one holds where nothing else is printed.
 const MIN_BLOCK: f32 = 0.72;
 const MIN_PALE_BLOCK: f32 = 0.4;
+/// The same for the others.
+const MIN_SHAPE: f32 = 0.5;
+const MIN_DOUBTFUL: f32 = 0.3;
 
 /// Whole and half rests are plain rectangles: filled up to the corners, unlike heads, and with nothing
 /// beside them, unlike beams.
@@ -120,6 +126,39 @@ fn is_alone(staff: &CleanStaff, m: &Match) -> bool {
     mean(-far, -near) <= MAX_INK && mean(near, far) <= MAX_INK
 }
 
+/// Moves the doubtful rests out of `rests` if nothing else is printed there.
+pub(crate) fn free_doubtful(
+    doubtful: Vec<Rest>,
+    heads: &[NoteHead],
+    known: &Known,
+    staves: &[CleanStaff],
+) -> Vec<Rest> {
+    let free = |r: &Rest| {
+        let s = staves[r.staff].spacing;
+        let (x, y) = r.view;
+        let beside = |x0: f32, x1: f32| x1 < x - r.view_half_width || x0 > x + r.view_half_width;
+        let own = heads.iter().filter(|h| h.staff == r.staff);
+        let near_head = own.clone().any(|h| {
+            let half = 0.65 * h.size * s;
+            let height = r.half_height * r.view_half_width / r.half_width;
+            !beside(h.view.0 - half, h.view.0 + half) && (h.view.1 - y).abs() < height + 0.5 * s
+        });
+        let stem = |h: &NoteHead| {
+            h.tip
+                .is_some_and(|(tx, ty)| !beside(tx, tx) && (ty.min(h.view.1)..ty.max(h.view.1)).contains(&y))
+        };
+        let sign =
+            |a: &Accidental| a.staff == r.staff && !beside(a.view[0], a.view[2]) && (a.view[1]..a.view[3]).contains(&y);
+        let mark = known.dynamics.iter().any(|d| d.contains(r.x, r.y));
+        !near_head
+            && !own.clone().any(stem)
+            && !known.accidentals.iter().any(sign)
+            && !mark
+            && !known.rests.iter().any(|o| o.contains(r.x, r.y))
+    };
+    doubtful.into_iter().filter(free).collect()
+}
+
 /// Drops the dashes right above or below noteheads: the note is to be held for its full length.
 pub(crate) fn without_dashes(rests: &mut Vec<Rest>, heads: &[NoteHead], staves: &[CleanStaff]) {
     /// Vertical distance of the centers in staff spacings.
@@ -152,7 +191,7 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
             rows,
             open: false,
             ends: true,
-            min: if v <= 2 { MIN_PALE_BLOCK } else { 0.5 },
+            min: if v <= 2 { MIN_PALE_BLOCK } else { MIN_DOUBTFUL },
             // A sixteenth rest contains an eighth rest.
             bonus: if v == 16 { 0.3 } else { 0.0 },
         }
@@ -186,6 +225,7 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
                 view,
                 view_half_width: m.half_width,
                 score: m.score,
+                doubtful: VALUES[m.symbol] > 2 && m.score < MIN_SHAPE,
                 manual: false,
             });
         }

@@ -67,9 +67,38 @@ pub(crate) fn continued(views: &[CleanStaff], from: usize, (x, y): (f32, f32), t
     (x, views[to].staff.center_y(x))
 }
 
+/// If the barlines of an instrument connect its staves, one that does not is a stem.
+fn drop_unconnected(level: &GrayImage, systems: &[System], views: &[CleanStaff], barlines: &mut Vec<Barline>) {
+    const MIN_LINES: usize = 3;
+    const MIN_SHARE: f32 = 0.7;
+    const CONNECTED: f32 = 0.85;
+    const APART: f32 = 0.5;
+    let mut stems: Vec<(usize, f32)> = Vec::new();
+    for i in systems.iter().flat_map(|s| &s.parts).flat_map(|p| p.start..p.end - 1) {
+        let (a, b) = (&views[i].staff, &views[i + 1].staff);
+        let ink = |from: (f32, f32), to: (f32, f32)| ink_between(level, a, b, from, to, 0.5);
+        let upper = barlines.iter().filter(|p| p.staff == i);
+        let upper = upper.map(|p| (*p, ink((p.x, p.y), continued(views, i, (p.x, p.y), i + 1))));
+        let lower = barlines.iter().filter(|q| q.staff == i + 1);
+        let lower = lower.map(|q| (*q, ink(continued(views, i + 1, (q.x, q.y), i), (q.x, q.y))));
+        let all: Vec<(Barline, f32)> = upper.chain(lower).collect();
+        let connected = all.iter().filter(|b| b.1 >= CONNECTED).count();
+        if connected >= 2 * MIN_LINES && connected as f32 >= MIN_SHARE * all.len() as f32 {
+            stems.extend(all.iter().filter(|b| b.1 < APART).map(|(b, _)| (b.staff, b.x)));
+        }
+    }
+    barlines.retain(|b| !stems.contains(&(b.staff, b.x)));
+}
+
 /// Barlines go through all staves of a system. Adds those that are missing in some of them, if there is a stroke in
 /// the right place.
-pub(crate) fn complete_barlines(systems: &[System], views: &[CleanStaff], barlines: &mut Vec<Barline>) {
+pub(crate) fn complete_barlines(
+    level: &GrayImage,
+    systems: &[System],
+    views: &[CleanStaff],
+    barlines: &mut Vec<Barline>,
+) {
+    drop_unconnected(level, systems, views, barlines);
     let mut added = Vec::new();
     for system in systems {
         for i in system.staves.clone() {
@@ -186,10 +215,15 @@ fn barlines_run_through(level: &GrayImage, staves: &[Staff], barlines: &[Barline
 /// up to `reach` staff spacings to the side.
 fn line_between(level: &GrayImage, a: &Staff, b: &Staff, from: (f32, f32), to: (f32, f32), reach: f32) -> bool {
     const MIN_INK: f32 = 0.9;
+    ink_between(level, a, b, from, to, reach) >= MIN_INK
+}
+
+/// Share of the gap between the staves that this line covers, 1 if there is no gap.
+fn ink_between(level: &GrayImage, a: &Staff, b: &Staff, from: (f32, f32), to: (f32, f32), reach: f32) -> f32 {
     let s = a.spacing_at(from.0);
     let (y0, y1) = (a.y_at(2.0, from.0) + 0.3 * s, b.y_at(-2.0, to.0) - 0.3 * s);
     if y1 <= y0 {
-        return false;
+        return 1.0;
     }
     let n = (y1 - y0).ceil() as usize;
     let dark = |x: f32, y: f32| {
@@ -210,7 +244,7 @@ fn line_between(level: &GrayImage, a: &Staff, b: &Staff, from: (f32, f32), to: (
         (0..n).filter(hit).count() as f32 / n as f32
     };
     let steps = (reach * s) as i32;
-    (-steps..=steps).any(|d| ink(d as f32) >= MIN_INK)
+    (-steps..=steps).map(|d| ink(d as f32)).fold(0.0, f32::max)
 }
 
 #[cfg(test)]

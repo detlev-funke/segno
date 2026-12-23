@@ -1,7 +1,7 @@
 //! Note values: beams, flags and augmentation dots of the notes that have been found.
 
 use crate::barlines::{Barline, BarlineKind};
-use crate::heads::{HeadKind, Known, NoteHead, StemDirection};
+use crate::heads::{Alternative, HeadKind, Known, NoteHead, StemDirection};
 use crate::symbols::{CleanStaff, Span, spans};
 
 /// Coverage from which a pixel counts as ink.
@@ -12,14 +12,20 @@ const DARK_FLAG: f32 = 0.65;
 const BEAM: f32 = 0.5;
 const BEAM_DISTANCE: f32 = 0.75;
 const MAX_BEAMS: usize = 4;
+/// Probabilities from which another kind of head is considered if the measure does not add up.
+const LIKELY: f32 = 0.15;
+const POSSIBLE: f32 = 0.03;
 
 /// Sets `value`, `dots` and `beam` of the heads and `dots` of the rests, except for those set by hand.
 pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [NoteHead]) {
     let mut rest_dots = Vec::new();
+    // Other values with their cost for each head.
+    let mut others: Vec<Vec<(u32, u32)>> = vec![Vec::new(); heads.len()];
     for (i, staff) in staves.iter().enumerate() {
         let bars: Vec<&Barline> = known.barlines.iter().filter(|b| b.staff == i).collect();
         let stems = stems(staff, i, heads);
         let mut occupied = occupied(staff, i, heads, known);
+        let old = known.clefs.iter().any(|c| c.old);
         let marks = Marks { staff, bars: &bars };
         let beams = marks.beams(&stems);
         for (k, stem) in stems.iter().enumerate() {
@@ -43,7 +49,31 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                 let filled = heads[h].kind[0].value == HeadKind::Filled;
                 heads[h].value = if filled { 4 << count } else { 2 };
                 heads[h].beam = beams[k].next;
-                heads[h].alternative = doubt.filter(|_| filled).map(|n| 4 << n);
+                let p = |kind: HeadKind| heads[h].kind.iter().find(|k| k.value == kind).map_or(0.0, |k| k.p);
+                let cost = |p: f32| 1 + (p < LIKELY) as u32 + (p < POSSIBLE) as u32;
+                let flags = doubt.map(|n| (4 << n, 1));
+                others[h] = if filled {
+                    let hollow = (count == 0).then(|| (2, cost(p(HeadKind::Hollow))));
+                    // Something else next to the stem can look like a flag.
+                    let flags_only = beams[k].count == 0 && count > 0;
+                    let fewer = flags_only.then(|| (4 << (count - 1), if count > 1 { 1 } else { 3 }));
+                    // Short extra beams are easy to miss.
+                    let more = (beams[k].count > 0).then(|| (4 << (count + 1), 2));
+                    let mut all: Vec<(u32, u32)> = flags.into_iter().chain(fewer).chain(hollow).chain(more).collect();
+                    all.dedup();
+                    all
+                } else {
+                    // Half notes have no flags, so the head may be a blurred black one.
+                    let n = count.max(doubt.unwrap_or(0));
+                    let black = (n == 0).then(|| (4, cost(p(HeadKind::Filled))));
+                    (n > 0).then_some((4 << n, 1)).into_iter().chain(black).collect()
+                };
+            }
+        }
+        for (h, others) in heads.iter().zip(&mut others) {
+            if h.staff == i && h.stem.is_none() {
+                // Broken stems are easy to miss.
+                *others = vec![(2, 2)];
             }
         }
         // A stem that was missed or mistaken leaves a quarter in the middle of a beamed group. In a second voice
@@ -53,15 +83,15 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                 .iter()
                 .find(|s| s.sign == stem.sign && s.x - stem.x > 0.6 * staff.spacing);
             let Some(next) = next else { continue };
-            let within = |h: &&mut NoteHead| {
+            let within = |h: &NoteHead| {
                 let inside = h.view.0 > stem.x && h.view.0 < next.x - 0.3 * staff.spacing;
                 h.staff == i && !h.manual && h.value == 4 && h.stem.is_some() && inside
             };
-            heads
-                .iter_mut()
-                .filter(within)
-                .for_each(|h| h.alternative = Some(4 << beams[k].count));
+            let within = (0..heads.len()).filter(|&h| within(&heads[h]));
+            within.for_each(|h| others[h] = vec![(4 << beams[k].count, 1)]);
         }
+        // Dots that are larger than usual count only if the measure needs them.
+        let mut blurred: Vec<((f32, f32), u32)> = Vec::new();
         for h in heads.iter_mut().filter(|h| h.staff == i && !h.manual) {
             if h.stem.is_none() {
                 h.value = 1;
@@ -69,7 +99,48 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             let (x, y) = h.view;
             // Dots stand in a space: next to the head, or above or below the line it is on.
             let shifts: &[f32] = if h.step % 2 == 0 { &[-0.5, 0.5] } else { &[0.0] };
-            h.dots = marks.dots(&occupied, x + 0.62 * h.size * staff.spacing, y, shifts);
+            let edge = x + 0.62 * h.size * staff.spacing;
+            h.dots = marks.dots(&occupied, edge, y, shifts, old);
+            if h.dots == 0 && !old {
+                blurred.push((h.view, marks.dots(&occupied, edge, y, shifts, true)));
+            }
+        }
+        // Most often a short beam belongs to a dotted neighbor.
+        let dotted = |k: usize| {
+            stems
+                .get(k)
+                .is_some_and(|s: &Stem| s.heads.iter().any(|&h| heads[h].dots == 1))
+        };
+        for k in (0..stems.len()).filter(|&k| beams[k].count > 0) {
+            let before = k > 0 && beams[k - 1].next && dotted(k - 1);
+            if before || beams[k].next && dotted(k + 1) {
+                for &h in &stems[k].heads {
+                    others[h]
+                        .iter_mut()
+                        .filter(|o| o.0 > 4 << beams[k].count)
+                        .for_each(|o| o.1 = 1);
+                }
+            }
+        }
+        let own = heads.iter_mut().zip(&others).filter(|(h, _)| h.staff == i && !h.manual);
+        for (h, others) in own {
+            let (value, dots) = (h.value, h.dots);
+            let other = |value: u32, dots: u32, cost: u32| Alternative { value, dots, cost };
+            h.alternatives = others.iter().map(|&(v, cost)| other(v, dots, cost)).collect();
+            if dots > 0 {
+                // The end of a flag looks like a dot.
+                let flag = value >= 8 && !h.beam && h.stem == Some(StemDirection::Up);
+                let cost = if flag { 1 } else { 2 + h.beam as u32 };
+                h.alternatives.push(other(value, 0, cost));
+                let both = others.iter().map(|&(v, c)| other(v, 0, c + cost));
+                h.alternatives.extend(both);
+            }
+            let large = blurred.iter().find(|b| b.0 == h.view).map_or(0, |b| b.1);
+            if large > 0 {
+                h.alternatives.push(other(value, large, 1));
+                let both = others.iter().map(|&(v, c)| other(v, large, c + 1));
+                h.alternatives.extend(both);
+            }
         }
         for (k, r) in known
             .rests
@@ -78,7 +149,10 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             .filter(|(_, r)| r.staff == i && !r.manual)
         {
             let y = staff.step_y(r.step);
-            rest_dots.push((k, marks.dots(&occupied, r.view.0 + r.view_half_width, y, &[-0.5, 0.5])));
+            rest_dots.push((
+                k,
+                marks.dots(&occupied, r.view.0 + r.view_half_width, y, &[-0.5, 0.5], old),
+            ));
         }
     }
     for (k, dots) in rest_dots {
@@ -187,21 +261,29 @@ impl Marks<'_> {
             let [(left, left_slope), (right, right_slope)] = sides[i];
             let mut count = left.max(right);
             // Short extra beams reach only a little to one side.
+            let mut last = self.offset(count.max(1) as usize - 1, stem.size);
             while count > 0 && (count as usize) < MAX_BEAMS {
                 let hook = |side: f32, slope: f32| {
-                    let length = 0.7 * s * stem.size;
-                    let (x0, x1) = (stem.x + side * 0.2 * s, stem.x + side * length);
-                    let y = stem.tip + stem.sign * self.offset(count as usize, stem.size);
-                    (-3..=3).any(|d| {
-                        let y = y + d as f32 * 0.06 * s;
-                        let at = |x: f32| y + slope * (x - stem.x);
-                        self.is_band((x0, at(x0)), (x1, at(x1)), stem.size)
-                    })
+                    let (x0, x1) = (stem.x + side * 0.2 * s, stem.x + side * 0.7 * s * stem.size);
+                    let at = |x: f32, d: f32| stem.tip + stem.sign * d + slope * (x - stem.x);
+                    let band = |d: &f32| self.is_band((x0, at(x0, *d)), (x1, at(x1, *d)), stem.size);
+                    let next = last + BEAM_DISTANCE * stem.size * s;
+                    let step = |i: i32| next + i as f32 * 0.06 * s;
+                    // Thick beams are further apart, but then the space between them has to be visible.
+                    let free = |d: f32| {
+                        let x = (x0 + x1) / 2.0;
+                        let rows = (last as i32..d as i32).map(|d| at(x, d as f32).max(0.0) as usize);
+                        rows.filter(|&y| self.staff.cover.known(y) && y < self.staff.cover.height())
+                            .any(|y| self.staff.cover.at(x as usize, y) < DARK)
+                    };
+                    let far = || (4..=8).map(step).find(|d| band(d) && free(*d));
+                    (-3..=3).map(step).find(band).or_else(far)
                 };
-                let found = (left > 0 && hook(-1.0, left_slope)) || (right > 0 && hook(1.0, right_slope));
-                if !found {
+                let left = (left > 0).then(|| hook(-1.0, left_slope)).flatten();
+                let Some(d) = left.or_else(|| (right > 0).then(|| hook(1.0, right_slope)).flatten()) else {
                     break;
-                }
+                };
+                last = d;
                 count += 1;
             }
             out[i].count = count;
@@ -316,22 +398,65 @@ impl Marks<'_> {
         counts.sort_unstable_by(|a, b| b.cmp(a));
         let count = if counts[3] == 0 { 0 } else { counts[1] };
         let other = counts.iter().copied().find(|&n| n > 0 && n != count);
-        (count, other.filter(|_| count > 0))
+        if count == 0 {
+            return (0, self.is_thin_flag(stem).then_some(1));
+        }
+        (count, other)
+    }
+
+    /// Is there a thin line that leaves the stem below its free end and goes on beside it?
+    fn is_thin_flag(&self, stem: &Stem) -> bool {
+        const DARK_THIN: f32 = 0.4;
+        let cover = &self.staff.cover;
+        let s = self.staff.spacing * stem.size;
+        let dark = |x: f32, y: f32| (x as usize) < cover.width() && cover.at(x as usize, y as usize) >= DARK_THIN;
+        // Free space beside the stem in a row, and the line behind it.
+        let gap = |y: f32| {
+            let mut columns = (0..(1.6 * s) as i32).map(|i| stem.x + i as f32);
+            let from = columns.find(|&x| !dark(x, y))? - stem.x;
+            let to = columns.find(|&x| dark(x, y)).map(|x| x - stem.x);
+            let width = columns.take_while(|&x| dark(x, y)).count() as f32;
+            Some((from, to.filter(|_| width < 0.7 * s)))
+        };
+        // Attached to the stem in the row before the line begins, and then its last place and number of rows.
+        let mut attached = false;
+        let mut line: Option<(f32, f32, u32)> = None;
+        for d in 0..((stem.head - stem.tip).abs() - 0.5 * s).max(0.0) as i32 {
+            let y = stem.tip + stem.sign * d as f32;
+            if y < 0.0 || y as usize >= cover.height() || !cover.known(y as usize) {
+                continue;
+            }
+            let d = d as f32;
+            let found = gap(y);
+            line = match (line, found) {
+                (Some((x, last, n)), Some((_, Some(to)))) if (to - x).abs() <= 2.0 + 0.8 * (d - last) => {
+                    Some((to, d, n + 1))
+                }
+                (Some((_, last, n)), _) if n as f32 >= 0.7 * s || d - last <= 2.0 => line,
+                (_, Some((_, Some(to)))) if attached && to <= 0.8 * s => Some((to, d, 1)),
+                _ => None,
+            };
+            attached = found.is_none_or(|(from, _)| from >= 0.4 * s);
+        }
+        line.is_some_and(|l| l.2 as f32 >= 0.7 * s)
     }
 
     /// Augmentation dots to the right of `edge`, at one of the heights `y + shift` (in staff spacings).
-    fn dots(&self, occupied: &[[f32; 4]], edge: f32, y: f32, shifts: &[f32]) -> u32 {
+    /// `large`: dots of old prints and blurred scans are larger.
+    fn dots(&self, occupied: &[[f32; 4]], edge: f32, y: f32, shifts: &[f32], large: bool) -> u32 {
         const REACH: (f32, f32) = (0.25, 1.6);
         let s = self.staff.spacing;
         let inside: Vec<Span> = spans(s as i32, |x, y| x.hypot(y) <= 0.15 * s);
         // White on each of the four sides: a stem is as narrow as a dot, but goes on above and below.
-        let ring = |x: f32, y: f32| (0.29 * s..0.4 * s).contains(&x.hypot(y));
-        let sides: [Vec<Span>; 4] = [
-            spans(s as i32, |x, y| ring(x, y) && x.abs() <= -y),
-            spans(s as i32, |x, y| ring(x, y) && x.abs() <= y),
-            spans(s as i32, |x, y| ring(x, y) && y.abs() <= -x),
-            spans(s as i32, |x, y| ring(x, y) && y.abs() <= x),
-        ];
+        let sides = [(0.29, 0.4), (0.36, 0.46)].map(|(from, to): (f32, f32)| -> [Vec<Span>; 4] {
+            let ring = |x: f32, y: f32| (from * s..to * s).contains(&x.hypot(y));
+            [
+                spans(s as i32, |x, y| ring(x, y) && x.abs() <= -y),
+                spans(s as i32, |x, y| ring(x, y) && x.abs() <= y),
+                spans(s as i32, |x, y| ring(x, y) && y.abs() <= -x),
+                spans(s as i32, |x, y| ring(x, y) && y.abs() <= x),
+            ]
+        });
         let taken = |x: f32, y: f32| {
             occupied
                 .iter()
@@ -350,7 +475,9 @@ impl Marks<'_> {
             (-j..=j).any(|dy| {
                 let y = y + dy as f32;
                 self.staff.cover.mean(x, y, &inside) >= 0.7
-                    && sides.iter().all(|p| self.staff.cover.mean(x, y, p) <= 0.35)
+                    && sides[..1 + large as usize]
+                        .iter()
+                        .any(|ring| ring.iter().all(|p| self.staff.cover.mean(x, y, p) <= 0.35))
             })
         };
         let find = |from: f32, to: f32, y: f32| {

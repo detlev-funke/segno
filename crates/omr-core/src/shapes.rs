@@ -31,7 +31,7 @@ pub(crate) struct Symbol {
     pub ends: bool,
     /// Minimum quality.
     pub min: f32,
-    /// Advantage over overlapping symbols, for shapes that contain another one.
+    /// Advantage over overlapping symbols, for shapes that contain another one and fit well.
     pub bonus: f32,
 }
 
@@ -163,7 +163,7 @@ pub(crate) fn find(
             .iter()
             .any(|b| h.x + h.half_width > b.u0 - m && h.x - h.half_width < b.u1 + m)
     });
-    let rank = |h: &Match| h.score + symbols[h.symbol].bonus;
+    let rank = |h: &Match| h.score + if h.score >= 0.5 { symbols[h.symbol].bonus } else { 0.0 };
     hits.sort_by(|a, b| rank(b).total_cmp(&rank(a)));
     let mut kept: Vec<Match> = Vec::new();
     for h in hits {
