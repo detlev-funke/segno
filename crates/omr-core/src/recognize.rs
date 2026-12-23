@@ -16,7 +16,7 @@ use crate::heads::{
     Known, NoteHead, StemDirection, add_written_signs, heads_on_staff, merge_heads, move_to_heads,
     without_written_heads, without_written_lyrics, without_written_meter, without_written_stems,
 };
-use crate::lyrics::{Surroundings, Syllable, detect_lyrics};
+use crate::lyrics::{Syllable, Text, assign_lyrics, read_text};
 use crate::musicxml::sounds;
 use crate::rests::{Rest, detect_rests, free_doubtful, without_dashes};
 use crate::rhythm::{Printed, Rhythm, check_rhythm};
@@ -93,7 +93,8 @@ struct Cache {
     meter: Memo<MeterInput, Option<Meter>>,
     /// For each staff.
     heads: Vec<Memo<Known, Vec<NoteHead>>>,
-    lyrics: Memo<Surroundings, Vec<Syllable>>,
+    /// As it was read before any symbol was corrected.
+    text: Option<Text>,
 }
 
 type MeterInput = (Vec<System>, Vec<Clef>, Vec<Accidental>, Vec<Barline>);
@@ -159,6 +160,15 @@ impl Recognizer {
             self.changes = by_hand.staves.clone();
             self.taller = false;
             self.cache = Cache::default();
+        }
+        // Reading the text takes long and needs the other symbols. It uses them as they were recognized, so that it
+        // neither has to be repeated after a correction nor depends on the order of the corrections.
+        let untouched = Corrections {
+            staves: by_hand.staves.clone(),
+            ..Corrections::default()
+        };
+        if self.cache.text.is_none() && *by_hand != untouched {
+            self.run(&untouched);
         }
         let (staves, views, cache) = (&self.staves, &self.views, &mut self.cache);
 
@@ -269,10 +279,10 @@ impl Recognizer {
         corrections::hairpins(&mut hairpins, &by_hand.hairpins, views);
         let mut curves = detect_curves(views, &systems, &heads, &known, &hairpins, &rhythm);
         corrections::curves(&mut curves, &by_hand.curves, views, &systems, &heads);
-        let around = Surroundings::new(views, &systems, &heads, &known, &curves);
-        let lyrics = cache
-            .lyrics
-            .get(around, |around| detect_lyrics(&self.level, views, around));
+        let text = &*cache
+            .text
+            .get_or_insert_with(|| read_text(&self.level, views, &heads, &known, &curves));
+        let lyrics = assign_lyrics(text, views, &systems, &heads, &curves, &by_hand.lyrics);
         let mut page = Page {
             rhythm,
             curves,

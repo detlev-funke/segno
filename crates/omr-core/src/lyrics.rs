@@ -1,5 +1,9 @@
 //! Lyrics below the staves: finds the lines of text, reads them and assigns the syllables to the notes.
+//!
+//! Reading takes much longer than everything else, so it uses the symbols as they were recognized. Only the assignment
+//! depends on notes that were corrected by hand.
 
+use crate::corrections::{self, Change, SyllableAt};
 use crate::curves::{Curve, CurveKind};
 use crate::heads::{Known, NoteHead};
 use crate::letters::{
@@ -9,7 +13,7 @@ use crate::staff::LINES;
 use crate::symbols::{CleanStaff, coverage};
 use crate::systems::System;
 use image::GrayImage;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Straightened strip of paper below a staff, in the coordinates of its view but starting at the row `top`.
 struct Strip {
@@ -245,6 +249,8 @@ pub struct Syllable {
     pub verse: usize,
     pub text: String,
     pub syllabic: Syllabic,
+    /// Is there a hyphen before the next one?
+    pub hyphen: bool,
     pub x: f32,
     pub y: f32,
     pub half_width: f32,
@@ -253,6 +259,18 @@ pub struct Syllable {
     pub head: Option<usize>,
     /// Confidence, 0..1, from the share of the ink that the letters explain.
     pub score: f32,
+    /// Set by hand. It stays at its note.
+    pub manual: bool,
+    /// Not taken from the image, so it is drawn below its note.
+    pub added: bool,
+}
+
+impl Syllable {
+    /// Those that can hardly be read are left out of the score, and so are those without a note.
+    pub fn is_certain(&self) -> bool {
+        const MIN_SCORE: f32 = 0.3;
+        self.head.is_some() && self.score >= MIN_SCORE
+    }
 }
 
 /// Text line below a staff; positions are in pixels of the strip.
@@ -285,98 +303,203 @@ impl Chunk {
     }
 }
 
-/// What the lyrics depend on besides the image, for each staff.
-#[derive(Clone, PartialEq)]
-pub(crate) struct Surroundings {
-    /// Boxes of the known symbols that can reach into the strip below.
-    taken: Vec<Vec<[f32; 4]>>,
-    sung: Vec<Vec<Sung>>,
-    systems: Vec<System>,
+/// Text below the staves, not assigned to any notes yet.
+#[derive(Clone, Default)]
+pub(crate) struct Text {
+    /// Height of the small letters in the views.
+    x_height: f32,
+    lines: Vec<TextLine>,
 }
 
-impl Surroundings {
-    pub fn new(
-        views: &[CleanStaff],
-        systems: &[System],
-        heads: &[NoteHead],
-        known: &Known,
-        curves: &[Curve],
-    ) -> Surroundings {
-        let all = 0..views.len();
-        Surroundings {
-            taken: all.clone().map(|i| taken(views, i, heads, known, curves)).collect(),
-            sung: all.map(|i| events(i, views, heads, curves)).collect(),
-            systems: systems.to_vec(),
-        }
-    }
+/// One verse below one staff.
+#[derive(Clone)]
+struct TextLine {
+    staff: usize,
+    verse: usize,
+    /// Middle of the letters in the view.
+    y: f32,
+    words: Vec<Word>,
 }
 
-pub(crate) fn detect_lyrics(level: &GrayImage, views: &[CleanStaff], around: &Surroundings) -> Vec<Syllable> {
+/// Syllable or word between two gaps.
+#[derive(Clone)]
+struct Word {
+    x0: f32,
+    x1: f32,
+    text: String,
+    score: f32,
+    hyphen: bool,
+}
+
+/// Reads the text below all staves. The symbols are needed to tell letters from them.
+pub(crate) fn read_text(
+    level: &GrayImage,
+    views: &[CleanStaff],
+    heads: &[NoteHead],
+    known: &Known,
+    curves: &[Curve],
+) -> Text {
     // Handwriting has no fixed shapes.
     if views.is_empty() || views.iter().any(|v| v.written) {
-        return Vec::new();
+        return Text::default();
     }
     let mut strips: Vec<Strip> = (0..views.len())
-        .filter_map(|i| Strip::new(level, views, i, &around.taken[i]))
+        .filter_map(|i| Strip::new(level, views, i, &taken(views, i, heads, known, curves)))
         .collect();
     let s = views[0].spacing;
     darken(&mut strips);
     let x = x_height(&strips, s);
+    let sung: Vec<Vec<Sung>> = (0..views.len()).map(|i| events(i, views, heads, curves)).collect();
     let mut rows: Vec<Row> = (0..strips.len())
-        .flat_map(|i| rows(&strips, i, x, &around.sung[strips[i].staff], s))
+        .flat_map(|i| rows(&strips, i, x, &sung[strips[i].staff], s))
         .collect();
     if rows.is_empty() {
-        return Vec::new();
+        return Text::default();
     }
     read_rows(&strips, &mut rows, x);
     let typical = typical(&rows);
     let mut verses = vec![0; views.len()];
-    let mut out = Vec::new();
+    let mut lines = Vec::new();
     for r in &rows {
-        let strip = &strips[r.strip];
-        let staff = strip.staff;
+        let staff = strips[r.strip].staff;
         let words: Vec<&Chunk> = r.words().collect();
-        let events = &around.sung[staff];
-        let places = assign(&words, events, s);
-        if !r.is_sung(&places, events, typical) {
+        let ends: Vec<(f32, f32)> = words.iter().map(|c| (c.x0, c.x1)).collect();
+        let places = assign(&ends, &sung[staff].iter().collect::<Vec<_>>(), s);
+        if !r.is_sung(&places, &sung[staff], typical) {
             continue;
         }
-        let row = out.len();
         // The number of the verse
         let number = usize::from(places[0].is_none() && words[0].text.chars().count() <= 3);
-        for (c, place) in words.iter().zip(places).skip(number) {
-            let (u, v) = ((c.x0 + c.x1) / 2.0, strip.top + r.baseline - 0.6 * x);
-            let (px, py) = views[staff].geometry.to_page(u, v);
-            let zoom = views[staff].staff.spacing_at(px) / s;
-            out.push((
-                c.hyphen,
-                Syllable {
-                    staff,
-                    verse: verses[staff],
-                    text: c.text.clone(),
-                    syllabic: Syllabic::Single,
-                    x: px,
-                    y: py,
-                    half_width: (c.x1 - c.x0) / 2.0 * zoom,
-                    half_height: x * zoom,
-                    head: place.map(|e| events[e].head),
-                    score: ((c.score - UNSURE) / (SURE - UNSURE)).clamp(0.0, 1.0),
-                },
-            ));
-        }
-        if out.len() > row {
+        let word = |c: &&Chunk| Word {
+            x0: c.x0,
+            x1: c.x1,
+            text: c.text.clone(),
+            score: ((c.score - UNSURE) / (SURE - UNSURE)).clamp(0.0, 1.0),
+            hyphen: c.hyphen,
+        };
+        let words: Vec<Word> = words[number..].iter().map(word).collect();
+        if !words.is_empty() {
+            lines.push(TextLine {
+                staff,
+                verse: verses[staff],
+                y: strips[r.strip].top + r.baseline - 0.6 * x,
+                words,
+            });
             verses[staff] += 1;
         }
     }
-    with_syllabics(out, &around.systems)
+    Text { x_height: x, lines }
+}
+
+impl Text {
+    fn syllables(&self, views: &[CleanStaff]) -> Vec<Syllable> {
+        let one = |l: &TextLine, w: &Word| {
+            let (x, y) = views[l.staff].geometry.to_page((w.x0 + w.x1) / 2.0, l.y);
+            let zoom = views[l.staff].staff.spacing_at(x) / views[l.staff].spacing;
+            Syllable {
+                staff: l.staff,
+                verse: l.verse,
+                text: w.text.clone(),
+                syllabic: Syllabic::Single,
+                hyphen: w.hyphen,
+                x,
+                y,
+                half_width: (w.x1 - w.x0) / 2.0 * zoom,
+                half_height: self.x_height * zoom,
+                head: None,
+                score: w.score,
+                manual: false,
+                added: false,
+            }
+        };
+        let all = self.lines.iter().flat_map(|l| l.words.iter().map(move |w| one(l, w)));
+        all.collect()
+    }
+
+    /// Where a syllable without a place in the image is drawn, with half its width and height.
+    fn below(&self, views: &[CleanStaff], staff: usize, verse: usize, x: f32, text: &str) -> [f32; 4] {
+        let view = &views[staff];
+        let (s, middle) = (view.spacing, view.staff.center_y(x));
+        let height = if self.x_height > 0.0 { self.x_height } else { 0.9 * s };
+        let own = self.lines.iter().filter(|l| l.staff == staff && l.verse <= verse);
+        let y = match own.max_by_key(|l| l.verse) {
+            Some(l) => l.y + (verse - l.verse) as f32 * 2.6 * height,
+            None => view.geometry.line_y(LINES - 1) + 3.0 * s + verse as f32 * 2.6 * height,
+        };
+        let u = view.geometry.from_page(x, middle).0;
+        let ((x, y), zoom) = (view.geometry.to_page(u, y), view.staff.spacing_at(x) / s);
+        let half_width = 0.5 * height * text.chars().count().max(1) as f32;
+        [x, y, half_width * zoom, height * zoom]
+    }
+}
+
+/// The syllables with their notes, after the corrections by hand.
+pub(crate) fn assign_lyrics(
+    text: &Text,
+    views: &[CleanStaff],
+    systems: &[System],
+    heads: &[NoteHead],
+    curves: &[Curve],
+    changes: &[Change<SyllableAt>],
+) -> Vec<Syllable> {
+    if text.lines.is_empty() && changes.is_empty() {
+        return Vec::new();
+    }
+    let sung: Vec<Vec<Sung>> = (0..views.len()).map(|i| events(i, views, heads, curves)).collect();
+    let mut out = text.syllables(views);
+    find_notes(&mut out, views, &sung);
+    if !changes.is_empty() {
+        let note_at = |staff: usize, x: f32| {
+            let u = views[staff].geometry.from_page(x, views[staff].staff.center_y(x)).0;
+            let all = sung[staff].iter().map(|e| ((e.x - u).abs(), e.head));
+            let near = all.filter(|e| e.0 < SAME_TIME * views[staff].spacing);
+            near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|e| e.1)
+        };
+        let below = |staff: usize, verse: usize, x: f32, new: &str| text.below(views, staff, verse, x, new);
+        corrections::lyrics(&mut out, changes, views, note_at, below);
+        // The others make room for them.
+        find_notes(&mut out, views, &sung);
+    }
+    out.sort_by(|a, b| (a.staff, a.verse).cmp(&(b.staff, b.verse)).then(a.x.total_cmp(&b.x)));
+    set_syllabics(&mut out, systems);
+    out
+}
+
+/// Assigns the syllables of each verse to the notes that are not taken by those set by hand.
+fn find_notes(syllables: &mut [Syllable], views: &[CleanStaff], sung: &[Vec<Sung>]) {
+    let mut verses: BTreeMap<(usize, usize), Vec<(f32, f32, usize)>> = BTreeMap::new();
+    let mut fixed: HashSet<(usize, usize)> = HashSet::new();
+    for (i, s) in syllables.iter().enumerate() {
+        if let Some(head) = s.head.filter(|_| s.manual) {
+            fixed.insert((s.verse, head));
+            continue;
+        }
+        let view = &views[s.staff];
+        let u = view.geometry.from_page(s.x, s.y).0;
+        let half = s.half_width * view.spacing / view.staff.spacing_at(s.x);
+        let own = verses.entry((s.staff, s.verse)).or_default();
+        own.push((u - half, u + half, i));
+    }
+    for ((staff, verse), mut own) in verses {
+        own.sort_by(|a, b| (a.0 + a.1).total_cmp(&(b.0 + b.1)));
+        let free = |e: &&Sung| !fixed.contains(&(verse, e.head));
+        let events: Vec<&Sung> = sung[staff].iter().filter(free).collect();
+        let ends: Vec<(f32, f32)> = own.iter().map(|w| (w.0, w.1)).collect();
+        let places = assign(&ends, &events, views[staff].spacing);
+        for (w, place) in own.iter().zip(places) {
+            syllables[w.2].head = place.map(|e| events[e].head);
+        }
+    }
 }
 
 /// The explained share of the ink at which a reading is certainly wrong and right.
 const UNSURE: f32 = 0.2;
 const SURE: f32 = 0.75;
 
+/// Notes of a staff that are closer together begin at the same time, in staff spacings.
+const SAME_TIME: f32 = 0.9;
+
 /// Notes that begin at the same time in a staff.
-#[derive(Clone, PartialEq)]
 struct Sung {
     /// Place in the straightened staff.
     x: f32,
@@ -414,20 +537,20 @@ fn events(staff: usize, views: &[CleanStaff], heads: &[NoteHead], curves: &[Curv
             }
         });
         match out.last_mut() {
-            Some(last) if x - last.x < 0.9 * view.spacing => last.held &= held,
+            Some(last) if x - last.x < SAME_TIME * view.spacing => last.held &= held,
             _ => out.push(Sung { x, head, held }),
         }
     }
     out
 }
 
-/// The note of each syllable, in the same order from left to right.
-fn assign(words: &[&Chunk], events: &[Sung], s: f32) -> Vec<Option<usize>> {
+/// The note of each syllable, both from left to right. `words`: left and right end.
+fn assign(words: &[(f32, f32)], events: &[&Sung], s: f32) -> Vec<Option<usize>> {
     /// Price of a syllable without a note, in staff spacings.
     const ALONE: f32 = 3.0;
     const HELD: f32 = 1.0;
     let cost =
-        |w: usize, e: usize| events[e].distance(words[w].x0, words[w].x1, s) + if events[e].held { HELD } else { 0.0 };
+        |w: usize, e: usize| events[e].distance(words[w].0, words[w].1, s) + if events[e].held { HELD } else { 0.0 };
     // Lowest price of the first words with the first notes.
     let n = events.len() + 1;
     let mut best = vec![0.0f32; (words.len() + 1) * n];
@@ -477,27 +600,24 @@ impl Row {
 }
 
 /// Finds out from the hyphens which syllables form a word, also from one line to the next.
-fn with_syllabics(found: Vec<(bool, Syllable)>, systems: &[System]) -> Vec<Syllable> {
+fn set_syllabics(syllables: &mut [Syllable], systems: &[System]) {
     // Line, staff within the system and verse
     let place = |s: &Syllable| {
         let line = systems.iter().position(|y| y.staves.contains(&s.staff)).unwrap_or(0);
         (line, s.staff - systems.get(line).map_or(0, |y| y.staves.start), s.verse)
     };
     let mut open: HashMap<(usize, usize), (usize, bool)> = HashMap::new();
-    let mut out = Vec::with_capacity(found.len());
-    for (hyphen, mut s) in found {
-        let (line, part, verse) = place(&s);
-        let last = open.insert((part, verse), (line, hyphen));
+    for s in syllables {
+        let (line, part, verse) = place(s);
+        let last = open.insert((part, verse), (line, s.hyphen));
         let continued = last.is_some_and(|(l, hyphen)| hyphen && line <= l + 1);
-        s.syllabic = match (continued, hyphen) {
+        s.syllabic = match (continued, s.hyphen) {
             (false, false) => Syllabic::Single,
             (false, true) => Syllabic::Begin,
             (true, true) => Syllabic::Middle,
             (true, false) => Syllabic::End,
         };
-        out.push(s);
     }
-    out
 }
 
 /// Thin letters are gray in small images, but the shapes that they are compared with are black.

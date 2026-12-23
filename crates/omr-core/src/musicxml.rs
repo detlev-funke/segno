@@ -516,8 +516,7 @@ impl<'a> Writer<'a> {
 
     /// The syllables below the notes of a chord. Those that can hardly be read are left out.
     fn lyrics(&self, heads: &[usize]) -> String {
-        const MIN_SCORE: f32 = 0.3;
-        let own = |s: &&Syllable| s.head.is_some_and(|h| heads.contains(&h)) && s.score >= MIN_SCORE;
+        let own = |s: &&Syllable| s.is_certain() && s.head.is_some_and(|h| heads.contains(&h));
         let one = |s: &Syllable| {
             let syllabic = match s.syllabic {
                 Syllabic::Single => "single",
@@ -525,7 +524,7 @@ impl<'a> Writer<'a> {
                 Syllabic::Middle => "middle",
                 Syllabic::End => "end",
             };
-            let text = s.text.replace('&', "&amp;").replace('<', "&lt;");
+            let text = escape(&s.text);
             let number = s.verse + 1;
             format!("<lyric number=\"{number}\"><syllabic>{syllabic}</syllabic><text>{text}</text></lyric>")
         };

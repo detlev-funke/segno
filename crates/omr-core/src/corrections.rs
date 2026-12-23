@@ -11,6 +11,7 @@ use crate::curves::{Curve, CurveKind, drawn};
 use crate::dynamics::Dynamic;
 use crate::hairpins::{Hairpin, HairpinKind};
 use crate::heads::{Candidate, HeadKind, NoteHead, StemDirection};
+use crate::lyrics::{Syllabic, Syllable};
 use crate::rests::Rest;
 use crate::signatures::{Clef, ClefKind, Meter, MeterSymbol};
 use crate::staff::{LINES, Polyline, Staff, snap_staff};
@@ -104,6 +105,18 @@ pub struct HairpinAt {
     pub to: Point,
 }
 
+/// Syllable of the lyrics below a note.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SyllableAt {
+    /// Place of the note on the middle line of its staff.
+    pub on: Point,
+    /// From 0
+    pub verse: usize,
+    pub text: String,
+    /// The word goes on with the next syllable.
+    pub hyphen: bool,
+}
+
 /// Another clef within a line.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClefAt {
@@ -143,6 +156,7 @@ pub struct Corrections {
     pub notes: Vec<Change<NoteAt>>,
     /// `at` is the middle of the curve, see [`Curve::middle`].
     pub curves: Vec<Change<CurveAt>>,
+    pub lyrics: Vec<Change<SyllableAt>>,
     pub titles: Titles,
 }
 
@@ -638,4 +652,44 @@ pub(crate) fn curves(
     let same = |a: &Curve, b: &Curve| (a.from, a.to) == (b.from, b.to);
     apply(curves, changes, distance, make, same);
     curves.sort_by_key(|c| (c.from, c.to));
+}
+
+/// `note_at`: one of the notes at the given place in a staff. `below`: center, half the width and half the height of a
+/// syllable of the given verse that is not in the image.
+pub(crate) fn lyrics(
+    syllables: &mut Vec<Syllable>,
+    changes: &[Change<SyllableAt>],
+    views: &[CleanStaff],
+    note_at: impl Fn(usize, f32) -> Option<usize>,
+    below: impl Fn(usize, usize, f32, &str) -> [f32; 4],
+) {
+    let distance = |s: &Syllable, p: Point| (s.x - p.0).hypot(s.y - p.1) / (0.6 * spacing(views, s.staff, s.x));
+    let make = |old: Option<&Syllable>, new: &SyllableAt, _: &[Syllable]| {
+        let text = new.text.trim();
+        let staff = on_view(views, new.on)?;
+        // What is in the image stays there, also if it belongs to another note.
+        let printed = old.filter(|o| !o.added && o.staff == staff && o.verse == new.verse);
+        let [x, y, half_width, half_height] = match printed {
+            Some(o) => [o.x, o.y, o.half_width, o.half_height],
+            None => below(staff, new.verse, new.on.0, text),
+        };
+        (!text.is_empty()).then(|| Syllable {
+            staff,
+            verse: new.verse,
+            text: text.to_string(),
+            syllabic: Syllabic::Single,
+            hyphen: new.hyphen,
+            x,
+            y,
+            half_width,
+            half_height,
+            head: note_at(staff, new.on.0),
+            score: 1.0,
+            manual: true,
+            added: printed.is_none(),
+        })
+    };
+    // A note has one syllable of each verse. Those that were only read find another note.
+    let same = |a: &Syllable, b: &Syllable| b.manual && a.head.is_some() && (a.verse, a.head) == (b.verse, b.head);
+    apply(syllables, changes, distance, make, same);
 }

@@ -2,12 +2,13 @@
 
 use omr_core::corrections::{
     AccidentalAt, Change, ClefAt, Corrections, CurveAt, DynamicAt, HairpinAt, Joint, NoteAt, RestAt, StaffFrame,
+    SyllableAt,
 };
 use omr_core::{
     AccidentalKind, BREATH, BarlineKind, ClefKind, CurveKind, HairpinKind, NoteHead, Page, Recognizer, Staff,
-    StemDirection, confidence, sounds, to_musicxml,
+    StemDirection, Syllabic, Syllable, confidence, sounds, to_musicxml,
 };
-use omr_testkit::score::{curves, difference, notes};
+use omr_testkit::score::{curves, difference, lyrics, notes};
 use omr_testkit::{CASES, Page as Truth, TruthCurveKind, TruthSign, load};
 
 fn page(name: &str, case: &str) -> Truth {
@@ -584,4 +585,194 @@ fn ties_and_slurs() {
         new: None,
     });
     assert!(recognizer.run(&by_hand).curves.iter().all(|c| !c.manual));
+}
+
+/// Another text, verse or note for a syllable.
+fn syllable(
+    page: &Page,
+    old: Option<&Syllable>,
+    note: usize,
+    verse: usize,
+    text: &str,
+    hyphen: bool,
+) -> Change<SyllableAt> {
+    let h = &page.heads[note];
+    Change {
+        at: old.map(|s| (s.x, s.y)),
+        new: Some(SyllableAt {
+            on: on(&page.staves[h.staff], h.x),
+            verse,
+            text: text.into(),
+            hyphen,
+        }),
+    }
+}
+
+/// The syllables of a verse as "Glo-ri-a".
+fn verse(page: &Page, staff: usize, verse: usize) -> Vec<String> {
+    let own = page.lyrics.iter().filter(|s| s.staff == staff && s.verse == verse);
+    own.map(|s| format!("{}{}", s.text, if s.hyphen { "-" } else { "" }))
+        .collect()
+}
+
+#[test]
+fn lyrics_text_and_hyphens() {
+    let truth = page("lyrics", "clean");
+    let mut recognizer = Recognizer::new(&truth.image);
+    let first = recognizer.run(&Corrections::default());
+    let words = verse(&first, 0, 0);
+    let own: Vec<&Syllable> = first.lyrics.iter().filter(|s| s.staff == 0 && s.verse == 0).collect();
+    let k = (1..own.len()).find(|&k| !own[k - 1].hyphen && !own[k].hyphen).unwrap();
+
+    // The hyphen changes what the next syllable is, too.
+    let mut by_hand = Corrections::default();
+    let note = own[k].head.unwrap();
+    by_hand
+        .lyrics
+        .push(syllable(&first, Some(own[k]), note, 0, "Söh <&>", true));
+    let changed = recognizer.run(&by_hand);
+    let mut expected = words.clone();
+    expected[k] = "Söh <&>-".into();
+    assert_eq!(verse(&changed, 0, 0), expected);
+    let new: Vec<&Syllable> = changed.lyrics.iter().filter(|s| s.staff == 0 && s.verse == 0).collect();
+    assert_eq!(
+        (new[k].syllabic, new[k].score, new[k].manual),
+        (Syllabic::Begin, 1.0, true)
+    );
+    assert_eq!((new[k].x, new[k].y, new[k].head), (own[k].x, own[k].y, own[k].head));
+    assert!(matches!(new[k + 1].syllabic, Syllabic::Middle | Syllabic::End));
+    let xml = to_musicxml(&changed);
+    assert!(xml.contains("<syllabic>begin</syllabic><text>Söh &lt;&amp;&gt;</text>"));
+    assert_eq!(errors(&truth, &changed), errors(&truth, &first));
+
+    // Other corrections neither repeat the reading nor change the text.
+    let h = first.heads.iter().find(|h| h.staff == 1).unwrap();
+    by_hand.notes.push(Change {
+        at: Some((h.x, h.y)),
+        new: None,
+    });
+    let both = recognizer.run(&by_hand);
+    assert_eq!(verse(&both, 0, 0), expected);
+    assert_eq!(both.lyrics.len(), first.lyrics.len());
+
+    // Undoing gives the same as before, and loading stored corrections the same as making them one by one.
+    by_hand.notes.clear();
+    assert_eq!(to_musicxml(&recognizer.run(&by_hand)), xml);
+    assert_eq!(
+        to_musicxml(&recognizer.run(&Corrections::default())),
+        to_musicxml(&first)
+    );
+    assert_eq!(to_musicxml(&Recognizer::new(&truth.image).run(&by_hand)), xml);
+}
+
+#[test]
+fn lyrics_at_other_notes() {
+    let truth = page("lyrics", "clean");
+    let mut recognizer = Recognizer::new(&truth.image);
+    let first = recognizer.run(&Corrections::default());
+    let xml = to_musicxml(&first);
+    let before = lyrics(&xml);
+    assert!(first.lyrics.iter().all(Syllable::is_certain));
+
+    // Removing all and typing them again gives the same score.
+    let mut by_hand = Corrections::default();
+    for s in &first.lyrics {
+        by_hand.lyrics.push(Change {
+            at: Some((s.x, s.y)),
+            new: None,
+        });
+    }
+    let none = recognizer.run(&by_hand);
+    assert!(none.lyrics.is_empty() && lyrics(&to_musicxml(&none)).is_empty());
+    for s in &first.lyrics {
+        let new = syllable(&first, None, s.head.unwrap(), s.verse, &s.text, s.hyphen);
+        by_hand.lyrics.push(new);
+    }
+    let typed = recognizer.run(&by_hand);
+    assert_eq!(to_musicxml(&typed), xml);
+    assert!(typed.lyrics.iter().all(|s| s.manual && s.added));
+
+    // At another note, the text stays where it is printed, and the one that belonged there makes room.
+    let own: Vec<&Syllable> = first.lyrics.iter().filter(|s| s.staff == 0 && s.verse == 0).collect();
+    let (s, next) = (own[0], own[1].head.unwrap());
+    let mut by_hand = Corrections::default();
+    by_hand
+        .lyrics
+        .push(syllable(&first, Some(s), next, 0, &s.text, s.hyphen));
+    let moved = recognizer.run(&by_hand);
+    let new = moved.lyrics.iter().find(|n| n.manual).unwrap();
+    assert_eq!((new.head, new.x, new.y), (Some(next), s.x, s.y));
+    assert_eq!(moved.lyrics.len(), first.lyrics.len());
+    assert_eq!(
+        moved
+            .lyrics
+            .iter()
+            .filter(|n| n.head == Some(next) && n.verse == 0)
+            .count(),
+        1
+    );
+
+    // It follows this note, and only one syllable of a verse can be set to the same note.
+    let h = &first.heads[next];
+    let to = (h.x + 12.0, h.step);
+    by_hand.notes.push(Change {
+        at: Some((h.x, h.y)),
+        new: Some(NoteAt {
+            on: on(&first.staves[0], to.0),
+            step: to.1,
+            value: h.value,
+            dots: h.dots,
+            stem: h.stem,
+            beam: h.beam,
+            cue: false,
+            triplet: false,
+        }),
+    });
+    let followed = recognizer.run(&by_hand);
+    let new = followed.lyrics.iter().find(|n| n.manual).unwrap();
+    assert!((followed.heads[new.head.unwrap()].x - to.0).abs() < 0.1);
+    by_hand.lyrics.push(syllable(&first, None, next, 0, "other", false));
+    let replaced = recognizer.run(&by_hand);
+    let manual: Vec<&str> = replaced
+        .lyrics
+        .iter()
+        .filter(|n| n.manual)
+        .map(|n| n.text.as_str())
+        .collect();
+    assert_eq!(manual, ["other"]);
+
+    // Another verse
+    let mut by_hand = Corrections::default();
+    let verses = 1 + first.lyrics.iter().map(|s| s.verse).max().unwrap();
+    by_hand
+        .lyrics
+        .push(syllable(&first, Some(s), s.head.unwrap(), verses, "Next", false));
+    let below = recognizer.run(&by_hand);
+    let new = below.lyrics.iter().find(|n| n.manual).unwrap();
+    assert!(new.y > s.y + s.half_height && new.head == s.head);
+    assert_eq!(lyrics(&to_musicxml(&below)).len(), before.len());
+    // An empty text removes the syllable.
+    by_hand
+        .lyrics
+        .push(syllable(&first, Some(new), s.head.unwrap(), verses, " ", false));
+    assert_eq!(recognizer.run(&by_hand).lyrics.len(), first.lyrics.len() - 1);
+    assert_eq!(to_musicxml(&recognizer.run(&Corrections::default())), xml);
+}
+
+#[test]
+fn lyrics_on_a_page_without_text() {
+    let truth = page("melody", "clean");
+    let mut recognizer = Recognizer::new(&truth.image);
+    let first = recognizer.run(&Corrections::default());
+    assert!(first.lyrics.is_empty());
+    let mut by_hand = Corrections::default();
+    by_hand.lyrics.push(syllable(&first, None, 0, 0, "Al", true));
+    by_hand.lyrics.push(syllable(&first, None, 1, 0, "le", true));
+    by_hand.lyrics.push(syllable(&first, None, 2, 0, "lu", false));
+    let sung = recognizer.run(&by_hand);
+    assert_eq!(verse(&sung, 0, 0), ["Al-", "le-", "lu"]);
+    let kinds: Vec<Syllabic> = sung.lyrics.iter().map(|s| s.syllabic).collect();
+    assert_eq!(kinds, [Syllabic::Begin, Syllabic::Middle, Syllabic::End]);
+    assert_eq!(lyrics(&to_musicxml(&sung)).len(), 3);
+    assert_eq!(errors(&truth, &sung), errors(&truth, &first));
 }
