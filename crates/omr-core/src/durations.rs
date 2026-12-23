@@ -26,10 +26,12 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
         let mut stems = stems(staff, i, heads);
         let mut occupied = occupied(staff, i, heads, known);
         let old = known.old;
+        let s = staff.staff.spacing_at((staff.staff.x0 + staff.staff.x1) / 2.0);
         let marks = Marks {
             staff,
             bars: &bars,
             old,
+            coarse: s < COARSE,
         };
         if old {
             stems.iter_mut().for_each(|stem| marks.reach_beam(stem));
@@ -254,6 +256,8 @@ const DOTTED: [Span; 3] = [
     Span { dy: 0, x0: -3, x1: 4 },
     Span { dy: 1, x0: -3, x1: 4 },
 ];
+/// Staff spacing in pixels below which an image is coarse.
+const COARSE: f32 = 8.0;
 const DARK_DOTTED: f32 = 0.5;
 
 struct Marks<'a> {
@@ -261,6 +265,8 @@ struct Marks<'a> {
     bars: &'a [&'a Barline],
     /// Black areas of old prints are full of small white dots.
     old: bool,
+    /// The image has only a few pixels between the staff lines.
+    coarse: bool,
 }
 
 impl Marks<'_> {
@@ -422,12 +428,16 @@ impl Marks<'_> {
     /// Is there a dark band as thick as a beam between the two points?
     fn is_band(&self, a: (f32, f32), b: (f32, f32), size: f32) -> bool {
         const MIN_SHARE: f32 = 0.92;
+        const MIN_COARSE_SHARE: f32 = 0.85;
+        /// In small images worn beams are hardly thicker than one pixel.
+        const THIN: f32 = 0.24;
         let cover = &self.staff.cover;
-        let half = 0.3 * BEAM * size * self.staff.spacing;
+        let half = if self.coarse { THIN } else { 0.3 } * BEAM * size * self.staff.spacing;
         let (a, b) = if a.0 <= b.0 { (a, b) } else { (b, a) };
         let slope = (b.1 - a.1) / (b.0 - a.0).max(1.0);
         let (mut dark, mut n) = (0, 0);
-        let max_light = (1.0 - MIN_SHARE) * (b.0.round() - a.0.round() + 1.0);
+        let min_share = if self.coarse { MIN_COARSE_SHARE } else { MIN_SHARE };
+        let max_light = (1.0 - min_share) * (b.0.round() - a.0.round() + 1.0);
         for x in a.0.round() as i32..=b.0.round() as i32 {
             let y = a.1 + slope * (x as f32 - a.0);
             n += 1;
@@ -442,7 +452,7 @@ impl Marks<'_> {
                 return false;
             }
         }
-        dark as f32 >= MIN_SHARE * n as f32
+        dark as f32 >= min_share * n as f32
     }
 
     /// Number of flags to the right of the free end of a stem, and the number that is possible as well if they are

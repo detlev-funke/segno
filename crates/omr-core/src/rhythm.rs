@@ -178,17 +178,25 @@ pub fn check_rhythm(
         .map(|p| p.length)
         .filter(|&n| 2 * support(n) >= best.map_or(0, support));
     let share = |n: u32| support(n) as f32 / telling.len().max(1) as f32;
+    // Notes are more often missed than invented, so many longer measures contradict a length.
+    let contradicted = |n: u32| {
+        let longer = |m: &&&Measure| 2 * m.check.sum >= 3 * n && !fits(&m.events, n);
+        telling.iter().filter(longer).count() > support(n)
+    };
+    let possible: Vec<u32> = lengths.iter().copied().filter(|&n| !contradicted(n)).collect();
+    let best = possible.iter().copied().max_by_key(|&n| support(n));
     // Without a time signature, no other length may be nearly as good.
     let clear = |&n: &u32| {
-        let others = lengths.iter().copied().filter(|&k| k != n);
+        let others = possible.iter().copied().filter(|&k| k != n);
         share(n) >= MIN_SHARE || share(n) >= MIN_CLEAR && share(n) >= 2.5 * others.map(share).fold(0.0, f32::max)
     };
     let length = certain.or_else(|| printed.filter(|&n| share(n) >= MIN_PRINTED).or(best.filter(clear)));
     // Triplets without a printed 3 leave few measures that fit as they are.
     let length = length.or_else(|| {
-        let mut all = supports(true);
+        let mut all = supports(true).to_vec();
+        all.retain(|p| possible.contains(&p.0));
         all.sort_by_key(|p| std::cmp::Reverse(p.1));
-        let share = |k: usize| all[k].1 as f32 / telling.len().max(1) as f32;
+        let share = |k: usize| all.get(k).map_or(0, |p| p.1) as f32 / telling.len().max(1) as f32;
         (share(0) >= MIN_TRIPLETS && share(0) >= 1.5 * share(1)).then_some(all[0].0)
     });
     let checks = measures.into_iter().map(|m| {
