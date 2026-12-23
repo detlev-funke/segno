@@ -180,3 +180,62 @@ pub fn difference<T: Clone + Ord>(a: &[T], b: &[T]) -> (Vec<T>, Vec<T>) {
     let only_a = only_a.cloned().collect();
     (only_a, rest)
 }
+
+/// Syllable with its place in the score.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Lyric {
+    pub verse: String,
+    pub staff: usize,
+    pub measure: usize,
+    pub onset: u32,
+    pub text: String,
+    pub syllabic: String,
+}
+
+/// The lyrics, sorted by verse, staff and time.
+pub fn lyrics(musicxml: &str) -> Vec<Lyric> {
+    let options = ParsingOptions {
+        allow_dtd: true,
+        ..ParsingOptions::default()
+    };
+    let doc = Document::parse_with_options(musicxml, options).expect("valid MusicXML");
+    let mut out = Vec::new();
+    let mut first_staff = 0;
+    for part in doc.descendants().filter(|n| n.has_tag_name("part")) {
+        let (mut divisions, mut staves) = (1, 1);
+        for (measure, node) in part.children().filter(|n| n.has_tag_name("measure")).enumerate() {
+            let (mut time, mut onset) = (0, 0);
+            for item in node.children() {
+                divisions = number(item, "divisions").unwrap_or(divisions);
+                staves = number(item, "staves").unwrap_or(staves);
+                let duration = number(item, "duration").unwrap_or(0) * 192 / divisions;
+                match item.tag_name().name() {
+                    "backup" => time -= duration,
+                    "forward" => time += duration,
+                    "note" => {
+                        if child(item, "chord").is_none() {
+                            onset = time;
+                            time += duration;
+                        }
+                        let text = |n: Node, name: &str| {
+                            let child = n.children().find(|c| c.has_tag_name(name));
+                            child.and_then(|c| c.text()).unwrap_or("").to_string()
+                        };
+                        out.extend(item.children().filter(|n| n.has_tag_name("lyric")).map(|l| Lyric {
+                            verse: l.attribute("number").unwrap_or("1").to_string(),
+                            staff: first_staff + number(item, "staff").unwrap_or(1) as usize - 1,
+                            measure,
+                            onset: onset as u32,
+                            text: text(l, "text"),
+                            syllabic: text(l, "syllabic"),
+                        }));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        first_staff += staves as usize;
+    }
+    out.sort();
+    out
+}
