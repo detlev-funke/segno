@@ -44,6 +44,7 @@ pub struct Curve {
 const INK: f32 = 0.3;
 /// Largest height of a stroke within a column, in staff spacings.
 const THICK: f32 = 0.42;
+const WRITTEN_THICK: f32 = 0.5;
 /// Columns without the stroke that are skipped while following it: a stem.
 const SKIP: f32 = 0.3;
 /// Longest gap that is closed between two pieces.
@@ -254,6 +255,7 @@ impl Taken {
 /// Thin strokes of the straightened staff.
 fn strokes(view: &CleanStaff, taken: &Taken) -> Vec<Stroke> {
     let s = view.spacing;
+    let thick = if view.written { WRITTEN_THICK } else { THICK };
     let (w, h) = (view.cover.width(), view.cover.height());
     let (top, bottom) = (view.geometry.line_y(0), view.geometry.line_y(LINES - 1));
     let on_line: Vec<bool> = (0..h)
@@ -289,7 +291,7 @@ fn strokes(view: &CleanStaff, taken: &Taken) -> Vec<Stroke> {
             let down: f32 = (y..h).map_while(ink).sum();
             let height = up + weight + down;
             let center = (x as f32 + 0.5, sum / weight);
-            if height <= THICK * s && (!touches || weight > 1.2) && !taken.contains(center) {
+            if height <= thick * s && (!touches || weight > 1.2) && !taken.contains(center) {
                 runs.push((sum / weight, touches));
             }
         }
@@ -510,12 +512,17 @@ fn extend(view: &CleanStaff, taken: &Taken, stroke: &mut Stroke) {
 }
 
 /// Is most of the first stroke part of the second one?
-fn within(a: &Stroke, b: &Stroke) -> bool {
+fn within(a: &Stroke, b: &Stroke, written: bool, s: f32) -> bool {
     let on = a.points.iter().filter(|p| {
         let i = b.points.partition_point(|q| q.0 < p.0);
-        b.points
-            .get(i)
-            .is_some_and(|q| (q.0 - p.0).abs() < 2.0 && (q.1 - p.1).abs() < 2.0)
+        let Some(&q) = b.points.get(i) else { return false };
+        if written && i > 0 {
+            // Thick strokes by hand have less exact centers, and staff lines leave gaps in them.
+            let o = b.points[i - 1];
+            let level = o.1 + (p.0 - o.0) / (q.0 - o.0).max(0.01) * (q.1 - o.1);
+            return (level - p.1).abs() < 0.3 * s;
+        }
+        (q.0 - p.0).abs() < 2.0 && (q.1 - p.1).abs() < 2.0
     });
     on.count() as f32 > 0.5 * a.points.len() as f32
 }
@@ -567,7 +574,7 @@ fn arcs(view: &CleanStaff, taken: &Taken) -> Vec<Stroke> {
     all.sort_by_key(|a| std::cmp::Reverse(a.points.len()));
     let mut kept: Vec<Stroke> = Vec::new();
     for a in all {
-        if !kept.iter().any(|k| within(&a, k)) {
+        if !kept.iter().any(|k| within(&a, k, view.written, s)) {
             kept.push(a);
         }
     }
@@ -880,7 +887,11 @@ pub fn detect_curves(
 }
 
 /// Both ends on the page of the part of a beam between two notes
-type Beam = [(f32, f32); 2];
+struct Beam {
+    tips: [(f32, f32); 2],
+    /// Are the stems above the heads?
+    up: bool,
+}
 
 fn beams(chords: &[Chord], view: &CleanStaff) -> Vec<Beam> {
     let page = |p: (f32, f32)| view.geometry.to_page(p.0, p.1);
@@ -888,7 +899,9 @@ fn beams(chords: &[Chord], view: &CleanStaff) -> Vec<Beam> {
         let b = chords[i + 1..].iter().find(|b| b.stem == a.stem)?;
         // The last note of a beam is not marked. In a small photo a beam can be too pale to be found as one.
         let joined = (a.beam || view.is_coarse()) && b.x - a.x < 9.0 * view.spacing;
-        joined.then_some([page(a.tip?), page(b.tip?)])
+        let tips = [page(a.tip?), page(b.tip?)];
+        let up = a.stem == Some(StemDirection::Up);
+        joined.then_some(Beam { tips, up })
     };
     chords.iter().enumerate().filter_map(part).collect()
 }
@@ -923,9 +936,12 @@ fn on_beam(arc: &Stroke, view: &CleanStaff, beams: &[Beam]) -> bool {
     let close = |p: &&(f32, f32)| {
         let (x, y) = view.geometry.to_page(p.0, p.1);
         let s = view.staff.spacing_at(x);
-        beams.iter().any(|[a, b]| {
+        beams.iter().any(|Beam { tips: [a, b], up }| {
             let level = a.1 + (x - a.0) / (b.0 - a.0).max(1.0) * (b.1 - a.1);
-            (a.0 - 0.3 * s..b.0 + 0.3 * s).contains(&x) && (y - level).abs() < reach * s
+            // Stems by hand can be drawn beyond the beam.
+            let towards_heads = if *up { y - level } else { level - y };
+            let inside = view.written && (0.0..s).contains(&towards_heads);
+            (a.0 - 0.3 * s..b.0 + 0.3 * s).contains(&x) && ((y - level).abs() < reach * s || inside)
         })
     };
     arc.points.iter().filter(close).count() as f32 > 0.7 * arc.points.len() as f32
