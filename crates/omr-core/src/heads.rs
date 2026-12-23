@@ -634,6 +634,8 @@ const MIN_RIM: f32 = 0.7;
 const MIN_STEEP_RIM: f32 = 0.65;
 /// The hole of a whole note has a thicker rim on the sides than above and below.
 const MIN_WHOLE_RIM: f32 = 0.6;
+/// Number of directions in which the rim of an oval is searched.
+const ANGLES: usize = 24;
 /// Quality of the rim of a whole note that is seen without doubt.
 const SURE_RING: f32 = 0.83;
 /// Quality of a whole note of which only the sides can be seen.
@@ -855,10 +857,12 @@ impl<'a> StaffFinder<'a> {
             self.next_on_broken_stem(&mut found);
             self.without_letters_as_stems(&mut found);
             self.without_parts_of_signs(&mut found);
+            self.divide_stacked_halves(&mut found);
             self.complete_chords(&mut found);
             // The gap between two flags.
             let sure = found.clone();
             found.retain(|w| w.stem.is_some() || !sure.iter().any(|h| between(w, h) && !(is_ring(w) && apart(w, h))));
+            self.complete_whole_stacks(&mut found);
         }
         if !known.old && self.coarse {
             let near =
@@ -1849,6 +1853,102 @@ impl<'a> StaffFinder<'a> {
             let rest = hook && h.score < SURE && length(h) < SHORT;
             !beam && !letter && !rest
         });
+    }
+
+    /// Two half notes a third apart, whose rims merge, look like a single bad head between them.
+    fn divide_stacked_halves(&self, found: &mut Vec<NoteHead>) {
+        const BAD: f32 = 0.8;
+        const MIN_CLOSED: f32 = 0.85;
+        const MIN_RIM: f32 = 0.7;
+        let s = self.s;
+        let mut more: Vec<NoteHead> = Vec::new();
+        found.retain(|h| {
+            if h.stem.is_none() || h.score >= BAD || h.size < 1.0 {
+                return true;
+            }
+            let ring = |step: i32| {
+                let y = self.staff.step_y(step);
+                let places = (-8..=8).map(|d| h.view.0 + 0.05 * d as f32 * s);
+                let rated = places.filter_map(|x| {
+                    let (closed, rim, _) = self.ring(x, y);
+                    let score = 0.5 * (closed + rim);
+                    (closed >= MIN_CLOSED && rim >= MIN_RIM).then_some(Hit { step, x, y, score })
+                });
+                rated.max_by(|a, b| a.score.total_cmp(&b.score))
+            };
+            let (Some(low), Some(high)) = (ring(h.step - 1), ring(h.step + 1)) else {
+                return true;
+            };
+            more.extend([low, high].iter().map(|hit| NoteHead {
+                tip: h.tip,
+                ..self.note(hit, &self.wide, h.stem)
+            }));
+            false
+        });
+        found.extend(more);
+    }
+
+    /// Adds whole notes a third above or below others: the sides of a stack look like a stem there.
+    fn complete_whole_stacks(&self, found: &mut Vec<NoteHead>) {
+        const MIN_CLOSED: f32 = 0.95;
+        const MIN_RIM: f32 = 0.9;
+        let s = self.s;
+        let whole = |h: &&NoteHead| h.kind[0].value != HeadKind::Filled && h.stem.is_none();
+        let mut next: Vec<NoteHead> = found.iter().filter(whole).cloned().collect();
+        while let Some(h) = next.pop() {
+            for step in [h.step - 2, h.step + 2] {
+                let taken = |o: &NoteHead| (o.view.0 - h.view.0).abs() < s && (o.step - step).abs() < 2;
+                if !self.steps.contains(&step) || found.iter().any(taken) {
+                    continue;
+                }
+                let y = self.staff.step_y(step);
+                let places = (-6..=6).map(|d| h.view.0 + 0.05 * d as f32 * s);
+                let rated = places.filter_map(|x| {
+                    let (closed, rim, _) = self.ring(x, y);
+                    let score = 0.5 * (closed + rim);
+                    (closed >= MIN_CLOSED && rim >= MIN_RIM).then_some(Hit { step, x, y, score })
+                });
+                let best = rated.max_by(|a, b| a.score.total_cmp(&b.score));
+                if let Some(hit) = best.filter(|hit| self.has_ledgers(hit, &self.wide)) {
+                    let head = self.note(&hit, &self.whole, None);
+                    next.push(head.clone());
+                    found.push(head);
+                }
+            }
+        }
+    }
+
+    /// How far a wide oval is closed around a place, the ink on its rim, and the number of angles that are not on a
+    /// staff line.
+    fn ring(&self, x: f32, y: f32) -> (f32, f32, usize) {
+        const DARK: f32 = 0.5;
+        let cover = &self.staff.cover;
+        if y < self.s || y > cover.height() as f32 - self.s {
+            return (0.0, 0.0, 0);
+        }
+        let at = |(x, y): (f32, f32)| {
+            let within = x >= 0.0 && y >= 0.0 && (x as usize) < cover.width() && (y as usize) < cover.height();
+            if within { cover.at(x as usize, y as usize) } else { 0.0 }
+        };
+        // Staff lines close the gap between any two spots.
+        let on_paper = |k: &usize| cover.known(self.on_oval(x, y, *k, 1.0).1.max(0.0) as usize);
+        let angles: Vec<usize> = (0..ANGLES).filter(on_paper).collect();
+        let dark = |k: &&usize| (15..=24).any(|r| at(self.on_oval(x, y, **k, 0.05 * r as f32)) >= DARK);
+        let closed = angles.iter().filter(dark).count() as f32 / angles.len().max(1) as f32;
+        (closed, cover.mean(x, y, &self.wide.wide_rim), angles.len())
+    }
+
+    /// Point of a wide, slightly tilted oval at an angle, `r` times as large.
+    fn on_oval(&self, x: f32, y: f32, angle: usize, r: f32) -> (f32, f32) {
+        const TILT: f32 = 14.0;
+        let (rx, ry) = (
+            WIDE_HALF.0 * self.s * self.staff.head_size,
+            WIDE_HALF.1 * self.s * self.staff.head_size,
+        );
+        let (sin, cos) = TILT.to_radians().sin_cos();
+        let (b, a) = (angle as f32 / ANGLES as f32 * std::f32::consts::TAU).sin_cos();
+        let (a, b) = (r * rx * a, r * ry * b);
+        (x + a * cos + b * sin, y - a * sin + b * cos)
     }
 
     /// Adds clear heads that are still missing in a chord: half notes further down on the stem, and seconds on its
@@ -3278,29 +3378,20 @@ impl<'a> StaffFinder<'a> {
     /// Whole notes with gaps in their rim, which do not enclose their hole.
     fn broken_wholes(&self, strokes: &[Stem]) -> Vec<NoteHead> {
         const DARK: f32 = 0.5;
-        const ANGLES: usize = 24;
         const MIN_CLOSED: f32 = 0.79;
         const MAX_CORE: f32 = 0.2;
-        const TILT: f32 = 14.0;
+        /// If the rim leaves no doubt
+        const MAX_SURE_CORE: f32 = 0.3;
+        const SURE_RIM: f32 = 0.85;
         /// The sides of neighbouring whole notes look like a shorter stem.
         const MIN_LONG: f32 = 2.6;
         let s = self.s;
         let cover = &self.staff.cover;
-        let (rx, ry) = (
-            WIDE_HALF.0 * s * self.staff.head_size,
-            WIDE_HALF.1 * s * self.staff.head_size,
-        );
-        let (sin, cos) = TILT.to_radians().sin_cos();
         let at = |x: f32, y: f32| {
             let within = x >= 0.0 && y >= 0.0 && (x as usize) < cover.width() && (y as usize) < cover.height();
             if within { cover.at(x as usize, y as usize) } else { 0.0 }
         };
-        // Point of the ellipse at an angle, `r` times as large.
-        let point = |x: f32, y: f32, angle: usize, r: f32| {
-            let (b, a) = (angle as f32 / ANGLES as f32 * std::f32::consts::TAU).sin_cos();
-            let (a, b) = (r * rx * a, r * ry * b);
-            (x + a * cos + b * sin, y - a * sin + b * cos)
-        };
+
         let mut hits: Vec<Hit> = Vec::new();
         for step in self.steps.clone() {
             let y = self.staff.step_y(step);
@@ -3310,27 +3401,23 @@ impl<'a> StaffFinder<'a> {
             for x in self.first_x as i32..(cover.width() as f32 - 1.5 * s) as i32 {
                 let x = x as f32;
                 let core = cover.mean(x, y, &self.wide.core);
-                if core > MAX_CORE {
+                if core > MAX_SURE_CORE {
                     continue;
                 }
-                let dark = |k: usize, from: usize, to: usize| {
-                    (from..=to).any(|r| {
-                        let p = point(x, y, k, 0.05 * r as f32);
-                        at(p.0, p.1) >= DARK
-                    })
+                let (closed, rim, angles) = self.ring(x, y);
+                let sure = closed >= 1.0 && rim >= SURE_RIM;
+                let (max_core, min_angles) = if sure {
+                    (MAX_SURE_CORE, ANGLES / 3)
+                } else {
+                    (MAX_CORE, ANGLES / 2)
                 };
-                // Staff lines close the gap between any two spots.
-                let on_paper = |k: &usize| cover.known(point(x, y, *k, 1.0).1.max(0.0) as usize);
-                let angles: Vec<usize> = (0..ANGLES).filter(on_paper).collect();
-                let closed = angles.iter().filter(|&&k| dark(k, 15, 24)).count() as f32 / angles.len().max(1) as f32;
-                let rim = cover.mean(x, y, &self.wide.wide_rim);
-                if closed < MIN_CLOSED || rim < MIN_WHOLE_RIM || angles.len() < ANGLES / 2 {
+                if closed < MIN_CLOSED || rim < MIN_WHOLE_RIM || angles < min_angles || core > max_core {
                     continue;
                 }
                 // Both sides are thick, but no black heads.
                 let thick = |k: usize| {
                     let is_dark = |r: &usize| {
-                        let p = point(x, y, k, 0.05 * *r as f32);
+                        let p = self.on_oval(x, y, k, 0.05 * *r as f32);
                         at(p.0, p.1) >= DARK
                     };
                     (15..=24).filter(is_dark).count() >= 3 && !(22..=32).all(|r| is_dark(&r))
