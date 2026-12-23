@@ -4,6 +4,7 @@ use crate::accidentals::Accidental;
 use crate::barlines::{Barline, measure_index};
 use crate::glyphs;
 use crate::heads::{Known, NoteHead};
+use crate::samples::Sample;
 use crate::shapes::{self, Match, Shapes, Symbol};
 use crate::symbols::{CleanStaff, Span};
 
@@ -47,11 +48,60 @@ const VALUES: [u32; 5] = [1, 2, 4, 8, 16];
 const REACH: i32 = 10;
 
 /// Minimum quality of whole and half rests; the lower one holds where nothing else is printed.
-const MIN_BLOCK: f32 = 0.72;
+const MIN_BLOCK: f32 = 0.66;
+const MIN_CLEAR_BLOCK: f32 = 0.72;
 const MIN_PALE_BLOCK: f32 = 0.4;
 /// The same for the others.
 const MIN_SHAPE: f32 = 0.5;
 const MIN_DOUBTFUL: f32 = 0.3;
+
+/// Adds quarter and eighth rests that look like the best ones of the page. Every print has its own shapes.
+fn find_alike(staves: &[CleanStaff], bars: &dyn Fn(usize) -> Vec<Barline>, found: &mut [Vec<Match>]) {
+    const MIN_SAMPLE: f32 = 0.6;
+    /// Rests reach 0.89, other symbols 0.85.
+    const MIN_LIKENESS: f32 = 0.87;
+    /// Without the clef.
+    const START: f32 = 2.6;
+    for symbol in [2, 3] {
+        let all = found
+            .iter()
+            .enumerate()
+            .flat_map(|(i, f)| f.iter().map(move |m| (i, *m)));
+        let own = all.filter(|(_, m)| m.symbol == symbol && m.step.abs() <= 4 && m.score >= MIN_SAMPLE);
+        let Some((i, best)) = own.max_by(|a, b| a.1.score.total_cmp(&b.1.score)) else {
+            continue;
+        };
+        let half = best.half_width;
+        let sample = Sample::new(
+            &staves[i],
+            (best.x, best.step),
+            half,
+            best.above,
+            best.below,
+            &[0.95, 1.0, 1.05],
+        );
+        for (i, staff) in staves.iter().enumerate() {
+            let from = staff.geometry.from_page(staff.staff.x0, 0.0).0 + START * staff.spacing;
+            for step in (-REACH..=REACH).step_by(2) {
+                for m in sample.find(staff, step, from, MIN_LIKENESS, &bars(i)) {
+                    let clash = |o: &Match| {
+                        let apart = (o.x - m.x).abs() >= 0.8 * (o.half_width + m.half_width);
+                        !apart && o.y - o.above < m.y + m.below && o.y + o.below > m.y - m.above
+                    };
+                    match found[i].iter().position(clash) {
+                        Some(k) if VALUES[found[i][k].symbol] > 2 && found[i][k].score >= MIN_SHAPE => {}
+                        k => {
+                            k.map(|k| found[i].remove(k));
+                            // The likeness is always higher than the quality of the shape.
+                            let score = MIN_SHAPE + 2.0 * (m.score - MIN_LIKENESS);
+                            found[i].push(Match { symbol, score, ..m });
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 /// Outside the staff, a block has a short line of its own, from which a whole rest hangs and on which a half rest lies.
 /// `None` if there is no clear line.
@@ -229,11 +279,18 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
     });
     let shapes = Shapes::new(&symbols);
     let mut out: Vec<Rest> = Vec::new();
-    for (i, staff) in staves.iter().enumerate() {
-        let bars: Vec<Barline> = barlines.iter().filter(|b| b.staff == i).copied().collect();
-        for m in shapes::find(staff, &shapes, (-REACH..=REACH).step_by(2), &bars) {
+    let bars = |i: usize| -> Vec<Barline> { barlines.iter().filter(|b| b.staff == i).copied().collect() };
+    let find = |(i, staff): (usize, &CleanStaff)| shapes::find(staff, &shapes, (-REACH..=REACH).step_by(2), &bars(i));
+    let mut found: Vec<Vec<Match>> = staves.iter().enumerate().map(find).collect();
+    if !old {
+        find_alike(staves, &bars, &mut found);
+    }
+    for (i, (staff, found)) in staves.iter().zip(found).enumerate() {
+        for m in found {
             if VALUES[m.symbol] <= 2 {
-                let clear = m.score >= MIN_BLOCK && is_block(staff, &m, 0.6);
+                // Blurred blocks fit less well, but keep their corners. Ties do not have any.
+                let corner = if m.score < MIN_CLEAR_BLOCK { 0.78 } else { 0.6 };
+                let clear = m.score >= MIN_BLOCK && is_block(staff, &m, corner);
                 let pale = VALUES[m.symbol] == 1 && m.step == 2 && is_block(staff, &m, 0.3) && is_alone(staff, &m);
                 if !clear && !pale {
                     continue;
@@ -261,7 +318,7 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
                 view,
                 view_half_width: m.half_width,
                 score: m.score,
-                doubtful: VALUES[m.symbol] > 2 && m.score < MIN_SHAPE,
+                doubtful: value > 2 && m.score < MIN_SHAPE || value == 2 && m.score < MIN_CLEAR_BLOCK,
                 manual: false,
             });
         }

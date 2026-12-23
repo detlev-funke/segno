@@ -23,6 +23,7 @@ pub mod recognize;
 pub mod rests;
 pub mod rhythm;
 pub mod runs;
+mod samples;
 mod shapes;
 pub mod signatures;
 pub mod staff;
