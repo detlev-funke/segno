@@ -873,6 +873,10 @@ impl<'a> StaffFinder<'a> {
                 }
             }
         }
+        if known.old {
+            let all = found.clone();
+            found.retain(|h| !self.is_letter_o(h, &all));
+        }
         found.retain(|h| !self.on_barline(h.x));
         found.retain(|h| h.score >= 0.9 || h.kind[0].value != HeadKind::Hollow || !self.inside_sign(h.x, h.y));
         if !known.old {
@@ -3130,6 +3134,21 @@ impl<'a> StaffFinder<'a> {
             }
         }
         hits
+    }
+
+    /// A whole note above the staff with letters next to it, and nothing above or below it.
+    fn is_letter_o(&self, head: &NoteHead, found: &[NoteHead]) -> bool {
+        const MIN_STEP: i32 = 6;
+        const MIN_INK: f32 = 0.2;
+        let (s, cover) = (self.s, &self.staff.cover);
+        let near = |o: &&NoteHead| (o.x - head.x).abs() < 1.5 * s && (o.y - head.y).abs() < 3.0 * s;
+        if head.stem.is_some() || head.step < MIN_STEP || found.iter().filter(near).count() > 1 {
+            return false;
+        }
+        let (x, y, r) = ((head.x - 2.8 * s) as i32, (head.y - 0.5 * s) as i32, s as i32);
+        let area = (y..y + r).flat_map(|y| (x..x + 6 * r / 5).map(move |x| (x, y)));
+        let inside = area.filter(|&(x, y)| x >= 0 && y >= 0 && (y as usize) < cover.height());
+        inside.map(|(x, y)| cover.at(x as usize, y as usize)).sum::<f32>() > MIN_INK * (r * 6 * r / 5) as f32
     }
 
     /// Is this one of two flags a third apart at the end of a stem that points down, of which one fits badly?
