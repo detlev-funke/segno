@@ -64,7 +64,7 @@ fn find_alike(staves: &[CleanStaff], bars: &dyn Fn(usize) -> Vec<Barline>, found
     /// Rests reach 0.89, other symbols 0.85.
     const MIN_LIKENESS: f32 = 0.87;
     /// At the usual height in small photos, others only reach 0.72.
-    const MIN_COARSE_LIKENESS: f32 = 0.8;
+    const MIN_COARSE_LIKENESS: f32 = 0.76;
     /// Without the clef.
     const START: f32 = 2.6;
     for symbol in [2, 3] {
@@ -148,6 +148,8 @@ fn hangs(staff: &CleanStaff, m: &Match) -> Option<bool> {
 fn is_block(staff: &CleanStaff, m: &Match, min_corner: f32) -> bool {
     const MAX_BESIDE: f32 = 0.15;
     const MAX_ROW_BESIDE: f32 = 0.22;
+    /// The ends of ties are thicker in small photos, but staff lines leave more behind.
+    const MAX_COARSE_ROW_BESIDE: f32 = 0.35;
     /// Old prints have very thin stems.
     const MIN_STEM: f32 = 0.35;
     const MAX_BEYOND: f32 = 0.4;
@@ -188,10 +190,15 @@ fn is_block(staff: &CleanStaff, m: &Match, min_corner: f32) -> bool {
     });
     let beam = edge(-1.0).chain(edge(1.0)).any(stem);
     // The middle of a short tie looks like a block, but its thin ends go on at both sides.
+    let max_row = if staff.is_coarse() {
+        MAX_COARSE_ROW_BESIDE
+    } else {
+        MAX_ROW_BESIDE
+    };
     let goes_on = |x0: f32, x1: f32| {
         let rows = (y0.round() as i32..=y1.round() as i32).map(|dy| dy as f32);
         let mut rows = rows.filter(|&y| known(y, y + 1.0));
-        rows.any(|y| mean(x0, x1, y, y + 1.0) > MAX_ROW_BESIDE)
+        rows.any(|y| mean(x0, x1, y, y + 1.0) > max_row)
     };
     let tie = goes_on(-w - 0.6 * s, -w - 0.15 * s) && goes_on(w + 0.15 * s, w + 0.6 * s);
     // A dot has white on both sides.

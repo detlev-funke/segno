@@ -89,7 +89,7 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                     let merged = (old && flags_only && count == 1).then_some((16, 2));
                     let fewer = flags_only.then(|| (4 << (count - 1), if count > 1 { 1 } else { 3 }));
                     // Short extra beams are easy to miss.
-                    let more = (beams[k].count > 0).then(|| (4 << (count + 1), 2));
+                    let more = (beams[k].count > 0).then(|| (4 << (count + 1), if beams[k].pale { 1 } else { 2 }));
                     // Or are torn off their stem.
                     let torn = (old && count == 0 && beams[k].count == 0).then_some([(8, 3), (16, 3)]);
                     let bow = beams[k].bow.then_some((4, 1));
@@ -456,6 +456,8 @@ struct Beams {
     next: bool,
     /// It may be a slur.
     bow: bool,
+    /// There are traces of one more beam.
+    pale: bool,
 }
 
 /// Square term of the parabola that fits the points best.
@@ -620,6 +622,9 @@ impl Marks<'_> {
                 sides[j][0] = (n, slope, b.sign * (yb - b.tip));
                 out[i].next = true;
                 links.push((i, j));
+                if self.coarse && self.has_pale_beam((a.x, ya), (b.x, yb), n, a) {
+                    (out[i].pale, out[j].pale) = (true, true);
+                }
             }
         }
         if self.coarse {
@@ -904,6 +909,35 @@ impl Marks<'_> {
     }
 
     /// Is there a dark band as thick as a beam between the two points?
+    /// Is there something like one more beam behind the `n` that were found?
+    fn has_pale_beam(&self, a: (f32, f32), b: (f32, f32), n: u32, stem: &Stem) -> bool {
+        const MIN_INK: f32 = 0.45;
+        const MAX_LIGHT: f32 = 0.75;
+        let s = self.staff.spacing;
+        let cover = &self.staff.cover;
+        let slope = (b.1 - a.1) / (b.0 - a.0);
+        let mean = |d: f32| {
+            let (mut sum, mut count) = (0.0, 0);
+            for x in (a.0 + 0.25 * s) as i32..(b.0 - 0.25 * s) as i32 {
+                let y = a.1 + slope * (x as f32 - a.0) + stem.sign * d;
+                if x >= 0 && y >= 0.0 && cover.known(y as usize) {
+                    sum += cover.at(x as usize, y as usize);
+                    count += 1;
+                }
+            }
+            (count > 0).then(|| sum / count as f32)
+        };
+        let main = (n - 1) as f32 * BEAM_DISTANCE * stem.size * s;
+        let next = main + BEAM_DISTANCE * stem.size * s;
+        let ink = (-3..=3)
+            .filter_map(|i| mean(next + 0.06 * i as f32 * s))
+            .fold(0.0, f32::max);
+        let gap = (main as i32..next as i32)
+            .filter_map(|d| mean(d as f32))
+            .fold(1.0, f32::min);
+        ink >= MIN_INK && gap < MAX_LIGHT * ink
+    }
+
     fn is_band(&self, a: (f32, f32), b: (f32, f32), size: f32) -> bool {
         const MIN_SHARE: f32 = 0.92;
         const MIN_COARSE_SHARE: f32 = 0.85;
@@ -1046,7 +1080,9 @@ impl Marks<'_> {
             return (0, Some(2));
         }
         if count == 0 {
-            return (0, self.is_thin_flag(stem).then_some(1));
+            // In small photos, only a part of a flag may be left.
+            let part = self.coarse && counts[1] > 0;
+            return (0, (part || self.is_thin_flag(stem)).then_some(1));
         }
         // Whatever goes on at the left is a dash or a hairpin.
         if counts_left[3] >= count {

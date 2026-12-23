@@ -2315,6 +2315,7 @@ impl<'a> StaffFinder<'a> {
 
     fn chord(&self, stem: &Stem, direction: StemDirection, t: &Template) -> Vec<Hit> {
         const END_TOLERANCE: f32 = 0.85;
+        const COARSE_TOLERANCE: f32 = 1.05;
         const SURE_TOLERANCE: f32 = 3.0;
         const THICK_TOLERANCE: f32 = 1.15;
         const SURE: f32 = 0.85;
@@ -2469,6 +2470,8 @@ impl<'a> StaffFinder<'a> {
             let tolerance = match (sure || touches, thick || fades) {
                 (true, _) => SURE_TOLERANCE,
                 (_, true) => THICK_TOLERANCE,
+                // One pixel of the photo is a lot here.
+                _ if self.coarse && t.size == 1.0 => COARSE_TOLERANCE,
                 _ => END_TOLERANCE,
             };
             (h.y - end).abs() <= (tolerance + 2.0 * self.play()) * s
