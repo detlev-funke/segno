@@ -1,7 +1,7 @@
 //! Note values: beams, flags and augmentation dots of the notes that have been found.
 
 use crate::barlines::{Barline, BarlineKind};
-use crate::heads::{Alternative, COARSE, HeadKind, Known, NoteHead, StemDirection};
+use crate::heads::{Alternative, COARSE, HeadKind, Known, NoteHead, StemDirection, unison};
 use crate::symbols::{CleanStaff, Span, spans};
 
 /// Coverage from which a pixel counts as ink.
@@ -71,7 +71,9 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                 ys().fold(stem.tip, f32::max),
             ]);
             for &h in stem.heads.iter().filter(|&&h| !heads[h].manual).collect::<Vec<_>>() {
-                let filled = heads[h].kind[0].value == HeadKind::Filled;
+                // A half note of the other voice can also be the first note of a beamed group.
+                let shared = beams[k].count > 0 && heads.iter().any(|o| o.staff == i && unison(o, &heads[h], s));
+                let filled = heads[h].kind[0].value == HeadKind::Filled || shared;
                 heads[h].value = if filled { 4 << count } else { 2 };
                 heads[h].beam = beams[k].next;
                 let p = |kind: HeadKind| heads[h].kind.iter().find(|k| k.value == kind).map_or(0.0, |k| k.p);
@@ -81,15 +83,23 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                     let hollow = (count == 0).then(|| (2, cost(p(HeadKind::Hollow))));
                     // Something else next to the stem can look like a flag.
                     let flags_only = beams[k].count == 0 && count > 0;
+                    // In old prints, two flags can merge.
+                    let merged = (old && flags_only && count == 1).then_some((16, 2));
                     let fewer = flags_only.then(|| (4 << (count - 1), if count > 1 { 1 } else { 3 }));
                     // Short extra beams are easy to miss.
                     let more = (beams[k].count > 0).then(|| (4 << (count + 1), 2));
-                    let mut all: Vec<(u32, u32)> = flags.into_iter().chain(fewer).chain(hollow).chain(more).collect();
+                    let mut all: Vec<(u32, u32)> = flags
+                        .into_iter()
+                        .chain(merged)
+                        .chain(fewer)
+                        .chain(hollow)
+                        .chain(more)
+                        .collect();
                     all.dedup();
                     all
                 } else {
                     // Half notes have no flags, so the head may be a blurred black one.
-                    let n = count.max(doubt.unwrap_or(0));
+                    let n = if old { count } else { count.max(doubt.unwrap_or(0)) };
                     let black = (n == 0).then(|| (4, cost(p(HeadKind::Filled))));
                     (n > 0).then_some((4 << n, 1)).into_iter().chain(black).collect()
                 };
@@ -800,37 +810,74 @@ impl Marks<'_> {
         (count, if more == count + 1 { Some(more) } else { other })
     }
 
+    /// Two flags without a gap between them, as in old prints: a black area beside the stem at its end.
+    fn has_merged_flags(&self, stem: &Stem) -> bool {
+        const HEIGHT: std::ops::Range<f32> = 0.85..2.0;
+        let cover = &self.staff.cover;
+        let s = self.staff.spacing * stem.size;
+        let height = |side: f32| {
+            let x = (stem.x + side * s) as usize;
+            let dark = |d: &i32| {
+                let y = stem.tip + stem.sign * *d as f32;
+                y >= 0.0 && (y as usize) < cover.height() && x < cover.width() && cover.at(x, y as usize) >= DARK
+            };
+            let known = |d: &i32| cover.known((stem.tip + stem.sign * *d as f32).max(0.0) as usize);
+            let rows = -(0.3 * s) as i32..(2.4 * s) as i32;
+            rows.filter(|d| dark(d) && known(d)).count() as f32 / s
+        };
+        [0.45, 0.6, 0.75, 0.9]
+            .into_iter()
+            .all(|side| HEIGHT.contains(&height(side)))
+    }
+
     fn flags_up_to_tip(&self, stem: &Stem) -> (u32, Option<u32>) {
         /// The stems of old prints are so thick that they reach into the columns beside them.
         const MAX_FLAG: f32 = 1.3;
+        const MIN_BEYOND: f32 = 0.15;
         let cover = &self.staff.cover;
         let s = self.staff.spacing * stem.size;
         let length = ((stem.head - stem.tip).abs() - 0.7 * s).min(3.0 * s);
         let start = if self.old { self.dash_at_tip(stem) } else { 0 };
+        // A hairpin above the notes runs across the stem.
+        let across = |y: usize| {
+            let reach = (1.5 * s) as i32;
+            self.old
+                && cover.known(y)
+                && (-reach..=reach).all(|d| {
+                    let x = stem.x as i32 + d;
+                    x >= 0 && (x as usize) < cover.width() && cover.at(x as usize, y) >= DARK_FLAG
+                })
+        };
         // Ink in the columns next to the stem, from the tip towards the head.
         let runs = |x: usize| {
             let (mut runs, mut run, mut last) = (0, 0.0, 0.0);
-            let is_flag = |run: f32| run >= 0.3 * s && !(self.old && run > MAX_FLAG * s);
+            // Thick staff lines of old prints alone are no flag.
+            let mut beyond_lines = 0.0;
+            let is_flag = |run: f32, beyond: f32| {
+                run >= 0.3 * s && !(self.old && (run > MAX_FLAG * s || beyond < MIN_BEYOND * s))
+            };
             for d in start..=length.max(0.0) as i32 {
                 let y = stem.tip + stem.sign * d as f32;
                 let dark = y >= 0.0
                     && (y as usize) < cover.height()
                     && x < cover.width()
-                    && cover.at(x, y as usize) >= DARK_FLAG;
+                    && cover.at(x, y as usize) >= DARK_FLAG
+                    && !across(y as usize);
                 if dark {
                     run += 1.0;
+                    beyond_lines += if cover.known(y as usize) { 1.0 } else { 0.0 };
                 } else {
-                    if is_flag(run) {
+                    if is_flag(run, beyond_lines) {
                         runs += 1;
                         last = d as f32;
                     }
-                    run = 0.0;
+                    (run, beyond_lines) = (0.0, 0.0);
                     if d as f32 - last > 1.1 * s {
                         break;
                     }
                 }
             }
-            runs + is_flag(run) as u32
+            runs + is_flag(run, beyond_lines) as u32
         };
         // Blurred flags merge in some of the columns, so two agreeing columns are enough.
         let counts = |side: f32| {
@@ -845,6 +892,9 @@ impl Marks<'_> {
         let other = counts.iter().copied().find(|&n| n > 0 && n != count);
         if count == 0 && !self.old && self.follows_flag(stem) {
             return (1, Some(0));
+        }
+        if count == 0 && self.old && self.has_merged_flags(stem) {
+            return (0, Some(2));
         }
         if count == 0 {
             return (0, self.is_thin_flag(stem).then_some(1));
@@ -862,6 +912,9 @@ impl Marks<'_> {
         const MIN_LONG: f32 = 3.8;
         const MIN_REST: f32 = 2.6;
         const MIN_GAP: f32 = 0.4;
+        /// Much too long stems certainly run into text.
+        const TOO_LONG: f32 = 4.4;
+        const MIN_CLEAR_GAP: f32 = 0.15;
         let cover = &self.staff.cover;
         let s = self.staff.spacing;
         let length = (stem.head - stem.tip).abs();
@@ -874,9 +927,13 @@ impl Marks<'_> {
             let side = |w: f32| self.is_band((stem.x, y), (stem.x + w * s, y), stem.size);
             side(1.3) || side(-1.3)
         });
-        if at_beam {
+        let too_long = self.old && length >= TOO_LONG * s;
+        // Letters below the staff can look like a beam.
+        let below = stem.sign < 0.0 && stem.tip > self.staff.step_y(-6);
+        if at_beam && !(too_long && below) {
             return;
         }
+        let max = if too_long { 0.5 } else { 0.3 };
         let x = stem.x as usize;
         let blank = |d: i32| {
             let y = stem.head - stem.sign * d as f32;
@@ -884,7 +941,7 @@ impl Marks<'_> {
             // Rows at line height say nothing.
             inside
                 && (!cover.known(y as usize)
-                    || (x.saturating_sub(3)..(x + 4).min(cover.width())).all(|x| cover.at(x, y as usize) < 0.3))
+                    || (x.saturating_sub(3)..(x + 4).min(cover.width())).all(|x| cover.at(x, y as usize) < max))
         };
         let known = |d: i32| {
             let y = stem.head - stem.sign * d as f32;
@@ -894,7 +951,8 @@ impl Marks<'_> {
         while (from as f32) < length {
             let gap = (from..length as i32).take_while(|&d| blank(d)).count() as i32;
             let seen = (from..from + gap).filter(|&d| known(d)).count();
-            if gap as f32 >= MIN_GAP * s && 2 * seen as i32 >= gap {
+            let clear = too_long && seen as f32 >= MIN_CLEAR_GAP * s && from as f32 <= MIN_LONG * s;
+            if gap as f32 >= MIN_GAP * s && 2 * seen as i32 >= gap || clear {
                 stem.tip = stem.head - stem.sign * from as f32;
                 return;
             }
@@ -1141,7 +1199,8 @@ impl Marks<'_> {
                 match find(edge + reach.0 * s, edge + reach.1 * s, y) {
                     None => 0,
                     Some(x) => {
-                        let next = |x: f32| find(x + 0.45 * s, x + 0.95 * s, y);
+                        let apart = if self.old { 1.1 } else { 0.95 };
+                        let next = |x: f32| find(x + 0.45 * s, x + apart * s, y);
                         let second = next(x);
                         1 + second.is_some() as u32 + second.and_then(next).is_some() as u32
                     }

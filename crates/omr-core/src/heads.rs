@@ -613,6 +613,12 @@ impl<'a> StaffFinder<'a> {
                 .iter_mut()
                 .filter(|h| hollow(h) && short(h))
                 .for_each(without_stem);
+            // A flag, whose stem goes on in the text below.
+            let sure = found.clone();
+            found.retain(|h| !black(h) || !sure.iter().any(|n| black(n) && self.is_flag_of(h, n)));
+            self.join_broken_stems(&mut found);
+            self.next_on_broken_stem(&mut found);
+            self.without_letters_as_stems(&mut found);
             // The gap between two flags.
             let sure = found.clone();
             found.retain(|w| w.stem.is_some() || !sure.iter().any(|h| between(w, h)));
@@ -1199,9 +1205,139 @@ impl<'a> StaffFinder<'a> {
                 })
                 .collect()
             };
+            // Both voices can also share a half note; the lower stem then reaches up to it.
+            let last = &all[cut - 1];
+            let both = self.known.old
+                && last.kind[0].value == HeadKind::Hollow
+                && all[cut].y - last.y >= 2.0 * s
+                && (down.top - last.y).abs() < 0.6 * s
+                && (up.bottom - last.y).abs() < 0.8 * s;
             chords[i].1 = own(&all[..cut], StemDirection::Up, (up.x, up.top));
-            chords[k].1 = own(&all[cut..], StemDirection::Down, (down.x, down.bottom));
+            let lower = if both { cut - 1 } else { cut };
+            chords[k].1 = own(&all[lower..], StemDirection::Down, (down.x, down.bottom));
         }
+    }
+
+    /// The stem of a chord can be broken between its heads.
+    fn join_broken_stems(&self, found: &mut [NoteHead]) {
+        const MAX_GAP: f32 = 2.0;
+        const MIN_PIECE: f32 = 1.5;
+        let s = self.s;
+        let all = found.to_vec();
+        for h in found.iter_mut() {
+            let Some((x, tip)) = h.tip else { continue };
+            let sign = (tip - h.view.1).signum();
+            let goes_on = |o: &&NoteHead| {
+                let Some((other, end)) = o.tip else { return false };
+                o.stem == h.stem
+                    && o.kind[0].value == h.kind[0].value
+                    && o.size == h.size
+                    && (other - x).abs() < 0.3 * s
+                    && (o.view.0 - h.view.0).abs() < 0.4 * s
+                    && (0.0..MAX_GAP * s).contains(&((o.view.1 - tip) * sign))
+                    && (tip - h.view.1).abs() >= MIN_PIECE * s
+                    && (end - o.view.1) * sign >= 2.0 * s
+            };
+            if let Some(o) = all.iter().find(goes_on) {
+                h.tip = o.tip;
+            }
+        }
+    }
+
+    /// A clear head right behind the end of a stem that goes on beyond it belongs to the chord.
+    fn next_on_broken_stem(&self, found: &mut Vec<NoteHead>) {
+        const MIN_SCORE: f32 = 0.92;
+        const MIN_STEM: f32 = 0.7;
+        let (s, t) = (self.s, &self.normal);
+        let cover = &self.staff.cover;
+        let offset = 0.55 * s * self.staff.head_size;
+        let mut more: Vec<NoteHead> = Vec::new();
+        for i in 0..found.len() {
+            let h = &found[i];
+            let (Some((x, tip)), Some(direction)) = (h.tip, h.stem) else {
+                continue;
+            };
+            if h.kind[0].value != HeadKind::Filled || h.size != 1.0 || (tip - h.view.1).abs() < 1.5 * s {
+                continue;
+            }
+            let up = direction == StemDirection::Up;
+            let sign = if up { -1.0 } else { 1.0 };
+            let near = |y: f32| (0.3 * s..1.4 * s).contains(&((y - tip) * sign));
+            let goes_on = |y: f32| {
+                let rows: Vec<usize> = ((0.7 * s) as i32..(2.0 * s) as i32)
+                    .map(|d| (y + sign * d as f32).max(0.0) as usize)
+                    .filter(|&row| row < cover.height() && cover.known(row))
+                    .collect();
+                let dark =
+                    |row: &&usize| (x as usize - 2..=x as usize + 2).any(|x| x < cover.width() && self.thin(x, **row));
+                !rows.is_empty() && rows.iter().filter(dark).count() as f32 >= MIN_STEM * rows.len() as f32
+            };
+            for step in self.steps.clone() {
+                let y = self.staff.step_y(step);
+                if !near(y) || !goes_on(y) {
+                    continue;
+                }
+                let hit = self.match_step(t, step, if up { x - offset } else { x + offset }, up);
+                let new = |o: &NoteHead| (o.view.0 - hit.x).abs() > s || (o.view.1 - hit.y).abs() > 0.8 * s;
+                if hit.score >= MIN_SCORE
+                    && self.white(&hit, t) <= MIN_HOLE
+                    && self.has_ledgers(&hit, t)
+                    && found.iter().chain(&more).all(new)
+                {
+                    let end = Some((x, y + sign * 2.0 * s));
+                    more.push(NoteHead {
+                        tip: end,
+                        ..self.note(&hit, t, Some(direction))
+                    });
+                    found[i].tip = end;
+                    break;
+                }
+            }
+        }
+        found.extend(more);
+    }
+
+    /// A letter above or below a note can look like the stem of a second voice, but it is too short, and like
+    /// another half note next to it.
+    fn without_letters_as_stems(&self, found: &mut Vec<NoteHead>) {
+        const SHORT: f32 = 2.7;
+        const LONG: f32 = 2.9;
+        let s = self.s;
+        let length = |h: &NoteHead| h.tip.map_or(0.0, |t| (t.1 - h.view.1).abs() / s);
+        let hollow = |h: &NoteHead| h.kind[0].value == HeadKind::Hollow;
+        let all = found.clone();
+        found.retain(|h| {
+            // There is no text within the staff.
+            let inside = self.staff.step_y(5)..self.staff.step_y(-5);
+            let outside = h.tip.is_some_and(|t| !inside.contains(&t.1)) && (hollow(h) || h.step.abs() >= 7);
+            let twin = |o: &NoteHead| outside && unison(o, h, s) && length(h) < SHORT && length(o) >= LONG;
+            let beside = |o: &NoteHead| {
+                let apart = match (h.tip, o.tip) {
+                    (Some(a), Some(b)) => (a.0 - b.0).abs() > 0.5 * s,
+                    _ => false,
+                };
+                let near = (h.view.0 - o.view.0).abs() < 1.2 * s;
+                hollow(h) && hollow(o) && h.stem == o.stem && apart && near && o.score > h.score && length(o) >= LONG
+            };
+            h.stem.is_none() || !all.iter().any(|o| twin(o) || beside(o))
+        });
+    }
+
+    /// Is the head really a flag of the note? Two stems cannot be one below the other.
+    fn is_flag_of(&self, head: &NoteHead, note: &NoteHead) -> bool {
+        const DISTANCE: std::ops::Range<f32> = 1.4..4.0;
+        let (Some((x, own)), Some((stem, tip))) = (head.tip, note.tip) else {
+            return false;
+        };
+        let sign = (tip - note.view.1).signum();
+        let away = (head.view.1 - note.view.1) * sign;
+        let reaches = (tip - head.view.1) * sign > -0.6 * self.s;
+        head.stem == note.stem
+            && (x - stem).abs() < 0.35 * self.s
+            && (own - tip).abs() > 0.1 * self.s
+            && head.view.0 > stem
+            && DISTANCE.contains(&(away / self.s))
+            && reaches
     }
 
     /// Is the head really the gap between two flags of the note? The curve of the flag passes for its stem.
@@ -1556,7 +1692,11 @@ impl<'a> StaffFinder<'a> {
                 let mean = hits.iter().map(|h| h.score).sum::<f32>() / hits.len() as f32;
                 // A small head of the staff above or below at the end of a long stem does not outweigh a chord.
                 let single_cue = t.size < 1.0 && hits.len() == 1 && best.1.len() > 1;
-                if mean > best.0 + if single_cue { 0.1 } else { 0.0 } {
+                // The white between a beam and a slur looks like a half note at the other end of the stem.
+                let filled = |k: HeadKind| best.1.iter().all(|h| h.kind[0].value == k);
+                let hollow = hits.iter().all(|h| self.white(h, t) > MIN_HOLE);
+                let beam = self.known.old && best.0 >= 0.9 && filled(HeadKind::Filled) && hollow;
+                if mean > best.0 + if single_cue { 0.1 } else { 0.0 } + if beam { 0.05 } else { 0.0 } {
                     let tip = match direction {
                         StemDirection::Up => stem.top,
                         StemDirection::Down => stem.bottom,
@@ -1578,7 +1718,31 @@ impl<'a> StaffFinder<'a> {
         } else {
             self.add_other_size(stem, &mut best.1);
         }
+        if self.known.old {
+            self.add_wide(stem, &mut best.1);
+        }
         best.1
+    }
+
+    /// The heads of a chord of half notes differ in width in old prints.
+    fn add_wide(&self, stem: &Stem, heads: &mut Vec<NoteHead>) {
+        const MIN_SCORE: f32 = 0.9;
+        let [only] = heads.as_slice() else { return };
+        let (Some(direction), Some(tip)) = (only.stem, only.tip) else {
+            return;
+        };
+        if only.kind[0].value != HeadKind::Hollow || only.size != 1.0 {
+            return;
+        }
+        let step = only.step;
+        let more = self.chord(stem, direction, &self.wide);
+        let fits = |h: &Hit| h.score >= MIN_SCORE && (h.step - step).abs() > 1 && self.white(h, &self.wide) > MIN_HOLE;
+        if more.iter().all(fits) {
+            heads.extend(more.iter().map(|h| NoteHead {
+                tip: Some(tip),
+                ..self.note(h, &self.wide, Some(direction))
+            }));
+        }
     }
 
     /// Small and normal heads can share a stem, for instance if a note is optional.
@@ -2000,7 +2164,9 @@ impl<'a> StaffFinder<'a> {
                 } else {
                     (StemDirection::Down, -1.0, down)
                 };
-                if found.0 < min_stem && !(self.coarse && score >= 0.85 && found.0 >= 0.28)
+                // Within the staff, there are no letters, so a clear head needs no stem.
+                let clear = self.known.old && score >= 0.95 && step.abs() <= 4;
+                if found.0 < min_stem && !clear && !(self.coarse && score >= 0.85 && found.0 >= 0.28)
                     || self.known.on_sign(self.staff.geometry.to_page(x, y))
                 {
                     continue;

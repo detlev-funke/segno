@@ -221,6 +221,7 @@ impl Recognizer {
         let mut heads = merge_heads(found, views, &known.barlines);
         // No notes stand between the clef and the key signature.
         heads.retain(|h| !key_signs.iter().any(|k| k.staff == h.staff && h.x < k.x));
+        without_text_lines(&mut heads, &known.barlines, &clefs);
         corrections::notes(&mut heads, &by_hand.notes, views, &known.barlines);
         without_dashes(&mut known.rests, &heads, views);
         known.accidentals = assign_accidentals(&mut heads, signs, views);
@@ -263,5 +264,19 @@ impl Recognizer {
             c.kind = CurveKind::Slur;
         }
         page
+    }
+}
+
+/// Text written into an empty staff can look like whole notes. Such a staff has no clef, no barline and no stem.
+fn without_text_lines(heads: &mut Vec<NoteHead>, barlines: &[Barline], clefs: &[Clef]) {
+    let empty = |i: usize| {
+        clefs[i].score == 0.0
+            && !barlines.iter().any(|b| b.staff == i)
+            && !heads.iter().any(|h| h.staff == i && h.stem.is_some())
+    };
+    let empty: Vec<bool> = (0..clefs.len()).map(empty).collect();
+    // A page or a cut-out without any barline is left as it is.
+    if !barlines.is_empty() {
+        heads.retain(|h| !empty[h.staff]);
     }
 }
