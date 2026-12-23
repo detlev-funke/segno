@@ -44,7 +44,7 @@ impl Rest {
 
 const VALUES: [u32; 5] = [1, 2, 4, 8, 16];
 /// Rests of a second voice move up or down by whole staff spacings.
-const REACH: i32 = 6;
+const REACH: i32 = 10;
 
 /// Minimum quality of whole and half rests; the lower one holds where nothing else is printed.
 const MIN_BLOCK: f32 = 0.72;
@@ -52,6 +52,36 @@ const MIN_PALE_BLOCK: f32 = 0.4;
 /// The same for the others.
 const MIN_SHAPE: f32 = 0.5;
 const MIN_DOUBTFUL: f32 = 0.3;
+
+/// Outside the staff, a block has a short line of its own, from which a whole rest hangs and on which a half rest lies.
+/// `None` if there is no clear line.
+fn hangs(staff: &CleanStaff, m: &Match) -> Option<bool> {
+    const MIN_MORE: f32 = 0.12;
+    let s = staff.spacing;
+    // Ink just beside the block, at the height of its edge.
+    let beside = |edge: f32| {
+        let mut best = 0.0f32;
+        for dy in (-0.15 * s).round() as i32..=(0.15 * s).round() as i32 {
+            let y = m.y + edge + dy as f32;
+            if y < 0.0 || y as usize >= staff.cover.height() {
+                continue;
+            }
+            let (mut sum, mut n) = (0.0, 0);
+            for dx in (0.05 * s) as i32..(0.3 * s) as i32 {
+                for x in [m.x - m.half_width - dx as f32, m.x + m.half_width + dx as f32] {
+                    if x >= 0.0 && (x as usize) < staff.cover.width() {
+                        sum += staff.cover.at(x as usize, y as usize);
+                        n += 1;
+                    }
+                }
+            }
+            best = best.max(sum / n.max(1) as f32);
+        }
+        best
+    };
+    let (top, bottom) = (beside(-m.above), beside(m.below));
+    ((top - bottom).abs() >= MIN_MORE).then_some(top > bottom)
+}
 
 /// Whole and half rests are plain rectangles: filled up to the corners, unlike heads, and with nothing
 /// beside them, unlike beams.
@@ -209,6 +239,11 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
                     continue;
                 }
             }
+            let value = if VALUES[m.symbol] <= 2 && m.step.abs() > 4 {
+                hangs(staff, &m).map_or(VALUES[m.symbol], |hangs| if hangs { 1 } else { 2 })
+            } else {
+                VALUES[m.symbol]
+            };
             let view = (m.x, m.y + (m.below - m.above) / 2.0);
             let page = m.to_page(staff);
             let (x, y) = staff.geometry.to_page(view.0, view.1);
@@ -216,7 +251,7 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
                 staff: i,
                 measure: measure_index(barlines, i, x),
                 step: m.step,
-                value: VALUES[m.symbol],
+                value,
                 dots: 0,
                 triplet: false,
                 x,

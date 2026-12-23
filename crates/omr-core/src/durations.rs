@@ -519,6 +519,9 @@ impl Marks<'_> {
         let counts = counts(1.0);
         let count = if counts[3] == 0 { 0 } else { counts[1] };
         let other = counts.iter().copied().find(|&n| n > 0 && n != count);
+        if count == 0 && !self.old && self.follows_flag(stem) {
+            return (1, Some(0));
+        }
         if count == 0 {
             return (0, self.is_thin_flag(stem).then_some(1));
         }
@@ -546,6 +549,70 @@ impl Marks<'_> {
         let gap = (from + dash..from + dash + s as i32).take_while(|&d| !own(d)).count() as i32;
         let is_dash = dash as f32 <= MAX_DASH * s && gap as f32 >= MIN_GAP * s;
         if is_dash { from + dash + gap } else { 0 }
+    }
+
+    /// Does a line start at the stem, leave it and move away from it on the way to the head? In many prints flags are
+    /// too thin to be seen in a single column.
+    fn follows_flag(&self, stem: &Stem) -> bool {
+        const DARK_LINE: f32 = 0.4;
+        /// Rows with the line, and its distance from the stem at the end.
+        const MIN_ROWS: f32 = 1.1;
+        const MIN_AWAY: f32 = 0.65;
+        let cover = &self.staff.cover;
+        let s = self.staff.spacing * stem.size;
+        let reach = (1.9 * s) as i32;
+        let x0 = stem.x as i32;
+        let dark = |dx: i32, y: usize| {
+            let x = x0 + dx;
+            x >= 0 && (x as usize) < cover.width() && cover.at(x as usize, y) >= DARK_LINE
+        };
+        // First and last column of the dark runs in a row.
+        let runs = |y: usize| {
+            let mut out: Vec<(i32, i32)> = Vec::new();
+            for dx in (0..=reach).filter(|&dx| dark(dx, y)) {
+                match out.last_mut() {
+                    Some(run) if run.1 == dx - 1 => run.1 = dx,
+                    _ => out.push((dx, dx)),
+                }
+            }
+            out
+        };
+        // Right edge of the line, its last row and the number of rows.
+        let mut line: Option<(i32, i32, u32)> = None;
+        let mut edge: Option<(i32, i32)> = None;
+        for d in 0..((stem.head - stem.tip).abs() - 0.4 * s).max(0.0) as i32 {
+            let y = stem.tip + stem.sign * d as f32;
+            if y < 0.0 || y as usize >= cover.height() || !cover.known(y as usize) {
+                continue;
+            }
+            let runs = runs(y as usize);
+            if let Some((x, last, n)) = line {
+                let steps = d - last;
+                let near = |r: &&(i32, i32)| {
+                    let width = r.1 - r.0;
+                    (x - 2 * steps - 1..=x + 2 * steps + 2).contains(&r.1) && (r.0 <= 2 || (width as f32) < 0.7 * s)
+                };
+                match runs.iter().filter(near).min_by_key(|r| (r.1 - x).abs()) {
+                    Some(r) => line = Some((r.1, d, n + 1)),
+                    None if steps as f32 > 0.5 * s => break,
+                    None => {}
+                }
+                continue;
+            }
+            // While it is attached, the edge moves outwards row by row; that of a beam or head jumps.
+            let Some(own) = runs.first().filter(|r| r.0 <= 2).map(|r| r.1) else {
+                edge = None;
+                continue;
+            };
+            let grows = edge.is_some_and(|(x, last)| own - x <= 4 + 2 * (d - last));
+            if grows && (0.35 * s..1.1 * s).contains(&(own as f32)) {
+                line = Some((own, d, 1));
+            }
+            if edge.is_none() || grows {
+                edge = Some((own, d));
+            }
+        }
+        line.is_some_and(|(x, _, n)| n as f32 >= MIN_ROWS * s && x as f32 >= MIN_AWAY * s)
     }
 
     /// Is there a thin line that leaves the stem below its free end and goes on beside it?

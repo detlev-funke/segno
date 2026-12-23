@@ -418,7 +418,8 @@ struct StaffFinder<'a> {
 
 /// Minimum quality of a head on a stem and of a whole note.
 const MIN_SCORE: f32 = 0.72;
-const MIN_WHOLE: f32 = 0.8;
+const MIN_WHOLE: f32 = 0.74;
+const MIN_OLD_WHOLE: f32 = 0.8;
 /// Cue size is rare and easily confused with parts of other symbols.
 const MIN_CUE: f32 = 0.86;
 /// Minimum ink coverage of the rim around the hole of half and whole notes.
@@ -792,7 +793,20 @@ impl<'a> StaffFinder<'a> {
         // Generous, because the edge of a neighboring head can prolong the stroke.
         let margin = 0.9 * self.s;
         let on_sign = |y: f32| known.on_sign(self.staff.geometry.to_page(stem.x, y));
-        on_sign((stem.top + margin).min(stem.bottom)) && on_sign((stem.bottom - margin).max(stem.top))
+        if on_sign((stem.top + margin).min(stem.bottom)) && on_sign((stem.bottom - margin).max(stem.top)) {
+            return true;
+        }
+        // A rest just below or above a head of the other voice looks like its stem.
+        let points = (0..=10).map(|k| stem.top + (stem.bottom - stem.top) * k as f32 / 10.0);
+        let points = points.map(|y| self.staff.geometry.to_page(stem.x, y));
+        let points: Vec<(f32, f32)> = points.collect();
+        let spacing = self.staff.staff.spacing_at(points[0].0);
+        known.rests.iter().any(|r| {
+            let on = |p: &&(f32, f32)| {
+                (p.0 - r.x).abs() <= r.half_width + 0.2 * spacing && (p.1 - r.y).abs() <= r.half_height
+            };
+            r.value >= 4 && points.iter().filter(on).count() >= 6
+        })
     }
 
     /// A stem with its flag can look like a flat, but only a poor one, and it has a head.
@@ -1374,6 +1388,7 @@ impl<'a> StaffFinder<'a> {
     /// can belong to another whole note.
     fn whole_hits(&self, t: &Template, strokes: &[Stem]) -> Vec<(Hit, f32)> {
         let s = self.s;
+        let min_whole = if self.known.old { MIN_OLD_WHOLE } else { MIN_WHOLE };
         let mut hits: Vec<(Hit, f32)> = Vec::new();
         for step in self.steps.clone() {
             let y = self.staff.step_y(step);
@@ -1386,17 +1401,17 @@ impl<'a> StaffFinder<'a> {
                 let mut inside = self.staff.cover_solid.mean(x, y, &t.inside);
                 // Between two lines, the hole is open above and below, so it is not filled.
                 let space = step.abs() <= 3 && step % 2 != 0;
-                let open = inside < MIN_WHOLE && self.known.old && space && self.has_walls(x, y, t);
+                let open = inside < min_whole && self.known.old && space && self.has_walls(x, y, t);
                 let (max_white, min_rim) = if open { (0.95, 0.5) } else { (0.8, MIN_WHOLE_RIM) };
                 if open {
                     inside = OPEN_WHOLE;
                 }
-                if inside < MIN_WHOLE {
+                if inside < min_whole {
                     continue;
                 }
                 let alone = inside - 0.6 * mean(&t.left).max(mean(&t.right));
                 let white = 1.0 - mean(&t.core);
-                if alone < MIN_WHOLE || !(0.12..max_white).contains(&white) || mean(&t.rim) < min_rim {
+                if alone < min_whole || !(0.12..max_white).contains(&white) || mean(&t.rim) < min_rim {
                     continue;
                 }
                 let corners = [&t.left_corners, &t.right_corners].map(|c| self.staff.cover_solid.mean(x, y, c));
@@ -1431,9 +1446,10 @@ impl<'a> StaffFinder<'a> {
 
     fn select_wholes(&self, hits: &[(Hit, f32)], t: &Template, out: &mut Vec<NoteHead>) {
         let s = self.s;
+        let min_whole = if self.known.old { MIN_OLD_WHOLE } else { MIN_WHOLE };
         for (h, alone) in hits {
             let stacked = |o: &(Hit, f32)| (o.0.step - h.step).abs() == 2 && (o.0.x - h.x).abs() < 0.15 * s;
-            if h.score >= MIN_WHOLE {
+            if h.score >= min_whole {
                 self.merge(out, self.note(h, t, None));
             } else if hits.iter().any(stacked) {
                 let score = alone.min(0.9);
