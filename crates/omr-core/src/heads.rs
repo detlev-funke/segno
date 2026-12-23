@@ -732,6 +732,10 @@ impl<'a> StaffFinder<'a> {
         for head in wholes {
             self.merge(&mut found, head);
         }
+        if self.coarse {
+            let lost = self.heads_at_beam_ends(&found);
+            found.extend(lost);
+        }
         if known.old {
             // The white between a head and its dot
             let all = found.clone();
@@ -1978,6 +1982,77 @@ impl<'a> StaffFinder<'a> {
     }
 
     /// Best head on a step near `x`. `far_left`: the left side has to be white.
+    /// The last stem of a beam can be missing altogether in small photos. The beam still ends right above its head.
+    fn heads_at_beam_ends(&self, found: &[NoteHead]) -> Vec<NoteHead> {
+        const MIN_SCORE: f32 = 0.85;
+        const MIN_BAND: f32 = 0.6;
+        let s = self.s;
+        let cover = &self.staff.cover;
+        let (w, h) = (cover.width() as i32, cover.height() as i32);
+        let half = (0.13 * s) as i32;
+        // Mean ink of a piece of a beam
+        let band = |x0: f32, x1: f32, y: f32| {
+            let columns = (x0 as i32).clamp(0, w)..(x1 as i32).clamp(0, w);
+            let rows: Vec<i32> = (y as i32 - half..=y as i32 + half).collect();
+            let known = rows.iter().filter(|&&y| y >= 0 && y < h && cover.known(y as usize));
+            let area = known.count() as f32 * (x1 - x0);
+            let ink = cover.total(columns, rows[0]..rows[rows.len() - 1] + 1);
+            // Too much of it can be hidden by a staff line.
+            if area < 0.5 * rows.len() as f32 * (x1 - x0) {
+                0.0
+            } else {
+                ink / area
+            }
+        };
+        let beam_above = |x: f32, y: f32| {
+            let from = (y - 4.2 * s) as i32..(y - 2.2 * s) as i32;
+            let ends = |y: f32| {
+                let left = [1.4, 1.0, 0.6]
+                    .iter()
+                    .all(|d| band(x - d * s, x - (d - 0.4) * s, y) >= MIN_BAND);
+                left && band(x + 0.3 * s, x + 0.8 * s, y) < 0.15
+            };
+            from.map(|y| y as f32).find(|&y| ends(y))
+        };
+        let taken = |x: f32, y: f32| {
+            let near = |h: &NoteHead| (h.x - x).abs() < 1.3 * s && (h.y - y).abs() < 1.5 * s;
+            found.iter().any(near) || self.known.on_sign(self.staff.geometry.to_page(x, y))
+        };
+        let mut hits: Vec<(Hit, (f32, f32))> = Vec::new();
+        let first = self.staff.geometry.left_edge() + 3.0 * s;
+        for step in -8..=8 {
+            let y = self.staff.step_y(step);
+            for x in (first as i32..w).step_by((0.3 * s) as usize) {
+                let near = x as f32 - 0.7 * s..x as f32 + 0.7 * s;
+                let ink = cover.total(
+                    near.start as i32..near.end as i32,
+                    (y - 0.4 * s) as i32..(y + 0.4 * s) as i32,
+                );
+                if ink < 0.2 * s * s || self.on_barline(x as f32) || taken(x as f32, y) {
+                    continue;
+                }
+                let hit = self.match_step(&self.normal, step, x as f32, true);
+                let free = cover.mean(hit.x, hit.y, &self.normal.right) < 0.3;
+                if hit.score < MIN_SCORE || !free {
+                    continue;
+                }
+                let stem = hit.x + 0.55 * s;
+                if let Some(top) = beam_above(stem, hit.y) {
+                    hits.push((hit, (stem, top)));
+                }
+            }
+        }
+        hits.sort_by(|a, b| b.0.score.total_cmp(&a.0.score));
+        let mut out: Vec<NoteHead> = Vec::new();
+        for (hit, tip) in hits {
+            if out.iter().all(|o| (o.x - hit.x).abs() > 1.3 * s) {
+                let note = self.note(&hit, &self.normal, Some(StemDirection::Up));
+                out.push(NoteHead { tip: Some(tip), ..note });
+            }
+        }
+        out
+    }
+
     fn match_step(&self, t: &Template, step: i32, x: f32, far_left: bool) -> Hit {
         let y0 = self.staff.step_y(step);
         let mut best = Hit {
