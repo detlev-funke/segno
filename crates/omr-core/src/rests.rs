@@ -56,6 +56,7 @@ const MIN_PALE_BLOCK: f32 = 0.4;
 /// The same for the others.
 const MIN_SHAPE: f32 = 0.5;
 const MIN_DOUBTFUL: f32 = 0.3;
+const MIN_COARSE_SHAPE: f32 = 0.4;
 
 /// Adds quarter and eighth rests that look like the best ones of the page. Every print has its own shapes.
 fn find_alike(staves: &[CleanStaff], bars: &dyn Fn(usize) -> Vec<Barline>, found: &mut [Vec<Match>]) {
@@ -346,6 +347,8 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
         find_alike(staves, &bars, &mut found);
     }
     for (i, (staff, found)) in staves.iter().zip(found).enumerate() {
+        // Small photos are blurred, but there nothing else has the right height.
+        let at_home = |m: &Match| staff.is_coarse() && m.step == 0 && is_alone(staff, m);
         if staff.written {
             out.extend(written_blocks(staff).map(|b| Rest {
                 staff: i,
@@ -378,6 +381,7 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
             if view.0 < staff.spacing {
                 continue;
             }
+            let min_shape = if at_home(&m) { MIN_COARSE_SHAPE } else { MIN_SHAPE };
             let page = m.to_page(staff);
             let (x, y) = staff.geometry.to_page(view.0, view.1);
             out.push(Rest {
@@ -394,7 +398,7 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
                 view,
                 view_half_width: m.half_width,
                 score: m.score,
-                doubtful: value > 2 && m.score < MIN_SHAPE || value == 2 && m.score < MIN_CLEAR_BLOCK,
+                doubtful: value > 2 && m.score < min_shape || value == 2 && m.score < MIN_CLEAR_BLOCK,
                 manual: false,
             });
         }

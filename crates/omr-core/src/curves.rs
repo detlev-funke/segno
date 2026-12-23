@@ -819,7 +819,12 @@ pub fn detect_curves(
             let new = |f: &Found| !own.iter().any(|o| overlap(&f.arc, &o.arc, view.spacing));
             let short: Vec<Found> = short.into_iter().filter(new).collect();
             own.extend(short);
+        }
+        if view.written || view.is_coarse() {
             own.retain(|f| !on_beam(&f.arc, view, &beams));
+        }
+        if view.is_coarse() {
+            own.retain(|f| !on_bracket(f, &all[staff], heads, view.spacing));
         }
         found.extend(own);
     }
@@ -870,11 +875,21 @@ fn beams(chords: &[Chord], view: &CleanStaff) -> Vec<Beam> {
     let page = |p: (f32, f32)| view.geometry.to_page(p.0, p.1);
     let part = |(i, a): (usize, &Chord)| {
         let b = chords[i + 1..].iter().find(|b| b.stem == a.stem)?;
-        // The last note of a beam is not marked.
-        let joined = a.beam && b.x - a.x < 9.0 * view.spacing;
+        // The last note of a beam is not marked. In a small photo a beam can be too pale to be found as one.
+        let joined = (a.beam || view.is_coarse()) && b.x - a.x < 9.0 * view.spacing;
         joined.then_some([page(a.tip?), page(b.tip?)])
     };
     chords.iter().enumerate().filter_map(part).collect()
+}
+
+/// Is it one half of the bracket of a triplet, beside its number?
+fn on_bracket(f: &Found, chords: &[Chord], heads: &[NoteHead], s: f32) -> bool {
+    const FLAT: f32 = 0.5;
+    let group = |end: End| match end {
+        End::Chord(i) => heads[chords[i].heads[0]].bracket,
+        End::Open => 0,
+    };
+    group(f.from) > 0 && group(f.from) == group(f.to) && f.arc.arch().abs() < FLAT * s
 }
 
 /// Beams drawn by hand can be as thin as curves.

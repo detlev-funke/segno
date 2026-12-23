@@ -67,7 +67,11 @@ struct Finder<'a> {
     around_dot: Vec<Span>,
     /// Breath marks, often right above a barline
     commas: Vec<Component>,
+    small: bool,
 }
+
+/// Staff spacing in pixels of the image below which the kind of a barline is judged by blurred lines.
+const SMALL: f32 = 12.0;
 
 #[derive(Clone, Copy, Debug)]
 struct Stroke {
@@ -88,6 +92,7 @@ impl<'a> Finder<'a> {
             dot: spans(s as i32, |x, y| x.hypot(y) <= 0.16 * s),
             around_dot: spans(s as i32, |x, y| (0.33 * s..0.42 * s).contains(&x.hypot(y))),
             commas: commas(staff),
+            small: staff.staff.spacing_at((staff.staff.x0 + staff.staff.x1) / 2.0) < SMALL,
         }
     }
 
@@ -322,16 +327,99 @@ impl<'a> Finder<'a> {
         stroke.u1 - stroke.u0 >= (THICK * self.s).max(1.8 * self.staff.line_widths[1])
     }
 
+    /// Darkest place of a row next to `x`, and how wide it is there.
+    fn row_width(&self, x: f32, y: usize, reach: i32, min: f32) -> Option<(i32, i32)> {
+        let cover = &self.staff.cover;
+        let at = |x: i32| {
+            let inside = x >= 0 && (x as usize) < cover.width();
+            if inside { cover.at(x as usize, y) } else { 0.0 }
+        };
+        let near = x as i32 - reach..=x as i32 + reach;
+        let peak = near.max_by(|&a, &b| at(a).total_cmp(&at(b)))?;
+        let limit = 0.5 * at(peak);
+        let left = (1..20).take_while(|d| at(peak - d) >= limit).count() as i32;
+        let right = (1..20).take_while(|d| at(peak + d) >= limit).count() as i32;
+        (at(peak) >= min).then_some((peak - left, peak + right + 1))
+    }
+
+    /// Rows of the four spaces, without the edges of the lines.
+    fn space_rows(&self) -> Vec<usize> {
+        let around = |step: i32| {
+            let y = self.staff.step_y(step) as usize;
+            y - (0.2 * self.s) as usize..=y + (0.2 * self.s) as usize
+        };
+        [3, 1, -1, -3].into_iter().flat_map(around).collect()
+    }
+
+    /// Like [`Self::is_thick`], for small photos: slanted lines have only a few columns that are dark all the way.
+    fn is_wide(&self, stroke: &Stroke) -> bool {
+        const WIDE: f32 = 0.33;
+        let x = (stroke.u0 + stroke.u1) / 2.0;
+        let rows = self.space_rows();
+        let mut widths: Vec<i32> = rows
+            .iter()
+            .filter_map(|&y| self.row_width(x, y, (0.25 * self.s) as i32, 0.45))
+            .map(|(a, b)| b - a)
+            .collect();
+        widths.sort_unstable();
+        widths.len() > rows.len() / 2 && widths[widths.len() / 2] as f32 >= WIDE * self.s
+    }
+
+    /// Outer edge of a second line beside the stroke that is too pale or broken to be found by itself.
+    fn faint_line(&self, stroke: &Stroke, side: f32) -> Option<f32> {
+        const DISTANCES: (f32, f32) = (0.4, 0.75);
+        const MIN_ROWS: f32 = 0.75;
+        const MIN_INK: f32 = 0.2;
+        const LEANS: [f32; 5] = [0.0, -0.15, 0.15, -0.3, 0.3];
+        let cover = &self.staff.cover;
+        let edge = if side < 0.0 { stroke.u0 } else { stroke.u1 };
+        let rows = self.space_rows();
+        let middle = self.staff.step_y(0);
+        let share = |d: i32, lean: f32| {
+            let is_line = |y: usize| {
+                let x = edge + side * d as f32 + lean * (y as f32 - middle) / 4.0;
+                let gap = (0.2 * self.s) as usize;
+                let x = x as usize;
+                (x.saturating_sub(1)..=x + 1).any(|x| {
+                    x >= gap && x + gap < cover.width() && {
+                        let c = cover.at(x, y);
+                        c >= MIN_INK && c - cover.at(x - gap, y).max(cover.at(x + gap, y)) >= 0.5 * c
+                    }
+                })
+            };
+            rows.iter().filter(|&&y| is_line(y)).count() as f32 / rows.len() as f32
+        };
+        let distances = (DISTANCES.0 * self.s) as i32..=(DISTANCES.1 * self.s) as i32;
+        let best = distances
+            .flat_map(|d| LEANS.map(|lean| (share(d, lean), d)))
+            .max_by(|a, b| a.0.total_cmp(&b.0))?;
+        (best.0 >= MIN_ROWS).then_some(edge + side * best.1 as f32)
+    }
+
     fn classify(&self, group: &[Stroke]) -> Barline {
-        let (u0, u1) = (group[0].u0, group[group.len() - 1].u1);
-        let (left, right) = (self.has_dots(u0, -1.0), self.has_dots(u1, 1.0));
-        let heavy = group.iter().any(|s| self.is_thick(s));
+        let (mut u0, mut u1) = (group[0].u0, group[group.len() - 1].u1);
+        let mut heavy = group.iter().any(|s| self.is_thick(s));
+        let mut double = group.len() > 1;
+        if self.small {
+            heavy = group.iter().any(|s| self.is_wide(s));
+            if !double {
+                let partner = [-1.0, 1.0].map(|side| self.faint_line(&group[0], side));
+                double = partner.iter().any(|p| p.is_some());
+                u0 = partner[0].unwrap_or(u0);
+                u1 = partner[1].unwrap_or(u1);
+            }
+        }
+        // A single line never has dots.
+        let dots = |edge: f32, side: f32| (!self.small || heavy || double) && self.has_dots(edge, side);
+        let (left, right) = (dots(u0, -1.0), dots(u1, 1.0));
+        // By hand, single lines are as thick as anything else.
+        heavy &= double || !self.staff.written;
         let kind = match (left, right) {
             (true, true) => BarlineKind::RepeatBoth,
             (true, false) => BarlineKind::RepeatEnd,
             (false, true) => BarlineKind::RepeatStart,
             _ if heavy => BarlineKind::Final,
-            _ if group.len() > 1 => BarlineKind::Double,
+            _ if double => BarlineKind::Double,
             _ => BarlineKind::Single,
         };
         let (x, y) = self.staff.geometry.to_page((u0 + u1) / 2.0, self.staff.step_y(0));
@@ -347,11 +435,14 @@ impl<'a> Finder<'a> {
 
     /// Repeat dots in the two middle spaces.
     fn has_dots(&self, edge: f32, side: f32) -> bool {
+        // In small photos the dots are blurred.
+        let min_dot = if self.small { 0.4 } else { 0.72 };
         let steps = (0.25 * self.s) as i32..=(1.1 * self.s) as i32;
         let dot = |x: f32, step: i32| {
             (-2..=2).any(|dy| {
                 let y = self.staff.step_y(step) + dy as f32;
-                self.staff.cover.mean(x, y, &self.dot) >= 0.72 && self.staff.cover.mean(x, y, &self.around_dot) <= 0.3
+                self.staff.cover.mean(x, y, &self.dot) >= min_dot
+                    && self.staff.cover.mean(x, y, &self.around_dot) <= 0.3
             })
         };
         steps.into_iter().any(|d| {

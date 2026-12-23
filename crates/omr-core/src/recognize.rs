@@ -201,7 +201,8 @@ impl Recognizer {
         let old = clefs.iter().any(|c| c.old);
         let input = (barlines.clone(), old);
         let mut rests = cache.rests.get(input, |(bars, old)| detect_rests(views, bars, *old));
-        rests.retain(|r| !on_clef(r.x, r.y));
+        let on_meter = |r: &Rest| meter.as_ref().is_some_and(|m| m.contains(r.x, r.y));
+        rests.retain(|r| !on_clef(r.x, r.y) && !on_meter(r));
         let doubtful: Vec<Rest> = rests.extract_if(.., |r| r.doubtful).collect();
         corrections::rests(&mut rests, &by_hand.rests, views, &barlines);
         dynamics.extend(detect_breaths(views, &rests, &signs));

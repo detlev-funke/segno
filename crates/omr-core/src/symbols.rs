@@ -2,7 +2,7 @@
 
 use crate::binarize::{BinaryImage, INK_LEVEL};
 use crate::dewarp::{DewarpOptions, StaffImage, dewarp};
-use crate::heads::head_size;
+use crate::heads::{COARSE, head_size};
 use crate::staff::{LINES, Staff};
 use crate::verticals::Verticals;
 use image::GrayImage;
@@ -182,6 +182,11 @@ pub fn clean_staves(level: &GrayImage, staves: &[Staff]) -> Vec<CleanStaff> {
 }
 
 impl CleanStaff {
+    /// Small photo, where thin lines are often broken.
+    pub(crate) fn is_coarse(&self) -> bool {
+        self.staff.spacing_at((self.staff.x0 + self.staff.x1) / 2.0) < COARSE
+    }
+
     /// `level`: leveled gray image of the page, see [`crate::binarize::level`].
     pub fn new(level: &GrayImage, staff: &Staff, verticals: &Verticals) -> Self {
         Self::with_options(level, staff, verticals, &DewarpOptions::default())
