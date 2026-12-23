@@ -533,6 +533,8 @@ struct Stem {
 
 /// Areas of a head and its surroundings as rows of pixels.
 pub(crate) struct Template {
+    /// Of a narrow half note that rises steeply.
+    steep: bool,
     /// 1, less for cue notes
     size: f32,
     /// Width compared with a normal head of this size.
@@ -565,6 +567,7 @@ impl Template {
         let reach = (1.8 * rx) as i32 + 1;
         Self {
             size,
+            steep: tilt >= STEEP_TILT,
             width: if a > HEAD.0 && b < WHOLE.1 { a / HEAD.0 } else { 1.0 },
             inside: spans(reach, |x, y| d(x, y) <= 0.9),
             core: spans(reach, |x, y| d(x, y) <= 0.65),
@@ -619,6 +622,7 @@ const MIN_OLD_WHOLE: f32 = 0.8;
 const MIN_CUE: f32 = 0.86;
 /// Minimum ink coverage of the rim around the hole of half and whole notes.
 const MIN_RIM: f32 = 0.7;
+const MIN_STEEP_RIM: f32 = 0.65;
 /// The hole of a whole note has a thicker rim on the sides than above and below.
 const MIN_WHOLE_RIM: f32 = 0.6;
 /// Quality of a whole note of which only the sides can be seen.
@@ -683,7 +687,10 @@ impl<'a> StaffFinder<'a> {
             };
             stems.retain(|m| !beside(m));
         }
-        let on_stem = |stem: &Stem| self.whole_stack(stem, &stems).unwrap_or_else(|| self.heads_on(stem));
+        let on_stem = |stem: &Stem| {
+            self.whole_stack(stem, &stems, &wholes)
+                .unwrap_or_else(|| self.heads_on(stem))
+        };
         let mut chords: Vec<Chord> = stems.iter().map(|&stem| (stem, on_stem(&stem))).collect();
         for (stem, heads) in chords.iter_mut().filter(|(_, heads)| heads.is_empty() && !known.old) {
             heads.extend(self.cross_on(stem));
@@ -696,6 +703,7 @@ impl<'a> StaffFinder<'a> {
         if !known.old {
             self.drop_flags_at_heads(&mut chords);
             self.halves_of_other_voice(&mut chords);
+            self.halves_below_black(&mut chords);
             for (stem, heads) in &mut chords {
                 if let Some((whole, black)) = self.whole_at_quarter(stem, heads) {
                     *heads = vec![black];
@@ -1086,12 +1094,12 @@ impl<'a> StaffFinder<'a> {
     }
 
     /// Whole notes on top of each other, whose sides look like a stem without a free end.
-    fn whole_stack(&self, stem: &Stem, stems: &[Stem]) -> Option<Vec<NoteHead>> {
+    fn whole_stack(&self, stem: &Stem, stems: &[Stem], wholes: &[NoteHead]) -> Option<Vec<NoteHead>> {
         const MIN_SCORE: f32 = 0.8;
         const MIN_WHITE: f32 = 0.6;
         const MAX_FREE: f32 = 1.0;
         if !self.known.old {
-            return None;
+            return self.stack_at_whole(stem, stems, wholes);
         }
         let (s, t) = (self.s, &self.wide);
         let stack = |side: f32| {
@@ -1117,6 +1125,34 @@ impl<'a> StaffFinder<'a> {
         };
         let hits = stack(-1.0).or_else(|| stack(1.0))?;
         Some(hits.iter().map(|h| self.note(h, &self.whole, None)).collect())
+    }
+
+    /// In a large chord of whole notes that touch each other, only the outer ones are free enough to be sure.
+    fn stack_at_whole(&self, stem: &Stem, stems: &[Stem], wholes: &[NoteHead]) -> Option<Vec<NoteHead>> {
+        const MIN_SCORE: f32 = 0.74;
+        const MIN_WHITE: f32 = 0.35;
+        let (s, t) = (self.s, &self.normal);
+        let near = |w: &&NoteHead| {
+            let beside = ((w.x - stem.x).abs() / s - 0.5 * self.staff.head_size).abs() < 0.25;
+            beside && w.y > stem.top - 3.0 * s && w.y < stem.bottom + 3.0 * s
+        };
+        let whole = wholes.iter().find(near)?;
+        let candidates = self.steps.clone().map(|step| {
+            let y = self.staff.step_y(step);
+            let along = y > stem.top - 1.5 * s && y < stem.bottom + 1.5 * s;
+            let h = along.then(|| self.match_step(t, step, whole.x, true))?;
+            (h.score >= MIN_SCORE && self.white(&h, t) >= MIN_WHITE && self.has_ledgers(&h, t)).then_some(h)
+        });
+        let hits = independent(&candidates.collect::<Vec<_>>());
+        let top = hits.iter().map(|h| h.y).fold(f32::MAX, f32::min);
+        let bottom = hits.iter().map(|h| h.y).fold(f32::MIN, f32::max);
+        // The sides of the heads do not reach beyond them, as a stem would.
+        let held = |m: &Stem| {
+            let beside = (m.x - whole.x).abs() < 0.9 * s && m.top < bottom && m.bottom > top;
+            beside && (top - m.top > 1.2 * s || m.bottom - bottom > 1.2 * s)
+        };
+        let stacked = hits.len() > 1 && !stems.iter().any(held);
+        stacked.then(|| hits.iter().map(|h| self.note(h, &self.whole, None)).collect())
     }
 
     /// Whole notes on top of each other: the side of one looks like the stem of the other.
@@ -1266,6 +1302,46 @@ impl<'a> StaffFinder<'a> {
         let flags: Vec<bool> = chords.iter().map(flag).collect();
         let mut flags = flags.into_iter();
         chords.retain(|_| !flags.next().unwrap_or(false));
+    }
+
+    /// Between the black head of one voice and the half note of the other one, there seems to be another black head.
+    fn halves_below_black(&self, chords: &mut [Chord]) {
+        const MIN_HALF: f32 = 0.9;
+        const MIN_WHITE: f32 = 0.6;
+        let s = self.s;
+        let black = |h: &NoteHead| h.kind[0].value == HeadKind::Filled;
+        let mut changes = Vec::new();
+        for (k, (stem, heads)) in chords.iter().enumerate() {
+            let [head] = heads.as_slice() else { continue };
+            let Some(direction) = head
+                .stem
+                .filter(|_| black(head) && head.size >= 1.0 && head.score < MIN_HALF)
+            else {
+                continue;
+            };
+            let up = direction == StemDirection::Up;
+            let beyond = if up { 1 } else { -1 };
+            let other = |o: &NoteHead| {
+                let near = o.step == head.step - beyond && (o.x - head.x).abs() < 0.5 * s;
+                near && black(o) && o.stem.is_some() && o.stem != head.stem && o.score > head.score
+            };
+            if !chords.iter().any(|c| c.1.iter().any(other)) {
+                continue;
+            }
+            let t = &self.normal;
+            let x = stem.x - beyond as f32 * 0.55 * s * self.staff.head_size;
+            let half = self.match_step(t, head.step + beyond, x, up);
+            if half.score >= MIN_HALF && self.white(&half, t) >= MIN_WHITE && self.has_ledgers(&half, t) {
+                let half = NoteHead {
+                    tip: head.tip,
+                    ..self.note(&half, t, Some(direction))
+                };
+                changes.push((k, half));
+            }
+        }
+        for (k, half) in changes {
+            chords[k].1 = vec![half];
+        }
     }
 
     /// A black head can touch the stem of a half note in the other voice, which then seems to belong to it. If the
@@ -1951,7 +2027,7 @@ impl<'a> StaffFinder<'a> {
     }
 
     /// Next to the last head, a stem is a thin line. Rests and letters are thick there.
-    fn leaves_head_thin(&self, stem: &Stem, y: f32, size: f32, up: bool) -> bool {
+    fn leaves_head_thin(&self, stem: &Stem, y: f32, size: f32, up: bool, clear: bool) -> bool {
         const CLEARANCE: f32 = 0.7;
         const LENGTH: f32 = 0.6;
         const MIN_THIN: f32 = 0.6;
@@ -1964,8 +2040,13 @@ impl<'a> StaffFinder<'a> {
             if y < 0.0 || y as usize >= self.staff.cover.height() || !self.staff.cover.known(y as usize) {
                 continue;
             }
+            let free = (x - 1..=x + 1).any(|x| self.thin(x, y as usize));
+            // The beam of small notes can follow right away.
+            if clear && size < 1.0 && !free && n > 0 && thin == n {
+                break;
+            }
             n += 1;
-            thin += (x - 1..=x + 1).any(|x| self.thin(x, y as usize)) as i32;
+            thin += free as i32;
         }
         thin as f32 >= MIN_THIN * n as f32
     }
@@ -2076,8 +2157,10 @@ impl<'a> StaffFinder<'a> {
                         .mean(x, y, &t.rim)
                         .max(self.staff.cover.mean(x, y, &t.wide_rim));
                     inside = inside.max(rim + 0.1);
-                    // Gaps between other symbols can be filled as well, but have no rim.
-                    if rim < MIN_RIM {
+                    // Gaps between other symbols can be filled as well, but have no rim. The lines cut off the ends of
+                    // steep heads.
+                    let steep = t.steep && 1.0 - self.staff.cover.mean(x, y, &t.core) >= 0.9;
+                    if rim < if steep { MIN_STEEP_RIM } else { MIN_RIM } {
                         continue;
                     }
                 }
@@ -2179,11 +2262,46 @@ impl<'a> StaffFinder<'a> {
         } else {
             self.add_other_size(stem, &mut best.1);
         }
+        if !self.known.old {
+            self.steep_instead(stem, &mut best);
+        }
         if self.known.old {
             self.wide_instead(stem, &mut best.1);
             self.add_wide(stem, &mut best.1);
         }
         best.1
+    }
+
+    /// Between the heads of a chord of steep half notes, the usual shape finds others that do not exist.
+    fn steep_instead(&self, stem: &Stem, best: &mut (f32, Vec<NoteHead>)) {
+        const MIN_MEAN: f32 = 0.86;
+        const MIN_WHITE: f32 = 0.7;
+        let (mean, heads) = best;
+        let Some((direction, tip)) = heads.first().and_then(|h| Some((h.stem?, h.tip?))) else {
+            return;
+        };
+        let hollow = |h: &NoteHead| h.kind[0].value == HeadKind::Hollow;
+        if !heads.iter().any(hollow) || heads.iter().any(|h| h.size < 1.0) {
+            return;
+        }
+        let steep = self.chord(stem, direction, &self.steep);
+        let new = steep.iter().map(|h| h.score).sum::<f32>() / steep.len().max(1) as f32;
+        let open = |h: &Hit| self.white(h, &self.steep) >= MIN_WHITE;
+        let same = steep.len() == heads.len() && steep.iter().all(|h| heads.iter().any(|o| o.step == h.step));
+        if steep.len() > 1
+            && steep.len() >= heads.len()
+            && !same
+            && new >= MIN_MEAN
+            && new > *mean
+            && steep.iter().all(open)
+        {
+            *mean = new;
+            let note = |h: &Hit| NoteHead {
+                tip: Some(tip),
+                ..self.note(h, &self.steep, Some(direction))
+            };
+            *heads = steep.iter().map(note).collect();
+        }
     }
 
     /// Half notes of old prints are wide: several that fit well outweigh a single normal one that does not.
@@ -2350,7 +2468,11 @@ impl<'a> StaffFinder<'a> {
             (stem.top, stem.bottom)
         };
         // The best position can be a little beside the middle of the step.
-        let reach = if self.coarse { THICK_TOLERANCE + 0.12 } else { 0.7 };
+        let reach = if self.coarse {
+            THICK_TOLERANCE + 0.12
+        } else {
+            END_TOLERANCE
+        };
         let reach = (reach + 2.0 * self.play()) * s;
         let usable = |step: i32| {
             let y = self.staff.step_y(step);
@@ -2529,7 +2651,7 @@ impl<'a> StaffFinder<'a> {
         // The same in larger scans if the head is beyond doubt.
         let clear = |h: &Hit| h.score >= 0.88 && white(h) <= 0.02 && (h.y - free).abs() >= SURE_LENGTH * s;
         let sure = sure || !self.known.old && t.size == 1.0 && !wide && hits.iter().all(clear);
-        if !long && !sure && !last.is_some_and(|h| self.leaves_head_thin(stem, h.y, t.size, up)) {
+        if !long && !sure && !last.is_some_and(|h| self.leaves_head_thin(stem, h.y, t.size, up, h.score >= 0.94)) {
             return Vec::new();
         }
         hits
