@@ -495,15 +495,20 @@ pub fn read_as<'a>(
 ) -> Option<(f32, Vec<Hit>)> {
     let gains: Vec<Vec<f32>> = font.letters.iter().map(|l| gains(line, l, line.dy)).collect();
     let n = font.letters.len();
-    let place = |(text, bonus): (&[usize], f32)| -> Option<(f32, Vec<Hit>)> {
+    // For each letter of the last text and each column: the best total if the letter begins there, and where the one
+    // before begins. Texts with the same beginning share it.
+    let mut tables: Vec<Vec<(f32, usize)>> = Vec::new();
+    let mut last_text: &[usize] = &[];
+    let place = |(text, bonus): (&'a [usize], f32)| -> Option<(f32, Vec<Hit>)> {
         let width = |k: usize| font.letters[text[k]].width;
         let all: usize = (0..text.len()).map(width).sum();
         if all > line.width + OVERLAP * text.len() || 2 * all < line.width {
             return None;
         }
-        // For each letter and column: the best total if the letter begins there, and where the one before begins.
-        let mut tables: Vec<Vec<(f32, usize)>> = Vec::with_capacity(text.len());
-        for (k, &letter) in text.iter().enumerate() {
+        let common = text.iter().zip(last_text).take_while(|(a, b)| a == b).count();
+        tables.truncate(common);
+        last_text = text;
+        for (k, &letter) in text.iter().enumerate().skip(common) {
             let own = &gains[letter];
             let table = if k == 0 {
                 own.iter().map(|g| (g - font.first[letter], 0)).collect()

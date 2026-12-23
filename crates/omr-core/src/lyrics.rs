@@ -467,7 +467,7 @@ pub(crate) fn assign_lyrics(
 
 /// Assigns the syllables of each verse to the notes that are not taken by those set by hand.
 fn find_notes(syllables: &mut [Syllable], views: &[CleanStaff], sung: &[Vec<Sung>]) {
-    let mut verses: BTreeMap<(usize, usize), Vec<(f32, f32, usize)>> = BTreeMap::new();
+    let mut verses: BTreeMap<_, Vec<_>> = BTreeMap::new();
     let mut fixed: HashSet<(usize, usize)> = HashSet::new();
     for (i, s) in syllables.iter().enumerate() {
         if let Some(head) = s.head.filter(|_| s.manual) {
@@ -798,13 +798,22 @@ fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32) {
         .step_by(long.len().div_ceil(SAMPLES).max(1))
         .copied()
         .collect();
-    let all = fonts();
-    let explained = |font: &Font, x: f32| {
-        let one = |&(r, c): &(&Row, &Chunk)| {
+    let all = fonts(); // How far the samples are above or below their baselines is the same for all fonts.
+    let mut heights: Vec<Option<i32>> = vec![None; sample.len()];
+    let mut explained = |font: &Font, x: f32| {
+        let one = |(&(r, c), dy): (&(&Row, &Chunk), &mut Option<i32>)| {
             let line = cut(r, c, x);
-            read_level(&line, font).0 / line.energy().max(1.0)
+            let gain = match *dy {
+                Some(dy) => read(&line, font, dy).0,
+                None => {
+                    let (gain, found, _) = read_level(&line, font);
+                    *dy = Some(found);
+                    gain
+                }
+            };
+            gain / line.energy().max(1.0)
         };
-        sample.iter().map(one).sum::<f32>()
+        sample.iter().zip(&mut heights).map(one).sum::<f32>()
     };
     // The width matters more than the font.
     let make = |f: usize, width: f32, edge: f32, bold: f32| printed(&stretched(&all[f], width), edge, bold);
@@ -911,15 +920,23 @@ fn prefer_known(rows: &mut [Row], font: &Font, typical: f32) {
     for c in rows.iter_mut().flat_map(|r| &mut r.chunks) {
         // Keep the punctuation that was read.
         let end = c.hits.last().map(|h| h.letter).filter(|l| marks.contains(l));
-        let with_end: Vec<(Vec<usize>, f32)> = match end {
-            Some(end) => texts
-                .iter()
-                .map(|(t, b)| (t.iter().copied().chain([end]).collect(), *b))
-                .collect(),
-            None => Vec::new(),
-        };
-        let all = texts.iter().map(|(t, b)| (t.as_slice(), *b));
-        let all = all.chain(with_end.iter().map(|(t, b)| (t.as_slice(), *b)));
+        // No other text explains more ink than the one that was read, so nothing is better if that is known.
+        let own = spelled(&c.text).unwrap_or_default();
+        let without_end = &own[..own.len() - usize::from(end.is_some() && !own.is_empty())];
+        if [&own, without_end].iter().any(|t| texts.get(*t) == Some(&BONUS)) {
+            let hits = std::mem::take(&mut c.hits);
+            c.set(c.gain + BONUS, hits, font);
+            continue;
+        }
+        // The same text with and without its end comes one after the other, which saves time.
+        let all: Vec<(Vec<usize>, f32)> = texts
+            .iter()
+            .flat_map(|(t, b)| {
+                let longer = end.map(|end| t.iter().copied().chain([end]).collect());
+                [Some(t.clone()), longer].into_iter().flatten().map(move |t| (t, *b))
+            })
+            .collect();
+        let all = all.iter().map(|(t, b)| (t.as_slice(), *b));
         if let Some((gain, hits)) = read_as(&c.line, font, all).filter(|r| r.0 > c.gain) {
             c.set(gain, hits, font);
         }
