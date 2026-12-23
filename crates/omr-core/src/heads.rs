@@ -1130,7 +1130,7 @@ impl<'a> StaffFinder<'a> {
     /// In a large chord of whole notes that touch each other, only the outer ones are free enough to be sure.
     fn stack_at_whole(&self, stem: &Stem, stems: &[Stem], wholes: &[NoteHead]) -> Option<Vec<NoteHead>> {
         const MIN_SCORE: f32 = 0.74;
-        const MIN_WHITE: f32 = 0.35;
+        const MIN_WHITE: f32 = 0.3;
         let (s, t) = (self.s, &self.normal);
         let near = |w: &&NoteHead| {
             let beside = ((w.x - stem.x).abs() / s - 0.5 * self.staff.head_size).abs() < 0.25;
@@ -1140,7 +1140,10 @@ impl<'a> StaffFinder<'a> {
         let candidates = self.steps.clone().map(|step| {
             let y = self.staff.step_y(step);
             let along = y > stem.top - 1.5 * s && y < stem.bottom + 1.5 * s;
-            let h = along.then(|| self.match_step(t, step, whole.x, true))?;
+            let beside = stem.x + (whole.x - stem.x).signum() * 0.55 * s * self.staff.head_size;
+            let at = |x: f32| self.match_step(t, step, x, true);
+            let h = along.then(|| [at(whole.x), at(beside)])?;
+            let h = if h[0].score >= h[1].score { h[0] } else { h[1] };
             (h.score >= MIN_SCORE && self.white(&h, t) >= MIN_WHITE && self.has_ledgers(&h, t)).then_some(h)
         });
         let hits = independent(&candidates.collect::<Vec<_>>());
@@ -2287,6 +2290,20 @@ impl<'a> StaffFinder<'a> {
         let steep = self.chord(stem, direction, &self.steep);
         let new = steep.iter().map(|h| h.score).sum::<f32>() / steep.len().max(1) as f32;
         let open = |h: &Hit| self.white(h, &self.steep) >= MIN_WHITE;
+        // One more head, right where the stem begins
+        let (up, s) = (direction == StemDirection::Up, self.s);
+        let end = if up { stem.bottom } else { stem.top };
+        let apart = |h: &Hit| heads.iter().all(|o| (o.step - h.step).abs() >= 2);
+        let first = |h: &&Hit| (h.y - end).abs() < 0.5 * s && h.score >= 0.8 && open(h) && apart(h);
+        if heads.iter().all(hollow)
+            && let Some(first) = steep.iter().find(first)
+        {
+            heads.push(NoteHead {
+                tip: Some(tip),
+                ..self.note(first, &self.steep, Some(direction))
+            });
+            return;
+        }
         let same = steep.len() == heads.len() && steep.iter().all(|h| heads.iter().any(|o| o.step == h.step));
         if steep.len() > 1
             && steep.len() >= heads.len()
@@ -2468,18 +2485,22 @@ impl<'a> StaffFinder<'a> {
             (stem.top, stem.bottom)
         };
         // The best position can be a little beside the middle of the step.
-        let reach = if self.coarse {
-            THICK_TOLERANCE + 0.12
-        } else {
-            END_TOLERANCE
-        };
-        let reach = (reach + 2.0 * self.play()) * s;
-        let usable = |step: i32| {
+        let reach = if self.coarse { THICK_TOLERANCE + 0.12 } else { 0.7 };
+        let usable = |step: i32, reach: f32| {
+            let reach = (reach + 2.0 * self.play()) * s;
             let y = self.staff.step_y(step);
             y > stem.top - reach && y < stem.bottom + reach && (y - free).abs() >= min_free * s
         };
-        let steps: Vec<i32> = self.steps.clone().filter(|&k| usable(k)).collect();
-        let score = |x: f32, far_left: bool| -> Vec<Option<Hit>> {
+        let mut steps: Vec<i32> = self.steps.clone().filter(|&k| usable(k, reach)).collect();
+        // A pale stem can end a little earlier.
+        let fits = |&k: &i32| {
+            let h = self.match_step(t, k, main_x, up);
+            h.score >= SURE && self.has_ledgers(&h, t)
+        };
+        if reach < END_TOLERANCE && !steps.iter().any(fits) {
+            steps = self.steps.clone().filter(|&k| usable(k, END_TOLERANCE)).collect();
+        }
+        let score = |x: f32, far_left: bool| {
             steps
                 .iter()
                 .map(|&k| {
@@ -2489,9 +2510,16 @@ impl<'a> StaffFinder<'a> {
                     } else {
                         min_score
                     };
-                    Some(self.match_step(t, k, x, far_left)).filter(|h| h.score >= min_score && self.has_ledgers(h, t))
+                    let h = Some(self.match_step(t, k, x, far_left)).filter(|h| self.has_ledgers(h, t))?;
+                    (h.score >= min_score - if t.size < 1.0 { 0.05 } else { 0.0 }).then_some((h, h.score >= min_score))
                 })
-                .collect()
+                .collect::<Vec<_>>()
+        };
+        // The further heads of a small chord do not have to match as well as the best one.
+        let score = |x: f32, far_left: bool| -> Vec<Option<Hit>> {
+            let all = score(x, far_left);
+            let good = all.iter().flatten().any(|h| h.1);
+            all.into_iter().map(|h| h.filter(|_| good).map(|h| h.0)).collect()
         };
         // A black head at the end of the stem fits better than the white areas that a flag encloses next to it.
         let mut candidates = score(main_x, up);
