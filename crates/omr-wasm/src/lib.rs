@@ -4,8 +4,8 @@ mod edits;
 
 use image::GrayImage;
 use omr_core::{
-    AccidentalKind, BarlineKind, Clef, ClefKind, Corrections, CurveKind, Fit, HeadKind, MeterSymbol, Page, Recognizer,
-    Staff, StemDirection, confidence, sounds, to_musicxml, turned, turns,
+    AccidentalKind, BarlineKind, Clef, ClefKind, Corrections, CurveKind, Fit, HairpinKind, HeadKind, MeterSymbol, Page,
+    Recognizer, Staff, StemDirection, confidence, sounds, to_musicxml, turned, turns,
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -178,6 +178,16 @@ pub fn to_json(page: &Page) -> String {
                 "tie": c.kind == CurveKind::Tie, "above": c.above, "from": c.from, "to": c.to, "parts": parts})
         })
         .collect();
+    let hairpins: Vec<Value> = page
+        .hairpins
+        .iter()
+        .zip(&sure.hairpins)
+        .map(|(h, &c)| {
+            let (x, y) = h.middle();
+            json!({"sure": percent(c), "manual": h.manual, "staff": h.staff, "x": round(x), "y": round(y), "s": round(spacing(h.staff, x)), "from": [round(h.from.0), round(h.from.1)],
+                "to": [round(h.to.0), round(h.to.1)], "opening": round(h.opening), "opens": h.kind == HairpinKind::Crescendo})
+        })
+        .collect();
     let measures: Vec<Value> = page
         .rhythm
         .measures
@@ -227,7 +237,7 @@ pub fn to_json(page: &Page) -> String {
         None => format!("{}/{}", m.beats, m.beat_type),
     });
     let parts = page.systems.iter().map(|s| s.parts.len()).max().unwrap_or(0);
-    json!({"musicxml": to_musicxml(page), "signatures": signatures, "changes": changes, "keys": page.keys, "parts": parts, "meter": meter, "measures": measures, "length": page.rhythm.length, "staves": staves, "barlines": barlines, "dynamics": dynamics, "accidentals": accidentals, "rests": rests,
+    json!({"musicxml": to_musicxml(page), "hairpins": hairpins, "signatures": signatures, "changes": changes, "keys": page.keys, "parts": parts, "meter": meter, "measures": measures, "length": page.rhythm.length, "staves": staves, "barlines": barlines, "dynamics": dynamics, "accidentals": accidentals, "rests": rests,
         "notes": notes, "curves": curves})
     .to_string()
 }

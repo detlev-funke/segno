@@ -135,6 +135,7 @@
   { "mark": "ff", "x": 650.205, "y": 1146.235 },
   { "mark": "p", "x": 185.818, "y": 1451.538 }
  ],
+ "hairpins": [],
  "accidentals": [
   { "staff": 0, "step": 4, "kind": "sharp", "x": 228.094, "y": 91.836 },
   { "staff": 0, "step": 1, "kind": "sharp", "x": 242.114, "y": 113.102 },

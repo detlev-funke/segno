@@ -11,6 +11,7 @@ use crate::curves::{Curve, CurveKind, detect_curves};
 use crate::durations::detect_durations;
 use crate::dynamics::{Dynamic, detect_dynamics};
 use crate::faint::find_staves;
+use crate::hairpins::{Hairpin, assign_hairpins, detect_hairpins};
 use crate::heads::{
     Known, NoteHead, StemDirection, add_written_signs, heads_on_staff, merge_heads, move_to_heads,
     without_written_heads, without_written_lyrics, without_written_meter, without_written_stems,
@@ -35,6 +36,7 @@ pub struct Page {
     pub heads: Vec<NoteHead>,
     /// Ties and slurs.
     pub curves: Vec<Curve>,
+    pub hairpins: Vec<Hairpin>,
     pub rhythm: Rhythm,
     pub systems: Vec<System>,
     /// One clef for each staff, one key for each system (number of sharps, negative for flats).
@@ -81,6 +83,7 @@ pub struct Recognizer {
 struct Cache {
     barlines: Memo<(), Vec<Barline>>,
     dynamics: Memo<(), Vec<Dynamic>>,
+    hairpins: Memo<(), Vec<Hairpin>>,
     clefs: Memo<Vec<System>, Vec<Clef>>,
     clef_changes: Memo<(Vec<Barline>, Vec<Clef>), Vec<Clef>>,
     accidentals: Memo<Vec<Barline>, Vec<Accidental>>,
@@ -257,11 +260,15 @@ impl Recognizer {
         known
             .rests
             .sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
-        let mut curves = detect_curves(views, &systems, &heads, &known, &rhythm);
+        let mut hairpins = cache.hairpins.get((), |_| detect_hairpins(views));
+        assign_hairpins(&mut hairpins, views, &systems);
+        corrections::hairpins(&mut hairpins, &by_hand.hairpins, views);
+        let mut curves = detect_curves(views, &systems, &heads, &known, &hairpins, &rhythm);
         corrections::curves(&mut curves, &by_hand.curves, views, &systems, &heads);
         let mut page = Page {
             rhythm,
             curves,
+            hairpins,
             staves: staves.clone(),
             barlines: known.barlines,
             dynamics: known.dynamics,

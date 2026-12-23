@@ -147,6 +147,19 @@ export function inspector(page, selection, act) {
       select('Mark', (MARKS.includes(item.mark) ? MARKS : [item.mark, ...MARKS]).map((m) => [m, m === BREATH ? 'Breath mark' : m]), item.mark, (mark) => change({ mark })),
       row(button('Delete mark', remove, 'delete')),
     ],
+    hairpins: () => [
+      heading(item.opens ? 'Crescendo' : 'Diminuendo', `${place(item)}. Drag an end on the page to move it.`),
+      choice(
+        'Kind',
+        [
+          [true, '<', 'Crescendo'],
+          [false, '>', 'Diminuendo'],
+        ],
+        item.opens,
+        (opens) => change({ opens }),
+      ),
+      row(button(`Delete ${item.opens ? 'crescendo' : 'diminuendo'}`, remove, 'delete')),
+    ],
     barlines: () => [
       heading('Barline', `${place(item)}. Changes apply to all staves that are played together.`),
       select('Kind', BARS.map((b) => [b, b[0].toUpperCase() + b.slice(1)]), item.kind, (kind) => change({ kind })),

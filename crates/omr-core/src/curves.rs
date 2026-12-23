@@ -5,6 +5,7 @@
 //! from them, so the pieces on both sides are joined if one smooth curve fits both. Hairpins and ledger lines
 //! are straight, beams are thick, and of everything else that is bent only ties and slurs begin and end at notes.
 
+use crate::hairpins::Hairpin;
 use crate::heads::{Known, NoteHead, StemDirection};
 use crate::rests::Rest;
 use crate::rhythm::{Event, Rhythm, WHOLE, events, voices};
@@ -166,11 +167,13 @@ struct Taken {
     boxes: Vec<[f32; 4]>,
     /// Ties that are already known, and how close to them a point belongs to them.
     ties: Vec<Stroke>,
+    /// The lines of the hairpins
+    hairpins: Vec<Stroke>,
     reach: f32,
 }
 
 impl Taken {
-    fn new(views: &[CleanStaff], staff: usize, heads: &[NoteHead], known: &Known) -> Self {
+    fn new(views: &[CleanStaff], staff: usize, heads: &[NoteHead], known: &Known, hairpins: &[Hairpin]) -> Self {
         let view = &views[staff];
         let s = view.spacing;
         let near = |i: usize| i.abs_diff(staff) <= 1;
@@ -203,10 +206,23 @@ impl Taken {
         let rests = rests.map(|r| around(r.staff, r.x, r.y, r.half_width, r.half_height, r.half_height));
         let marks = known.dynamics.iter().filter(|d| near(d.staff));
         let marks = marks.map(|d| around(d.staff, d.x, d.y, d.half_width, d.half_height, d.half_height));
+        let hairpins = hairpins.iter().filter(|h| near(h.staff)).flat_map(|h| h.lines());
+        let hairpins = hairpins.map(|[a, b]| {
+            let (a, b) = (place(a.0, a.1), place(b.0, b.1));
+            let n = (b.0 - a.0).max(1.0) as usize;
+            let point = |i: usize| {
+                let t = i as f32 / n as f32;
+                (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1))
+            };
+            Stroke {
+                points: (0..=n).map(point).collect(),
+            }
+        });
         Self {
             heads: heads.collect(),
             boxes: signs.chain(rests).chain(marks).chain(flags).collect(),
             ties: Vec::new(),
+            hairpins: hairpins.collect(),
             reach: 0.2 * s,
         }
     }
@@ -222,7 +238,7 @@ impl Taken {
             let i = t.points.partition_point(|p| p.0 < x);
             t.points.get(i).is_some_and(|p| i > 0 && (p.1 - y).abs() < self.reach)
         };
-        self.heads.iter().any(head) || self.in_box(x, y) || self.ties.iter().any(tie)
+        self.heads.iter().any(head) || self.in_box(x, y) || self.ties.iter().chain(&self.hairpins).any(tie)
     }
 }
 
@@ -769,6 +785,7 @@ pub fn detect_curves(
     systems: &[System],
     heads: &[NoteHead],
     known: &Known,
+    hairpins: &[Hairpin],
     rhythm: &Rhythm,
 ) -> Vec<Curve> {
     let all: Vec<Vec<Chord>> = (0..views.len())
@@ -777,7 +794,7 @@ pub fn detect_curves(
     let mut found = Vec::new();
     let mut tied = Vec::new();
     for (staff, view) in views.iter().enumerate() {
-        let mut taken = Taken::new(views, staff, heads, known);
+        let mut taken = Taken::new(views, staff, heads, known, hairpins);
         let ties = ties(view, &taken, staff, &all[staff], heads);
         taken.ties.extend(ties.iter().map(|t| t.0.arc.clone()));
         tied.extend(ties);

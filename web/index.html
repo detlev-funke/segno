@@ -7,7 +7,7 @@
 <meta name="description" content="Recognizes printed sheet music in your browser, with classic image processing instead of machine learning.">
 <style>
 :root{color-scheme:light dark;--desk:light-dark(#c9d8e8,#0d1c2e);--cover:light-dark(#1f4e86,#173a66);--on-cover:#fff;--panel:light-dark(#fff,#14283f);--ink:light-dark(#10202f,#e8eff7);--soft:light-dark(#50647a,#a5b7ca);--line:light-dark(#c3cfdc,#2d455f);--hot:#d8432b;
---notes:#0a8f4a;--values:#d8432b;--rests:#a2600a;--accidentals:#c0179f;--dynamics:#087f94;--barlines:#2563eb;--measures:#e11d1d;--staves:#5b8def;--signatures:#6d4bd8;--changes:#6d4bd8;--curves:#6b7d00}
+--notes:#0a8f4a;--values:#d8432b;--rests:#a2600a;--accidentals:#c0179f;--dynamics:#087f94;--barlines:#2563eb;--measures:#e11d1d;--staves:#5b8def;--signatures:#6d4bd8;--changes:#6d4bd8;--curves:#6b7d00;--hairpins:#0b6e4f}
 *{box-sizing:border-box;min-width:0}
 html,body{height:100%}
 body{margin:0;background:var(--desk);color:var(--ink);font:16px/1.5 "Avenir Next","Segoe UI",system-ui,sans-serif;display:grid;grid-template:auto minmax(0,1fr)/minmax(0,1fr) 320px}
@@ -32,7 +32,7 @@ main.drag{outline:4px dashed var(--hot);outline-offset:-10px}
 #engraved .frame rect{fill:#ffb400;fill-opacity:.16;stroke:#ffb400;stroke-width:2}
 #engraved[data-tool]:not([data-tool=""]),#engraved[data-tool]:not([data-tool=""]) *{cursor:crosshair}
 #engraved .slur,#engraved .tie{cursor:pointer}
-#engraved .dynam,#engraved .breath,#engraved .barLine,#engraved .clef,#engraved .keySig,#engraved .meterSig{cursor:pointer;pointer-events:bounding-box}
+#engraved .dynam,#engraved .breath,#engraved .hairpin,#engraved .barLine,#engraved .clef,#engraved .keySig,#engraved .meterSig{cursor:pointer;pointer-events:bounding-box}
 #engraved .on{touch-action:none;cursor:move}
 .sure #overlay [style*="--sure"]{stroke:var(--sure)}
 .sure #layer-notes>*,.sure #layer-rests>*,.sure #layer-signatures>*,.sure #layer-changes>*,.sure #layer-accidentals>*,.sure #layer-dynamics>*{fill:var(--sure)}

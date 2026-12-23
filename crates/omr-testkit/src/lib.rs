@@ -44,6 +44,7 @@ pub struct Page {
     pub accidentals: Vec<TruthAccidental>,
     pub rests: Vec<TruthRest>,
     pub dynamics: Vec<TruthDynamic>,
+    pub hairpins: Vec<TruthHairpin>,
     pub curves: Vec<TruthCurve>,
     pub signature: Signature,
     /// The original score as MusicXML; it can go on after the page.
@@ -107,6 +108,15 @@ pub struct TruthAccidental {
     pub kind: TruthSign,
     pub x: f32,
     pub y: f32,
+}
+
+/// Crescendo or diminuendo, with both ends of the line in its middle.
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct TruthHairpin {
+    /// It is a crescendo.
+    pub opens: bool,
+    pub from: (f32, f32),
+    pub to: (f32, f32),
 }
 
 /// Center of a dynamic mark such as "mf".
@@ -173,6 +183,7 @@ struct Json {
     accidentals: Vec<TruthAccidental>,
     rests: Vec<TruthRest>,
     dynamics: Vec<TruthDynamic>,
+    hairpins: Vec<TruthHairpin>,
     curves: Vec<TruthCurve>,
 }
 
@@ -277,6 +288,7 @@ pub fn load(name: &str) -> Page {
         accidentals: truth.accidentals,
         rests: truth.rests,
         dynamics: truth.dynamics,
+        hairpins: truth.hairpins,
         curves: truth.curves,
         signature: truth.signature,
         musicxml: std::fs::read_to_string(fixture_path(name, "musicxml")).expect("fixture MusicXML"),
@@ -364,6 +376,7 @@ fn load_private(lines: impl Fn(&Path) -> Option<PathBuf>) -> Vec<(String, Page)>
                     accidentals: positions.accidentals,
                     rests: positions.rests,
                     dynamics: positions.dynamics,
+                    hairpins: Vec::new(),
                     curves: positions.curves,
                     signature: positions.signature,
                     musicxml: read("truth.musicxml"),
@@ -441,6 +454,12 @@ impl Page {
                 TruthRest { x, y, ..*r }
             })
             .collect();
+        let hairpins = self.hairpins.iter().map(|h| TruthHairpin {
+            from: map(&h.from),
+            to: map(&h.to),
+            ..*h
+        });
+        let hairpins = hairpins.collect();
         let dynamics = self
             .dynamics
             .iter()
@@ -461,6 +480,7 @@ impl Page {
             accidentals,
             rests,
             dynamics,
+            hairpins,
             curves: self.curves.clone(),
             signature: self.signature.clone(),
             musicxml: self.musicxml.clone(),

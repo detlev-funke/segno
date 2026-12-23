@@ -1,9 +1,10 @@
 //! Corrections as they come from the editor: one list in the order in which they were made.
 
 use omr_core::corrections::{
-    AccidentalAt, Change, ClefAt, Corrections, CurveAt, DynamicAt, Joint, NoteAt, Point, RestAt, StaffFrame, Titles,
+    AccidentalAt, Change, ClefAt, Corrections, CurveAt, DynamicAt, HairpinAt, Joint, NoteAt, Point, RestAt, StaffFrame,
+    Titles,
 };
-use omr_core::{AccidentalKind, BREATH, BarlineKind, ClefKind, CurveKind, MeterSymbol, StemDirection};
+use omr_core::{AccidentalKind, BREATH, BarlineKind, ClefKind, CurveKind, HairpinKind, MeterSymbol, StemDirection};
 use serde::Deserialize;
 
 /// `at` is the center of the symbol that is replaced or removed, `on` a point on the middle line of a staff.
@@ -50,6 +51,10 @@ pub enum Edit {
     Dynamics {
         at: Option<Point>,
         new: Option<Mark>,
+    },
+    Hairpins {
+        at: Option<Point>,
+        new: Option<Hairpin>,
     },
     Notes {
         at: Option<Point>,
@@ -123,6 +128,15 @@ pub struct Mark {
     on: Point,
     y: f32,
     mark: String,
+}
+
+/// Crescendo if it opens to the right.
+#[derive(Deserialize)]
+pub struct Hairpin {
+    on: Point,
+    opens: bool,
+    from: Point,
+    to: Point,
 }
 
 #[derive(Deserialize)]
@@ -218,6 +232,16 @@ pub fn corrections(edits: Vec<Edit>) -> Corrections {
                     mark: m.mark,
                 }));
             }
+            Edit::Hairpins { at, new } => out.hairpins.push(change(at, new, |h| HairpinAt {
+                on: h.on,
+                kind: if h.opens {
+                    HairpinKind::Crescendo
+                } else {
+                    HairpinKind::Diminuendo
+                },
+                from: h.from,
+                to: h.to,
+            })),
             Edit::Notes { at, new } => out.notes.push(change(at, new, |n| NoteAt {
                 on: n.on,
                 step: n.step,
@@ -292,6 +316,7 @@ mod tests {
             {"layer":"notes","at":[10.5,20],"new":null},
             {"layer":"notes","at":null,"new":{"on":[1,2],"step":-3,"value":8,"dots":1,"stem":"up","beam":true,"cue":false}},
             {"layer":"curves","at":null,"new":{"tie":true,"above":null,"from":[1,2],"to":[3,4]}},
+            {"layer":"hairpins","at":[5,6],"new":{"on":[1,2],"opens":false,"from":[1,8],"to":[9,8]}},
             {"layer":"clefs","on":[1,2],"clef":"C4"},
             {"layer":"meter","meter":"6/8"},
             {"layer":"staves","at":null,"new":{"left":[1,2,3],"right":[9,2,3]}},
@@ -304,6 +329,7 @@ mod tests {
             c.curves[0].new.map(|c| (c.kind, c.to)),
             Some((CurveKind::Tie, (3.0, 4.0)))
         );
+        assert_eq!(c.hairpins[0].new.unwrap().kind, HairpinKind::Diminuendo);
         assert_eq!(c.clefs[0], ((1.0, 2.0), ClefKind::C, 2));
         assert_eq!((c.meter, c.staves.len()), (Some(Some((6, 8, None))), 1));
         assert_eq!((time("C|"), time("x")), (Some((2, 2, Some(MeterSymbol::Cut))), None));

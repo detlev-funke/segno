@@ -21,6 +21,7 @@ const TOOLS = [
   ['curves', 'Tie or slur'],
   ['barlines', 'Barline'],
   ['dynamics', 'Dynamics, breath'],
+  ['hairpins', 'Crescendo'],
   ['changes', 'Clef change'],
   ['staves', 'Staff'],
 ];
@@ -31,6 +32,7 @@ const HINTS = {
   curves: 'Click the first note, then the last one.',
   barlines: 'Click where the measure ends.',
   dynamics: 'Click where the mark belongs. Choose which one it is in the panel.',
+  hairpins: 'Click where the middle of the crescendo or diminuendo belongs, then drag its ends.',
   changes: 'Click where the other clef begins to apply.',
   staves: 'Drag from the left end of the top line to the right end of the bottom line.',
 };
@@ -88,7 +90,7 @@ let stale = false;
 /** Name of the open file without its extension, for the download. */
 let name = '';
 /** Settings for the next new symbol: those of the last one. */
-const last = { notes: { value: 4, dots: 0 }, rests: { value: 4, dots: 0 }, accidentals: { kind: 'sharp' }, dynamics: { mark: 'mf' }, barlines: { kind: 'single' } };
+const last = { notes: { value: 4, dots: 0 }, rests: { value: 4, dots: 0 }, accidentals: { kind: 'sharp' }, dynamics: { mark: 'mf' }, hairpins: { opens: true }, barlines: { kind: 'single' } };
 
 function status(text, working = false) {
   $('status').textContent = text;
@@ -305,6 +307,7 @@ const NEW = {
   dynamics: (d) => ({ on: on(page, d.staff, d.x), y: d.y, mark: d.mark }),
   barlines: (b) => ({ on: on(page, b.staff, b.x), kind: b.kind }),
   changes: (c) => ({ on: on(page, c.staff, c.x), clef: c.clef }),
+  hairpins: (h) => ({ on: on(page, h.staff, h.from[0]), opens: h.opens, from: h.from, to: h.to }),
   // The recognition knows notes by their place.
   curves: (c) => ({ tie: c.tie, above: c.above ?? null, from: center(c.from), to: center(c.to) }),
 };
@@ -377,13 +380,33 @@ function add(layer, place) {
   }
   if (layer === 'changes') item.clef = clefAt(page.staves[item.staff], item.x) === 'G2' ? 'F4' : 'G2';
   item.y ??= centerY(page.staves[item.staff], item.x);
+  if (layer === 'hairpins') Object.assign(item, spread(item.staff, item.x, item.y));
   commit([{ layer, at: null, new: NEW[layer](item) }], spot(layer, item));
+}
+
+/** Shape of a new hairpin around a point. */
+function spread(staff, x, y) {
+  const s = spacingAt(page.staves[staff], x);
+  return { from: [x - 3 * s, y], to: [x + 3 * s, y], opening: 1.2 * s, opens: last.hairpins.opens, s, y };
+}
+/** Hairpin with one of its ends, or both of them, at another place. */
+function pulled(item, end, dx, dy) {
+  const [from, to] = [item.from, item.to].map(([x, y], i) => (end === undefined ? [x + dx, y + dy] : i === end ? [x + dx, y] : [x, y]));
+  return { ...item, from, to, x: (from[0] + to[0]) / 2, y: (from[1] + to[1]) / 2 };
+}
+function reshape(item, next) {
+  if (next.to[0] - next.from[0] < next.s) return;
+  commit([replace('hairpins', item, { from: next.from, to: next.to })], spot('hairpins', next));
 }
 
 /** Changes that put the selected symbol at another place. */
 function move({ staff, x, y, step }) {
   const { layer, index } = selection;
   const item = page[layer][index];
+  if (layer === 'hairpins') {
+    reshape(item, pulled(item, undefined, x - item.x, y - item.y));
+    return;
+  }
   const s = spacingAt(page.staves[staff], x);
   // Small movements to the side are not meant when a symbol is moved up or down.
   const still = Math.abs(x - item.x) < 0.6 * s && !['barlines', 'changes'].includes(layer);
@@ -684,8 +707,8 @@ function markEngraved() {
   frame(target, page, selection);
   if (selection) element(target, selection.layer, selection.index)?.classList.add('on');
   if (selection?.layer === 'curves') curveElements(target, page, selection.index).forEach((e) => e.classList.add('on'));
-  if (selection?.layer === 'dynamics') {
-    for (const [layer, i, e] of elements(target, page)) if (layer === 'dynamics' && i === selection.index) e.classList.add('on');
+  if (['dynamics', 'hairpins'].includes(selection?.layer)) {
+    for (const [layer, i, e] of elements(target, page)) if (layer === selection.layer && i === selection.index) e.classList.add('on');
   }
   if (selection?.layer === 'barlines') {
     const bar = page.barlines[selection.index];
@@ -748,7 +771,7 @@ function nextProblem() {
 const DOUBTFUL = 50;
 /** Symbols that should be checked, the least certain first. */
 function doubtful() {
-  const layers = ['notes', 'rests', 'accidentals', 'curves', 'dynamics', 'barlines', 'changes'];
+  const layers = ['notes', 'rests', 'accidentals', 'curves', 'dynamics', 'hairpins', 'barlines', 'changes'];
   const all = layers.flatMap((layer) => page[layer].map((item, index) => ({ layer, index, item })));
   const found = all.filter(({ layer, item }) => item.sure <= DOUBTFUL && !(isEngraved() && ['accidentals', 'changes'].includes(layer)));
   return found.sort((a, b) => a.item.sure - b.item.sure || a.item.staff - b.item.staff || a.item.x - b.item.x);
@@ -782,6 +805,7 @@ function placeAt(layer, x, y) {
   const step = stepAt(s, x, y);
   if (layer === 'barlines' || layer === 'changes') return { staff, x };
   if (layer === 'dynamics') return { staff, x, y, label: last.dynamics.mark };
+  if (layer === 'hairpins') return { staff, x, ...spread(staff, x, y) };
   if (layer === 'rests') return { staff, x, step: Math.abs(step) < 5 ? 0 : 2 * Math.round(step / 2) };
   return { staff, x, step, label: pitchName(pitchAt(s, step, x)) };
 }
@@ -790,6 +814,7 @@ function placeAt(layer, x, y) {
 function moved(d, x, y) {
   const { layer, index } = d.target;
   const item = page[layer][index];
+  if (layer === 'hairpins') return pulled(item, d.end, x - d.x, y - d.y);
   const [px, py] = [item.x + x - d.x, item.y + y - d.y];
   const staff = page.staves[item.staff];
   if (layer === 'barlines' || layer === 'changes') return { staff: item.staff, x: px };
@@ -837,6 +862,12 @@ svg.addEventListener('pointerdown', (e) => {
   // A finger scrolls the page unless it is on the selected symbol.
   d.movable = d.draws || d.corner || (d.target && d.target.layer !== 'signatures' && (same || e.pointerType === 'mouse'));
   linking(d, e, tips, (i) => center(i));
+  if (d.target?.layer === 'hairpins') {
+    // Close to an end, only that end moves.
+    const { from, to } = page.hairpins[d.target.index];
+    const near = [from, to].map((p) => Math.abs(p[0] - x));
+    if (Math.min(...near) < Math.min(14 * pixel(), 0.3 * (to[0] - from[0]))) d.end = near[0] < near[1] ? 0 : 1;
+  }
   drag = d;
   if (d.movable) svg.setPointerCapture(e.pointerId);
 });
@@ -878,7 +909,8 @@ svg.addEventListener('pointerup', (e) => {
       if (valid) commit([{ layer: 'staves', at: here(), new: frame }], stay());
     } else {
       select(d.target);
-      move(moved(d, x, y));
+      if (d.target.layer === 'hairpins') reshape(page.hairpins[d.target.index], moved(d, x, y));
+      else move(moved(d, x, y));
     }
     return;
   }
@@ -982,9 +1014,9 @@ function drop(d, x, y) {
   const shown = { ...place, x: still ? d.x + d.dx : cx, y: cy };
   if (layer === 'notes') shown.label = labelOf(page, place);
   if (layer === 'rests') place.step = shown.step = place.staff === item.staff ? item.step + 2 * Math.round((d.y - y) / place.line.s) : 0;
-  if (layer === 'dynamics' || layer === 'barlines') delete shown.step;
-  if (layer === 'dynamics' || layer === 'barlines') delete place.step;
-  if (layer === 'dynamics' && still && place.staff === item.staff && Math.abs(y - d.y) < place.line.s) place.y = item.y;
+  if (['dynamics', 'hairpins', 'barlines'].includes(layer)) delete shown.step;
+  if (['dynamics', 'hairpins', 'barlines'].includes(layer)) delete place.step;
+  if (['dynamics', 'hairpins'].includes(layer) && still && place.staff === item.staff && Math.abs(y - d.y) < place.line.s) place.y = item.y;
   return { place, shown };
 }
 
@@ -994,7 +1026,7 @@ function fresh(layer, x, y) {
   if (!place) return null;
   if (layer === 'rests') place.step = Math.abs(place.step) < 5 ? 0 : 2 * Math.round(place.step / 2);
   const shown = { ...place, x, y, label: layer === 'notes' ? labelOf(page, place) : layer === 'dynamics' ? last.dynamics.mark : '' };
-  if (layer === 'dynamics' || layer === 'barlines') delete shown.step;
+  if (['dynamics', 'hairpins', 'barlines'].includes(layer)) delete shown.step;
   return { place, shown };
 }
 

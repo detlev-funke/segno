@@ -1,4 +1,5 @@
 // The recognized symbols on top of the image: drawing them, and finding the one at a point.
+import { wedge } from './notation.js';
 import { centerY, ends, lineY, spacingAt, stepY } from './geometry.js';
 
 export const LAYERS = [
@@ -10,6 +11,7 @@ export const LAYERS = [
   ['changes', 'Clef changes'],
   ['accidentals', 'Accidentals'],
   ['dynamics', 'Dynamics'],
+  ['hairpins', 'Crescendo and diminuendo'],
   ['barlines', 'Barlines'],
   ['measures', 'Measures that do not add up'],
   ['staves', 'Staves'],
@@ -40,6 +42,7 @@ export const SHAPES = {
     g.append(...c.parts.map((p) => el('polyline', { points: p.join(' ') })));
     return g;
   },
+  hairpins: (h) => el('polyline', { points: wedge(h).join(' '), fill: 'none', 'stroke-width': Math.max(2, h.s * 0.26), 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }),
   signatures: centered,
   changes: centered,
   dynamics: centered,
@@ -59,8 +62,8 @@ export function shade(sure) {
 export function draw(svg, page) {
   svg.replaceChildren();
   if (!page) return;
-  for (const name of ['measures', 'staves', 'barlines', 'curves', 'signatures', 'changes', 'dynamics', 'rests', 'accidentals', 'notes']) {
-    const line = ['staves', 'barlines', 'curves'].includes(name);
+  for (const name of ['measures', 'staves', 'barlines', 'curves', 'hairpins', 'signatures', 'changes', 'dynamics', 'rests', 'accidentals', 'notes']) {
+    const line = ['staves', 'barlines', 'curves', 'hairpins'].includes(name);
     const g = el('g', { id: `layer-${name}`, stroke: `var(--${name})`, fill: line ? 'none' : `var(--${name})`, 'stroke-width': 2 });
     for (const item of page[name]) {
       const shape = SHAPES[name](item);
@@ -96,6 +99,7 @@ const DISTANCE = {
   dynamics: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   accidentals: (a, x, y) => outside(x, y, a.x - a.w, a.y - a.above, a.x + a.w, a.y + a.below),
   barlines: (b, x, y) => outside(x, y, b.x, b.y - 2.2 * b.s, b.x, b.y + 2.2 * b.s),
+  hairpins: (h, x, y) => outside(x, y, h.from[0], h.y - h.opening / 2, h.to[0], h.y + h.opening / 2),
   curves: (c, x, y) => Math.max(0, Math.min(...c.parts.map((p) => along(p, x, y))) - 0.15 * c.s),
 };
 /** Distance from a line through several points. */
@@ -156,8 +160,8 @@ export function drawSelection(svg, page, selection, radius) {
     g.append(grip);
   }
   g.append(shape);
-  if (selection.layer === 'curves') {
-    for (const [cx, cy] of tips(item)) g.append(el('circle', { cx, cy, r: radius * 0.6, class: 'handle' }));
+  if (selection.layer === 'curves' || selection.layer === 'hairpins') {
+    for (const [cx, cy] of selection.layer === 'curves' ? tips(item) : [item.from, item.to]) g.append(el('circle', { cx, cy, r: radius * 0.6, class: 'handle' }));
   }
   if (selection.layer === 'staves') {
     CORNERS.forEach((c) => {
@@ -183,6 +187,10 @@ export function ghost(svg, page, layer, place) {
   }
   if (layer === 'curves') {
     g.append(arch(place.from, place.to, place.s));
+    return;
+  }
+  if (layer === 'hairpins') {
+    g.append(SHAPES.hairpins(place));
     return;
   }
   const staff = page.staves[place.staff];

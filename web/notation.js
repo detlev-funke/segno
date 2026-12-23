@@ -15,6 +15,12 @@ function comma({ x, y, w, h }) {
   return `M${at(-0.9, -0.55)}C${at(-0.9, -1.1)} ${at(1, -1.2)} ${at(1, -0.4)}C${at(1, 0.3)} ${at(0.2, 0.8)} ${at(-0.7, 1)}C${at(0, 0.5)} ${at(0.3, 0.2)} ${at(0.25, -0.05)}C${at(-0.4, 0.15)} ${at(-0.9, -0.1)} ${at(-0.9, -0.55)}Z`;
 }
 
+/** Points of a hairpin: end of the upper line, tip, end of the lower line. */
+export function wedge({ from, to, opening, opens }) {
+  const [tip, open] = opens ? [from, to] : [to, from];
+  return [[open[0], open[1] - opening / 2], tip, [open[0], open[1] + opening / 2]];
+}
+
 /** SVG markup of a page, in groups by layer. */
 export function notation(page) {
   const spacing = (staff, x) => {
@@ -22,7 +28,7 @@ export function notation(page) {
     const at = (line) => line.reduce((a, b) => (Math.abs(b[0] - x) < Math.abs(a[0] - x) ? b : a))[1];
     return (at(lines[4]) - at(lines[0])) / 4;
   };
-  const groups = { staves: [], barlines: [], signatures: [], rests: [], accidentals: [], notes: [], curves: [], dynamics: [], measures: [] };
+  const groups = { staves: [], barlines: [], signatures: [], rests: [], accidentals: [], notes: [], curves: [], dynamics: [], hairpins: [], measures: [] };
   const glyph = (layer, name, x, y, s, title) => {
     const k = s / UNITS;
     groups[layer].push(`<path transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${k.toFixed(4)} ${(-k).toFixed(4)})" d="${OUTLINES[name]}"><title>${title}</title></path>`);
@@ -77,6 +83,7 @@ export function notation(page) {
     if (d.mark === BREATH) groups.dynamics.push(`<path d="${comma(d)}"><title>Breath mark</title></path>`);
     else text('dynamics', d.x, d.y + 0.5 * d.h, 2 * d.h, d.mark, 'text-anchor="middle" font-style="italic" font-weight="700"');
   }
+  for (const h of page.hairpins) groups.hairpins.push(`<polyline points="${wedge(h).join(' ')}" stroke-width="${(0.16 * h.s).toFixed(1)}"/>`);
   for (const c of page.curves) for (const p of c.parts) groups.curves.push(`<polyline points="${p.join(' ')}" stroke-width="${(0.22 * c.s).toFixed(1)}"/>`);
 
   // Stems, flags and beams belong to a chord, heads to each note.

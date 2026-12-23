@@ -153,6 +153,7 @@ function pageTruth(svg, pxWidth) {
     staves: staves.map((s) => ({ x0: round((s.x0 + tx) * k), x1: round((s.x1 + tx) * k), ys: s.ys.map((y) => round((y + ty) * k)) })),
     barlines: barlineTruth(margin, staves).map((b) => ({ ...b, x: round((b.x + tx) * k) })),
     dynamics: dynamicTruth(root, margin).map((d) => ({ ...d, x: round((d.x + tx) * k), y: round((d.y + ty) * k) })),
+    hairpins: hairpinTruth(margin).map(({ opens, from, to }) => ({ opens, from: [round((from[0] + tx) * k), round((from[1] + ty) * k)], to: [round((to[0] + tx) * k), round((to[1] + ty) * k)] })),
     accidentals: accidentalTruth(margin, staves).map((a) => ({ ...a, x: round((a.x + tx) * k), y: round((a.y + ty) * k) })),
     rests: restTruth(root, margin, staves).map((r) => ({ ...r, x: round((r.x + tx) * k), y: round((r.y + ty) * k) })),
     heads: headTruth(margin, staves).map(({ id, ...h }) => ({ ...h, x: round((h.x + tx) * k), y: round((h.y + ty) * k) })),
@@ -200,6 +201,16 @@ function glyphCenters(root) {
       y: y - scale * mid(v.filter((_, i) => i % 2 === 1)),
     };
   };
+}
+
+/** Left and right end of each hairpin on its middle line, and whether it opens to the right. */
+function hairpinTruth(margin) {
+  return [...walk(margin)].filter((n) => hasClass(n, 'hairpin')).map((n) => {
+    const p = n.children.find((c) => c.tag === 'polyline').attrs.points.trim().split(/\s+/).map((q) => q.split(',').map(Number));
+    const [tip, open] = [p[1], [p[0][0], (p[0][1] + p[2][1]) / 2]];
+    const opens = open[0] > tip[0];
+    return { opens, from: opens ? tip : open, to: opens ? open : tip };
+  });
 }
 
 /** Center of each dynamic mark and breath mark. */

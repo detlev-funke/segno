@@ -4,6 +4,7 @@ use crate::accidentals::AccidentalKind;
 use crate::barlines::{Barline, BarlineKind, measure_index};
 use crate::breaths::{BREATH, before_breaths};
 use crate::curves::{Curve, CurveKind};
+use crate::hairpins::{Hairpin, HairpinKind};
 use crate::heads::{NoteHead, StemDirection};
 use crate::recognize::Page;
 use crate::rhythm::{Event, WHOLE, events, voices};
@@ -106,6 +107,33 @@ struct Measure {
     /// Barlines at its left (only repeats) and right.
     opens: bool,
     ends: Option<BarlineKind>,
+}
+
+/// A hairpin, seen from a measure where it starts or stops.
+struct Wedge {
+    hairpin: Hairpin,
+    spacing: f32,
+    above: bool,
+    starts: bool,
+    stops: bool,
+    /// Numbers of the event before which it starts and of the one after which it stops.
+    start: Option<usize>,
+    stop: Option<usize>,
+}
+
+impl Wedge {
+    /// `places`: the events of the first voice, from left to right.
+    fn settle(&mut self, places: &[f32]) {
+        let (from, to) = (self.hairpin.from.0, self.hairpin.to.0);
+        let last = places.len().saturating_sub(1);
+        let first = places
+            .iter()
+            .position(|&x| x >= from - 1.2 * self.spacing)
+            .unwrap_or(last);
+        self.start = self.starts.then_some(first);
+        let end = places.iter().rposition(|&x| x <= to + 0.3 * self.spacing).unwrap_or(0);
+        self.stop = self.stops.then_some(self.start.map_or(end, |s| end.max(s)));
+    }
 }
 
 struct Writer<'a> {
@@ -335,6 +363,7 @@ impl<'a> Writer<'a> {
             let events = self.events(staff, measure);
             let marks = self.marks(staff, measure, &events);
             let mut clefs = self.clef_changes(staff, measure).into_iter().peekable();
+            let mut wedges = self.wedges(staff, measure);
             for (v, voice) in self.placed(staff, &events).into_iter().enumerate() {
                 let mut beamed = false;
                 self.shift(&mut cursor, 0);
@@ -345,11 +374,15 @@ impl<'a> Writer<'a> {
                 };
                 let order: Vec<usize> = voice.iter().map(|v| v.1).collect();
                 let brackets = tuplets(&events, &order);
+                let places = order.iter().map(|&e| events[e].x).collect::<Vec<_>>();
+                let mut wedges = std::mem::take(&mut wedges);
+                wedges.iter_mut().for_each(|w| w.settle(&places));
                 for (i, (onset, e, duration)) in voice.into_iter().enumerate() {
                     self.shift(&mut cursor, onset);
                     while let Some(c) = clefs.next_if(|c| c.x < events[e].x) {
                         self.clef(k, &c);
                     }
+                    self.directions(k, wedges.iter().filter(|w| w.start == Some(i)), true);
                     for (_, mark, above) in marks.iter().filter(|m| m.0 == e) {
                         let place = if *above { "above" } else { "below" };
                         let _ = writeln!(
@@ -369,10 +402,14 @@ impl<'a> Writer<'a> {
                     };
                     self.event(&events[e], &context, &mut beamed);
                     cursor += duration;
+                    self.directions(k, wedges.iter().filter(|w| w.stop == Some(i)), false);
                 }
                 clefs.by_ref().for_each(|c| self.clef(k, &c));
             }
             clefs.for_each(|c| self.clef(k, &c));
+            // Without any note or rest
+            self.directions(k, wedges.iter().filter(|w| w.starts), true);
+            self.directions(k, wedges.iter().filter(|w| w.stops), false);
         }
         // Readers expect the measure to end where its longest voice ends.
         if cursor < length {
@@ -395,6 +432,40 @@ impl<'a> Writer<'a> {
             let _ = writeln!(self.out, "<{tag}><duration>{duration}</duration></{tag}>");
         }
         *cursor = to;
+    }
+
+    /// Hairpins that start or stop in a measure.
+    fn wedges(&self, staff: usize, measure: usize) -> Vec<Wedge> {
+        let page = self.page;
+        let here = |x: f32| measure_index(&page.barlines, staff, x) == measure;
+        let own = page.hairpins.iter().filter(|h| h.staff == staff);
+        let all = own.map(|h| Wedge {
+            hairpin: *h,
+            spacing: page.staves[staff].spacing_at(h.from.0),
+            above: h.middle().1 < page.staves[staff].center_y(h.middle().0),
+            starts: here(h.from.0),
+            stops: here(h.to.0),
+            start: None,
+            stop: None,
+        });
+        all.filter(|w| w.starts || w.stops).collect()
+    }
+
+    fn directions<'w>(&mut self, staff: usize, wedges: impl Iterator<Item = &'w Wedge>, start: bool) {
+        for w in wedges {
+            let kind = match (start, w.hairpin.kind) {
+                (false, _) => "stop",
+                (true, HairpinKind::Crescendo) => "crescendo",
+                (true, HairpinKind::Diminuendo) => "diminuendo",
+            };
+            let place = if w.above { "above" } else { "below" };
+            // Those of different staves can overlap.
+            let number = staff + 1;
+            let _ = writeln!(
+                self.out,
+                "<direction placement=\"{place}\"><direction-type><wedge type=\"{kind}\" number=\"{number}\"/></direction-type><staff>{number}</staff></direction>"
+            );
+        }
     }
 
     /// Dynamics of a measure with the event they belong to, and whether they are above the staff.

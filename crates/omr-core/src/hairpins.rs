@@ -1,0 +1,362 @@
+//! Hairpins (crescendo and diminuendo): two straight, thin lines above or below a staff that meet at one end.
+
+use crate::symbols::CleanStaff;
+use crate::systems::System;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HairpinKind {
+    /// Opens to the right.
+    Crescendo,
+    Diminuendo,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hairpin {
+    pub staff: usize,
+    pub kind: HairpinKind,
+    /// Left and right end of the line in the middle, on the page.
+    pub from: (f32, f32),
+    pub to: (f32, f32),
+    /// Distance of the lines at the open end, in pixels of the page.
+    pub opening: f32,
+    /// Quality of the match, 0..1.
+    pub score: f32,
+    /// Set by hand, see [`crate::corrections`].
+    pub manual: bool,
+}
+
+impl Hairpin {
+    pub fn middle(&self) -> (f32, f32) {
+        ((self.from.0 + self.to.0) / 2.0, (self.from.1 + self.to.1) / 2.0)
+    }
+
+    /// Both ends of the upper and of the lower line, on the page.
+    pub(crate) fn lines(&self) -> [[(f32, f32); 2]; 2] {
+        let half = self.opening / 2.0;
+        let (left, right) = match self.kind {
+            HairpinKind::Crescendo => (0.0, half),
+            HairpinKind::Diminuendo => (half, 0.0),
+        };
+        [-1.0, 1.0].map(|k| {
+            [
+                (self.from.0, self.from.1 + k * left),
+                (self.to.0, self.to.1 + k * right),
+            ]
+        })
+    }
+}
+
+/// Ink coverage from which a pixel belongs to a line.
+const INK: f32 = 0.3;
+/// Largest thickness, printed and drawn by hand, in staff spacings.
+const THICK: (f32, f32) = (0.32, 0.6);
+/// Columns without the line that are skipped while following it: a stem or a barline.
+const SKIP: f32 = 0.4;
+/// Longest gap between two pieces of a line.
+const GAP: f32 = 2.5;
+const MIN_PIECE: f32 = 0.7;
+/// Accents have the same shape, but are shorter.
+const MIN_LENGTH: f32 = 2.6;
+const MIN_SCORE: f32 = 0.6;
+/// Steepest line.
+const MAX_SLOPE: f32 = 0.45;
+/// Distance of both lines at the closed and at the open end.
+const CLOSED: f32 = 0.4;
+/// The same, drawn by hand with a thick pen.
+const WIDE_CLOSED: f32 = 0.7;
+const OPEN: std::ops::Range<f32> = 0.45..2.6;
+/// The same, drawn by hand.
+const WIDE_OPEN: f32 = 3.4;
+/// Share of the columns in which a line has to be visible. The upper edges of letters are not connected.
+/// Less is enough for long lines.
+const MIN_VISIBLE: (f32, f32) = (0.75, 0.65);
+const LONG: f32 = 5.0;
+
+/// Straight piece of a line: y = y0 + slope * (x - x0), with the sums that are needed to add points.
+#[derive(Clone, Debug)]
+struct Line {
+    points: Vec<(f32, f32)>,
+    slope: f32,
+    /// Height at the first point.
+    y0: f32,
+    /// Largest distance of the points from it, apart from a few.
+    off: f32,
+}
+
+impl Line {
+    fn new(points: Vec<(f32, f32)>) -> Self {
+        let n = points.len() as f32;
+        let (mx, my) = points.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0 / n, a.1 + p.1 / n));
+        let sums = points.iter().fold((0.0, 0.0), |a, p| {
+            let dx = p.0 - mx;
+            (a.0 + dx * dx, a.1 + dx * (p.1 - my))
+        });
+        let slope = sums.1 / sums.0.max(1.0);
+        let y0 = my + slope * (points[0].0 - mx);
+        let mut line = Self {
+            points,
+            slope,
+            y0,
+            off: 0.0,
+        };
+        let mut off: Vec<f32> = line.points.iter().map(|p| (p.1 - line.at(p.0)).abs()).collect();
+        off.sort_by(f32::total_cmp);
+        line.off = off[(off.len() - 1) * 19 / 20];
+        line
+    }
+
+    fn x0(&self) -> f32 {
+        self.points[0].0
+    }
+
+    fn x1(&self) -> f32 {
+        self.points[self.points.len() - 1].0
+    }
+
+    fn at(&self, x: f32) -> f32 {
+        self.y0 + self.slope * (x - self.points[0].0)
+    }
+}
+
+/// Searches all staves.
+pub(crate) fn detect_hairpins(views: &[CleanStaff]) -> Vec<Hairpin> {
+    let mut out: Vec<Hairpin> = Vec::new();
+    for (i, view) in views.iter().enumerate() {
+        let (top, bottom) = (view.step_y(5), view.step_y(-5));
+        let height = view.cover.height() as f32;
+        for rows in [bottom..height, 0.0..top] {
+            let lines = lines(view, rows.start as usize..rows.end as usize);
+            for new in pairs(view, i, &lines) {
+                let s = view.staff.spacing_at(new.from.0);
+                let same = |h: &Hairpin| {
+                    (h.middle().1 - new.middle().1).abs() < s && h.from.0 < new.to.0 && new.from.0 < h.to.0
+                };
+                match out.iter().position(same) {
+                    None => out.push(new),
+                    Some(k) if out[k].staff == i && out[k].score < new.score => out[k] = new,
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Between two staves of one instrument, a hairpin belongs to the upper one, and otherwise to the closer one.
+pub(crate) fn assign_hairpins(hairpins: &mut [Hairpin], views: &[CleanStaff], systems: &[System]) {
+    for h in hairpins {
+        let (x, y) = h.middle();
+        let above = |i: &usize| views[*i].staff.center_y(x) < y;
+        let height = |i: usize| views[i].staff.center_y(x);
+        let (over, under): (Vec<usize>, Vec<usize>) = (0..views.len()).partition(above);
+        let over = over.into_iter().max_by(|&a, &b| height(a).total_cmp(&height(b)));
+        let under = under.into_iter().min_by(|&a, &b| height(a).total_cmp(&height(b)));
+        h.staff = match (over, under) {
+            (Some(a), Some(b)) => {
+                let mut parts = systems.iter().flat_map(|s| &s.parts);
+                let together = parts.any(|p| p.contains(&a) && p.contains(&b));
+                let upper = together || y - height(a) <= height(b) - y;
+                if upper { a } else { b }
+            }
+            (a, b) => a.or(b).unwrap_or(h.staff),
+        };
+    }
+}
+
+/// All straight, thin lines within some rows.
+fn lines(view: &CleanStaff, rows: std::ops::Range<usize>) -> Vec<Line> {
+    let s = view.spacing;
+    let thick = if view.written { THICK.1 } else { THICK.0 } * s;
+    let cover = &view.cover;
+    let mut open: Vec<Vec<(f32, f32)>> = Vec::new();
+    let mut done: Vec<Vec<(f32, f32)>> = Vec::new();
+    for x in 0..cover.width() {
+        let mut runs: Vec<f32> = Vec::new();
+        let mut y = rows.start;
+        while y < rows.end {
+            let (mut sum, mut weight) = (0.0, 0.0);
+            while y < rows.end && cover.at(x, y) >= INK {
+                sum += cover.at(x, y) * (y as f32 + 0.5);
+                weight += cover.at(x, y);
+                y += 1;
+            }
+            if weight > 0.0 && weight <= thick {
+                runs.push(sum / weight);
+            }
+            y += 1;
+        }
+        let here = x as f32 + 0.5;
+        let mut free = vec![true; runs.len()];
+        for line in &mut open {
+            let last = line[line.len() - 1];
+            let recent = line[line.len().saturating_sub((1.5 * s) as usize)];
+            let slope = if last.0 - recent.0 < 0.4 * s {
+                0.0
+            } else {
+                ((last.1 - recent.1) / (last.0 - recent.0)).clamp(-0.6, 0.6)
+            };
+            let expected = last.1 + slope * (here - last.0);
+            let distance = |i: &usize| (runs[*i] - expected).abs();
+            let best = (0..runs.len()).min_by(|a, b| distance(a).total_cmp(&distance(b)));
+            // Close to the end where they meet, both lines are one.
+            if let Some(i) = best.filter(|i| distance(i) <= 1.3 + 0.05 * (here - last.0)) {
+                line.push((here, runs[i]));
+                free[i] = false;
+            }
+        }
+        done.extend(open.extract_if(.., |l| here - l[l.len() - 1].0 > SKIP * s));
+        open.extend((0..runs.len()).filter(|&i| free[i]).map(|i| vec![(here, runs[i])]));
+    }
+    done.extend(open);
+    let min = MIN_PIECE * s;
+    let mut pieces: Vec<Line> = done
+        .into_iter()
+        .filter(|l| l[l.len() - 1].0 - l[0].0 >= min && l.len() as f32 >= 0.7 * min)
+        .flat_map(|l| straight(l, s, view.written))
+        .collect();
+    pieces.sort_by(|a, b| a.x0().total_cmp(&b.x0()));
+    // Joins what is interrupted by other symbols.
+    let max_off = max_off(view.written) * s;
+    let mut i = 0;
+    while i < pieces.len() {
+        let next = (i + 1..pieces.len()).find_map(|k| {
+            let (a, b) = (&pieces[i], &pieces[k]);
+            let gap = b.x0() - a.x1();
+            let fits = (-0.3 * s..GAP * s).contains(&gap)
+                && (a.at(b.x0()) - b.y0).abs() < 0.3 * s
+                && (a.slope - b.slope).abs() < 0.12;
+            let joined = || Line::new(a.points.iter().chain(&b.points).copied().collect());
+            fits.then(joined).filter(|l| l.off <= max_off).map(|l| (k, l))
+        });
+        match next {
+            Some((k, line)) => {
+                pieces[i] = line;
+                pieces.remove(k);
+            }
+            None => i += 1,
+        }
+    }
+    let visible = |l: &Line| {
+        let length = l.x1() - l.x0();
+        let min = if length < LONG * s {
+            MIN_VISIBLE.0
+        } else {
+            MIN_VISIBLE.1
+        };
+        l.points.len() as f32 >= min * length
+    };
+    pieces.retain(|l| l.slope.abs() <= MAX_SLOPE && visible(l));
+    pieces
+}
+
+fn max_off(written: bool) -> f32 {
+    if written { 0.16 } else { 0.09 }
+}
+
+/// The straight parts of a traced line, which can be joined with a slur or a letter at its end.
+fn straight(points: Vec<(f32, f32)>, s: f32, written: bool) -> Vec<Line> {
+    let whole = Line::new(points);
+    if whole.off <= max_off(written) * s {
+        return vec![whole];
+    }
+    let points = whole.points;
+    let bend = |i: usize| {
+        let (a, b) = (points[0], points[points.len() - 1]);
+        (points[i].1 - a.1 - (b.1 - a.1) * (points[i].0 - a.0) / (b.0 - a.0)).abs()
+    };
+    let cut = (0..points.len())
+        .max_by(|&a, &b| bend(a).total_cmp(&bend(b)))
+        .unwrap_or(0);
+    let mut out = Vec::new();
+    for part in [&points[..cut], &points[cut..]] {
+        if part.len() as f32 >= MIN_PIECE * s {
+            out.extend(straight(part.to_vec(), s, written));
+        }
+    }
+    out
+}
+
+/// Two lines that meet at one end.
+fn pairs(view: &CleanStaff, staff: usize, lines: &[Line]) -> Vec<Hairpin> {
+    let s = view.spacing;
+    let mut out: Vec<(Hairpin, usize, usize)> = Vec::new();
+    for (i, a) in lines.iter().enumerate() {
+        for (k, b) in lines.iter().enumerate().skip(i + 1) {
+            let (x0, x1) = (a.x0().min(b.x0()), a.x1().max(b.x1()));
+            let common = a.x1().min(b.x1()) - a.x0().max(b.x0());
+            // An accent can be joined with a slur at its tip.
+            let min_common = if x1 - x0 < 5.0 * s { 0.8 } else { 0.55 };
+            if x1 - x0 < MIN_LENGTH * s || common < min_common * (x1 - x0) {
+                continue;
+            }
+            let (up, down) = if a.at((x0 + x1) / 2.0) < b.at((x0 + x1) / 2.0) {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            let width = |x: f32| (down.at(x) - up.at(x)) / s;
+            let kind = if width(x0) < width(x1) {
+                HairpinKind::Crescendo
+            } else {
+                HairpinKind::Diminuendo
+            };
+            let (closed, open, ends) = match kind {
+                HairpinKind::Crescendo => (width(x0), width(x1), (a.x1() - b.x1()).abs()),
+                HairpinKind::Diminuendo => (width(x1), width(x0), (a.x0() - b.x0()).abs()),
+            };
+            let (tilt, spread) = ((up.slope + down.slope).abs(), (up.slope - down.slope).abs());
+            let loose = if view.written { 1.6 } else { 1.0 };
+            if !(-0.35..if view.written { WIDE_CLOSED } else { CLOSED }).contains(&closed)
+                || !(OPEN.start..if view.written { WIDE_OPEN } else { OPEN.end }).contains(&open)
+                || ends > 0.6 * loose * s
+                || tilt > 0.5 * loose * spread
+            {
+                continue;
+            }
+            let middle = |x: f32| (up.at(x) + down.at(x)) / 2.0;
+            let off = up.off.max(down.off) / s;
+            let score = 1.0 - 2.0 * off - 0.3 * ends / s - 0.3 * tilt / spread - 0.3 * (1.0 - common / (x1 - x0));
+            if score < MIN_SCORE {
+                continue;
+            }
+            // Close to the end where they meet, both lines are one, which is too thick or too short to be traced.
+            let ink = |x: f32| {
+                let y = middle(x) as i32;
+                (y - 2..=y + 2).any(|y| {
+                    let inside =
+                        x >= 0.0 && (x as usize) < view.cover.width() && (0..view.cover.height() as i32).contains(&y);
+                    inside && view.cover.at(x as usize, y as usize) >= INK
+                })
+            };
+            let meet = closed.max(0.0) * s / (down.slope - up.slope).abs().max(0.01) + 0.5 * s;
+            let steps = (0..meet as i32).map(|d| d as f32);
+            let (x0, x1) = match kind {
+                HairpinKind::Crescendo => (steps.map(|d| x0 - d).take_while(|&x| ink(x)).last().unwrap_or(x0), x1),
+                HairpinKind::Diminuendo => (x0, steps.map(|d| x1 + d).take_while(|&x| ink(x)).last().unwrap_or(x1)),
+            };
+            let from = view.geometry.to_page(x0, middle(x0));
+            let to = view.geometry.to_page(x1, middle(x1));
+            let opening = open * view.staff.spacing_at(from.0);
+            let hairpin = Hairpin {
+                staff,
+                kind,
+                from,
+                to,
+                opening,
+                score,
+                manual: false,
+            };
+            out.push((hairpin, i, k));
+        }
+    }
+    out.sort_by(|a, b| b.0.score.total_cmp(&a.0.score));
+    let mut used = vec![false; lines.len()];
+    let free = |&(_, i, k): &(Hairpin, usize, usize)| {
+        let free = !used[i] && !used[k];
+        if free {
+            (used[i], used[k]) = (true, true);
+        }
+        free
+    };
+    out.into_iter().filter(free).map(|h| h.0).collect()
+}

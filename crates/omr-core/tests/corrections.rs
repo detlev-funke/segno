@@ -1,11 +1,11 @@
 //! Corrects pages by hand, the way the editor does it, and compares the result with the original score.
 
 use omr_core::corrections::{
-    AccidentalAt, Change, ClefAt, Corrections, CurveAt, DynamicAt, Joint, NoteAt, RestAt, StaffFrame,
+    AccidentalAt, Change, ClefAt, Corrections, CurveAt, DynamicAt, HairpinAt, Joint, NoteAt, RestAt, StaffFrame,
 };
 use omr_core::{
-    AccidentalKind, BREATH, BarlineKind, ClefKind, CurveKind, NoteHead, Page, Recognizer, Staff, StemDirection,
-    confidence, sounds, to_musicxml,
+    AccidentalKind, BREATH, BarlineKind, ClefKind, CurveKind, HairpinKind, NoteHead, Page, Recognizer, Staff,
+    StemDirection, confidence, sounds, to_musicxml,
 };
 use omr_testkit::score::{curves, difference, notes};
 use omr_testkit::{CASES, Page as Truth, TruthCurveKind, TruthSign, load};
@@ -410,6 +410,38 @@ fn rests_and_dynamics() {
     let found = recognizer.run(&by_hand);
     assert_eq!(found.dynamics.len(), first.dynamics.len() + 1);
     assert!(to_musicxml(&found).contains("<mp/>"));
+}
+
+#[test]
+fn hairpins() {
+    let truth = page("slurs", "clean");
+    let mut recognizer = Recognizer::new(&truth.image);
+    let first = recognizer.run(&Corrections::default());
+    let wedges = |p: &Page, kind: &str| to_musicxml(p).matches(&format!("<wedge type=\"{kind}\"")).count();
+    let counts = |p: &Page| ["crescendo", "diminuendo", "stop"].map(|k| wedges(p, k));
+    assert_eq!(counts(&first), [3, 2, 5]);
+
+    let old = first.hairpins[0];
+    let staff = &first.staves[old.staff];
+    let mut by_hand = Corrections::default();
+    by_hand.hairpins.push(Change {
+        at: Some(old.middle()),
+        new: Some(HairpinAt {
+            on: on(staff, old.from.0),
+            kind: HairpinKind::Diminuendo,
+            from: old.from,
+            to: old.to,
+        }),
+    });
+    let turned = recognizer.run(&by_hand);
+    assert_eq!(counts(&turned), [2, 3, 5]);
+    by_hand.hairpins.push(Change {
+        at: Some(old.middle()),
+        new: None,
+    });
+    let without = recognizer.run(&by_hand);
+    assert_eq!(counts(&without), [2, 2, 4]);
+    assert_eq!(without.curves.len(), first.curves.len());
 }
 
 #[test]

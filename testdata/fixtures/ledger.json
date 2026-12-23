@@ -84,6 +84,7 @@
   { "staff": 7, "kind": "final", "x": 870.299 }
  ],
  "dynamics": [],
+ "hairpins": [],
  "accidentals": [
   { "staff": 0, "step": 10, "kind": "sharp", "x": 255.582, "y": 77.659 },
   { "staff": 1, "step": 14, "kind": "sharp", "x": 472.02, "y": 267.869 },

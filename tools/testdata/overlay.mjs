@@ -30,7 +30,7 @@ const pages = images.map((path, i) => {
 <div class="page"><img src="data:image/jpeg;base64,${jpeg.toString('base64')}" width="${width}" height="${height}" alt="Page ${i + 1}">
 <svg viewBox="0 0 ${width} ${height}" aria-hidden="true">${notation(page)}<g class="marks"></g></svg></div></section>`;
 });
-const LAYERS = [['notes', 'Notes'], ['rests', 'Rests'], ['accidentals', 'Accidentals'], ['curves', 'Ties and slurs'], ['barlines', 'Barlines'], ['signatures', 'Clefs and time'], ['dynamics', 'Dynamics'], ['measures', 'Measures that do not add up'], ['staves', 'Staves']];
+const LAYERS = [['notes', 'Notes'], ['rests', 'Rests'], ['accidentals', 'Accidentals'], ['curves', 'Ties and slurs'], ['barlines', 'Barlines'], ['signatures', 'Clefs and time'], ['dynamics', 'Dynamics'], ['hairpins', 'Crescendo and diminuendo'], ['measures', 'Measures that do not add up'], ['staves', 'Staves']];
 writeFileSync(
   out,
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${css}</style></head><body>

@@ -2,8 +2,8 @@
 
 use omr_core::corrections::Change;
 use omr_core::{
-    Accidental, AccidentalKind, Barline, BarlineKind, ClefKind, Corrections, Curve, CurveKind, Dynamic, Fit, HeadKind,
-    NoteHead, Recognizer, Rest, Staff, to_musicxml,
+    Accidental, AccidentalKind, Barline, BarlineKind, ClefKind, Corrections, Curve, CurveKind, Dynamic, Fit, Hairpin,
+    HairpinKind, HeadKind, NoteHead, Recognizer, Rest, Staff, to_musicxml,
 };
 use omr_testkit::score::{self, difference, notes};
 use omr_testkit::{
@@ -27,6 +27,7 @@ struct Score {
     /// Missing, spurious and misclassified barlines and dynamics.
     barline_errors: usize,
     dynamics_errors: usize,
+    hairpin_errors: usize,
     /// Length of the measures in 768ths of a whole note, and measures reported as wrong.
     length: Option<u32>,
     wrong_measures: usize,
@@ -134,6 +135,44 @@ fn dynamics_errors(label: &str, page: &Page, mut found: Vec<Dynamic>, s: f32) ->
     missed.iter().for_each(|t| println!("   no mark  {t:?}"));
     found.iter().for_each(|d| println!("   bad mark {d:?}"));
     missed.len() + found.len()
+}
+
+/// Kinds of all hairpins in a score, in their order.
+fn wedges(musicxml: &str) -> Vec<&str> {
+    let all = musicxml
+        .split("<wedge type=\"")
+        .skip(1)
+        .filter_map(|w| w.split('"').next());
+    all.collect()
+}
+
+/// Missing and spurious hairpins.
+fn hairpin_errors(label: &str, page: &Page, result: &omr_core::Page, s: f32) -> usize {
+    let mut found = result.hairpins.clone();
+    let (truth, output) = (wedges(&page.musicxml), to_musicxml(result));
+    // The place of the hairpins on real pages is not known, only their order.
+    if !page.exact {
+        let same = truth == wedges(&output);
+        println!("{label:32} {} hairpins, all right: {same}", truth.len() / 2);
+        return !same as usize;
+    }
+    let mut missed = Vec::new();
+    for t in &page.hairpins {
+        let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1.2 * s && (a.1 - b.1).abs() < 0.6 * s;
+        let kind = |h: &Hairpin| (h.kind == HairpinKind::Crescendo) == t.opens;
+        match found
+            .iter()
+            .position(|h| kind(h) && near(h.from, t.from) && near(h.to, t.to))
+        {
+            Some(i) => drop(found.swap_remove(i)),
+            None => missed.push(t),
+        }
+    }
+    let (n, missing, spurious) = (page.hairpins.len(), missed.len(), found.len());
+    println!("{label:32} {n} hairpins: {missing} missing, {spurious} spurious");
+    missed.iter().for_each(|t| println!("   no hairpin  {t:?}"));
+    found.iter().for_each(|h| println!("   bad hairpin {h:?}"));
+    missing + spurious
 }
 
 /// Missing and spurious accidentals.
@@ -330,6 +369,7 @@ fn evaluate(label: &str, page: &Page) -> Score {
     let signature_errors = signature_errors(label, page, &result);
     let score_missing = score_missing(label, page, &result);
     let curve_errors = curve_errors(label, page, &result);
+    let hairpin_errors = hairpin_errors(label, page, &result, result.staves[0].spacing_at(0.0));
     let staves = &result.staves;
     let mut found: Vec<NoteHead> = result.heads;
     let mut score = Score {
@@ -338,6 +378,7 @@ fn evaluate(label: &str, page: &Page) -> Score {
         signature_errors,
         score_missing,
         curve_errors,
+        hairpin_errors,
         accidental_errors: accidental_errors(
             label,
             page,
@@ -431,6 +472,7 @@ fn check(name: &str) {
             || r.rest_errors > 0
             || r.barline_errors > 0
             || r.dynamics_errors > 0
+            || r.hairpin_errors > 0
             || r.signature_errors > 0
             || r.curve_errors.0 as f32 > 0.07 * page.curves.len() as f32
             || r.curve_errors.1 > 2
@@ -495,6 +537,7 @@ fn real_pages() {
                 && r.rest_errors == 0
                 && r.barline_errors == 0
                 && r.dynamics_errors == 0
+                && r.hairpin_errors == 0
                 && r.signature_errors == 0
                 && r.curve_errors == (0, 0)
                 && r.score_missing == 0.0

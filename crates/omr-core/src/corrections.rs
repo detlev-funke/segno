@@ -9,6 +9,7 @@ use crate::binarize::BinaryImage;
 use crate::breaths::BREATH;
 use crate::curves::{Curve, CurveKind, drawn};
 use crate::dynamics::Dynamic;
+use crate::hairpins::{Hairpin, HairpinKind};
 use crate::heads::{Candidate, HeadKind, NoteHead, StemDirection};
 use crate::rests::Rest;
 use crate::signatures::{Clef, ClefKind, Meter, MeterSymbol};
@@ -94,6 +95,15 @@ pub struct CurveAt {
     pub to: Point,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HairpinAt {
+    pub on: Point,
+    pub kind: HairpinKind,
+    /// Left and right end of the line in its middle.
+    pub from: Point,
+    pub to: Point,
+}
+
 /// Another clef within a line.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClefAt {
@@ -128,6 +138,8 @@ pub struct Corrections {
     pub accidentals: Vec<Change<AccidentalAt>>,
     pub rests: Vec<Change<RestAt>>,
     pub dynamics: Vec<Change<DynamicAt>>,
+    /// `at` is the middle, see [`Hairpin::middle`].
+    pub hairpins: Vec<Change<HairpinAt>>,
     pub notes: Vec<Change<NoteAt>>,
     /// `at` is the middle of the curve, see [`Curve::middle`].
     pub curves: Vec<Change<CurveAt>>,
@@ -476,6 +488,38 @@ pub(crate) fn dynamics(marks: &mut Vec<Dynamic>, changes: &[Change<DynamicAt>], 
     let same = |a: &Dynamic, b: &Dynamic| a.contains(b.x, b.y) || b.contains(a.x, a.y);
     apply(marks, changes, distance, make, same);
     marks.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
+}
+
+pub(crate) fn hairpins(hairpins: &mut Vec<Hairpin>, changes: &[Change<HairpinAt>], views: &[CleanStaff]) {
+    let distance = |h: &Hairpin, p: Point| {
+        let middle = h.middle();
+        (middle.0 - p.0).hypot(middle.1 - p.1) / spacing(views, h.staff, middle.0)
+    };
+    let make = |old: Option<&Hairpin>, new: &HairpinAt, _: &[Hairpin]| {
+        let staff = on_view(views, new.on)?;
+        let s = spacing(views, staff, new.on.0);
+        let (from, to) = if new.from.0 <= new.to.0 {
+            (new.from, new.to)
+        } else {
+            (new.to, new.from)
+        };
+        (to.0 - from.0 > 0.5 * s).then_some(Hairpin {
+            staff,
+            kind: new.kind,
+            from,
+            to,
+            opening: old.map_or(1.2 * s, |o| o.opening),
+            score: 1.0,
+            manual: true,
+        })
+    };
+    let same = |a: &Hairpin, b: &Hairpin| {
+        let s = spacing(views, a.staff, a.from.0);
+        let common = a.to.0.min(b.to.0) - a.from.0.max(b.from.0);
+        a.staff == b.staff && common > s && (a.middle().1 - b.middle().1).abs() < s
+    };
+    apply(hairpins, changes, distance, make, same);
+    hairpins.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.from.0.total_cmp(&b.from.0)));
 }
 
 /// Heads that were set by hand keep their value, see [`NoteHead::manual`].

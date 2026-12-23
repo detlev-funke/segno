@@ -162,7 +162,7 @@ export function hitEngraved(root, page, x, y, reach) {
       const r = b.getBoundingClientRect();
       return x > r.left - reach - 2 && x < r.right + reach + 2 && y > r.top && y < r.bottom;
     });
-  const g = near.map((n) => n.closest('[id^="note-"], [id^="rest-"], .barLine, .dynam, .breath, .clef, .keySig, .meterSig')).find(Boolean) ?? bar();
+  const g = near.map((n) => n.closest('[id^="note-"], [id^="rest-"], .barLine, .dynam, .breath, .hairpin, .clef, .keySig, .meterSig')).find(Boolean) ?? bar();
   if (!g) return null;
   const box = g.getBoundingClientRect();
   if (g.id.startsWith('note-') || g.id.startsWith('rest-')) {
@@ -180,7 +180,28 @@ export function hitEngraved(root, page, x, y, reach) {
     const index = dynamicAt(root, page, g);
     return index < 0 ? null : { layer: 'dynamics', index, box };
   }
+  if (g.matches('.hairpin')) {
+    const index = hairpinAt(root, page, g);
+    return index < 0 ? null : { layer: 'hairpins', index, box };
+  }
   return { layer: 'staves', index: line.staff, measure: m.index, box };
+}
+
+/** The hairpin of the page that an engraved one stands for. Over a line break, it has one element in each line. */
+function hairpinAt(root, page, g) {
+  const r = g.getBoundingClientRect();
+  const m = measure(page, g.closest('.measure'));
+  if (!m.staves.length) return -1;
+  // It belongs to the measure in which it starts, but can go on beyond it.
+  const px = interpolate(anchors(root, page, m), r.left);
+  let best = [Infinity, -1];
+  page.hairpins.forEach((h, i) => {
+    const line = m.staves.find((l) => l.staff === h.staff);
+    if (!line) return;
+    const cost = Math.abs(h.from[0] - px) / h.s + 0.5 * Math.max(0, Math.abs(middle(r)[1] - line.y) / line.s - 4);
+    if (cost < best[0]) best = [cost, i];
+  });
+  return best[1];
 }
 
 /** The dynamic mark or breath mark of the page that an engraved one stands for. */
@@ -217,6 +238,10 @@ export function* elements(root, page) {
     const i = dynamicAt(root, page, g);
     if (i >= 0) yield ['dynamics', i, g];
   }
+  for (const g of root.querySelectorAll('.hairpin')) {
+    const i = hairpinAt(root, page, g);
+    if (i >= 0) yield ['hairpins', i, g];
+  }
 }
 
 /** Preview of a new or moved symbol. x, y: point on the screen; `line`: staff of the engraving it belongs to. */
@@ -242,7 +267,7 @@ export function preview(layer, root, item) {
       svg.append(el('line', { x1: cx - 1.1 * s, x2: cx + 1.1 * s, y1: ly, y2: ly }));
     }
   } else {
-    const [w, h] = layer === 'rests' ? [0.5 * s, s] : [1.2 * s, 0.8 * s];
+    const [w, h] = { rests: [0.5 * s, s], hairpins: [3 * s, 0.6 * s] }[layer] ?? [1.2 * s, 0.8 * s];
     svg.append(el('rect', { x: cx - w, y: cy - h, width: 2 * w, height: 2 * h, rx: 3 }));
   }
   if (label) svg.append(el('text', { x: cx + 1.4 * s, y: cy - s, 'font-size': Math.max(14, 1.6 * s), class: 'label' }, label));
