@@ -475,7 +475,8 @@ pub(crate) fn events(staff: &Staff, index: usize, measure: usize, heads: &[NoteH
                 o.stem == h.stem && (o.x - h.x).abs() < 0.45 * s
             }
             (Some(a), Some(b)) => o.stem == h.stem && (a.0 - b.0).abs() < 1.0 && (a.1 - b.1).abs() < 1.0,
-            (None, None) => (o.x - h.x).abs() < 1.5 * s,
+            // One of the whole notes of a second is beside the others.
+            (None, None) => (o.x - h.x).abs() < if h.value == 1 { 2.0 } else { 1.5 } * s,
             _ => false,
         };
         if let Some(chord) = notes.iter_mut().find(|n| same(n.0)) {

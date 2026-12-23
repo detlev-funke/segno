@@ -634,6 +634,8 @@ const MIN_RIM: f32 = 0.7;
 const MIN_STEEP_RIM: f32 = 0.65;
 /// The hole of a whole note has a thicker rim on the sides than above and below.
 const MIN_WHOLE_RIM: f32 = 0.6;
+/// Quality of the rim of a whole note that is seen without doubt.
+const SURE_RING: f32 = 0.83;
 /// Quality of a whole note of which only the sides can be seen.
 const OPEN_WHOLE: f32 = 0.9;
 /// Coverage from which a pixel can belong to a stem. Thin strokes are pale in blurred photos.
@@ -748,6 +750,14 @@ impl<'a> StaffFinder<'a> {
         for head in chords.into_iter().flat_map(|(_, heads)| heads) {
             self.merge(&mut found, head);
         }
+        // Whole notes of another voice right above or below a black head
+        let sure = |h: &&NoteHead| known.old && h.score >= SURE_RING;
+        let rings: Vec<NoteHead> = wholes.iter().filter(sure).cloned().collect();
+        let is_ring = |w: &NoteHead| {
+            rings
+                .iter()
+                .any(|r| r.step == w.step && (r.x - w.x).abs() < 0.3 * self.s)
+        };
         for head in wholes {
             self.merge(&mut found, head);
         }
@@ -780,6 +790,8 @@ impl<'a> StaffFinder<'a> {
         // A white area on the stem of a black head.
         let black = |h: &NoteHead| h.kind[0].value == HeadKind::Filled;
         let hollow = |h: &NoteHead| h.kind[0].value == HeadKind::Hollow;
+        // Flags are on the side of the stem.
+        let apart = |w: &NoteHead, h: &NoteHead| h.tip.is_none_or(|t| (t.1 - h.y) * (w.y - h.y) < 0.0);
         let between = |w: &NoteHead, h: &NoteHead| {
             black(h) && (h.x - w.x).abs() < 0.8 * self.s && (h.y - w.y).abs() < 3.0 * self.s
         };
@@ -804,7 +816,7 @@ impl<'a> StaffFinder<'a> {
                 }
             }
             let sure = found.clone();
-            found.retain(|w| w.stem.is_some() || !sure.iter().any(|h| between(w, h)));
+            found.retain(|w| w.stem.is_some() || !sure.iter().any(|h| between(w, h) && !(is_ring(w) && apart(w, h))));
             let sure = found.clone();
             let near = |a: &NoteHead, b: &NoteHead| (a.x - b.x).abs() < self.s && (a.y - b.y).abs() < 0.8 * self.s;
             for mut head in self.with_broken_stem() {
@@ -831,6 +843,11 @@ impl<'a> StaffFinder<'a> {
                 .iter_mut()
                 .filter(|h| hollow(h) && short(h))
                 .for_each(without_stem);
+            // Two flags, whose stem goes on in the text below, look like two more heads of a chord.
+            let all = found.clone();
+            let flagged: Vec<bool> = all.iter().map(|h| self.is_flag_in_chord(h, &all)).collect();
+            let mut flagged = flagged.into_iter();
+            found.retain(|_| flagged.next() != Some(true));
             // A flag, whose stem goes on in the text below.
             let sure = found.clone();
             found.retain(|h| !black(h) || !sure.iter().any(|n| black(n) && self.is_flag_of(h, n)));
@@ -839,7 +856,7 @@ impl<'a> StaffFinder<'a> {
             self.without_letters_as_stems(&mut found);
             // The gap between two flags.
             let sure = found.clone();
-            found.retain(|w| w.stem.is_some() || !sure.iter().any(|h| between(w, h)));
+            found.retain(|w| w.stem.is_some() || !sure.iter().any(|h| between(w, h) && !(is_ring(w) && apart(w, h))));
         }
         if !known.old && self.coarse {
             let near =
@@ -3115,6 +3132,19 @@ impl<'a> StaffFinder<'a> {
         hits
     }
 
+    /// Is this one of two flags a third apart at the end of a stem that points down, of which one fits badly?
+    fn is_flag_in_chord(&self, head: &NoteHead, found: &[NoteHead]) -> bool {
+        const BADLY: f32 = 0.85;
+        let own = |o: &&NoteHead| o.stem == Some(StemDirection::Down) && o.stem == head.stem && o.tip == head.tip;
+        let mut chord: Vec<&NoteHead> = found.iter().filter(own).collect();
+        chord.sort_by_key(|h| h.step);
+        let [low, high, .., top] = chord[..] else { return false };
+        let black = chord.iter().all(|h| h.kind[0].value == HeadKind::Filled);
+        let flags = high.step - low.step == 2 && low.score.min(high.score) < BADLY && top.score > BADLY;
+        let ends = head.tip.is_some_and(|t| t.1 > self.staff.step_y(-5) + self.s);
+        black && flags && ends && top.step >= high.step + 2 && head.step <= high.step
+    }
+
     /// Whole notes with gaps in their rim, which do not enclose their hole.
     fn broken_wholes(&self, strokes: &[Stem]) -> Vec<NoteHead> {
         const DARK: f32 = 0.5;
@@ -3122,6 +3152,8 @@ impl<'a> StaffFinder<'a> {
         const MIN_CLOSED: f32 = 0.79;
         const MAX_CORE: f32 = 0.2;
         const TILT: f32 = 14.0;
+        /// The sides of neighbouring whole notes look like a shorter stem.
+        const MIN_LONG: f32 = 2.6;
         let s = self.s;
         let cover = &self.staff.cover;
         let (rx, ry) = (
@@ -3176,11 +3208,15 @@ impl<'a> StaffFinder<'a> {
                 let sides = [[ANGLES - 1, 0, 1], [ANGLES / 2 - 1, ANGLES / 2, ANGLES / 2 + 1]];
                 let score = 0.5 * (closed + rim);
                 let h = Hit { step, x, y, score };
+                let black_below = (-4..=1).any(|d| {
+                    let x = x + 0.05 * d as f32 * s;
+                    cover.mean(x, y + s, &self.normal.inside) > 0.8
+                });
                 let on_stroke = |m: &Stem| {
-                    (m.x - x).abs() < 1.1 * s
-                        && m.top - 0.1 * s < y
-                        && m.bottom + 0.1 * s > y
-                        && m.bottom - m.top > 2.2 * s
+                    let near = (m.x - x).abs() < 1.1 * s && m.top - 0.1 * s < y && m.bottom + 0.1 * s > y;
+                    // The stem of a black head below can touch the rim.
+                    let of_other = m.x < x && m.top > y - 0.4 * s && black_below;
+                    near && m.bottom - m.top > MIN_LONG * s && !of_other
                 };
                 let clear = |area: &[Span]| cover.mean(x, y, area) <= 0.35;
                 if sides.iter().all(|k| k.iter().filter(|&&k| thick(k)).count() >= 2)
