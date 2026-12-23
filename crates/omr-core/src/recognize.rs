@@ -3,6 +3,7 @@
 use crate::accidentals::{Accidental, assign_accidentals, detect_accidentals};
 use crate::barlines::{Barline, detect_barlines};
 use crate::binarize::{Binarization, BinaryImage, fill_dots, level};
+use crate::brackets::mark_brackets;
 use crate::corrections::{self, Change, Corrections, StaffFrame, Titles};
 use crate::curves::{Curve, CurveKind, detect_curves};
 use crate::durations::detect_durations;
@@ -196,6 +197,7 @@ impl Recognizer {
         known.accidentals = assign_accidentals(&mut heads, signs, views);
         known.accidentals.extend(key_signs);
         detect_durations(views, &mut known, &mut heads);
+        mark_brackets(views, &mut heads);
         let printed = known.meter.as_ref().map(|m| Printed {
             length: m.length(),
             certain: by_hand.meter.is_some(),

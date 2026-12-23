@@ -7,6 +7,7 @@
 pub mod accidentals;
 pub mod barlines;
 pub mod binarize;
+mod brackets;
 pub mod confidence;
 pub mod corrections;
 pub mod curves;

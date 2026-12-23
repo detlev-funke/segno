@@ -98,6 +98,8 @@ pub(crate) struct Event {
     joined: bool,
     /// One of three notes in the time of two.
     pub triplet: bool,
+    /// See [`NoteHead::bracket`].
+    bracket: u32,
     /// Index of the rest or indices of the heads, and the duration they could have as well.
     pub rest: Option<usize>,
     pub heads: Vec<usize>,
@@ -246,6 +248,7 @@ pub(crate) fn events(staff: &Staff, index: usize, measure: usize, heads: &[NoteH
                 cue: cue(h),
                 joined: h.beam,
                 triplet: h.triplet,
+                bracket: h.bracket,
                 rest: None,
                 heads: vec![k],
                 alternatives: h.alternatives.iter().map(|&a| Change::note(a)).collect(),
@@ -267,6 +270,7 @@ pub(crate) fn events(staff: &Staff, index: usize, measure: usize, heads: &[NoteH
             cue: false,
             joined: false,
             triplet: r.triplet,
+            bracket: 0,
             rest: Some(k),
             heads: Vec::new(),
             alternatives: r.doubtful.then(|| Change::rest(r)).into_iter().collect(),
@@ -364,7 +368,7 @@ fn triplet_groups(events: &[Event]) -> Vec<(Vec<usize>, u32)> {
     let mut out: Vec<Vec<usize>> = Vec::new();
     for direction in [StemDirection::Up, StemDirection::Down] {
         let mut group: Vec<usize> = Vec::new();
-        for i in (0..events.len()).filter(|&i| events[i].stem == Some(direction)) {
+        for i in (0..events.len()).filter(|&i| events[i].stem == Some(direction) && events[i].bracket == 0) {
             group.push(i);
             if !events[i].joined {
                 out.push(std::mem::take(&mut group));
@@ -404,7 +408,16 @@ fn triplet_groups(events: &[Event]) -> Vec<(Vec<usize>, u32)> {
     {
         return vec![whole];
     }
-    out.into_iter().filter_map(triple).collect()
+    let bracket = |n: u32| {
+        let group: Vec<usize> = (0..events.len()).filter(|&i| events[i].bracket == n).collect();
+        let duration = equal(&group).filter(|d| d.is_multiple_of(3))?;
+        (group.len() == 3).then_some((group, duration))
+    };
+    let mut brackets: Vec<u32> = events.iter().map(|e| e.bracket).filter(|&n| n > 0).collect();
+    brackets.sort_unstable();
+    brackets.dedup();
+    let brackets = brackets.into_iter().filter_map(bracket);
+    brackets.chain(out.into_iter().filter_map(triple)).collect()
 }
 
 /// Events that become triplets, and the normal duration of each, if the measure adds up only then.
@@ -429,8 +442,14 @@ fn choose_triplets(events: &[Event], length: u32) -> Option<Vec<(usize, u32)>> {
     } else {
         (1..all).filter(|&set| works(set)).collect()
     };
-    // If different groups could be the triplets, the measure stays marked.
-    let &[set] = found.as_slice() else { return None };
+    // If different groups could be the triplets, the ones with a bracket are. Otherwise the measure stays marked.
+    let printed = groups.iter().enumerate().filter(|(_, (g, _))| events[g[0]].bracket > 0);
+    let printed = printed.fold(0u32, |set, (k, _)| set | 1 << k);
+    let set = match found.as_slice() {
+        &[set] => set,
+        found if printed > 0 => *found.iter().find(|&&set| set == printed)?,
+        _ => return None,
+    };
     Some(chosen(set).collect())
 }
 
@@ -657,6 +676,7 @@ mod tests {
             cue: false,
             joined: false,
             triplet: false,
+            bracket: 0,
             rest: None,
             heads: Vec::new(),
             alternatives: Vec::new(),

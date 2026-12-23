@@ -519,6 +519,7 @@ pub(crate) fn notes(heads: &mut Vec<NoteHead>, changes: &[Change<NoteAt>], views
             beam: new.beam && new.value > 4,
             alternatives: Vec::new(),
             triplet: new.triplet,
+            bracket: 0,
             view: at,
             tip,
             stem_end: None,

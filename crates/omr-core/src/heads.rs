@@ -72,6 +72,8 @@ pub struct NoteHead {
     pub alternatives: Vec<Alternative>,
     /// One of three notes in the time of two, see [`crate::rhythm`].
     pub triplet: bool,
+    /// Number of the group if a bracket with a 3 connects the note with others, otherwise 0.
+    pub(crate) bracket: u32,
     /// Center and free end of the stem in the straightened staff.
     pub(crate) view: (f32, f32),
     pub(crate) tip: Option<(f32, f32)>,
@@ -471,6 +473,9 @@ impl<'a> StaffFinder<'a> {
             heads.extend(self.cross_on(stem));
         }
         self.divide_voices(&mut chords);
+        if !known.old {
+            self.halves_of_other_voice(&mut chords);
+        }
         // Seconds between two voices replace whatever else was seen on their common stem.
         for (stem, heads) in &mut chords {
             if let Some(pair) = self.second_between_voices(stem) {
@@ -543,6 +548,57 @@ impl<'a> StaffFinder<'a> {
             h.stem_end = h.tip.map(|(x, y)| self.staff.geometry.to_page(x, y));
         }
         found
+    }
+
+    /// A black head can touch the stem of a half note in the other voice, which then seems to belong to it. If the
+    /// black head has a stem of its own, the other stem is that of the half note.
+    fn halves_of_other_voice(&self, chords: &mut [Chord]) {
+        const MIN_HALF: f32 = 0.88;
+        const MIN_WHITE: f32 = 0.45;
+        let s = self.s;
+        let black = |h: &NoteHead| h.kind[0].value == HeadKind::Filled;
+        let near = |a: &NoteHead, b: &NoteHead| a.step == b.step && (a.x - b.x).abs() < 0.5 * s;
+        let t = &self.normal;
+        let mut changes = Vec::new();
+        for (k, (stem, heads)) in chords.iter().enumerate() {
+            let [head] = heads.as_slice() else { continue };
+            let Some(direction) = head.stem.filter(|_| black(head) && head.size >= 1.0) else {
+                continue;
+            };
+            let other = |(_, o): &&Chord| o.iter().any(|o| o.stem != head.stem && black(o) && near(o, head));
+            if !chords.iter().any(|c| other(&c)) {
+                continue;
+            }
+            let up = direction == StemDirection::Up;
+            let side = if up { -1.0 } else { 1.0 };
+            let x = stem.x + side * 0.55 * s * self.staff.head_size;
+            let free = if up { stem.top } else { stem.bottom };
+            // The half note lies between the black head and the free end.
+            let beyond = |&step: &i32| {
+                let y = self.staff.step_y(step);
+                let inside = y > stem.top - 0.5 * s && y < stem.bottom + 0.5 * s && (y - free).abs() >= 1.6 * s;
+                inside && (y - head.y) * (free - head.y) > 0.0 && (step - head.step).abs() >= 2
+            };
+            let hits = self
+                .steps
+                .clone()
+                .filter(beyond)
+                .map(|step| self.match_step(t, step, x, up));
+            let half = |h: &Hit| h.score >= MIN_HALF && self.white(h, t) >= MIN_WHITE && self.has_ledgers(h, t);
+            let halves: Vec<NoteHead> = hits
+                .filter(half)
+                .map(|h| NoteHead {
+                    tip: head.tip,
+                    ..self.note(&h, t, Some(direction))
+                })
+                .collect();
+            if !halves.is_empty() {
+                changes.push((k, halves));
+            }
+        }
+        for (k, halves) in changes {
+            chords[k].1 = halves;
+        }
     }
 
     /// The x at the end of the stem of a spoken note.
@@ -1198,6 +1254,7 @@ impl<'a> StaffFinder<'a> {
             beam: false,
             alternatives: Vec::new(),
             triplet: false,
+            bracket: 0,
             view: (h.x, h.y),
             tip: None,
             stem_end: None,

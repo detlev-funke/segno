@@ -116,12 +116,151 @@ const METERS: [(u32, u32); 14] = [
     (12, 8),
 ];
 
+/// Image of a clef in smaller sizes, to be found again.
+struct Sample {
+    step: i32,
+    sizes: Vec<SampleSize>,
+}
+
+struct SampleSize {
+    /// Offset from the center at the height of the line, and the coverage there.
+    points: Vec<(i32, i32, f32)>,
+    half_width: f32,
+    above: f32,
+    below: f32,
+}
+
+impl Sample {
+    const SIZES: [f32; 6] = [0.66, 0.71, 0.76, 0.81, 0.86, 0.92];
+
+    fn new(staff: &CleanStaff, clef: &Clef) -> Self {
+        let cover = &staff.cover;
+        let geometry = &staff.geometry;
+        let y0 = staff.step_y(clef.step);
+        let start = geometry.from_page(clef.x - clef.half_width, clef.y).0;
+        let (x0, half) = ((start + clef.end) / 2.0, (clef.end - start) / 2.0);
+        let above = y0 - geometry.from_page(clef.x, clef.rows[0]).1;
+        let below = geometry.from_page(clef.x, clef.rows[1]).1 - y0;
+        // Rows at line height say nothing, so they take the mean of their neighbors.
+        let at = |x: f32, y: f32| {
+            let (x, y) = (x.round() as i32, y.round() as i32);
+            let known = |y: i32| y >= 0 && y < cover.height() as i32 && cover.known(y as usize);
+            let value = |y: i32| {
+                if x >= 0 && x < cover.width() as i32 {
+                    cover.at(x as usize, y as usize)
+                } else {
+                    0.0
+                }
+            };
+            let up = (0..8).map(|d| y - d).find(|&y| known(y)).map(value);
+            let down = (0..8).map(|d| y + d).find(|&y| known(y)).map(value);
+            match (up, down) {
+                (Some(a), Some(b)) => (a + b) / 2.0,
+                (a, b) => a.or(b).unwrap_or(0.0),
+            }
+        };
+        let margin = 0.2 * staff.spacing;
+        let size = |r: f32| {
+            let columns = (-(half * r + margin) as i32..=(half * r + margin) as i32).step_by(2);
+            let rows = (-(above * r + margin) as i32..=(below * r + margin) as i32).step_by(2);
+            let points = rows.flat_map(|dy| columns.clone().map(move |dx| (dx, dy)));
+            SampleSize {
+                points: points
+                    .map(|(dx, dy)| (dx, dy, at(x0 + dx as f32 / r, y0 + dy as f32 / r)))
+                    .collect(),
+                half_width: half * r,
+                above: above * r,
+                below: below * r,
+            }
+        };
+        Self {
+            step: clef.step,
+            sizes: Self::SIZES.map(size).into(),
+        }
+    }
+
+    /// Places behind `from` that look like the sample.
+    fn find(&self, staff: &CleanStaff, from: f32, bars: &[Barline]) -> Vec<Match> {
+        const MIN_COARSE: f32 = 0.45;
+        const MIN_LIKENESS: f32 = 0.68;
+        let y = staff.step_y(self.step).round() as i32;
+        let mut hits: Vec<Match> = Vec::new();
+        for size in &self.sizes {
+            let first = (from + size.half_width) as i32;
+            for x in (first..(staff.cover.width() as f32 - size.half_width) as i32).step_by(4) {
+                if size.likeness(staff, x, y, 5) < MIN_COARSE {
+                    continue;
+                }
+                let near = (-2..=2).flat_map(|dy| (-4..=4).step_by(2).map(move |dx| (x + dx, y + dy)));
+                let scored = near.map(|(x, y)| (x, y, size.likeness(staff, x, y, 1)));
+                let Some((x, y, score)) = scored.max_by(|a, b| a.2.total_cmp(&b.2)) else {
+                    continue;
+                };
+                if score >= MIN_LIKENESS {
+                    hits.push(Match {
+                        symbol: 0,
+                        step: self.step,
+                        x: x as f32,
+                        y: y as f32,
+                        half_width: size.half_width,
+                        above: size.above,
+                        below: size.below,
+                        score,
+                    });
+                }
+            }
+        }
+        hits.retain(|h| {
+            !bars
+                .iter()
+                .any(|b| h.x + h.half_width > b.u0 && h.x - h.half_width < b.u1)
+        });
+        hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+        let mut kept: Vec<Match> = Vec::new();
+        for h in hits {
+            if !kept.iter().any(|k| (k.x - h.x).abs() < k.half_width + h.half_width) {
+                kept.push(h);
+            }
+        }
+        kept
+    }
+}
+
+impl SampleSize {
+    /// Correlation between the sample and the staff, using every `skip`th point.
+    fn likeness(&self, staff: &CleanStaff, x: i32, y: i32, skip: usize) -> f32 {
+        let cover = &staff.cover;
+        let (mut n, mut a, mut b, mut aa, mut bb, mut ab) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        for &(dx, dy, v) in self.points.iter().step_by(skip) {
+            let (x, y) = (x + dx, y + dy);
+            let inside = x >= 0 && y >= 0 && (x as usize) < cover.width() && (y as usize) < cover.height();
+            if !inside || !cover.known(y as usize) {
+                continue;
+            }
+            let w = cover.at(x as usize, y as usize);
+            n += 1.0;
+            a += v;
+            b += w;
+            aa += v * v;
+            bb += w * w;
+            ab += v * w;
+        }
+        let spread = (aa - a * a / n) * (bb - b * b / n);
+        if n < 10.0 || spread <= 0.0 {
+            0.0
+        } else {
+            (ab - a * b / n) / spread.sqrt()
+        }
+    }
+}
+
 /// Clefs within the lines, which are smaller. Each of them changes the clef that is valid there.
 pub fn detect_clef_changes(staves: &[CleanStaff], barlines: &[Barline], clefs: &[Clef]) -> Vec<Clef> {
     const SIZES: [f32; 5] = [0.66, 0.73, 0.8, 0.88, 0.97];
     const KINDS: [(ClefKind, i32); 2] = [(ClefKind::G, -2), (ClefKind::F, 2)];
     /// Unlike at the start of the line, there are many other symbols.
     const MIN_CHANGE: f32 = 0.3;
+    const MIN_SAMPLE: f32 = 0.2;
     let shapes: [(f32, &'static [&'static str]); 2] = [
         (glyphs::CLEF_G.0, &glyphs::CLEF_G.1),
         (glyphs::CLEF_F.0, &glyphs::CLEF_F.1),
@@ -138,6 +277,15 @@ pub fn detect_clef_changes(staves: &[CleanStaff], barlines: &[Barline], clefs: &
         };
         Shapes::with_sizes(&[symbol], 0.78, &SIZES)
     });
+    // The clefs at the start of the lines show what they look like in this print.
+    let samples = KINDS.into_iter().filter_map(|(kind, step)| {
+        let own = clefs
+            .iter()
+            .filter(|c| c.kind == kind && c.step == step && !c.old && c.score > MIN_SAMPLE);
+        let best = own.max_by(|a, b| a.score.total_cmp(&b.score))?;
+        Some((kind, Sample::new(&staves[best.staff], best)))
+    });
+    let samples: Vec<(ClefKind, Sample)> = samples.collect();
     let mut out = Vec::new();
     for (i, staff) in staves.iter().enumerate() {
         let bars: Vec<Barline> = barlines.iter().filter(|b| b.staff == i).copied().collect();
@@ -146,6 +294,14 @@ pub fn detect_clef_changes(staves: &[CleanStaff], barlines: &[Barline], clefs: &
             found.into_iter().map(move |m| (kind, m))
         });
         let mut places: Vec<(ClefKind, Match)> = places.collect();
+        for (kind, sample) in &samples {
+            for m in sample.find(staff, clefs[i].end, &bars) {
+                let clash = |o: &Match| (o.x - m.x).abs() < o.half_width + m.half_width;
+                if !places.iter().any(|(_, o)| clash(o)) {
+                    places.push((*kind, m));
+                }
+            }
+        }
         places.retain(|(_, m)| m.x - m.half_width > clefs[i].end);
         places.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
         let mut valid = (clefs[i].kind, clefs[i].step);
