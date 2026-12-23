@@ -685,6 +685,7 @@ fn choose(
 fn set_value(head: &mut NoteHead, other: Alternative) {
     head.value = other.value;
     head.dots = other.dots;
+    head.beam &= other.value >= 8;
     let kind = if other.value == 2 {
         HeadKind::Hollow
     } else {

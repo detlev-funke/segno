@@ -56,6 +56,8 @@ const EXTEND_FIT: f32 = 4.0;
 const MIN_LENGTH: f32 = 0.7;
 /// Smallest height of the arch over the line between its ends, absolute and relative to the length.
 const MIN_ARCH: (f32, f32) = (0.12, 0.025);
+/// Least share of the points that bend to the same side.
+const MIN_ONE_SIDED: f32 = 0.9;
 /// Largest total distance of both ends from their notes.
 const MAX_COST: f32 = 2.2;
 /// By hand, curves are drawn flatter and farther from the notes.
@@ -553,7 +555,14 @@ fn arcs(view: &CleanStaff, taken: &Taken) -> Vec<Stroke> {
     }
     let long = |a: &Stroke| a.last().0 - a.first().0 >= 0.5 * s && a.arch().abs() > 0.5;
     all.retain(long);
-    all.iter_mut().for_each(|a| extend(view, taken, a));
+    for a in &mut all {
+        let short = a.clone();
+        extend(view, taken, a);
+        // In small photos, broken lines can lead away from the curve.
+        if view.is_coarse() && short.one_sided() > MIN_ONE_SIDED && a.one_sided() <= MIN_ONE_SIDED {
+            *a = short;
+        }
+    }
     let mut all: Vec<Stroke> = all.into_iter().flat_map(|a| split(a, s)).collect();
     all.sort_by_key(|a| std::cmp::Reverse(a.points.len()));
     let mut kept: Vec<Stroke> = Vec::new();
@@ -570,7 +579,7 @@ fn arcs(view: &CleanStaff, taken: &Taken) -> Vec<Stroke> {
         length >= MIN_LENGTH * s
             && !ledger_line(view, a)
             && arch >= (min_arch.0 * s).max(min_arch.1 * length)
-            && a.one_sided() > 0.9
+            && a.one_sided() > MIN_ONE_SIDED
             && smooth(a) < 0.2 * s
     });
     all
