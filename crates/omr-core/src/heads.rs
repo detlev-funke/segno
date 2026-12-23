@@ -826,6 +826,7 @@ impl<'a> StaffFinder<'a> {
             }
         }
         found.retain(|h| !self.on_barline(h.x));
+        found.retain(|h| h.score >= 0.9 || h.kind[0].value != HeadKind::Hollow || !self.inside_sign(h.x, h.y));
         if !known.old {
             self.divide_mixed_chords(&mut found);
         }
@@ -1223,10 +1224,20 @@ impl<'a> StaffFinder<'a> {
             let Some(direction) = head.stem.filter(|_| black(head) && head.size >= 1.0) else {
                 continue;
             };
+            // The other stroke can run on beyond the black head, as the edge of a half note or of a flag.
+            let runs_on = |m: &Stem| {
+                let end = match direction {
+                    StemDirection::Up => head.y - m.top,
+                    StemDirection::Down => m.bottom - head.y,
+                };
+                end > 1.4 * s
+            };
             let other = |(_, o): &&Chord| o.iter().any(|o| o.stem != head.stem && black(o) && near(o, head));
-            if !chords.iter().any(|c| other(&c)) {
+            let others: Vec<&Chord> = chords.iter().filter(other).collect();
+            if others.is_empty() {
                 continue;
             }
+            let runs_on = others.iter().any(|c| runs_on(&c.0));
             let up = direction == StemDirection::Up;
             let side = if up { -1.0 } else { 1.0 };
             let x = stem.x + side * 0.55 * s * self.staff.head_size;
@@ -1250,7 +1261,9 @@ impl<'a> StaffFinder<'a> {
                     ..self.note(&h, t, Some(direction))
                 })
                 .collect();
-            if !halves.is_empty() {
+            // The loop of a flag is a little further away than the next head of a chord.
+            let flag = matches!(halves.as_slice(), [h] if runs_on && (h.step - head.step).abs() == 3);
+            if !halves.is_empty() && !flag {
                 changes.push((k, halves));
             }
         }
@@ -1390,20 +1403,38 @@ impl<'a> StaffFinder<'a> {
             return None;
         }
         let good = |h: &Hit| h.score >= MIN_SCORE && self.has_ledgers(h, t);
-        let pairs = self.steps.clone().filter_map(|step| {
-            let (upper, lower) = (self.staff.step_y(step), self.staff.step_y(step - 1));
+        let places = self.steps.clone().flat_map(|step| [(step, step - 1), (step, step)]);
+        let pairs = places.filter_map(|(step, below)| {
+            let (upper, lower) = (self.staff.step_y(step), self.staff.step_y(below));
             if upper - stem.top < MIN_FREE * s || stem.bottom - lower < MIN_FREE * s {
                 return None;
             }
             let left = Some(self.match_step(t, step, stem.x - offset, true)).filter(good)?;
-            let right = Some(self.match_step(t, step - 1, stem.x + offset, false)).filter(good)?;
+            // The stroke of a natural next to it can be that stem.
+            if self.white(&left, t) > MIN_HOLE && self.inside_sign(left.x, left.y) {
+                return None;
+            }
+            let right = Some(self.match_step(t, below, stem.x + offset, false)).filter(good)?;
+            // Two voices only need two heads on the same step if one is black and the other one hollow.
+            let differ = (self.white(&left, t) - self.white(&right, t)).abs() >= 0.45;
+            if step == below && !(differ && left.score.min(right.score) >= 0.85) {
+                return None;
+            }
             // A chord has heads on further steps, and a beam or slur is wider than two heads.
             let alone = |x: f32, far_left: bool, step: i32| self.match_step(t, step, x, far_left).score < MIN_SCORE;
+            if step == below {
+                let sides = [(stem.x - offset, true), (stem.x + offset, false)];
+                let other = |d: i32| sides.iter().all(|&(x, left)| alone(x, left, step + d));
+                let mut others = (2..=9).flat_map(|d| [d, -d]);
+                if !others.all(other) {
+                    return None;
+                }
+            }
             // The lowest head of a chord in octaves is far away, at the end of the stem.
             let ends = (step - 9..step - 3).filter(|&k| (self.staff.step_y(k) - stem.bottom).abs() < 0.8 * s);
             let mut ends = ends.map(|k| self.match_step(t, k, stem.x - offset, true));
             let free = !ends.any(|h| good(&h));
-            let single = free && alone(stem.x - offset, true, step + 2) && alone(stem.x + offset, false, step - 3);
+            let single = free && alone(stem.x - offset, true, step + 2) && alone(stem.x + offset, false, below - 2);
             single.then_some((left, right))
         });
         let (left, right) = pairs.max_by(|a, b| (a.0.score + a.1.score).total_cmp(&(b.0.score + b.1.score)))?;
@@ -1666,6 +1697,14 @@ impl<'a> StaffFinder<'a> {
         signs.all(|a| a.kind == AccidentalKind::Flat && a.score < MAX_SIGN && !a.manual)
             && !known.rests.iter().any(|r| r.contains(middle.0, middle.1))
             && self.heads_on(stem).iter().any(sure)
+    }
+
+    /// Hollow heads keep more distance to an accidental.
+    fn inside_sign(&self, x: f32, y: f32) -> bool {
+        let (x, y) = self.staff.geometry.to_page(x, y);
+        let s = self.staff.staff.spacing_at(x);
+        let near = |a: &Accidental| (a.x - x).abs() < 0.8 * s && (a.y - y).abs() < 0.8 * s;
+        !self.staff.written && self.known.accidentals.iter().any(near)
     }
 
     fn on_barline(&self, u: f32) -> bool {
@@ -2211,12 +2250,17 @@ impl<'a> StaffFinder<'a> {
         }
         // Two hollow heads a third apart are black in between as well.
         let between = |h: &Hit| {
-            let beyond = h.step + if up { -1 } else { 1 };
             let sure = |o: &Hit| o.score >= 0.7 || o.score >= h.score - 0.1;
-            candidates
-                .iter()
-                .flatten()
-                .any(|o| o.step == beyond && !black(o) && sure(o))
+            let at = |step: i32| {
+                candidates
+                    .iter()
+                    .flatten()
+                    .any(|o| o.step == step && !black(o) && sure(o))
+            };
+            // Of a clearly black head, a flag begins on one side only.
+            let clear = !self.known.old && self.white(h, t) <= 0.02 && h.score >= 0.9;
+            let beyond = if up { -1 } else { 1 };
+            at(h.step + beyond) && (!clear || at(h.step - beyond))
         };
         // The white area next to a flag is longer than a hollow head.
         let flag = |h: &Hit| {
@@ -2326,7 +2370,9 @@ impl<'a> StaffFinder<'a> {
             // The white between a stem and a dot looks similar.
             .filter(|h| !(self.known.old && wide) || h.score >= 0.85)
         {
-            if main.iter().any(|m| (m.step - h.step).abs() == 1) && !main.iter().any(|m| m.step == h.step) {
+            // Flags end next to black heads.
+            let alike = |m: &Hit| (white(m) > MIN_HOLE) == (white(&h) > MIN_HOLE);
+            if main.iter().any(|m| (m.step - h.step).abs() == 1 && alike(m)) && !main.iter().any(|m| m.step == h.step) {
                 hits.push(h);
             }
         }

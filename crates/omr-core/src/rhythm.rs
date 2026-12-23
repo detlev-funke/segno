@@ -339,9 +339,13 @@ pub fn check_rhythm(
             k.staff != m.check.staff && k.measure == m.check.measure && system_of(k.staff) == system_of(m.check.staff)
         };
         let others = known.iter().filter(same);
-        others
-            .filter(|k| disagree(&own, &k.onsets, staff.spacing_at(own.first().map_or(0.0, |o| o.0))))
-            .count()
+        let spacing = staff.spacing_at(own.first().map_or(0.0, |o| o.0));
+        // The same place cannot be two times either.
+        let twice = |a: &(f32, u32)| {
+            let same = |b: &&(f32, u32)| b.1 != a.1 && (a.0 - b.0).abs() < 0.3 * spacing;
+            own.iter().any(|b| same(&b))
+        };
+        others.filter(|k| disagree(&own, &k.onsets, spacing)).count() + own.iter().any(twice) as usize
     };
     let mut joined: Vec<Option<Fit>> = vec![None; measures.len()];
     for (k, m) in measures.iter().enumerate() {
@@ -362,7 +366,7 @@ pub fn check_rhythm(
         let fit = if fits(&events, n) {
             Fit::Exact
         } else if triplets(&events, n, heads, rests)
-            || correct_until(|e| fits(e, n), |_| 0, &all, heads, rests)
+            || correct_until(|e| fits(e, n), |_| 0, false, &all, heads, rests)
             || corrected_triplets(&events, n, heads, rests)
         {
             Fit::Corrected
@@ -381,19 +385,28 @@ pub fn check_rhythm(
                         triplets(&m.events, n, heads, rests);
                         Fit::Corrected
                     }
+                    _ if correct_until(|e| fits(e, n), |e| contradictions(&m, e, n), true, &m.all, heads, rests) => {
+                        Fit::Corrected
+                    }
                     _ => Fit::Exact,
                 }
             }
             Some(n) if fits(&m.events, n) => Fit::Exact,
             Some(n) if held(&m.events, n).is_some() => Fit::Partial,
             Some(n)
-                if correct_until(|e| fits(e, n), |e| contradictions(&m, e, n), &m.all, heads, rests)
-                    || triplets(&m.events, n, heads, rests) =>
+                if correct_until(
+                    |e| fits(e, n),
+                    |e| contradictions(&m, e, n),
+                    false,
+                    &m.all,
+                    heads,
+                    rests,
+                ) || triplets(&m.events, n, heads, rests) =>
             {
                 Fit::Corrected
             }
             Some(n) if corrected_triplets(&m.events, n, heads, rests) => Fit::Corrected,
-            Some(n) if correct_until(|e| held(e, n).is_some(), |_| 0, &m.all, heads, rests) => Fit::Corrected,
+            Some(n) if correct_until(|e| held(e, n).is_some(), |_| 0, false, &m.all, heads, rests) => Fit::Corrected,
             Some(n) if m.may_be_short && m.check.sum < n || second_voice_pauses(&m.events, n) => Fit::Partial,
             Some(n) if uneven_split(&m.events, n, near(&staves[m.check.staff])).is_some() => Fit::Partial,
             _ => Fit::Wrong,
@@ -533,6 +546,7 @@ fn held(events: &[Event], length: u32) -> Option<usize> {
 fn correct_until(
     good: impl Fn(&[Event]) -> bool,
     contradictions: impl Fn(&[Event]) -> usize,
+    strict: bool,
     events: &[Event],
     heads: &mut [NoteHead],
     rests: &mut [Rest],
@@ -544,6 +558,7 @@ fn correct_until(
         .filter(|&i| !events[i].alternatives.is_empty())
         .collect();
     let max = if doubtful.len() > MAX_DOUBTFUL { 2 } else { MAX_COST };
+    // `strict`: only changes that no other staff contradicts.
     // The cheapest change that no other staff contradicts, or else the cheapest of all.
     let mut doubted = None;
     for cost in 1..=max {
@@ -573,9 +588,12 @@ fn correct_until(
         }
         doubted.get_or_insert(found);
     }
-    let Some([(_, choice)]) = doubted.as_deref() else {
+    let Some([(contradictions, choice)]) = doubted.as_deref() else {
         return false;
     };
+    if strict && *contradictions > 0 {
+        return false;
+    }
     for &(e, k) in choice {
         if let Some(r) = events[e].rest {
             rests[r].doubtful = false;
