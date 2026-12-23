@@ -10,4 +10,5 @@ path = "src/main.rs"
 
 [dependencies]
 omr-core.workspace = true
+omr-pdf.workspace = true
 image = { workspace = true, features = ["png", "jpeg", "tiff", "bmp", "webp"] }

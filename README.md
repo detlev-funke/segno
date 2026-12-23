@@ -1,7 +1,7 @@
 # segno
 
 Turns printed sheet music into MusicXML with classic image processing and rules, **without ML**, in the browser
-(WASM) and later in an app. [Try it](https://detlev-funke.github.io/segno/) with your own scan or photo. The concept is described in [docs/OMR-DESIGN.md](docs/OMR-DESIGN.md).
+(WASM) and later in an app. [Try it](https://detlev-funke.github.io/segno/) with your own scan, photo or PDF. The concept is described in [docs/OMR-DESIGN.md](docs/OMR-DESIGN.md).
 
 **Status:** staves and systems, clefs, key and time signatures, barlines, accidentals, dynamics, rests, notes in up
 to two voices per staff, ties and slurs. The length of the measures is used to check and correct the note values.
@@ -21,6 +21,7 @@ earlier corrections stay valid, see `crates/omr-core/src/corrections.rs`. They a
 | Path | Content |
 |---|---|
 | `crates/omr-core` | Recognition, without file I/O, meant to build for WASM too |
+| `crates/omr-pdf` | Draws the pages of PDF files, for the command line and the browser |
 | `crates/omr-cli` | Command line tool `segno`: MusicXML and debug images |
 | `crates/omr-wasm`, `web` | Test page that runs the recognition in the browser, with the editor |
 | `crates/omr-testkit` | Loads test pages and distorts them (rotation, curl, perspective, noise, shadow) |
@@ -34,7 +35,7 @@ earlier corrections stay valid, see `crates/omr-core/src/corrections.rs`. They a
 cargo run --release --bin segno -- page.jpg out
 ```
 
-Writes the notes to `out/score.musicxml`, and the binary image, the detected lines as an overlay and each straightened
+Images and PDF files work; each page of a PDF gets its own folder. Writes the notes to `out/score.musicxml`, and the binary image, the detected lines as an overlay and each straightened
 staff as debug images.
 
 ```bash
@@ -56,9 +57,19 @@ tools/build-web.sh
 Every push to `main` runs the tests and then deploys this page to GitHub Pages, see `.github/workflows/pages.yml`.
 In the repository settings, *Pages → Source* has to be set to *GitHub Actions* once.
 
+Draws the recognized notation on top of the original pages, as one HTML file:
+
+```bash
+cargo run --release -p omr-wasm --example page_json -- page.jpg
+```
+
+```bash
+node tools/testdata/overlay.mjs review.html "Title" page.jpg
+```
+
 ## Third-party material
 
-The letter and symbol shapes in `crates/omr-core/src/glyphs.rs` are drawn from the music font
+The letter and symbol shapes in `crates/omr-core/src/glyphs.rs` and `web/shapes.js` are drawn from the music font
 [Leipzig](https://github.com/rism-digital/leipzig), SIL Open Font License 1.1.
 The test page engraves the result with [Verovio](https://www.verovio.org), LGPL 3, which is copied unchanged from its npm
-package when the page is built.
+package when the page is built. PDF files are drawn by [hayro](https://github.com/LaurenzV/hayro), Apache 2.0 or MIT.

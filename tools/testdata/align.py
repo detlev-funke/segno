@@ -2,7 +2,7 @@
 
 The height follows from staff lines and pitch, only the x position is searched: by dynamic
 programming over the onsets of each measure, anchored at the barlines.
-Usage: align.py <binary.png> <staves.json> <onsets.json> <output.json>
+Usage: align.py <output dir of segno> <staves.json> <onsets.json> <output.json>
 """
 import json
 import sys
@@ -81,16 +81,45 @@ def barlines(ink, top, bottom):
     return [(g[0] + g[-1]) / 2 + 0.5 for g in groups]
 
 
-def main(binary, lines, notes, out):
-    ink = np.array(Image.open(binary).convert("L")) < 128
-    staves = [Staff(s) for s in json.load(open(lines))["staves"]]
+def near(ink, staff, x, reach):
+    """The darkest column close to a barline that is roughly known."""
+    def dark(c):
+        ys = np.arange(int(staff.line(0, c)), int(staff.line(4, c)) + 1)
+        c = min(max(int(c), 1), ink.shape[1] - 2)
+        return ink[ys, c - 1 : c + 2].any(axis=1).mean()
+
+    xs = np.arange(x - reach, x + reach + 1)
+    score = np.array([dark(c) for c in xs]) - 0.1 * np.abs(xs - x) / reach
+    best = xs[score > score.max() - 0.02]
+    return float(best.mean()) + 0.5
+
+
+def main(folder, lines, notes, out):
+    data = json.load(open(lines))["staves"]
+    spacing = Staff(data[0]).spacing(data[0]["x0"])
+    # Heads of small photos are only a few pixels wide, so they are compared in an enlarged image.
+    zoom = 1 if spacing > 10 else int(np.ceil(12 / spacing))
+    if zoom == 1:
+        ink = np.array(Image.open(f"{folder}/1-binary.png").convert("L")) < 128
+    else:
+        level = Image.open(f"{folder}/1-level.png").convert("L")
+        ink = np.array(level.resize((level.width * zoom, level.height * zoom), Image.BICUBIC)) < 128
+        for s in data:
+            s["x0"], s["x1"] = s["x0"] * zoom, s["x1"] * zoom
+            s["lines"] = [[[x * zoom, y * zoom] for x, y in line] for line in s["lines"]]
+    staves = [Staff(s) for s in data]
     truth = json.load(open(notes))
     clefs = truth["clefs"]
     heads, bars, accidentals, dynamics, rests, warnings = [], [], [], [], [], []
     for si, system in enumerate(truth["systems"]):
         group = staves[si * len(clefs) : (si + 1) * len(clefs)]
-        found = barlines(ink, group[0], group[-1])
-        need = len(system["measures"]) + 1
+        hints = system.get("bars")
+        if hints:
+            found = [near(ink, group[0], x * zoom, 0.8 * group[0].spacing(x * zoom)) for x in hints]
+        else:
+            found = barlines(ink, group[0], group[-1])
+        repeat = system["measures"][0]["start"]
+        need = len(system["measures"]) + 1 + repeat
         if len(found) != need:
             warnings.append(f"System {si + 1}: found {len(found)} barlines, expected {need}")
             continue
@@ -99,14 +128,22 @@ def main(binary, lines, notes, out):
             x = found[0] + 9 * group[i].spacing(found[0])
             for sign in signs:
                 accidentals.append({"staff": si * len(clefs) + i, "step": sign["step"], "kind": sign["kind"], "x": round(x, 1), "y": round(float(group[i].y(sign["step"], x)), 1)})
+        if repeat:
+            found.pop(0)
         for mi, measure in enumerate(system["measures"]):
             left, right = found[mi], found[mi + 1]
             bars.append({"measure": measure["name"], "system": si, "x0": left, "x1": right, "bar": measure["bar"]})
+            if mi == 0 and repeat:
+                bars[-1]["start"] = left
             first = len(heads)
             align_measure(ink, group, clefs, measure, left, right, si * len(clefs), heads, accidentals, dynamics, rests, warnings)
             for h in heads[first:]:
                 h["order"] = (len(bars), h["t"])
     curves = connect(heads)
+    if zoom > 1:
+        for item in heads + bars + accidentals + dynamics + rests:
+            for k in {"x", "y", "s", "x0", "x1", "start"} & item.keys():
+                item[k] = round(item[k] / zoom, 2)
     json.dump({"signature": truth["signature"], "heads": heads, "curves": curves, "measures": bars, "accidentals": accidentals, "dynamics": dynamics, "rests": rests, "warnings": warnings}, open(out, "w"), indent=1)
     scores = [h["score"] for h in heads]
     print(f"{len(curves)} ties and slurs")
@@ -199,7 +236,7 @@ def align_measure(ink, group, clefs, measure, left, right, first_staff, heads, a
             x = float(xs[arg[i]])
             score = float(sc[arg[i]])
             heads.append({
-                "measure": measure["name"], "t": t, "staff": item["staff"], "staffIndex": first_staff + item["staff"] - 1, "step": up, "voice": item["voice"], "kind": item["kind"], "value": item["value"], "dots": item["dots"],
+                "measure": measure["name"], "t": t, "staff": item["staff"], "staffIndex": first_staff + item["staff"] - 1, "step": up, "voice": item["voice"], "kind": item["kind"], "value": item["value"], "dots": item["dots"], "triplet": item["triplet"],
                 "name": p["name"], "x": round(x, 1), "y": round(float(staff.y(up, x)), 1), "s": round(float(s) * (CUE if item["cue"] else 1.0), 2),
                 "score": round(score, 2),
                 # Only until the ties and slurs are connected

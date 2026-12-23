@@ -75,6 +75,10 @@ let wanted = null;
 let tool = '';
 /** First note of the tie or slur that is being added. */
 let first = null;
+/** The open image as it was loaded: { canvas, gray, width, height, mark, turns }. */
+let scan = null;
+/** Draws PDF pages; started with the first PDF. */
+let pdf = null;
 let engraver = null;
 /** The recognition is running, and corrections were made in the meantime. */
 let busy = false;
@@ -97,22 +101,38 @@ const fingerprint = (gray, width, height) => {
   return `segno:${width}x${height}:${(h >>> 0).toString(36)}`;
 };
 
-/** Shows the image and starts the recognition. */
-async function open(blob) {
-  const id = ++job;
-  status('Reading the page…', true);
-  [page, key, steps, undone, wanted, stale] = [null, null, [], [], null, false];
+/** Forgets the open page and counts the new one. */
+function begin(text) {
+  status(text, true);
+  [page, key, steps, undone, wanted, stale, scan] = [null, null, [], [], null, false, null];
   select(null);
   setTool('');
   show();
+  return ++job;
+}
+
+/** Opens an image or the first page of a PDF. */
+async function open(blob) {
+  const id = begin('Reading the page…');
+  const start = new Uint8Array(await blob.slice(0, 1024).arrayBuffer());
+  if (id !== job) return;
+  if (new TextDecoder('latin1').decode(start).includes('%PDF-')) {
+    const file = await blob.arrayBuffer();
+    if (id !== job) return;
+    pages(0);
+    pdf ??= Object.assign(new Worker('pdf-worker.js'), { onmessage: ({ data }) => fromPdf(data), onerror: () => status(`${NO_PDF}.`) });
+    pdf.postMessage({ id, file }, [file]);
+    return;
+  }
   let bitmap;
   try {
     bitmap = await createImageBitmap(blob);
   } catch {
-    if (id === job) status('This file is not an image the browser can open. Try a PNG or JPEG.');
+    if (id === job) status('This file is not an image the browser can open. Try a PNG, JPEG or PDF.');
     return;
   }
   if (id !== job) return;
+  pages(0);
   const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
   const [width, height] = [bitmap.width, bitmap.height].map((v) => Math.max(1, Math.round(v * scale)));
   const canvas = Object.assign(document.createElement('canvas'), { width, height });
@@ -123,15 +143,75 @@ async function open(blob) {
   const { data } = context.getImageData(0, 0, width, height);
   const gray = new Uint8Array(width * height);
   for (let i = 0; i < gray.length; i++) gray[i] = (data[4 * i] * 54 + data[4 * i + 1] * 183 + data[4 * i + 2] * 19) >> 8;
-  if (url) URL.revokeObjectURL(url);
-  url = URL.createObjectURL(blob);
-  image.src = url;
-  size = [width, height];
-  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
-  key = fingerprint(gray, width, height);
-  steps = read(key, []);
+  prepare({ canvas, blob, gray, width, height });
+}
+
+const NO_PDF = 'The PDF could not be read';
+/** Shows the selection of pages if there are several. */
+function pages(count) {
+  $('pdfPage').hidden = count < 2;
+  $('pdfPage').replaceChildren(...Array.from({ length: count }, (_, i) => new Option(`Page ${i + 1} of ${count}`, i)));
+}
+function openPdfPage(index) {
+  $('pdfPage').value = index;
+  pdf.postMessage({ id: begin(`Reading page ${index + 1}…`), index });
+}
+function fromPdf(data) {
+  if (data.id !== job) return;
+  if (data.error) return status(`${NO_PDF} (${data.error}).`);
+  if (data.pages) {
+    pages(data.pages);
+    return openPdfPage(0);
+  }
+  const { gray, width, height } = data;
+  const canvas = Object.assign(document.createElement('canvas'), { width, height });
+  const pixels = new ImageData(width, height);
+  for (let i = 0; i < gray.length; i++) pixels.data.set([gray[i], gray[i], gray[i], 255], 4 * i);
+  canvas.getContext('2d').putImageData(pixels, 0, 0);
+  prepare({ canvas, gray, width, height });
+}
+
+/** Lets the worker open the image, upright. */
+function prepare(next) {
+  scan = { ...next, mark: fingerprint(next.gray, next.width, next.height) };
   busy = true;
-  worker.postMessage({ id, gray, width, height, edits: steps.flat() }, [gray.buffer]);
+  const { gray, width, height, mark } = scan;
+  worker.postMessage({ id: job, gray, width, height, turn: read(`${mark}:turn`, null) });
+}
+
+/** Shows the image, turned by quarters, and starts the recognition. */
+async function present(turns) {
+  const id = job;
+  const { canvas, blob, width, height, mark } = scan;
+  scan.turns = turns;
+  size = turns % 2 ? [height, width] : [width, height];
+  let shown = turns ? null : blob;
+  if (!shown) {
+    const upright = Object.assign(document.createElement('canvas'), { width: size[0], height: size[1] });
+    const context = upright.getContext('2d');
+    context.translate(size[0] / 2, size[1] / 2);
+    context.rotate((turns * Math.PI) / 2);
+    context.drawImage(canvas, -width / 2, -height / 2);
+    shown = await new Promise((done) => upright.toBlob(done, 'image/png'));
+    if (id !== job) return;
+  }
+  if (url) URL.revokeObjectURL(url);
+  url = URL.createObjectURL(shown);
+  image.src = url;
+  svg.setAttribute('viewBox', `0 0 ${size[0]} ${size[1]}`);
+  // Corrections belong to the page as it is turned.
+  key = turns ? `${mark}:${turns}` : mark;
+  steps = read(key, []);
+  worker.postMessage({ id, edits: steps.flat() });
+}
+
+/** Turns the page clockwise by hand. */
+function turnPage() {
+  if (!scan) return;
+  const next = scan;
+  write(`${next.mark}:turn`, ((next.turns ?? 0) + 1) % 4);
+  begin('Turning the page…');
+  prepare(next);
 }
 
 /** Reads the page again with the current corrections. */
@@ -148,6 +228,7 @@ function recognize() {
 worker.onerror = () => status('The recognition could not be loaded. Reload the page to try again.');
 worker.onmessage = ({ data }) => {
   if (data.id !== job) return;
+  if (data.turns !== undefined) return present(data.turns);
   busy = false;
   if (data.error) {
     status(`The recognition failed (${data.error}). Try another image.`);
@@ -157,7 +238,7 @@ worker.onmessage = ({ data }) => {
   page = data.page;
   for (const n of page.notes) n.name = pitchName(n.pitch, n.alter);
   const time = first ? `, read in ${(data.ms / 1000).toFixed(1)} s` : '';
-  const none = 'No staves found. The page should be upright, sharp and evenly lit. You can also add the staves by hand.';
+  const none = 'No staves found. The page should be sharp and evenly lit. You can also add the staves by hand.';
   status(page.staves.length ? `${page.notes.length} notes on ${page.staves.length} staves${time}` : none);
   if (stale) {
     stale = false;
@@ -1087,7 +1168,8 @@ $('problem').addEventListener('click', nextProblem);
 $('download').addEventListener('click', () => {
   const link = document.createElement('a');
   link.href = URL.createObjectURL(new Blob([page.musicxml], { type: 'application/vnd.recordare.musicxml+xml' }));
-  link.download = `${name || 'segno'}.musicxml`;
+  const part = $('pdfPage').hidden ? '' : `-page-${+$('pdfPage').value + 1}`;
+  link.download = `${name || 'segno'}${part}.musicxml`;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 10000);
 });
@@ -1105,7 +1187,7 @@ async function example(file) {
     if (id === job) status('The example could not be loaded. Reload the page or open your own image.');
   }
 }
-const own = new Option('Your image', '');
+const own = new Option('Your page', '');
 own.hidden = true;
 $('example').append(own, ...EXAMPLES.map(([file, label]) => new Option(`Example: ${label}`, file)));
 const load = (blob) => {
@@ -1114,6 +1196,8 @@ const load = (blob) => {
   open(blob);
 };
 $('example').addEventListener('change', () => example($('example').value));
+$('pdfPage').addEventListener('change', () => openPdfPage(+$('pdfPage').value));
+$('turn').addEventListener('click', turnPage);
 $('file').addEventListener('change', () => {
   const [file] = $('file').files;
   $('file').value = '';
@@ -1131,7 +1215,7 @@ addEventListener('drop', (e) => {
   if (file) load(file);
 });
 addEventListener('paste', (e) => {
-  const file = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith('image/'));
+  const file = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith('image/') || f.type === 'application/pdf');
   if (file) load(file);
 });
 addEventListener('resize', apply);

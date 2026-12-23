@@ -173,7 +173,13 @@ fn repaired_trio() {
 /// Wrong notes have to be among the least certain ones.
 #[test]
 fn confidence_points_at_errors() {
-    for (name, case) in [("trio", "scan"), ("trio", "photo"), ("piano", "photo")] {
+    let mut wrong = 0;
+    for (name, case) in [
+        ("trio", "scan"),
+        ("trio", "photo"),
+        ("piano", "photo"),
+        ("rhythm", "scan"),
+    ] {
         let truth = page(name, case);
         let result = Recognizer::new(&truth.image).run(&Corrections::default());
         let sure = confidence(&result).notes;
@@ -195,9 +201,11 @@ fn confidence_points_at_errors() {
             "{name}/{case}: errors {errors:.2?}, {doubtful} of {} notes doubtful",
             sure.len()
         );
-        assert!(!errors.is_empty() && errors.iter().all(|&c| c <= 0.5));
+        wrong += errors.len();
+        assert!(errors.iter().all(|&c| c <= 0.5));
         assert!((doubtful as f32) < 0.12 * sure.len() as f32);
     }
+    assert!(wrong > 0, "these pages no longer test anything");
 }
 
 #[test]

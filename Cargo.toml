@@ -9,6 +9,7 @@ edition = "2024"
 [workspace.dependencies]
 omr-core = { path = "crates/omr-core" }
 omr-testkit = { path = "crates/omr-testkit" }
+omr-pdf = { path = "crates/omr-pdf" }
 # Without codecs: the core only works on pixels, file formats are up to the frontends.
 image = { version = "0.25", default-features = false }
 

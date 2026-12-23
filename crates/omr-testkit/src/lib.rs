@@ -3,9 +3,9 @@
 
 pub mod score;
 
-use image::{GrayImage, Luma};
+use image::{GrayImage, Luma, imageops};
 use serde::Deserialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const FIXTURES: [&str; 7] = ["melody", "lyrics", "piano", "ledger", "rhythm", "trio", "slurs"];
 
@@ -186,12 +186,18 @@ struct JsonBarline {
 #[derive(Deserialize)]
 struct RealMeasure {
     system: usize,
-    bar: TruthBar,
+    /// "open": the measure goes on in the next system.
+    bar: String,
     x1: f32,
+    /// Repeat sign after the clef
+    start: Option<f32>,
 }
 
 #[derive(Deserialize)]
 struct RealStaves {
+    /// Quarter turns clockwise until the photo is upright.
+    #[serde(default)]
+    turn: u32,
     staves: Vec<TruthStaff>,
 }
 
@@ -280,16 +286,26 @@ pub fn load(name: &str) -> Page {
 
 /// Manually verified real pages from `testdata/private` (a separate, private repo). Empty without access.
 pub fn load_real() -> Vec<(String, Page)> {
+    load_private(|dir| Some(dir.join("staves.json")).filter(|f| f.exists()))
+}
+
+/// Real pages whose transcription nobody has verified yet, as last built by `build-truth.mjs`.
+pub fn load_drafts() -> Vec<(String, Page)> {
+    load_private(|dir| Some(dir.join("build/staves.json")).filter(|f| f.exists() && !dir.join("staves.json").exists()))
+}
+
+/// `lines` tells the file with the staves of a page, if it is wanted.
+fn load_private(lines: impl Fn(&Path) -> Option<PathBuf>) -> Vec<(String, Page)> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/private");
     let Ok(entries) = std::fs::read_dir(root) else {
         return Vec::new();
     };
     let mut pages: Vec<(String, Page)> = entries
         .filter_map(|e| Some(e.ok()?.path()))
-        .filter(|dir| dir.join("staves.json").exists())
-        .map(|dir| {
+        .filter_map(|dir| Some((lines(&dir)?, dir)))
+        .map(|(lines, dir)| {
             let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
-            let staves: RealStaves = serde_json::from_str(&read("staves.json")).expect("staves.json");
+            let staves: RealStaves = serde_json::from_str(&read(lines.to_str().unwrap())).expect("staves.json");
             let positions: RealPositions = serde_json::from_str(&read("positions.json")).expect("positions.json");
             let heads = positions
                 .heads
@@ -310,21 +326,33 @@ pub fn load_real() -> Vec<(String, Page)> {
             let barlines = positions
                 .measures
                 .iter()
-                .flat_map(|m| (0..per_system).map(move |i| (m.system * per_system + i, m)))
-                .map(|(staff, m)| {
+                .flat_map(|m| {
+                    let kind = serde_json::from_value(m.bar.clone().into()).ok();
+                    let start = m.start.map(|x| (TruthBar::RepeatStart, x));
+                    start
+                        .into_iter()
+                        .chain(kind.map(|k| (k, m.x1)))
+                        .map(move |b| (m.system, b))
+                })
+                .flat_map(|(system, b)| (0..per_system).map(move |i| (system * per_system + i, b)))
+                .map(|(staff, (kind, x))| {
                     let middle = &staves.staves[staff].lines[2];
-                    let near = middle
-                        .iter()
-                        .min_by(|a, b| (a.0 - m.x1).abs().total_cmp(&(b.0 - m.x1).abs()));
+                    let near = middle.iter().min_by(|a, b| (a.0 - x).abs().total_cmp(&(b.0 - x).abs()));
                     TruthBarline {
                         staff,
-                        kind: m.bar,
-                        x: m.x1,
+                        kind,
+                        x,
                         y: near.expect("line").1,
                     }
                 })
                 .collect();
             let image = image::open(dir.join("page.jpg")).expect("page.jpg").into_luma8();
+            let image = match staves.turn {
+                0 => image,
+                1 => imageops::rotate90(&image),
+                2 => imageops::rotate180(&image),
+                _ => imageops::rotate270(&image),
+            };
             let name = dir.file_name().unwrap().to_string_lossy().into_owned();
             (
                 name,

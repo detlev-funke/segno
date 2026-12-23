@@ -27,7 +27,8 @@ This checks measure sums, slurs and the number of syllables, and creates:
 `align.py` needs Python with numpy and Pillow.
 
 Once a person has verified the page, copy `build/staves.json` next to `page.jpg`. From then on it is a reference
-page in `cargo test`, and its lines stay fixed even if the detection changes.
+page in `cargo test`, and its lines stay fixed even if the detection changes. Until then, the page is a draft:
+`cargo test --release --test symbols -- --ignored --nocapture drafts` compares it without failing.
 
 ## Format of `truth.txt`
 
@@ -36,7 +37,8 @@ key: -1                 key signature (negative = flats)
 time: 2/2 cut           time signature, optional symbol
 clefs: G F              clefs from top to bottom
 system 435 715          new system, upper and lower edge in image pixels
-measure 5 partial       measure; options: partial, repeat-start, repeat-end
+turn: 1                 quarter turns clockwise until the photo is upright, before `system`
+measure 5 partial       measure; options: partial, repeat-start, repeat-end, double, final, open
   R1: a3+f4/2u          voice: R = upper, L = lower staff, then the number
 ```
 
@@ -46,6 +48,7 @@ Note: `pitches/value`, e.g. `f4+a4/4.` (chord, dotted quarter), rest `r/4`. Foll
 |---|---|
 | `u` `d` | stem up / down |
 | `~` | tie to the next note, also on single chord notes (`d4+g4~/4`) |
+| `t` | one of three notes of a triplet |
 | `(1` `)1` | slur 1 starts / ends; odd numbers above, even numbers below |
 | `[` `]` | beam starts / ends |
 | `^` | fermata |

@@ -5,7 +5,7 @@ mod edits;
 use image::GrayImage;
 use omr_core::{
     AccidentalKind, BarlineKind, ClefKind, Corrections, CurveKind, Fit, HeadKind, MeterSymbol, Page, Recognizer, Staff,
-    StemDirection, confidence, sounds, to_musicxml,
+    StemDirection, confidence, sounds, to_musicxml, turned, turns,
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -27,11 +27,17 @@ pub extern "C" fn page_input(len: usize) -> *mut u8 {
     })
 }
 
-/// Opens the image written to [`page_input`].
+/// Opens the image written to [`page_input`], turned by `turn` quarters clockwise or, if that is negative, until the
+/// staves are upright. Returns the number of quarter turns.
 #[unsafe(no_mangle)]
-pub extern "C" fn page_open(width: u32, height: u32) {
-    let image = GrayImage::from_raw(width, height, INPUT.take());
-    PAGE.set(image.map(|i| Recognizer::new(&i)));
+pub extern "C" fn page_open(width: u32, height: u32, turn: i32) -> u32 {
+    let Some(image) = GrayImage::from_raw(width, height, INPUT.take()) else {
+        PAGE.set(None);
+        return 0;
+    };
+    let turn = u32::try_from(turn).unwrap_or_else(|_| turns(&image));
+    PAGE.set(Some(Recognizer::new(&turned(&image, turn))));
+    turn
 }
 
 /// Recognizes the open image with the corrections written to [`page_input`], a JSON list of [`edits::Edit`], and returns
@@ -152,7 +158,7 @@ pub fn to_json(page: &Page) -> String {
                 "s": round(h.size * spacing(h.staff, h.x)), "step": h.step, "filled": h.kind[0].value == HeadKind::Filled,
                 "value": h.value, "dots": h.dots, "beam": h.beam, "cue": h.size < 0.9, "stem": stem,
                 "accidental": h.accidental.map(accidental), "pitch": sound.pitch, "alter": sound.alter,
-                "chord": sound.chord})
+                "end": h.stem_end.map(|(x, y)| [round(x), round(y)]), "chord": sound.chord})
         })
         .collect();
     let curves: Vec<Value> = page

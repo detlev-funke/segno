@@ -75,12 +75,12 @@ pub fn assign_accidentals(heads: &mut [NoteHead], signs: Vec<Accidental>, staves
             // Signs of a chord can be staggered further to the left.
             let near =
                 |h: &&mut NoteHead| h.staff == a.staff && h.step == a.step && (0.7 * s..6.0 * s).contains(&(h.x - a.x));
-            let note = heads.iter_mut().filter(near).min_by(|g, h| g.x.total_cmp(&h.x));
-            let own = note.is_some();
-            if let Some(h) = note {
-                h.accidental = Some(a.kind);
-            }
-            own || a.manual
+            let note = heads.iter_mut().filter(near).map(|h| h.x).min_by(f32::total_cmp);
+            // Two voices can share a head.
+            let Some(x) = note else { return a.manual };
+            let own = heads.iter_mut().filter(|h| near(h) && h.x < x + 0.3 * s);
+            own.for_each(|h| h.accidental = Some(a.kind));
+            true
         })
         .collect()
 }

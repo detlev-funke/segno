@@ -1,24 +1,35 @@
-//! `segno <image> [output dir]`: writes the recognized notes as MusicXML, and debug images of the staves.
+//! `segno <image or PDF> [output dir] [--turn <n>]`: writes the recognized notes as MusicXML, and debug images of the
+//! staves. Each page of a PDF gets its own folder.
+//! Sideways photos are turned upright, or by n quarter turns clockwise if that is given.
 
+use image::GrayImage;
 use omr_core::{
-    Binarization, DewarpOptions, Staff, Verticals, binarize, debug, detect_staves, dewarp, recognize, to_musicxml,
+    Binarization, BinaryImage, DewarpOptions, Staff, Verticals, binarize::level, debug, dewarp, find_staves, recognize,
+    to_musicxml, turned, turns,
 };
+use omr_pdf::Document;
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let turn = args.iter().position(|a| a == "--turn").map(|i| {
+        args.remove(i);
+        if i < args.len() {
+            args.remove(i).parse().ok()
+        } else {
+            None
+        }
+    });
     let (input, out) = match args.as_slice() {
+        _ if turn == Some(None) => return usage(),
         [input] => (input, "out"),
         [input, out] => (input, out.as_str()),
-        _ => {
-            eprintln!("Usage: segno <image> [output dir]");
-            return ExitCode::from(2);
-        }
+        _ => return usage(),
     };
-    match run(input, PathBuf::from(out)) {
+    match run(input, PathBuf::from(out), turn.flatten()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("Error: {e}");
@@ -27,16 +38,40 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(input: &str, out: PathBuf) -> Result<(), Box<dyn Error>> {
-    let page = image::open(input)?.into_luma8();
+fn usage() -> ExitCode {
+    eprintln!("Usage: segno <image or PDF> [output dir] [--turn <0..3>]");
+    ExitCode::from(2)
+}
+
+fn run(input: &str, out: PathBuf, turn: Option<u32>) -> Result<(), Box<dyn Error>> {
+    let pdf = Path::new(input)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+    if !pdf {
+        return run_page(&image::open(input)?.into_luma8(), out, turn);
+    }
+    let document = Document::open(std::fs::read(input)?)?;
+    for i in 0..document.pages() {
+        let page = document.page(i).ok_or("a page of the PDF cannot be drawn")?;
+        println!("Page {}", i + 1);
+        run_page(&page, out.join(format!("page-{:02}", i + 1)), turn)?;
+    }
+    Ok(())
+}
+
+fn run_page(page: &GrayImage, out: PathBuf, turn: Option<u32>) -> Result<(), Box<dyn Error>> {
+    let page = turned(page, turn.unwrap_or_else(|| turns(page)));
     std::fs::create_dir_all(&out)?;
 
     let start = Instant::now();
-    let bin = binarize(&page, Binarization::Auto);
-    let staves = detect_staves(&bin);
+    let level = level(&page, Binarization::Auto);
+    let bin = BinaryImage::from_level(&level);
+    let staves = find_staves(&page, &level);
     let verticals = Verticals::estimate(&bin, &staves);
     println!("{} staves in {} ms", staves.len(), start.elapsed().as_millis());
 
+    page.save(out.join("0-page.png"))?;
+    level.save(out.join("1-level.png"))?;
     bin.to_gray().save(out.join("1-binary.png"))?;
     debug::draw_staves(&page, &staves).save(out.join("2-staves.png"))?;
     std::fs::write(out.join("staves.json"), staves_json(&staves))?;

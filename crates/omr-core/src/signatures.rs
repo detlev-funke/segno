@@ -80,7 +80,7 @@ const CLEFS: [(ClefKind, i32); 4] = [(ClefKind::G, -2), (ClefKind::F, 2), (ClefK
 const MIN_CLEF: f32 = 0.12;
 /// Minimum of a single digit and of a whole time signature, averaged over the system.
 const MIN_DIGIT: f32 = 0.15;
-const MIN_METER: f32 = 0.33;
+const MIN_METER: f32 = 0.3;
 const METERS: [(u32, u32); 14] = [
     (2, 2),
     (3, 2),

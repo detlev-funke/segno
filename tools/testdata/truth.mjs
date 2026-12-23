@@ -1,7 +1,7 @@
 // Translates the ground truth text format (see testdata/README.md) to MusicXML and validates it.
 
 const TYPES = { 1: 'whole', 2: 'half', 4: 'quarter', 8: 'eighth', 16: '16th', 32: '32nd' };
-const DIVISIONS = 8; // per quarter
+export const DIVISIONS = 24; // per quarter; divisible by 3 for triplets
 const SHARPS = ['F', 'C', 'G', 'D', 'A', 'E', 'B'];
 
 const NOTE = /^(r|[a-g](?:bb|b|##|#|n)?\d~?(?:\+[a-g](?:bb|b|##|#|n)?\d~?)*)\/(\d+)(\.*)(.*)$/;
@@ -14,7 +14,7 @@ function parseNote(token) {
   duration = duration * 2 - duration / 2 ** dots.length;
   const note = {
     token, type: TYPES[den], dots: dots.length, duration,
-    pitches: [], slurs: [], directions: [], beam: null, stem: null, fermata: false, cue: false, right: false,
+    pitches: [], slurs: [], directions: [], beam: null, stem: null, fermata: false, cue: false, right: false, triplet: false,
   };
   if (head !== 'r') {
     note.pitches = head.split('+').map((p) => {
@@ -28,7 +28,7 @@ function parseNote(token) {
       };
     });
   }
-  const rest = tail.replace(/@(ppp|pp|p|mp|mf|fff|ff|f|sfz|sf)|([()])(\d)|([ud~^[\]<>|*&])/g, (_, dyn, paren, label, flag) => {
+  const rest = tail.replace(/@(ppp|pp|p|mp|mf|fff|ff|f|sfz|sf)|([()])(\d)|([ud~^[\]<>|*&t])/g, (_, dyn, paren, label, flag) => {
     if (dyn) note.directions.push(dyn);
     else if (paren) note.slurs.push({ start: paren === '(', label });
     else if (flag === 'u' || flag === 'd') note.stem = flag === 'u' ? 'up' : 'down';
@@ -36,6 +36,7 @@ function parseNote(token) {
     else if (flag === '^') note.fermata = true;
     else if (flag === '*') note.cue = true;
     else if (flag === '&') note.right = true;
+    else if (flag === 't') [note.triplet, note.duration] = [true, (note.duration * 2) / 3];
     else if (flag === '[' || flag === ']') note.beam = flag;
     else note.directions.push(flag);
     return '';
@@ -45,7 +46,7 @@ function parseNote(token) {
 }
 
 export function parseTruth(text) {
-  const score = { title: '', key: 0, beats: 4, beatType: 4, clefs: ['G'], systems: [], measures: [], lyrics: [] };
+  const score = { title: '', turn: 0, key: 0, beats: 4, beatType: 4, clefs: ['G'], systems: [], measures: [], lyrics: [] };
   let measure = null;
   let lyrics = null;
   for (const raw of text.split('\n')) {
@@ -54,9 +55,10 @@ export function parseTruth(text) {
     let m;
     if (lyrics && (m = /^(\d+)\.\s+(.*)$/.exec(line))) {
       lyrics.verses.push({ number: m[1], bars: m[2].split('|').map((b) => b.trim().split(/\s+/).filter(Boolean)) });
-    } else if ((m = /^(title|key|time|clefs):\s*(.*)$/.exec(line))) {
+    } else if ((m = /^(title|turn|key|time|clefs):\s*(.*)$/.exec(line))) {
       const v = m[2];
       if (m[1] === 'title') score.title = v;
+      if (m[1] === 'turn') score.turn = Number(v);
       if (m[1] === 'key') score.key = Number(v);
       if (m[1] === 'clefs') score.clefs = v.split(/\s+/);
       if (m[1] === 'time') {
@@ -66,6 +68,8 @@ export function parseTruth(text) {
       }
     } else if ((m = /^system\s+(\d+)\s+(\d+)$/.exec(line))) {
       score.systems.push({ top: Number(m[1]), bottom: Number(m[2]), firstMeasure: score.measures.length });
+    } else if ((m = /^bars\s+([\d ]+)$/.exec(line)) && score.systems.length) {
+      score.systems.at(-1).bars = m[1].split(/\s+/).map(Number);
     } else if ((m = /^measure\s+(\S+)(.*)$/.exec(line))) {
       const flags = m[2].trim().split(/\s+/).filter(Boolean);
       measure = { name: m[1], flags, voices: [], system: score.systems.length - 1 };
@@ -121,6 +125,7 @@ function attachLyrics(score) {
         syllables.forEach((s, k) => {
           const more = s.endsWith('-');
           const syllabic = inWord ? (more ? 'middle' : 'end') : more ? 'begin' : 'single';
+          if (s === '_') return; // The syllable before goes on.
           inWord = more;
           (notes[k].lyrics ??= []).push({ number: verse.number, syllabic, text: s.replace(/-$/, '') });
         });
@@ -200,8 +205,8 @@ export function toMusicXml(score, { systemBreak = 'system' } = {}) {
       });
       xml += '</attributes>\n';
     }
-    const twoVoices = (staff) => m.voices.filter((v) => v.staff === staff).length > 1;
     m.voices.forEach((v, vi) => {
+      let triplets = 0;
       if (vi > 0) xml += `<backup><duration>${m.voices[vi - 1].notes.reduce((s, n) => s + n.duration, 0)}</duration></backup>\n`;
       let beamed = false;
       v.notes.forEach((n, ni) => {
@@ -210,8 +215,11 @@ export function toMusicXml(score, { systemBreak = 'system' } = {}) {
         beamed = n.beam === '[' || (beamed && n.beam !== ']');
         const tail = `<duration>${n.duration}</duration>`;
         const common = `<voice>${v.voice}</voice><type${n.cue ? ' size="cue"' : ''}>${n.type}</type>${'<dot/>'.repeat(n.dots)}`;
+        // Always three notes of the same value so far
+        const tuplet = n.triplet ? { 0: 'start', 2: 'stop' }[triplets++ % 3] : null;
+        const ratio = n.triplet ? '<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>' : '';
         if (!n.pitches.length) {
-          xml += `<note><rest/>${tail}${common}<staff>${v.staff}</staff></note>\n`;
+          xml += `<note><rest/>${tail}${common}${ratio}<staff>${v.staff}</staff></note>\n`;
         }
         n.pitches.forEach((p, i) => {
           const accidental =
@@ -227,11 +235,13 @@ export function toMusicXml(score, { systemBreak = 'system' } = {}) {
               const place = Number(s.label) % 2 ? 'above' : 'below';
               notations += `<slur type="${s.start ? 'start' : 'stop'}" number="${(v.staff - 1) * 4 + Number(s.label)}"${s.start ? ` placement="${place}"` : ''}/>`;
             }
+            if (tuplet) notations += `<tuplet type="${tuplet}"/>`;
             if (n.fermata) notations += '<fermata type="upright"/>';
           }
           xml += `<note id="${noteId(m, v, ni, i)}"${n.right ? ' relative-x="15"' : ''}>${i ? '<chord/>' : ''}<pitch><step>${p.step}</step>${p.alter ? `<alter>${p.alter}</alter>` : ''}<octave>${p.octave}</octave></pitch>${tail}`;
           xml += (p.tieStop ? '<tie type="stop"/>' : '') + (p.tie ? '<tie type="start"/>' : '') + common;
           if (accidental) xml += `<accidental>${accidental}</accidental>`;
+          xml += ratio;
           if (n.stem && n.type !== 'whole') xml += `<stem>${n.stem}</stem>`;
           xml += `<staff>${v.staff}</staff>`;
           if (beam && i === 0) xml += `<beam number="1">${beam}</beam>`;
@@ -251,6 +261,10 @@ export function toMusicXml(score, { systemBreak = 'system' } = {}) {
     if (missing > 0) xml += `<forward><duration>${missing}</duration></forward>\n`;
     if (m.flags.includes('repeat-end')) {
       xml += '<barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward"/></barline>\n';
+    }
+    const style = { double: 'light-light', final: 'light-heavy', open: 'none' };
+    for (const f of Object.keys(style).filter((f) => m.flags.includes(f))) {
+      xml += `<barline location="right"><bar-style>${style[f]}</bar-style></barline>\n`;
     }
     xml += '</measure>\n';
   });
@@ -284,7 +298,7 @@ function keySigns(key, clef) {
 
 /** Onsets per measure in chronological order, the input for align.py. */
 export function toOnsets(score) {
-  const systems = score.systems.map(() => ({ measures: [] }));
+  const systems = score.systems.map((s) => ({ top: s.top, bottom: s.bottom, bars: s.bars, measures: [] }));
   for (const [i, m] of score.measures.entries()) {
     const next = score.measures[i + 1];
     const at = new Map();
@@ -303,6 +317,7 @@ export function toOnsets(score) {
           dynamic: n.directions.find((d) => !'<>|'.includes(d)),
           value: Number(Object.keys(TYPES).find((k) => TYPES[k] === n.type)),
           dots: n.dots,
+          triplet: n.triplet,
           kind: n.type === 'whole' ? 'whole' : n.type === 'half' ? 'hollow' : 'filled',
           pitches: n.pitches.map((p) => ({
             step: p.step,
@@ -320,7 +335,9 @@ export function toOnsets(score) {
     const onsets = [...at.entries()].sort((a, b) => a[0] - b[0]).map(([t, items]) => ({ t, items }));
     systems[m.system].measures.push({
       name: m.name,
-      bar: m.flags.includes('repeat-end') ? 'repeat-end' : next?.flags.includes('repeat-start') ? 'repeat-start' : 'single',
+      bar: ['repeat-end', 'double', 'final', 'open'].find((f) => m.flags.includes(f)) ?? (next?.flags.includes('repeat-start') ? 'repeat-start' : 'single'),
+      // A repeat sign after the clef
+      start: i === 0 && m.flags.includes('repeat-start'),
       onsets,
     });
   }

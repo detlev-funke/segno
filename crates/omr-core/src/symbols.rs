@@ -2,6 +2,7 @@
 
 use crate::binarize::{BinaryImage, INK_LEVEL};
 use crate::dewarp::{DewarpOptions, StaffImage, dewarp};
+use crate::heads::head_size;
 use crate::staff::{LINES, Staff};
 use crate::verticals::Verticals;
 use image::GrayImage;
@@ -19,6 +20,10 @@ pub struct CleanStaff {
     pub cover: Cover,
     /// Like `cover`, with small holes filled.
     pub cover_solid: Cover,
+    /// Apparent thickness of the staff lines at a coverage of 0.3 and 0.45. Blur widens stems and barlines just as much.
+    pub line_widths: [f32; 2],
+    /// Size of the noteheads compared with the usual one, the same on the whole page.
+    pub head_size: f32,
 }
 
 /// Share of ink per pixel (0 = paper, 1 = full ink), queried by horizontal spans.
@@ -78,6 +83,17 @@ impl Cover {
         self.sums[row + x + 1] - self.sums[row + x]
     }
 
+    /// Is there a thin, vertical stroke at this pixel? `limit`: coverage that is enough by itself. Pale strokes have
+    /// to be darker than both sides instead.
+    pub fn stroke(&self, x: usize, y: usize, limit: f32, reach: usize) -> bool {
+        const MIN_CONTRAST: f32 = 0.16;
+        let c = self.at(x, y);
+        c >= limit
+            || (c >= MIN_CONTRAST && x >= reach && x + reach < self.width && {
+                c - self.at(x - reach, y).max(self.at(x + reach, y)) >= MIN_CONTRAST
+            })
+    }
+
     /// Mean coverage over the known rows; outside the image is paper.
     pub fn mean(&self, x: f32, y: f32, spans: &[Span]) -> f32 {
         // Rounds down; `floor` is a slow library call on some targets.
@@ -135,13 +151,17 @@ pub fn spans(reach: i32, contains: impl Fn(f32, f32) -> bool) -> Vec<Span> {
 /// Straightens all staves of a page. `level`: leveled gray image, see [`crate::binarize::level`].
 pub fn clean_staves(level: &GrayImage, staves: &[Staff]) -> Vec<CleanStaff> {
     let verticals = Verticals::estimate(&BinaryImage::from_level(level), staves);
-    staves.iter().map(|s| CleanStaff::new(level, s, &verticals)).collect()
+    let mut views: Vec<CleanStaff> = staves.iter().map(|s| CleanStaff::new(level, s, &verticals)).collect();
+    let size = head_size(&views);
+    views.iter_mut().for_each(|v| v.head_size = size);
+    views
 }
 
 impl CleanStaff {
     /// `level`: leveled gray image of the page, see [`crate::binarize::level`].
     pub fn new(level: &GrayImage, staff: &Staff, verticals: &Verticals) -> Self {
-        let geometry = dewarp(level, staff, verticals, &DewarpOptions::default());
+        let mut geometry = dewarp(level, staff, verticals, &DewarpOptions::default());
+        sharpen(&mut geometry);
         let raw = BinaryImage::from_level(&geometry.image);
         let (w, h) = (raw.width(), raw.height());
         let spacing = geometry.spacing;
@@ -171,7 +191,9 @@ impl CleanStaff {
                 gray[y * w + x]
             }
         });
+        let line_widths = [0.3, 0.45].map(|limit| line_width(&cover, |k| geometry.line_y(k), limit));
         Self {
+            line_widths,
             staff: staff.clone(),
             geometry,
             ink,
@@ -179,6 +201,7 @@ impl CleanStaff {
             spacing,
             cover,
             cover_solid,
+            head_size: 1.0,
         }
     }
 
@@ -188,11 +211,42 @@ impl CleanStaff {
     }
 }
 
+/// Gray value of solid areas such as filled heads and beams in each section. Some scans show them paler than lines.
+fn solid_levels(img: &GrayImage, block: usize, inside: usize) -> Vec<Option<f32>> {
+    const MIN_PIXELS: usize = 60;
+    const SHARE: f32 = 0.4;
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let raw = img.as_raw();
+    let dark = |x: usize, y: usize| raw[y * w + x] < INK_LEVEL;
+    let mut sections = vec![Vec::new(); w.div_ceil(block)];
+    for y in inside..h.saturating_sub(inside) {
+        for x in inside..w.saturating_sub(inside) {
+            let around = [
+                (x, y),
+                (x - inside, y),
+                (x + inside, y),
+                (x, y - inside),
+                (x, y + inside),
+            ];
+            if around.into_iter().all(|(x, y)| dark(x, y)) {
+                sections[x / block].push(raw[y * w + x]);
+            }
+        }
+    }
+    let level = |mut values: Vec<u8>| {
+        values.sort_unstable();
+        (values.len() >= MIN_PIXELS).then(|| values[(SHARE * values.len() as f32) as usize] as f32)
+    };
+    let all = level(sections.concat());
+    sections.into_iter().map(|s| level(s).or(all)).collect()
+}
+
 /// Converts gray values to ink coverage. The brightness of paper and ink is measured section by section.
-fn coverage(img: &GrayImage, spacing: f32) -> Vec<f32> {
+pub(crate) fn coverage(img: &GrayImage, spacing: f32) -> Vec<f32> {
     let (w, h) = (img.width() as usize, img.height() as usize);
     let raw = img.as_raw();
     let block = ((15.0 * spacing) as usize).max(1);
+    let solid = solid_levels(img, block, (0.22 * spacing) as usize);
     let mut levels = Vec::new();
     for from in (0..w).step_by(block) {
         let mut hist = [0usize; 256];
@@ -211,7 +265,10 @@ fn coverage(img: &GrayImage, spacing: f32) -> Vec<f32> {
         };
         let paper = quantile(INK_LEVEL as usize..256, 0.5).unwrap_or(255) as f32;
         let ink = quantile(0..INK_LEVEL as usize, 0.25).unwrap_or(0) as f32;
-        levels.push((paper, ink));
+        levels.push((
+            paper,
+            ink.max(solid.get(levels.len()).copied().flatten().unwrap_or(0.0)),
+        ));
     }
     let mut out = vec![0.0; w * h];
     for (i, o) in out.iter_mut().enumerate() {
@@ -219,6 +276,82 @@ fn coverage(img: &GrayImage, spacing: f32) -> Vec<f32> {
         *o = ((paper - raw[i] as f32) / (paper - ink)).clamp(0.0, 1.0);
     }
     out
+}
+
+/// Undoes the blur of photos and enlarged scans, as far as the staff lines show it.
+fn sharpen(staff: &mut StaffImage) {
+    /// Thickness of the lines in clean scans, in staff spacings.
+    const SHARP: f32 = 0.24;
+    const STRENGTH: f32 = 12.0;
+    const MAX_AMOUNT: f32 = 2.0;
+    let (w, h) = (staff.image.width() as usize, staff.image.height() as usize);
+    let gray = coverage(&staff.image, staff.spacing);
+    let cover = Cover::new(w, h, vec![true; h], |x, y| gray[y * w + x]);
+    let width = line_width(&cover, |k| staff.line_y(k), 0.45) / staff.spacing;
+    let amount = (STRENGTH * (width - SHARP)).clamp(0.0, MAX_AMOUNT);
+    if amount == 0.0 {
+        return;
+    }
+    // Two box filters in each direction come close to a Gaussian.
+    let radius = (0.45 * width * staff.spacing).round().max(1.0) as usize;
+    let mut soft: Vec<f32> = staff.image.as_raw().iter().map(|&v| v as f32).collect();
+    for _ in 0..2 {
+        box_filter(&mut soft, w, h, radius);
+    }
+    for (v, soft) in staff.image.iter_mut().zip(soft) {
+        *v = (*v as f32 + amount * (*v as f32 - soft)).clamp(0.0, 255.0) as u8;
+    }
+}
+
+/// Mean over a square with the given radius.
+fn box_filter(values: &mut [f32], w: usize, h: usize, radius: usize) {
+    let mut line = |start: usize, step: usize, len: usize| {
+        let old: Vec<f32> = (0..len).map(|i| values[start + i * step]).collect();
+        let mut sums = Vec::with_capacity(len + 1);
+        sums.push(0.0);
+        old.iter().for_each(|v| sums.push(sums[sums.len() - 1] + v));
+        for i in 0..len {
+            let (a, b) = (i.saturating_sub(radius), (i + radius + 1).min(len));
+            values[start + i * step] = (sums[b] - sums[a]) / (b - a) as f32;
+        }
+    };
+    (0..h).for_each(|y| line(y * w, 1, w));
+    (0..w).for_each(|x| line(x, w, h));
+}
+
+/// Usual thickness of the staff lines, up to a share of their darkness.
+fn line_width(cover: &Cover, line_y: impl Fn(usize) -> f32, share: f32) -> f32 {
+    let mut runs = Vec::new();
+    for k in 0..LINES {
+        let y = line_y(k) as usize;
+        for x in (0..cover.width()).step_by(3) {
+            let at = |y: usize| cover.at(x, y);
+            let center = (y - 2..=y + 2).max_by(|&a, &b| at(a).total_cmp(&at(b))).unwrap();
+            // Fine subdivision between the pixels
+            let limit = share * at(center);
+            if limit < 0.05 {
+                continue;
+            }
+            let side = |step: i32| {
+                let (mut y, mut n) = (center as i32, 0.0);
+                loop {
+                    let next = y + step;
+                    if next < 0 || next as usize >= cover.height() {
+                        return n;
+                    }
+                    let (here, there) = (at(y as usize), at(next as usize));
+                    if there < limit {
+                        return n + (here - limit) / (here - there);
+                    }
+                    (y, n) = (next, n + 1.0);
+                }
+            };
+            runs.push(side(-1) + side(1));
+        }
+    }
+    runs.sort_unstable_by(f32::total_cmp);
+    // Symbols on the lines only make them thicker.
+    runs.get(runs.len() * 2 / 5).copied().unwrap_or(0.0)
 }
 
 /// Deletes only short vertical runs at line height; symbols crossing a line stay intact.

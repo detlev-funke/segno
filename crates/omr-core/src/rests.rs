@@ -40,10 +40,13 @@ const VALUES: [u32; 5] = [1, 2, 4, 8, 16];
 /// Rests of a second voice move up or down by whole staff spacings.
 const REACH: i32 = 6;
 
+/// Minimum quality of whole and half rests; the lower one holds where nothing else is printed.
+const MIN_BLOCK: f32 = 0.72;
+const MIN_PALE_BLOCK: f32 = 0.4;
+
 /// Whole and half rests are plain rectangles: filled up to the corners, unlike heads, and with nothing
 /// beside them, unlike beams.
-fn is_block(staff: &CleanStaff, m: &Match) -> bool {
-    const MIN_CORNER: f32 = 0.6;
+fn is_block(staff: &CleanStaff, m: &Match, min_corner: f32) -> bool {
     const MAX_BESIDE: f32 = 0.15;
     const MAX_ROW_BESIDE: f32 = 0.22;
     let s = staff.spacing;
@@ -65,7 +68,7 @@ fn is_block(staff: &CleanStaff, m: &Match) -> bool {
         !known(y, y + size)
             || [-w + inset, w - inset - size]
                 .iter()
-                .all(|&x| mean(x, x + size, y, y + size) >= MIN_CORNER)
+                .all(|&x| mean(x, x + size, y, y + size) >= min_corner)
     });
     // A little higher than the block, so that slanted beams do not slip past.
     let (y0, y1) = (top - 0.3 * s, bottom + 0.3 * s);
@@ -73,7 +76,7 @@ fn is_block(staff: &CleanStaff, m: &Match) -> bool {
     // Short beams end at a stem, which goes on above or below.
     let edge = |side: f32| (-1..=2).map(move |i| side * (w - i as f32 * 0.08 * s));
     let stem = |x: f32| {
-        let strip = |y0: f32, y1: f32| mean(x - 0.06 * s, x + 0.06 * s, y0, y1) >= MIN_CORNER;
+        let strip = |y0: f32, y1: f32| mean(x - 0.06 * s, x + 0.06 * s, y0, y1) >= min_corner;
         strip(top - 1.1 * s, top - 0.2 * s) || strip(bottom + 0.2 * s, bottom + 1.1 * s)
     };
     let beam = edge(-1.0).chain(edge(1.0)).any(stem);
@@ -85,6 +88,25 @@ fn is_block(staff: &CleanStaff, m: &Match) -> bool {
     };
     let tie = goes_on(-w - 0.6 * s, -w - 0.15 * s) && goes_on(w + 0.15 * s, w + 0.6 * s);
     filled && !beam && !tie && free(-w - 0.6 * s, -w - 0.15 * s) && free(w + 0.15 * s, w + 0.6 * s)
+}
+
+/// Is there nothing else in this part of the staff? Then even a pale block is a rest for the whole measure.
+fn is_alone(staff: &CleanStaff, m: &Match) -> bool {
+    const MAX_INK: f32 = 0.06;
+    let s = staff.spacing;
+    let (near, far) = (m.half_width + 0.3 * s, 3.5 * s);
+    let height = (1.9 * s) as i32;
+    let mean = |x0: f32, x1: f32| {
+        let row = |dy: i32| Span {
+            dy,
+            x0: x0 as i32,
+            x1: x1 as i32,
+        };
+        staff
+            .cover
+            .mean(m.x, staff.step_y(0), &(-height..height).map(row).collect::<Vec<_>>())
+    };
+    mean(-far, -near) <= MAX_INK && mean(near, far) <= MAX_INK
 }
 
 /// Rests of all staves, sorted by staff and from left to right.
@@ -102,7 +124,7 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline]) -> Vec<Rest> {
             rows,
             open: false,
             ends: true,
-            min: if v <= 2 { 0.72 } else { 0.5 },
+            min: if v <= 2 { MIN_PALE_BLOCK } else { 0.5 },
             // A sixteenth rest contains an eighth rest.
             bonus: if v == 16 { 0.3 } else { 0.0 },
         }
@@ -112,8 +134,12 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline]) -> Vec<Rest> {
     for (i, staff) in staves.iter().enumerate() {
         let bars: Vec<Barline> = barlines.iter().filter(|b| b.staff == i).copied().collect();
         for m in shapes::find(staff, &shapes, (-REACH..=REACH).step_by(2), &bars) {
-            if VALUES[m.symbol] <= 2 && !is_block(staff, &m) {
-                continue;
+            if VALUES[m.symbol] <= 2 {
+                let clear = m.score >= MIN_BLOCK && is_block(staff, &m, 0.6);
+                let pale = VALUES[m.symbol] == 1 && m.step == 2 && is_block(staff, &m, 0.3) && is_alone(staff, &m);
+                if !clear && !pale {
+                    continue;
+                }
             }
             let view = (m.x, m.y + (m.below - m.above) / 2.0);
             let page = m.to_page(staff);

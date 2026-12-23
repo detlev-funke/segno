@@ -14,6 +14,9 @@ pub const WHOLE: u32 = 256;
 const LENGTHS: [u32; 11] = [4, 6, 8, 10, 12, 14, 16, 18, 20, 24, 32];
 /// At least this share of the measures has to agree on the length.
 const MIN_SHARE: f32 = 0.5;
+/// Less is enough if the length is printed or no other one comes close.
+const MIN_PRINTED: f32 = 0.1;
+const MIN_CLEAR: f32 = 0.2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fit {
@@ -122,8 +125,13 @@ pub fn check_rhythm(
     let printed = printed
         .map(|p| p.length)
         .filter(|&n| 2 * support(n) >= best.map_or(0, support));
-    let supported = |&n: &u32| support(n) as f32 >= MIN_SHARE * measures.len() as f32 && !measures.is_empty();
-    let length = certain.or_else(|| printed.or(best).filter(supported));
+    let share = |n: u32| support(n) as f32 / measures.len().max(1) as f32;
+    // Without a time signature, no other length may be nearly as good.
+    let clear = |&n: &u32| {
+        let others = LENGTHS.iter().map(|k| k * WHOLE / 16).filter(|&k| k != n);
+        share(n) >= MIN_SHARE || share(n) >= MIN_CLEAR && share(n) >= 2.5 * others.map(share).fold(0.0, f32::max)
+    };
+    let length = certain.or_else(|| printed.filter(|&n| share(n) >= MIN_PRINTED).or(best.filter(clear)));
     let checks = measures.into_iter().map(|m| {
         let fit = match length {
             Some(n) if fits(&m.events, n) => Fit::Exact,
@@ -251,6 +259,12 @@ fn fill(events: &[Event], length: u32) -> bool {
 /// All ways to divide the events into voices that fill the measure: `true` for each event of the second voice.
 fn splits(events: &[Event], length: u32) -> Vec<Vec<bool>> {
     const MAX_FREE: usize = 8;
+    // A whole rest next to other notes is that of the second voice, for the full measure.
+    let rests = events.iter().filter(|e| e.full_rest).count();
+    let others: u32 = events.iter().filter(|e| !e.full_rest).map(|e| e.duration).sum();
+    if rests == 1 && events.len() > 1 && others == length {
+        return vec![events.iter().map(|e| e.full_rest).collect()];
+    }
     if events.iter().map(|e| e.duration).sum::<u32>() == length {
         return vec![vec![false; events.len()]];
     }

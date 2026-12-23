@@ -7,12 +7,13 @@ use crate::corrections::{self, Change, Corrections, StaffFrame, Titles};
 use crate::curves::{Curve, CurveKind, detect_curves};
 use crate::durations::detect_durations;
 use crate::dynamics::{Dynamic, detect_dynamics};
+use crate::faint::find_staves;
 use crate::heads::{Known, NoteHead, heads_on_staff, merge_heads};
 use crate::musicxml::sounds;
 use crate::rests::{Rest, detect_rests};
 use crate::rhythm::{Printed, Rhythm, check_rhythm};
 use crate::signatures::{Clef, Meter, detect_clefs, detect_keys, detect_meter};
-use crate::staff::{Staff, detect_staves};
+use crate::staff::Staff;
 use crate::symbols::{CleanStaff, clean_staves};
 use crate::systems::{System, complete_barlines, detect_systems, unify_barlines};
 use image::GrayImage;
@@ -93,7 +94,7 @@ impl<K: PartialEq, V: Clone> Memo<K, V> {
 impl Recognizer {
     pub fn new(image: &GrayImage) -> Self {
         let level = level(image, Binarization::Auto);
-        let detected = detect_staves(&BinaryImage::from_level(&level));
+        let detected = find_staves(image, &level);
         Self {
             views: clean_staves(&level, &detected),
             staves: detected.clone(),
@@ -146,6 +147,7 @@ impl Recognizer {
             meter: corrections::meter(meter, by_hand.meter),
             accidentals: signs.iter().chain(&key_signs).copied().collect(),
             barlines,
+            clefs: clefs.clone(),
         };
         cache.heads.resize_with(views.len(), Memo::default);
         let found = cache.heads.iter_mut().enumerate();

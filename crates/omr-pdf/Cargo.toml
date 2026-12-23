@@ -1,0 +1,15 @@
+[package]
+name = "omr-pdf"
+description = "Renders the pages of PDF files as images for the recognition"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+hayro = "0.10"
+image.workspace = true
+
+[dev-dependencies]
+image = { workspace = true, features = ["png"] }

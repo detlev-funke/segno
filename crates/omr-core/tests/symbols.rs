@@ -1,13 +1,16 @@
 //! Measures all symbols except the staves against the ground truth, with a single recognition per page.
 
+use omr_core::corrections::Change;
 use omr_core::{
-    Accidental, AccidentalKind, Barline, BarlineKind, ClefKind, Curve, CurveKind, Dynamic, Fit, HeadKind, NoteHead,
-    Rest, Staff, recognize, to_musicxml,
+    Accidental, AccidentalKind, Barline, BarlineKind, ClefKind, Corrections, Curve, CurveKind, Dynamic, Fit, HeadKind,
+    NoteHead, Recognizer, Rest, Staff, to_musicxml,
 };
 use omr_testkit::score::{self, difference, notes};
 use omr_testkit::{
-    CASES, Page, TruthBar, TruthBarline, TruthCurve, TruthCurveKind, TruthHead, TruthKind, TruthSign, load, load_real,
+    CASES, FIXTURES, Page, TruthBar, TruthBarline, TruthCurve, TruthCurveKind, TruthHead, TruthKind, TruthSign, load,
+    load_drafts, load_real,
 };
+use std::sync::Mutex;
 
 #[derive(Default)]
 struct Score {
@@ -291,9 +294,38 @@ fn curve_errors(label: &str, page: &Page, result: &omr_core::Page) -> (usize, us
     (missed.len(), found.len())
 }
 
+/// Photos can show other staves, such as handwritten ones. Like a user, this deletes them.
+fn recognize_staves_of(page: &Page) -> omr_core::Page {
+    let mut recognizer = Recognizer::new(&page.image);
+    let mut by_hand = Corrections::default();
+    let result = recognizer.run(&by_hand);
+    let middle = |s: &Staff| ((s.x0 + s.x1) / 2.0, s.center_y((s.x0 + s.x1) / 2.0));
+    let known = |s: &Staff| {
+        let (x, y) = middle(s);
+        page.staves.iter().any(|t| {
+            let near = t.lines[2]
+                .iter()
+                .min_by(|a, b| (a.0 - x).abs().total_cmp(&(b.0 - x).abs()));
+            near.is_some_and(|p| (p.0 - x).abs() < 20.0 && (p.1 - y).abs() < 2.0 * s.spacing_at(x))
+        })
+    };
+    let others = result.staves.iter().filter(|s| !known(s));
+    by_hand.staves = others
+        .map(|s| Change {
+            at: Some(middle(s)),
+            new: None,
+        })
+        .collect();
+    if by_hand.staves.is_empty() {
+        result
+    } else {
+        recognizer.run(&by_hand)
+    }
+}
+
 fn evaluate(label: &str, page: &Page) -> Score {
     let start = std::time::Instant::now();
-    let result = recognize(&page.image);
+    let result = recognize_staves_of(page);
     let time = start.elapsed();
     let signature_errors = signature_errors(label, page, &result);
     let score_missing = score_missing(label, page, &result);
@@ -470,4 +502,30 @@ fn real_pages() {
             "{name}: not accurate enough"
         );
     }
+}
+
+/// Only prints: `cargo test --test symbols -- --ignored --nocapture drafts`. With `OMR_CASES=clean,photo` also the
+/// verified pages and these variants of the synthetic ones, to compare settings quickly.
+#[test]
+#[ignore]
+fn drafts() {
+    let mut pages = load_drafts();
+    if let Ok(cases) = std::env::var("OMR_CASES") {
+        pages.extend(load_real());
+        for (case, distort) in CASES.iter().filter(|c| cases.split(',').any(|name| name == c.0)) {
+            pages.extend(FIXTURES.map(|f| (format!("{f}/{case}"), distort(load(f)))));
+        }
+    }
+    let pages = Mutex::new(pages);
+    let next = || pages.lock().unwrap().pop();
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while let Some((name, page)) = next() {
+                    let r = evaluate(&name, &page);
+                    println!("{name}: output {:.1} % missing", 100.0 * r.score_missing);
+                }
+            });
+        }
+    });
 }

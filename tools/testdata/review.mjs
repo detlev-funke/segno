@@ -1,18 +1,18 @@
 // Review page for the ground truth: for each system the photo with an overlay, and below it the re-engraving.
 import createVerovioModule from 'verovio/wasm';
 import { VerovioToolkit } from 'verovio/esm';
-import { noteId, toMusicXml } from './truth.mjs';
+import { DIVISIONS, noteId, toMusicXml } from './truth.mjs';
 
-const DIVISIONS = 8;
 const esc = (s) => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
 
-function jpegSize(buf) {
+function imageSize(buf) {
+  if (buf.readUInt32BE(0) === 0x89504e47) return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
   for (let i = 2; i < buf.length; ) {
     const marker = buf[i + 1];
     if (marker >= 0xc0 && marker <= 0xc3) return { height: buf.readUInt16BE(i + 5), width: buf.readUInt16BE(i + 7) };
     i += 2 + buf.readUInt16BE(i + 2);
   }
-  throw new Error('Not a JPEG');
+  throw new Error('Neither a JPEG nor a PNG');
 }
 
 /** Notes of each system for playback: [start, duration, MIDI] in quarters; tied notes keep sounding. */
@@ -96,7 +96,8 @@ function placeRight(svg, score, si) {
 }
 
 export async function reviewPage(score, { photo, staves, positions }) {
-  const { width } = jpegSize(photo);
+  const { width } = imageSize(photo);
+  const type = photo[0] === 0x89 ? 'png' : 'jpeg';
   const tk = new VerovioToolkit(await createVerovioModule());
   tk.setOptions({
     breaks: 'encoded', pageWidth: 2150, pageHeight: 2970, adjustPageHeight: true, svgViewBox: true, scale: 100,
@@ -109,10 +110,12 @@ export async function reviewPage(score, { photo, staves, positions }) {
   const perSystem = score.clefs.length;
   const sections = score.systems.map((sys, si) => {
     const group = staves.slice(si * perSystem, (si + 1) * perSystem);
+    // Small photos are shown larger, so their labels have to be smaller.
+    const unit = positions.heads[0].s / 12;
     const bars = positions.measures.filter((m) => m.system === si);
     const names = new Set(bars.map((b) => b.measure));
     const heads = positions.heads.filter((h) => names.has(h.measure));
-    const [top, bottom] = [sys.top - 14, sys.bottom];
+    const [top, bottom] = [sys.top - 14 * unit, sys.bottom];
     const lines = group.flatMap((s) => s.lines).map((l) => `<polyline points="${l.map((p) => p.join(',')).join(' ')}"/>`);
     const strokes = [...bars.map((b) => b.x0), bars.at(-1).x1].map((x) => {
       const at = (line) => line.reduce((a, p) => (Math.abs(p[0] - x) < Math.abs(a[0] - x) ? p : a))[1];
@@ -122,17 +125,17 @@ export async function reviewPage(score, { photo, staves, positions }) {
       const shape = `cx="${h.x}" cy="${h.y}" rx="${(h.s * 0.7).toFixed(1)}" ry="${(h.s * 0.5).toFixed(1)}" transform="rotate(-20 ${h.x} ${h.y})"`;
       return `<ellipse class="${h.kind}" data-m="${esc(h.measure)}" data-t="${h.t / DIVISIONS}" ${shape}><title>Measure ${esc(h.measure)}: ${h.name}</title></ellipse>`;
     });
-    const labels = heads.map((h) => `<text x="${h.x + h.s * 0.85}" y="${h.y + 3}">${h.name}</text>`);
+    const labels = heads.map((h) => `<text x="${h.x + h.s * 0.85}" y="${h.y + 3 * unit}">${h.name}</text>`);
     const hits = bars.map(
       (b) =>
         `<g class="hit" data-m="${esc(b.measure)}" tabindex="0" role="button" aria-label="Mark measure ${esc(b.measure)}">` +
         `<rect x="${b.x0}" y="${top}" width="${b.x1 - b.x0}" height="${bottom - top}"/>` +
-        `<text x="${b.x0 + 3}" y="${top + 14}">${esc(b.measure)}</text></g>`,
+        `<text x="${b.x0 + 3}" y="${top + 14 * unit}">${esc(b.measure)}</text></g>`,
     );
     return `<section>
 <header><h2>System ${si + 1}</h2><button class="play" data-system="${si}">▶ Play</button></header>
 <div class="scroll"><div class="pair">
-<svg class="photo" viewBox="0 ${top} ${width} ${bottom - top}">
+<svg class="photo" style="--unit: ${unit.toFixed(3)}" viewBox="0 ${top} ${width} ${bottom - top}">
 <image width="${width}" href=""/>
 <g class="overlay"><g data-layer="lines">${lines.join('')}</g><g data-layer="bars">${strokes.join('')}</g>
 <g data-layer="heads">${marks.join('')}</g><g data-layer="names">${labels.join('')}</g></g>
@@ -144,7 +147,7 @@ export async function reviewPage(score, { photo, staves, positions }) {
 
   const data = {
     title: score.title,
-    photo: `data:image/jpeg;base64,${photo.toString('base64')}`,
+    photo: `data:image/${type};base64,${photo.toString('base64')}`,
     systems: score.systems.map((_, si) => playback(score, si)),
   };
   return PAGE.replaceAll('%TITLE%', () => esc(score.title))
@@ -179,14 +182,14 @@ section header { display: flex; justify-content: space-between; align-items: cen
 svg.photo { display: block; width: 100%; }
 .engraved { background: #fff; color: #000; border-top: 1px solid var(--edge); } .engraved svg { display: block; width: 100%; height: auto; }
 .overlay { opacity: var(--opacity, .8); pointer-events: none; }
-[data-layer=lines] { fill: none; stroke: var(--lines); stroke-width: 1.2; }
-[data-layer=bars] { stroke: var(--bars); stroke-width: 3; }
-[data-layer=heads] ellipse { fill-opacity: .45; stroke-width: 1.4; }
+[data-layer=lines] { fill: none; stroke: var(--lines); stroke-width: calc(1.2 * var(--unit)); }
+[data-layer=bars] { stroke: var(--bars); stroke-width: calc(3 * var(--unit)); }
+[data-layer=heads] ellipse { fill-opacity: .45; stroke-width: calc(1.4 * var(--unit)); }
 .filled { fill: var(--filled); stroke: var(--filled); } .hollow { fill: var(--hollow); stroke: var(--hollow); } .whole { fill: var(--whole); stroke: var(--whole); }
 ellipse.now { fill: #ffb300; stroke: #ff6f00; fill-opacity: .9; }
-[data-layer=names] text { font: 700 10px system-ui, sans-serif; fill: #111; stroke: #fff; stroke-width: 2.5; paint-order: stroke; }
+[data-layer=names] text { font: 700 calc(10px * var(--unit)) system-ui, sans-serif; fill: #111; stroke: #fff; stroke-width: calc(2.5 * var(--unit)); paint-order: stroke; }
 .hit { cursor: pointer; } .hit rect { fill: transparent; }
-.hit text { font: 700 15px system-ui, sans-serif; fill: #b91c1c; stroke: #fff; stroke-width: 4; paint-order: stroke; }
+.hit text { font: 700 calc(15px * var(--unit)) system-ui, sans-serif; fill: #b91c1c; stroke: #fff; stroke-width: calc(4 * var(--unit)); paint-order: stroke; }
 .hit:hover rect { fill: rgb(194 65 12 / .07); } .hit.bad rect { fill: rgb(194 65 12 / .2); }
 #notes label { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin-bottom: 8px; }
 #notes b { min-width: 5em; color: var(--mark); }

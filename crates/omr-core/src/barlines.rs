@@ -69,6 +69,8 @@ struct Finder<'a> {
 struct Stroke {
     u0: f32,
     u1: f32,
+    /// Only darker than its surroundings
+    pale: bool,
 }
 
 impl<'a> Finder<'a> {
@@ -78,7 +80,7 @@ impl<'a> Finder<'a> {
             staff,
             index,
             s,
-            head: Template::normal(s),
+            head: Template::normal(s * staff.head_size),
             dot: spans(s as i32, |x, y| x.hypot(y) <= 0.16 * s),
             around_dot: spans(s as i32, |x, y| (0.33 * s..0.42 * s).contains(&x.hypot(y))),
         }
@@ -107,46 +109,69 @@ impl<'a> Finder<'a> {
             .collect()
     }
 
-    /// Adjacent columns that are dark over the full height of the staff.
+    /// Adjacent columns that are dark over the full height of the staff. Pale ones, as in small photos, count as well if
+    /// there is nothing darker close by.
     fn strokes(&self) -> Vec<Stroke> {
+        const DARK: f32 = 0.45;
+        const MIN_DISTANCE: f32 = 0.6;
+        let cover = &self.staff.cover;
+        let side = (0.3 * self.s) as usize;
+        let mut strokes = self.full_columns(|x, y| cover.at(x, y) >= DARK);
+        for pale in self.full_columns(|x, y| !cover.known(y) || cover.stroke(x, y, DARK, side)) {
+            // The blurred edges say nothing about the width.
+            let x = (pale.u0 + pale.u1) / 2.0;
+            let far = |s: &Stroke| (s.u0 - x).max(x - s.u1) > MIN_DISTANCE * self.s;
+            if strokes.iter().all(far) {
+                strokes.push(Stroke {
+                    u0: x - 0.5,
+                    u1: x + 0.5,
+                    pale: true,
+                });
+            }
+        }
+        strokes.sort_by(|a, b| a.u0.total_cmp(&b.u0));
+        strokes
+    }
+
+    fn full_columns(&self, dark: impl Fn(usize, usize) -> bool) -> Vec<Stroke> {
         const MIN_SHARE: f32 = 0.93;
         const MAX_GAP: f32 = 0.3;
-        const DARK: f32 = 0.45;
         let (top, bottom) = (self.staff.step_y(4) as usize, self.staff.step_y(-4) as usize);
-        let cover = &self.staff.cover;
+        let width = self.staff.cover.width();
         let full = |x: usize| {
-            let (mut dark, mut gap, mut longest) = (0, 0, 0);
+            let (mut filled, mut gap, mut longest) = (0, 0, 0);
             for y in top..=bottom {
                 // Slightly slanted strokes: neighboring columns count too.
-                if (x - 1..=x + 1).any(|x| cover.at(x, y) >= DARK) {
-                    dark += 1;
+                if (x - 1..=x + 1).any(|x| dark(x, y)) {
+                    filled += 1;
                     gap = 0;
                 } else {
                     gap += 1;
                     longest = longest.max(gap);
                 }
             }
-            dark as f32 >= MIN_SHARE * (bottom + 1 - top) as f32 && longest as f32 <= MAX_GAP * self.s
+            filled as f32 >= MIN_SHARE * (bottom + 1 - top) as f32 && longest as f32 <= MAX_GAP * self.s
         };
         let mut out = Vec::new();
         let mut x = 1;
-        while x + 1 < cover.width() {
+        while x + 1 < width {
             if !full(x) {
                 x += 1;
                 continue;
             }
             let from = x;
-            while x + 1 < cover.width() && full(x) {
+            while x + 1 < width && full(x) {
                 x += 1;
             }
             // The neighboring columns widen each stroke by one pixel per side.
             let (u0, u1) = (from as f32 + 1.0, x as f32 - 1.0);
             out.push(if u1 > u0 {
-                Stroke { u0, u1 }
+                Stroke { u0, u1, pale: false }
             } else {
                 Stroke {
                     u0: (u0 + u1) / 2.0 - 0.5,
                     u1: (u0 + u1) / 2.0 + 0.5,
+                    pale: false,
                 }
             });
         }
@@ -156,7 +181,7 @@ impl<'a> Finder<'a> {
     /// Digits and clefs can cover the full height too, but their edges are not straight.
     fn is_ragged(&self, strokes: &[Stroke], i: usize) -> bool {
         const MAX_SHARE: f32 = 0.3;
-        let Stroke { u0, u1 } = strokes[i];
+        let Stroke { u0, u1, .. } = strokes[i];
         let free_left = i == 0 || u0 - strokes[i - 1].u1 > 0.4 * self.s;
         let free_right = i + 1 == strokes.len() || strokes[i + 1].u0 - u1 > 0.4 * self.s;
         let share = |x: f32| {
@@ -169,17 +194,22 @@ impl<'a> Finder<'a> {
 
     /// Is there a notehead anywhere along the stroke, including above or below the staff?
     fn carries_head(&self, stroke: &Stroke) -> bool {
-        const MIN_INSIDE: f32 = 0.85;
         const MIN_INK: f32 = 0.3;
-        let Stroke { u0, u1 } = *stroke;
+        // Stems are much more frequent than pale barlines.
+        let min_inside = if stroke.pale { 0.7 } else { 0.85 };
+        let Stroke { u0, u1, .. } = *stroke;
         let reach = 0.55 * self.s;
         let (cover, solid) = (&self.staff.cover, &self.staff.cover_solid);
-        let column = ((u0 + u1) / 2.0) as usize;
+        let side = (0.3 * self.s) as usize;
+        let dark = |x: usize, y: usize| x < cover.width() && cover.stroke(x, y, 0.45, side);
         let run = |from: f32, dir: i32| {
             let (mut y, mut last) = (from as i32, from as i32);
+            // Follows slanted strokes.
+            let mut column = (((u0 + u1) / 2.0) as usize).max(2);
             while (y - last).abs() as f32 <= 0.3 * self.s && y >= 0 && (y as usize) < cover.height() {
-                if (column.max(1) - 1..=column + 1).any(|x| x < cover.width() && cover.at(x, y as usize) >= 0.45) {
-                    last = y;
+                let around = [column, column - 1, column + 1, column - 2, column + 2];
+                if let Some(x) = around.into_iter().find(|&x| dark(x, y as usize)) {
+                    (column, last) = (x.max(2), y);
                 }
                 y += dir;
             }
@@ -191,6 +221,11 @@ impl<'a> Finder<'a> {
         let margin = 0.7 * self.s;
         let connects_up = top < margin;
         let connects_down = bottom > cover.height() as f32 - margin;
+        // Barlines end at the staff or connect it with the next one.
+        let overhang = 0.6 * self.s;
+        if (!connects_up && top < line_top - overhang) || (!connects_down && bottom > line_bottom + overhang) {
+            return true;
+        }
         let from = if connects_up { line_top } else { top } - margin;
         let to = if connects_down { line_bottom } else { bottom } + margin;
         (-16..=16).any(|step| {
@@ -199,15 +234,16 @@ impl<'a> Finder<'a> {
                 && [(u0 - reach, &self.head.left), (u1 + reach, &self.head.right)]
                     .into_iter()
                     .any(|(x, far)| {
-                        (-1..=1).any(|d| {
-                            let x = x + d as f32 * 0.08 * self.s;
+                        (0..12).any(|d| {
+                            let x = x + (d % 4 - 1) as f32 * 0.08 * self.s * if x < u0 { 1.0 } else { -1.0 };
+                            let y = y + (d / 4 - 1) as f32 * 0.12 * self.s;
                             let inside = solid.mean(x, y, &self.head.inside);
                             // White fields enclosed by barline, stem and lines are filled like the hole of a head.
                             if cover.mean(x, y, &self.head.inside) < MIN_INK {
                                 return false;
                             }
                             // An accidental may touch the far side; then the head itself has to be clear.
-                            inside >= 0.93 || (inside >= MIN_INSIDE && solid.mean(x, y, far) < 0.3)
+                            inside >= 0.93 || (inside >= min_inside && solid.mean(x, y, far) < 0.3)
                         })
                     })
         })
@@ -216,7 +252,7 @@ impl<'a> Finder<'a> {
     fn classify(&self, group: &[Stroke]) -> Barline {
         const THICK: f32 = 0.3;
         let (u0, u1) = (group[0].u0, group[group.len() - 1].u1);
-        let thick = |s: &Stroke| s.u1 - s.u0 >= THICK * self.s;
+        let thick = |s: &Stroke| s.u1 - s.u0 >= (THICK * self.s).max(1.8 * self.staff.line_widths[1]);
         let (left, right) = (self.has_dots(u0, -1.0), self.has_dots(u1, 1.0));
         let heavy = group.iter().any(thick);
         let kind = match (left, right) {
@@ -249,7 +285,9 @@ impl<'a> Finder<'a> {
         };
         steps.into_iter().any(|d| {
             let x = edge + side * d as f32;
-            (-1..=1).any(|shift| dot(x, 1) && dot(x + shift as f32, -1))
+            // A thin line next to the thick one goes on in the other spaces.
+            let line = |step: i32| self.staff.cover.mean(x, self.staff.step_y(step), &self.dot) > 0.4;
+            (-1..=1).any(|shift| dot(x, 1) && dot(x + shift as f32, -1)) && !(line(3) && line(-3))
         })
     }
 }

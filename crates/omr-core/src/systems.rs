@@ -95,6 +95,25 @@ pub(crate) fn complete_barlines(systems: &[System], views: &[CleanStaff], barlin
         }
     }
     barlines.extend(added);
+    // Stems of notes with a cross as their head look like barlines, but only in one of the staves.
+    let shared = |b: &Barline, staves: &Range<usize>| {
+        let has = |i: &usize| {
+            let x = continued(views, b.staff, (b.x, b.y), *i).0;
+            let reach = 1.5 * views[*i].staff.spacing_at(x);
+            barlines.iter().any(|o| o.staff == *i && (o.x - x).abs() < reach)
+        };
+        2 * staves.clone().filter(has).count() >= staves.len()
+    };
+    let mut stems: Vec<(usize, f32)> = Vec::new();
+    for system in systems.iter().filter(|s| s.staves.len() > 2) {
+        let own = barlines.iter().filter(|b| system.staves.contains(&b.staff));
+        let (common, alone): (Vec<&Barline>, Vec<&Barline>) = own.partition(|b| shared(b, &system.staves));
+        // Otherwise the staves do not belong together.
+        if common.len() >= 2 * system.staves.len() {
+            stems.extend(alone.iter().map(|b| (b.staff, b.x)));
+        }
+    }
+    barlines.retain(|b| !stems.contains(&(b.staff, b.x)));
     barlines.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
 }
 

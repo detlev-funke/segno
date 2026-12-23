@@ -9,7 +9,7 @@ use crate::barlines::{Barline, measure_index};
 use crate::dewarp::DewarpOptions;
 use crate::dynamics::Dynamic;
 use crate::rests::Rest;
-use crate::signatures::Meter;
+use crate::signatures::{Clef, Meter};
 use crate::symbols::{CleanStaff, Span, spans};
 
 /// Possible value with its probability; decisions are left to the rhythm solver.
@@ -63,6 +63,8 @@ pub struct NoteHead {
     /// Center and free end of the stem in the straightened staff.
     pub(crate) view: (f32, f32),
     pub(crate) tip: Option<(f32, f32)>,
+    /// Free end of the recognized stem on the page.
+    pub stem_end: Option<(f32, f32)>,
     /// Quality of the match, 0..1.
     pub score: f32,
     /// Set by hand, so its value is not measured, see [`crate::corrections`].
@@ -73,10 +75,74 @@ pub struct NoteHead {
 const HEAD: (f32, f32) = (0.62, 0.46);
 const WHOLE: (f32, f32) = (0.85, 0.48);
 const CUE_SIZE: f32 = 0.75;
+/// Old prints have half notes as wide as whole notes.
+const WIDE_HALF: (f32, f32) = (0.88, 0.47);
 /// Share of white pixels in the core from which a head counts as hollow.
 const MIN_HOLE: f32 = 0.1;
+/// The same compared with the rim. Pale filled heads reach 0.17, the smallest holes 0.25.
+const MIN_BRIGHTER: f32 = 0.2;
+/// Only clearly hollow heads are wide.
+const MIN_WIDE_HOLE: f32 = 0.4;
 /// Clef at the start of the line; no note can come before it.
 const CLEF_WIDTH: f32 = 3.6;
+
+/// Measures how large the noteheads are printed compared with [`HEAD`].
+pub(crate) fn head_size(staves: &[CleanStaff]) -> f32 {
+    const SIZES: [f32; 5] = [0.86, 0.91, 0.96, 1.01, 1.06];
+    /// Fewer heads than this say nothing about the print.
+    const MIN_HEADS: usize = 8;
+    let mut sums = [0.0f32; SIZES.len()];
+    let mut heads = 0;
+    for staff in staves {
+        let finder = StaffFinder::new(staff, 0, Vec::new(), &[]);
+        let edges = SIZES.map(|size| Edge::new(size * staff.spacing));
+        for stem in without_accidentals(&finder.strokes(), staff.spacing) {
+            for h in finder.heads_on(&stem) {
+                let sharpness = |e: &Edge| {
+                    let around = (-2..=2).flat_map(|dy| (-3..=3).map(move |dx| (dx as f32, dy as f32)));
+                    around
+                        .map(|(dx, dy)| e.sharpness(staff, h.x + dx, h.y + dy))
+                        .fold(-1.0, f32::max)
+                };
+                sums.iter_mut().zip(&edges).for_each(|(sum, e)| *sum += sharpness(e));
+                heads += 1;
+            }
+        }
+    }
+    let best = (0..SIZES.len()).max_by(|&a, &b| sums[a].total_cmp(&sums[b])).unwrap();
+    // The usual outline is a bit larger than the template, which leaves room for small gaps in the ink.
+    if heads < MIN_HEADS {
+        1.0
+    } else {
+        SIZES[best] / SIZES[SIZES.len() - 1]
+    }
+}
+
+/// Outline of a head: dark just inside, white just outside.
+struct Edge {
+    inside: Vec<Span>,
+    outside: Vec<Span>,
+}
+
+impl Edge {
+    fn new(spacing: f32) -> Self {
+        let ring = |from: f32, to: f32| {
+            let (sin, cos) = 22f32.to_radians().sin_cos();
+            let d = move |x: f32, y: f32| {
+                ((x * cos - y * sin) / (HEAD.0 * spacing)).hypot((x * sin + y * cos) / (HEAD.1 * spacing))
+            };
+            spans((1.5 * spacing) as i32, move |x, y| (from..to).contains(&d(x, y)))
+        };
+        Self {
+            inside: ring(0.8, 1.0),
+            outside: ring(1.0, 1.2),
+        }
+    }
+
+    fn sharpness(&self, staff: &CleanStaff, x: f32, y: f32) -> f32 {
+        staff.cover.mean(x, y, &self.inside) - staff.cover.mean(x, y, &self.outside)
+    }
+}
 
 /// Symbols that are detected before the heads. No head is searched inside of them.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -86,6 +152,7 @@ pub struct Known {
     pub accidentals: Vec<Accidental>,
     pub rests: Vec<Rest>,
     pub meter: Option<Meter>,
+    pub clefs: Vec<Clef>,
 }
 
 impl Known {
@@ -98,6 +165,7 @@ impl Known {
             accidentals: self.accidentals.iter().filter(|a| near(a.staff)).copied().collect(),
             rests: self.rests.iter().filter(|r| near(r.staff)).copied().collect(),
             meter: self.meter.clone(),
+            clefs: self.clefs.iter().filter(|c| c.staff == staff).copied().collect(),
         }
     }
 
@@ -118,7 +186,23 @@ pub fn detect_heads(staves: &[CleanStaff], known: &Known) -> Vec<NoteHead> {
 /// Heads in the view of one staff. `known`: see [`Known::around`].
 pub(crate) fn heads_on_staff(staves: &[CleanStaff], i: usize, known: &Known) -> Vec<NoteHead> {
     let bars = known.barlines.iter().filter(|b| b.staff == i).copied().collect();
-    let mut found = StaffFinder::new(&staves[i], i, bars, &known.dynamics).find(known);
+    let mut finder = StaffFinder::new(&staves[i], i, bars, &known.dynamics);
+    let clef = known.clefs.iter().map(|c| c.end + 0.5 * finder.s);
+    finder.first_x = clef.fold(finder.first_x, f32::max);
+    let mut found = finder.find(known);
+    // The stem of a flat above a head looks like a second stem.
+    let spacing = |x: f32| staves[i].staff.spacing_at(x);
+    let twin = |a: &NoteHead| found.iter().any(|b| a.stem != b.stem && unison(a, b, spacing(a.x)));
+    let from_sign = |h: &NoteHead| {
+        let end = h.stem_end.unwrap_or((h.x, h.y));
+        twin(h)
+            && [0.0, 0.5]
+                .iter()
+                .any(|d| known.on_sign((end.0, end.1 + d * spacing(h.x))))
+    };
+    let from_sign: Vec<bool> = found.iter().map(from_sign).collect();
+    let mut signs = from_sign.into_iter();
+    found.retain(|_| !signs.next().unwrap());
     found.retain(|h| !known.on_sign((h.x, h.y)) && !known.dynamics.iter().any(|d| d.contains(h.x, h.y)));
     found
 }
@@ -130,6 +214,12 @@ pub(crate) fn merge_heads(found: Vec<Vec<NoteHead>>, staves: &[CleanStaff], barl
         h.measure = measure_index(barlines, h.staff, h.x);
     }
     heads
+}
+
+/// A head with a stem up and another one down stands for the notes of two voices.
+pub(crate) fn unison(a: &NoteHead, b: &NoteHead, spacing: f32) -> bool {
+    let voices = a.stem.is_some() && b.stem.is_some() && a.stem != b.stem;
+    voices && a.step == b.step && a.size == b.size && (a.x - b.x).abs() < 0.3 * spacing
 }
 
 /// Notes between two staves show up in both staff images; the one with fewer ledger lines wins.
@@ -164,10 +254,15 @@ struct Stem {
 
 /// Areas of a head and its surroundings as rows of pixels.
 pub(crate) struct Template {
+    /// 1, less for cue notes
     size: f32,
+    /// Width compared with a normal head of this size.
+    width: f32,
     pub inside: Vec<Span>,
     core: Vec<Span>,
     rim: Vec<Span>,
+    /// Hollow heads can be printed larger than the filled ones.
+    wide_rim: Vec<Span>,
     /// To the left and right of the head.
     pub left: Vec<Span>,
     pub right: Vec<Span>,
@@ -191,9 +286,11 @@ impl Template {
         let reach = (1.8 * rx) as i32 + 1;
         Self {
             size,
+            width: if a > HEAD.0 && b < WHOLE.1 { a / HEAD.0 } else { 1.0 },
             inside: spans(reach, |x, y| d(x, y) <= 0.9),
             core: spans(reach, |x, y| d(x, y) <= 0.65),
             rim: spans(reach, |x, y| (0.75..=1.0).contains(&d(x, y))),
+            wide_rim: spans(reach, |x, y| (0.82..=1.08).contains(&d(x, y))),
             left: spans(reach, |x, y| side(-x, y)),
             right: spans(reach, side),
             left_corners: spans(reach, |x, y| x < 0.0 && corner(x, y)),
@@ -210,6 +307,9 @@ struct Hit {
     score: f32,
 }
 
+/// Stem with its heads.
+type Chord = (Stem, Vec<NoteHead>);
+
 struct StaffFinder<'a> {
     staff: &'a CleanStaff,
     bars: Vec<Barline>,
@@ -217,6 +317,7 @@ struct StaffFinder<'a> {
     s: f32,
     normal: Template,
     cue: Template,
+    wide: Template,
     whole: Template,
     steps: std::ops::RangeInclusive<i32>,
     first_x: f32,
@@ -231,6 +332,8 @@ const MIN_WHOLE: f32 = 0.8;
 const MIN_CUE: f32 = 0.86;
 /// Minimum ink coverage of the rim around the hole of half and whole notes.
 const MIN_RIM: f32 = 0.7;
+/// The hole of a whole note has a thicker rim on the sides than above and below.
+const MIN_WHOLE_RIM: f32 = 0.6;
 /// Coverage from which a pixel can belong to a stem. Thin strokes are pale in blurred photos.
 const MIN_INK: f32 = 0.3;
 
@@ -240,9 +343,10 @@ impl<'a> StaffFinder<'a> {
         let reach = (staff.ink.height() as f32 / s) as i32 - 1;
         let first_x = (DewarpOptions::default().margin_x + CLEF_WIDTH) * s;
         Self {
-            normal: Template::normal(s),
-            cue: Template::new(HEAD, CUE_SIZE, 22.0, s),
-            whole: Template::new(WHOLE, 1.0, 0.0, s),
+            normal: Template::normal(s * staff.head_size),
+            cue: Template::new(HEAD, CUE_SIZE, 22.0, s * staff.head_size),
+            wide: Template::new(WIDE_HALF, 1.0, 14.0, s * staff.head_size),
+            whole: Template::new(WHOLE, 1.0, 0.0, s * staff.head_size),
             steps: -reach..=reach,
             staff,
             bars,
@@ -257,11 +361,17 @@ impl<'a> StaffFinder<'a> {
         let mut found: Vec<NoteHead> = Vec::new();
         let strokes = self.strokes();
         let mut stems = without_accidentals(&strokes, self.s);
-        stems.retain(|m| !self.on_barline(m.x) && !self.in_sign(m, known));
-        for stem in &stems {
-            for head in self.heads_on(stem) {
-                self.merge(&mut found, head);
+        stems.retain(|m| !self.on_barline(m.x) && (!self.in_sign(m, known) || self.is_flagged_note(m, known)));
+        let mut chords: Vec<Chord> = stems.iter().map(|&stem| (stem, self.heads_on(&stem))).collect();
+        self.divide_voices(&mut chords);
+        // Seconds between two voices replace whatever else was seen on their common stem.
+        for (stem, heads) in &mut chords {
+            if let Some(pair) = self.second_between_voices(stem) {
+                *heads = pair;
             }
+        }
+        for head in chords.into_iter().flat_map(|(_, heads)| heads) {
+            self.merge(&mut found, head);
         }
         for head in self.whole_notes(&strokes) {
             self.merge(&mut found, head);
@@ -276,8 +386,91 @@ impl<'a> StaffFinder<'a> {
         // Map back to the page only at the end; up to here the coordinates belong to the staff image.
         for h in &mut found {
             (h.x, h.y) = self.staff.geometry.to_page(h.x, h.y);
+            h.stem_end = h.tip.map(|(x, y)| self.staff.geometry.to_page(x, y));
         }
         found
+    }
+
+    /// Two voices a second apart: the upper head left of the stem that goes up, the lower one right of the stem that
+    /// goes down. Both stems look like a single stroke with the heads in the middle.
+    fn second_between_voices(&self, stem: &Stem) -> Option<Vec<NoteHead>> {
+        const MIN_FREE: f32 = 2.2;
+        let (s, t) = (self.s, &self.normal);
+        let offset = 0.55 * s * self.staff.head_size;
+        if stem.bottom - stem.top < (2.0 * MIN_FREE + 0.5) * s || stem.x - offset < self.first_x {
+            return None;
+        }
+        let good = |h: &Hit| h.score >= MIN_SCORE && self.has_ledgers(h, t);
+        let pairs = self.steps.clone().filter_map(|step| {
+            let (upper, lower) = (self.staff.step_y(step), self.staff.step_y(step - 1));
+            if upper - stem.top < MIN_FREE * s || stem.bottom - lower < MIN_FREE * s {
+                return None;
+            }
+            let left = Some(self.match_step(t, step, stem.x - offset, true)).filter(good)?;
+            let right = Some(self.match_step(t, step - 1, stem.x + offset, false)).filter(good)?;
+            // A chord has heads on further steps, and a beam or slur is wider than two heads.
+            let alone = |x: f32, far_left: bool, step: i32| self.match_step(t, step, x, far_left).score < MIN_SCORE;
+            let single = alone(stem.x - offset, true, step + 2) && alone(stem.x + offset, false, step - 3);
+            single.then_some((left, right))
+        });
+        let (left, right) = pairs.max_by(|a, b| (a.0.score + a.1.score).total_cmp(&(b.0.score + b.1.score)))?;
+        let note = |h: &Hit, direction: StemDirection, tip: f32| NoteHead {
+            tip: Some((stem.x, tip)),
+            ..self.note(h, t, Some(direction))
+        };
+        Some(vec![
+            note(&left, StemDirection::Up, stem.top),
+            note(&right, StemDirection::Down, stem.bottom),
+        ])
+    }
+
+    /// Where two voices sing together, the stem of the upper voice also touches the head of the lower one and the
+    /// other way round. The upper heads belong to the stem that goes up.
+    fn divide_voices(&self, chords: &mut [Chord]) {
+        let s = self.s;
+        let goes = |c: &Chord, d: StemDirection| c.1.first().is_some_and(|h| h.stem == Some(d) && h.size >= 1.0);
+        for i in 0..chords.len() {
+            if !goes(&chords[i], StemDirection::Up) {
+                continue;
+            }
+            let shared = |a: &NoteHead, b: &NoteHead| a.step == b.step && (a.x - b.x).abs() < 0.5 * s;
+            let other = (0..chords.len()).find(|&k| {
+                goes(&chords[k], StemDirection::Down)
+                    && (chords[k].0.x - chords[i].0.x).abs() < 1.8 * s
+                    && chords[i].1.iter().any(|a| chords[k].1.iter().any(|b| shared(a, b)))
+            });
+            let Some(k) = other else { continue };
+            let mut all = chords[i].1.clone();
+            all.extend(
+                chords[k]
+                    .1
+                    .iter()
+                    .filter(|b| !chords[i].1.iter().any(|a| shared(a, b)))
+                    .cloned(),
+            );
+            all.sort_by(|a, b| a.y.total_cmp(&b.y));
+            if all.len() < 2 {
+                continue;
+            }
+            // Both stems start at the heads of their own voice.
+            let (up, down) = (chords[i].0, chords[k].0);
+            let distance = |cut: usize| (up.bottom - all[cut - 1].y).abs() + (down.top - all[cut].y).abs();
+            let gap = |cut: usize| all[cut].y - all[cut - 1].y;
+            let cut = (1..all.len())
+                .min_by(|&a, &b| (distance(a) - 0.5 * gap(a)).total_cmp(&(distance(b) - 0.5 * gap(b))))
+                .unwrap();
+            let own = |heads: &[NoteHead], direction: StemDirection, tip: (f32, f32)| -> Vec<NoteHead> {
+                let own = heads.iter().cloned();
+                own.map(|h| NoteHead {
+                    stem: Some(direction),
+                    tip: Some(tip),
+                    ..h
+                })
+                .collect()
+            };
+            chords[i].1 = own(&all[..cut], StemDirection::Up, (up.x, up.top));
+            chords[k].1 = own(&all[cut..], StemDirection::Down, (down.x, down.bottom));
+        }
     }
 
     /// Is the head really the gap between two flags of the note? The curve of the flag passes for its stem.
@@ -286,7 +479,13 @@ impl<'a> StaffFinder<'a> {
             return false;
         };
         let (hy, ny) = (head.view.1, note.view.1);
-        let kinds = head.kind[0].value == HeadKind::Hollow && note.kind[0].value == HeadKind::Filled;
+        let hit = Hit {
+            step: head.step,
+            x: head.view.0,
+            y: head.view.1,
+            score: head.score,
+        };
+        let kinds = self.white(&hit, &self.normal) > MIN_HOLE && note.kind[0].value == HeadKind::Filled;
         let shorter = (own - hy).abs() < (tip - ny).abs();
         let beside = (0.0..1.3 * self.s).contains(&(head.view.0 - x));
         let between = (hy - tip) * (hy - ny) < 0.0 && (hy - ny).abs() > 0.9 * self.s;
@@ -301,6 +500,18 @@ impl<'a> StaffFinder<'a> {
         on_sign((stem.top + margin).min(stem.bottom)) && on_sign((stem.bottom - margin).max(stem.top))
     }
 
+    /// A stem with its flag can look like a flat, but only a poor one, and it has a head.
+    fn is_flagged_note(&self, stem: &Stem, known: &Known) -> bool {
+        const MAX_SIGN: f32 = 0.4;
+        const MIN_HEAD: f32 = 0.95;
+        let middle = self.staff.geometry.to_page(stem.x, (stem.top + stem.bottom) / 2.0);
+        let mut signs = known.accidentals.iter().filter(|a| a.contains(middle.0, middle.1));
+        let sure = |h: &NoteHead| h.score >= MIN_HEAD && h.kind[0].value == HeadKind::Filled;
+        signs.all(|a| a.kind == AccidentalKind::Flat && a.score < MAX_SIGN && !a.manual)
+            && !known.rests.iter().any(|r| r.contains(middle.0, middle.1))
+            && self.heads_on(stem).iter().any(sure)
+    }
+
     fn on_barline(&self, u: f32) -> bool {
         let m = 0.2 * self.s;
         self.bars.iter().any(|b| (b.u0 - m..b.u1 + m).contains(&u))
@@ -312,7 +523,8 @@ impl<'a> StaffFinder<'a> {
         let clash = |k: &NoteHead| {
             // Two heads on the same step do not overlap; a head and its dot can look like a second, hollow one.
             let reach = if k.step == head.step { 1.0 } else { 0.7 };
-            (k.x - head.x).abs() < reach * s * k.size.min(head.size) && (k.step - head.step).abs() <= 1
+            let near = (k.x - head.x).abs() < reach * s * k.size.min(head.size) && (k.step - head.step).abs() <= 1;
+            near && !unison(k, &head, s)
         };
         if found.iter().any(|k| clash(k) && k.score >= head.score) {
             return;
@@ -368,7 +580,9 @@ impl<'a> StaffFinder<'a> {
                     .filter(|&y| (x - 1..=x + 1).any(|x| self.thin(x, y)))
                     .count();
                 if (end - start) as f32 >= MIN_STROKE * self.s && thin_rows as f32 >= MIN_THIN * self.s {
-                    let weight = (start..=end).filter(|&y| self.thin(x, y)).count();
+                    let thin = (start..=end).filter(|&y| self.thin(x, y));
+                    // Pale pixels count less, but the darkest ones must not outweigh the length.
+                    let weight = thin.map(|y| (100.0 * cover.at(x, y).min(0.5)) as usize).sum();
                     columns.push(Column {
                         stem: Stem {
                             x: x as f32 + 0.5,
@@ -393,11 +607,31 @@ impl<'a> StaffFinder<'a> {
         stems
     }
 
+    /// White share in the middle of a head.
+    fn white(&self, h: &Hit, t: &Template) -> f32 {
+        1.0 - self.staff.cover.mean(h.x, h.y, &t.core)
+    }
+
+    /// How much brighter is the middle of a head than its rim? Filled heads are pale all over in some scans.
+    fn hole(&self, h: &Hit, t: &Template) -> f32 {
+        const MIN_INK: f32 = 0.85;
+        let rim = [&t.rim, &t.wide_rim].map(|area| self.staff.cover.mean(h.x, h.y, area));
+        let paper = 1.0 - self.staff.cover.mean(h.x, h.y, &t.core) / rim[0].max(rim[1]).max(MIN_INK);
+        paper.min(self.white(h, t)).max(0.0)
+    }
+
+    /// Extra tolerance for blurred images, in staff spacings.
+    fn play(&self) -> f32 {
+        (0.6 * (self.staff.line_widths[0] / self.s - 0.25)).clamp(0.0, 0.12)
+    }
+
     /// Is the dark run at this pixel narrow enough for a stem?
     fn thin(&self, x: usize, y: usize) -> bool {
         const MAX_WIDTH: f32 = 0.32;
+        /// Compared with the staff lines, which are blurred just as much.
+        const MAX_RATIO: f32 = 1.5;
         let n = self.runs[y * self.staff.cover.width() + x] as f32;
-        n > 0.0 && n <= (MAX_WIDTH * self.s).max(3.0)
+        n > 0.0 && n <= (MAX_WIDTH * self.s).max(MAX_RATIO * self.staff.line_widths[0] + 1.0)
     }
 
     /// Next to the last head, a stem is a thin line. Rests and letters are thick there.
@@ -436,7 +670,11 @@ impl<'a> StaffFinder<'a> {
                 let mut inside = self.staff.cover_solid.mean(x, y, &t.inside);
                 // Small gaps in the rim let the hole leak, so that it is not filled. Then the rim alone counts.
                 if 1.0 - self.staff.cover.mean(x, y, &t.core) > 0.35 {
-                    let rim = self.staff.cover.mean(x, y, &t.rim);
+                    let rim = self
+                        .staff
+                        .cover
+                        .mean(x, y, &t.rim)
+                        .max(self.staff.cover.mean(x, y, &t.wide_rim));
                     inside = inside.max(rim + 0.1);
                     // Gaps between other symbols can be filled as well, but have no rim.
                     if rim < MIN_RIM {
@@ -467,7 +705,10 @@ impl<'a> StaffFinder<'a> {
     fn heads_on(&self, stem: &Stem) -> Vec<NoteHead> {
         let mut best: (f32, Vec<NoteHead>) = (0.0, Vec::new());
         for direction in [StemDirection::Up, StemDirection::Down] {
-            for t in [&self.normal, &self.cue] {
+            for t in [&self.normal, &self.cue, &self.wide] {
+                if t.width > 1.0 && best.0 > 0.0 {
+                    continue;
+                }
                 let hits = self.chord(stem, direction, t);
                 if hits.is_empty() {
                     continue;
@@ -503,7 +744,8 @@ impl<'a> StaffFinder<'a> {
         if stem.bottom - stem.top < min_length * s {
             return Vec::new();
         }
-        let offset = 0.55 * t.size * s;
+        let wide = t.width > 1.0;
+        let offset = 0.55 * t.width * t.size * s * self.staff.head_size;
         let (main_x, other_x) = if up {
             (stem.x - offset, stem.x + offset)
         } else {
@@ -518,9 +760,10 @@ impl<'a> StaffFinder<'a> {
         } else {
             (stem.top, stem.bottom)
         };
+        let reach = (0.7 + 2.0 * self.play()) * s;
         let usable = |step: i32| {
             let y = self.staff.step_y(step);
-            y > stem.top - 0.7 * s && y < stem.bottom + 0.7 * s && (y - free).abs() >= min_free * s
+            y > stem.top - reach && y < stem.bottom + reach && (y - free).abs() >= min_free * s
         };
         let steps: Vec<i32> = self.steps.clone().filter(|&k| usable(k)).collect();
         let score = |x: f32, far_left: bool| -> Vec<Option<Hit>> {
@@ -532,15 +775,36 @@ impl<'a> StaffFinder<'a> {
                 .collect()
         };
         let mut main = independent(&score(main_x, up));
+        // Every normal head also contains a cue head.
+        let normal = |h: &Hit| {
+            let reach = (0.4 * s) as i32;
+            (-reach..=reach).step_by(2).any(|dy| {
+                (-4..=4).step_by(2).any(|dx| {
+                    self.staff
+                        .cover_solid
+                        .mean(h.x + dx as f32, h.y + dy as f32, &self.normal.inside)
+                        >= 0.93
+                })
+            })
+        };
+        if t.size < 1.0 && main.iter().any(normal) {
+            return Vec::new();
+        }
         // The gap between two flags looks like a hollow head at the wrong end of the stem.
-        let white = |h: &Hit| 1.0 - self.staff.cover.mean(h.x, h.y, &t.core);
+        let white = |h: &Hit| self.white(h, t);
+        if wide {
+            main.retain(|h| white(h) >= MIN_WIDE_HOLE);
+        }
         let far = |h: &&Hit| (h.y - end).abs();
         let filled = main
             .iter()
             .min_by(|a, b| far(a).total_cmp(&far(b)))
             .is_some_and(|h| white(h) <= MIN_HOLE);
         main.retain(|h| !filled || white(h) <= MIN_HOLE);
-        if !main.iter().any(|h| (h.y - end).abs() <= END_TOLERANCE * s) {
+        if !main
+            .iter()
+            .any(|h| (h.y - end).abs() <= (END_TOLERANCE + 2.0 * self.play()) * s)
+        {
             return Vec::new();
         }
         let short = |h: &Hit| stem.bottom - stem.top < 2.3 * s || (h.y - free).abs() < 1.6 * s;
@@ -555,6 +819,7 @@ impl<'a> StaffFinder<'a> {
             .into_iter()
             .flatten()
             .filter(|h| !filled || white(h) <= MIN_HOLE)
+            .filter(|h| !wide || white(h) >= MIN_WIDE_HOLE)
         {
             if main.iter().any(|m| (m.step - h.step).abs() == 1) && !main.iter().any(|m| m.step == h.step) {
                 hits.push(h);
@@ -575,14 +840,15 @@ impl<'a> StaffFinder<'a> {
         const MIN_SHARE: f32 = 0.75;
         /// Thin lines are pale in blurred photos; this much ink counts as a complete line.
         const FULL: f32 = 0.4;
-        let half = (0.75 * t.size * self.s) as i32;
+        let size = t.size * t.width;
+        let half = (0.75 * size * self.s) as i32;
         let sign = h.step.signum();
         (6..=h.step.abs()).step_by(2).all(|k| {
             let y = self.staff.step_y(k * sign);
             let on_head = k == h.step.abs();
             let covered = (-half..=half)
                 // If the head is on the line, only the protruding ends count.
-                .filter(|dx| !on_head || dx.abs() as f32 > 0.62 * t.size * self.s)
+                .filter(|dx| !on_head || dx.abs() as f32 > 0.62 * size * self.s)
                 .map(|dx| {
                     let x = (h.x as i32 + dx).clamp(0, self.staff.ink.width() as i32 - 1) as usize;
                     let reach = (0.16 * self.s) as i32;
@@ -598,9 +864,9 @@ impl<'a> StaffFinder<'a> {
     }
 
     fn note(&self, h: &Hit, t: &Template, stem: Option<StemDirection>) -> NoteHead {
-        let white = 1.0 - self.staff.cover.mean(h.x, h.y, &t.core);
+        let white = self.hole(h, t);
         // Filled heads have a few white pixels at most, hollow ones a clear hole.
-        let hollow = 1.0 / (1.0 + (-(white - MIN_HOLE) / 0.025).exp());
+        let hollow = 1.0 / (1.0 + (-(white - MIN_BRIGHTER) / 0.025).exp());
         let mut kind = match stem {
             Some(_) => vec![
                 Candidate {
@@ -634,6 +900,7 @@ impl<'a> StaffFinder<'a> {
             alternative: None,
             view: (h.x, h.y),
             tip: None,
+            stem_end: None,
             score: h.score.clamp(0.0, 1.0),
             manual: false,
         }
@@ -643,38 +910,41 @@ impl<'a> StaffFinder<'a> {
     fn whole_notes(&self, strokes: &[Stem]) -> Vec<NoteHead> {
         let t = &self.whole;
         let s = self.s;
-        let mut out: Vec<NoteHead> = Vec::new();
+        // Score with and without the ink above and below, which can belong to another whole note.
+        let mut hits: Vec<(Hit, f32)> = Vec::new();
         for step in self.steps.clone() {
             let y = self.staff.step_y(step);
             if y < s || y > self.staff.ink.height() as f32 - s {
                 continue;
             }
-            let mut x = self.first_x;
-            while x < self.staff.ink.width() as f32 - s {
+            for x in self.first_x as i32..(self.staff.ink.width() as f32 - s) as i32 {
+                let x = x as f32;
+                let mean = |area: &[Span]| self.staff.cover.mean(x, y, area);
                 let inside = self.staff.cover_solid.mean(x, y, &t.inside);
                 if inside < MIN_WHOLE {
-                    x += 1.0;
                     continue;
                 }
-                let sides = self
-                    .staff
-                    .cover
-                    .mean(x, y, &t.left)
-                    .max(self.staff.cover.mean(x, y, &t.right));
-                let corners = [&t.left_corners, &t.right_corners].map(|c| self.staff.cover_solid.mean(x, y, c));
-                let score = inside - 0.6 * sides - 0.4 * corners[0].max(corners[1]);
-                let white = 1.0 - self.staff.cover.mean(x, y, &t.core);
-                let rim = self.staff.cover.mean(x, y, &t.rim);
-                if score >= MIN_WHOLE && (0.12..0.8).contains(&white) && rim >= MIN_RIM {
-                    let h = Hit { step, x, y, score };
-                    let stemmed = strokes
-                        .iter()
-                        .any(|m| (m.x - x).abs() < 1.1 * s && m.top - 0.5 * s < y && m.bottom + 0.5 * s > y);
-                    if !stemmed && self.has_ledgers(&h, t) {
-                        self.merge(&mut out, self.note(&h, t, None));
-                    }
+                let alone = inside - 0.6 * mean(&t.left).max(mean(&t.right));
+                if alone < MIN_WHOLE || !(0.12..0.8).contains(&(1.0 - mean(&t.core))) || mean(&t.rim) < MIN_WHOLE_RIM {
+                    continue;
                 }
-                x += 1.0;
+                let corners = [&t.left_corners, &t.right_corners].map(|c| self.staff.cover_solid.mean(x, y, c));
+                let score = alone - 0.4 * corners[0].max(corners[1]);
+                let h = Hit { step, x, y, score };
+                let on_stroke = |m: &Stem| (m.x - x).abs() < 1.1 * s && m.top - 0.5 * s < y && m.bottom + 0.5 * s > y;
+                if !strokes.iter().any(on_stroke) && self.has_ledgers(&h, t) {
+                    hits.push((h, alone));
+                }
+            }
+        }
+        let mut out: Vec<NoteHead> = Vec::new();
+        for (h, alone) in &hits {
+            let stacked = |o: &(Hit, f32)| (o.0.step - h.step).abs() == 2 && (o.0.x - h.x).abs() < 0.15 * s;
+            if h.score >= MIN_WHOLE {
+                self.merge(&mut out, self.note(h, t, None));
+            } else if hits.iter().any(stacked) {
+                let score = alone.min(0.9);
+                self.merge(&mut out, self.note(&Hit { score, ..*h }, t, None));
             }
         }
         out
@@ -712,6 +982,13 @@ fn run_widths(staff: &CleanStaff, dynamics: &[Dynamic]) -> Vec<u16> {
             }
             (start..x).for_each(|i| out[y * w + i] = (x - start) as u16);
             x += 1;
+        }
+        // Pale stems of old prints and photos
+        let reach = (0.3 * staff.spacing) as usize;
+        for x in (0..w).filter(|_| cover.known(y)) {
+            if out[y * w + x] == 0 && cover.stroke(x, y, MIN_INK, reach) {
+                out[y * w + x] = 1;
+            }
         }
         if !dynamics.is_empty() {
             for x in (0..w)

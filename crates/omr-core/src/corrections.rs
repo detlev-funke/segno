@@ -473,6 +473,7 @@ pub(crate) fn notes(heads: &mut Vec<NoteHead>, changes: &[Change<NoteAt>], views
             alternative: None,
             view: at,
             tip,
+            stem_end: None,
             score: 1.0,
             manual: true,
         })
