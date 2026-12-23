@@ -37,6 +37,8 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
         if old {
             stems.iter_mut().for_each(|stem| marks.reach_beam(stem));
             marks.follow_beams(&mut stems);
+        } else {
+            marks.end_at_beams(&mut stems);
         }
         let beams = marks.beams(&stems);
         for (k, stem) in stems.iter().enumerate() {
@@ -50,11 +52,12 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             let end = stem.head - stem.sign * 0.9 * s;
             let right = stem.x + if beams[k].count == 0 && count > 0 { 1.2 } else { 0.2 } * s;
             occupied.push([stem.x - 0.2 * s, stem.tip.min(end), right, stem.tip.max(end)]);
+            let ys = || stem.heads.iter().map(|&h| heads[h].view.1);
             occupied.push([
                 stem.x - 0.25 * s,
-                stem.tip.min(stem.head),
+                ys().fold(stem.tip, f32::min),
                 stem.x + 0.25 * s,
-                stem.tip.max(stem.head),
+                ys().fold(stem.tip, f32::max),
             ]);
             for &h in stem.heads.iter().filter(|&&h| !heads[h].manual).collect::<Vec<_>>() {
                 let filled = heads[h].kind[0].value == HeadKind::Filled;
@@ -267,6 +270,15 @@ struct Stem {
     heads: Vec<usize>,
 }
 
+impl Stem {
+    /// Can the other stem be the neighbor at a beam? `s`: staff spacing.
+    fn may_share_beam(&self, other: &Stem, s: f32) -> bool {
+        // Small notes can form a voice of their own above the others.
+        let same_voice = (self.size < 0.9) == (other.size < 0.9) || (self.tip - other.tip).abs() < 2.5 * s;
+        self.sign == other.sign && (other.x - self.x).abs() > 0.6 * s && same_voice
+    }
+}
+
 /// Stems of the staff from left to right.
 fn stems(staff: &CleanStaff, index: usize, heads: &[NoteHead]) -> Vec<Stem> {
     let mut out: Vec<Stem> = Vec::new();
@@ -362,6 +374,52 @@ impl Marks<'_> {
         }
     }
 
+    /// Lyrics or the notes of another staff can seem to prolong a stem beyond its beam. The neighbor shows where it ends.
+    fn end_at_beams(&self, stems: &mut [Stem]) {
+        const MAX_LENGTH: f32 = 10.0;
+        const MAX_SLOPE: f32 = 0.3;
+        const MIN_BEYOND: f32 = 0.6;
+        let s = self.staff.spacing;
+        let near = |stems: &[Stem], i: usize, right: bool| {
+            let a = &stems[i];
+            let fits = |k: &usize| a.may_share_beam(&stems[*k], s);
+            let k = if right {
+                (i + 1..stems.len()).find(fits)
+            } else {
+                (0..i).rev().find(fits)
+            };
+            k.filter(|&k| (stems[k].x - a.x).abs() < MAX_LENGTH * s)
+        };
+        let n = stems.len();
+        for (from, right) in (0..n).map(|i| (i, true)).chain((0..n).rev().map(|i| (i, false))) {
+            let Some(to) = near(stems, from, right) else { continue };
+            let (a, b) = (&stems[from], &stems[to]);
+            let (left, last) = if right { (a, b) } else { (b, a) };
+            if self.bars.iter().any(|m| m.u0 > left.x && m.u1 < last.x)
+                || self.levels((left.x, left.tip), (last.x, last.tip), a.sign, a.size).0 > 0
+            {
+                continue;
+            }
+            let half = self.offset(0, a.size) * a.sign;
+            let beyond = MIN_BEYOND * s;
+            let steps = (MAX_SLOPE * (a.x - b.x).abs()) as i32;
+            let margin = if right { 0.2 } else { -0.2 } * s;
+            // The straightest band first
+            let mut slopes: Vec<i32> = (-steps..=steps).collect();
+            slopes.sort_by_key(|d| d.abs());
+            let found = slopes.into_iter().find_map(|d| {
+                let tip = a.tip + d as f32;
+                let fits = a.sign * (tip - b.tip) >= beyond && a.sign * (b.head - tip) > 1.5 * s;
+                let at = |x: f32| a.tip + half + d as f32 * (x - a.x) / (b.x - a.x);
+                let (x0, x1) = (a.x + margin, b.x - margin);
+                (fits && self.is_band((x0, at(x0)), (x1, at(x1)), a.size)).then_some(tip)
+            });
+            if let Some(tip) = found {
+                stems[to].tip = tip;
+            }
+        }
+    }
+
     /// Stems of old prints often end a little before their beam.
     fn reach_beam(&self, stem: &mut Stem) {
         const REACH: f32 = 1.1;
@@ -387,7 +445,7 @@ impl Marks<'_> {
         let mut sides = vec![[(0u32, 0.0f32, 0.0f32); 2]; stems.len()];
         for i in 0..stems.len() {
             let a = &stems[i];
-            let next = (i + 1..stems.len()).find(|&j| stems[j].sign == a.sign && stems[j].x - a.x > 0.6 * s);
+            let next = (i + 1..stems.len()).find(|&j| a.may_share_beam(&stems[j], s));
             let Some(j) = next else { continue };
             let b = &stems[j];
             let crosses = self.bars.iter().any(|m| m.u0 > a.x && m.u1 < b.x);
@@ -411,11 +469,13 @@ impl Marks<'_> {
             // In small images the outermost beam is often too pale, and the one that was found is the second.
             let start = if self.coarse { self.offset(0, stem.size) } else { start };
             let mut last = start + count.saturating_sub(1) as f32 * BEAM_DISTANCE * stem.size * s;
+            // The head at the end of a short stem is not a beam.
+            let room = (stem.head - stem.tip).abs() - 0.75 * stem.size * s;
             while count > 0 && (count as usize) < MAX_BEAMS {
                 let hook = |side: f32, slope: f32| {
                     let (x0, x1) = (stem.x + side * 0.2 * s, stem.x + side * 0.7 * s * stem.size);
                     let at = |x: f32, d: f32| stem.tip + stem.sign * d + slope * (x - stem.x);
-                    let band = |d: &f32| self.is_band((x0, at(x0, *d)), (x1, at(x1, *d)), stem.size);
+                    let band = |d: &f32| *d < room && self.is_band((x0, at(x0, *d)), (x1, at(x1, *d)), stem.size);
                     let next = last + BEAM_DISTANCE * stem.size * s;
                     let step = |i: i32| next + i as f32 * 0.06 * s;
                     // Thick beams are further apart, but then the space between them has to be visible.
@@ -683,6 +743,7 @@ impl Marks<'_> {
         // Right edge of the line, its last row and the number of rows.
         let mut line: Option<(i32, i32, u32)> = None;
         let mut edge: Option<(i32, i32)> = None;
+        let mut narrowest = i32::MAX;
         for d in 0..((stem.head - stem.tip).abs() - 0.4 * s).max(0.0) as i32 {
             let y = stem.tip + stem.sign * d as f32;
             if y < 0.0 || y as usize >= cover.height() || !cover.known(y as usize) {
@@ -707,6 +768,19 @@ impl Marks<'_> {
                 edge = None;
                 continue;
             };
+            narrowest = narrowest.min(own);
+            // It can also have left the stem in rows that say nothing.
+            let left = edge
+                .filter(|&(x, last)| x >= narrowest + 2 && d - last > 2)
+                .and_then(|(x, last)| {
+                    let goes_on =
+                        |r: &&(i32, i32)| r.1 > x && r.1 <= x + 2 * (d - last) && ((r.1 - r.0) as f32) < 0.5 * s;
+                    runs.get(1).filter(goes_on)
+                });
+            if let Some(r) = left {
+                line = Some((r.1, d, 1));
+                continue;
+            }
             let grows = edge.is_some_and(|(x, last)| own - x <= 4 + 2 * (d - last));
             if grows && (0.35 * s..1.1 * s).contains(&(own as f32)) {
                 line = Some((own, d, 1));

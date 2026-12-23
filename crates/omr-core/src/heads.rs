@@ -495,6 +495,9 @@ impl<'a> StaffFinder<'a> {
         for (stem, heads) in chords.iter_mut().filter(|(_, heads)| heads.is_empty() && !known.old) {
             heads.extend(self.cross_on(stem));
         }
+        if !known.old {
+            self.without_heads_in_flags(&mut chords);
+        }
         self.divide_voices(&mut chords);
         if !known.old {
             self.halves_of_other_voice(&mut chords);
@@ -574,6 +577,35 @@ impl<'a> StaffFinder<'a> {
             h.stem_end = h.tip.map(|(x, y)| self.staff.geometry.to_page(x, y));
         }
         found
+    }
+
+    /// A flag at a stem down encloses white areas, and its outer side looks like the stem of another chord there.
+    fn without_heads_in_flags(&self, chords: &mut [Chord]) {
+        const MIN_BLACK: f32 = 0.85;
+        let s = self.s;
+        let flags: Vec<(f32, f32, f32)> = chords
+            .iter()
+            .filter(|(_, heads)| {
+                let black = |h: &NoteHead| {
+                    let down = h.stem == Some(StemDirection::Down) && h.size >= 1.0;
+                    down && h.kind[0].value == HeadKind::Filled && h.score >= MIN_BLACK
+                };
+                !heads.is_empty() && heads.iter().all(black)
+            })
+            .map(|(stem, heads)| (stem.x, heads.iter().map(|h| h.y).fold(f32::MIN, f32::max), stem.bottom))
+            .collect();
+        for (stem, heads) in chords.iter_mut() {
+            let own = |h: &NoteHead| h.stem == Some(StemDirection::Up);
+            let inside = |h: &NoteHead| {
+                let weak = h.kind[0].value == HeadKind::Hollow || h.score < MIN_BLACK;
+                let flag = |&(x, last, end): &(f32, f32, f32)| {
+                    let beside = (0.5 * s..1.4 * s).contains(&(stem.x - x));
+                    beside && h.y > last + 0.8 * s && h.y < end + 0.3 * s
+                };
+                weak && own(h) && flags.iter().any(flag)
+            };
+            heads.retain(|h| !inside(h));
+        }
     }
 
     /// The stem of a black head can touch a half note below or above it, which has its own stem in the other direction.
@@ -1075,11 +1107,34 @@ impl<'a> StaffFinder<'a> {
         best
     }
 
+    /// If only one head of a chord of half notes has the usual shape, the others may be steeper.
+    fn complete_with_steep(&self, stem: &Stem, best: &mut (f32, Vec<NoteHead>)) {
+        let (mean, heads) = best;
+        let hollow = |h: &NoteHead| h.kind[0].value == HeadKind::Hollow;
+        let [only] = heads.as_slice() else { return };
+        let (Some(direction), true) = (only.stem, hollow(only) && only.size >= 1.0) else {
+            return;
+        };
+        let hits = self.chord(stem, direction, &self.steep);
+        let steep = hits.iter().map(|h| h.score).sum::<f32>() / hits.len().max(1) as f32;
+        let all: Vec<NoteHead> = hits
+            .iter()
+            .map(|h| NoteHead {
+                tip: only.tip,
+                ..self.note(h, &self.steep, Some(direction))
+            })
+            .collect();
+        if hits.len() > 1 && steep > *mean && all.iter().all(hollow) && hits.iter().any(|h| h.step == only.step) {
+            (*mean, *heads) = (steep, all);
+        }
+    }
+
     fn heads_on(&self, stem: &Stem) -> Vec<NoteHead> {
         let mut best: (f32, Vec<NoteHead>) = (0.0, Vec::new());
         // Flags look like steep hollow heads, so the usual shape comes first in both directions.
         for shapes in [[&self.normal, &self.cue], [&self.wide, &self.steep]] {
             if best.0 > 0.0 {
+                self.complete_with_steep(stem, &mut best);
                 break;
             }
             let ways = [StemDirection::Up, StemDirection::Down].into_iter();
@@ -1089,7 +1144,9 @@ impl<'a> StaffFinder<'a> {
                     continue;
                 }
                 let mean = hits.iter().map(|h| h.score).sum::<f32>() / hits.len() as f32;
-                if mean > best.0 {
+                // A small head of the staff above or below at the end of a long stem does not outweigh a chord.
+                let single_cue = t.size < 1.0 && hits.len() == 1 && best.1.len() > 1;
+                if mean > best.0 + if single_cue { 0.1 } else { 0.0 } {
                     let tip = match direction {
                         StemDirection::Up => stem.top,
                         StemDirection::Down => stem.bottom,
@@ -1241,9 +1298,26 @@ impl<'a> StaffFinder<'a> {
         // Two hollow heads a third apart are black in between as well.
         let between = |h: &Hit| {
             let beyond = h.step + if up { -1 } else { 1 };
-            candidates.iter().flatten().any(|o| o.step == beyond && !black(o))
+            let sure = |o: &Hit| o.score >= 0.7 || o.score >= h.score - 0.1;
+            candidates
+                .iter()
+                .flatten()
+                .any(|o| o.step == beyond && !black(o) && sure(o))
         };
-        let sure = |h: &Hit| black(h) && h.score >= SURE && (h.y - end).abs() <= END_TOLERANCE * s && !between(h);
+        // The white area next to a flag is longer than a hollow head.
+        let flag = |h: &Hit| {
+            let beyond = if up { 1 } else { -1 };
+            (3..=5)
+                .map(|k| self.match_step(t, h.step + beyond * k, main_x, up))
+                .any(|o| o.score >= 0.6 && self.white(&o, t) >= 0.55)
+        };
+        // Right at the end of the stem, where the center of its first head belongs, a blurred one will do.
+        let sure = |h: &Hit| {
+            let distance = (h.y - end).abs() / s;
+            let blurred = || h.score >= 0.8 && distance <= 0.35 && flag(h);
+            let fits = h.score >= SURE && distance <= END_TOLERANCE || blurred();
+            black(h) && fits && !between(h)
+        };
         // The same where the stem runs on into the flag of the other voice: the white areas lie beyond the black heads.
         let runs_on = |h: &Hit| {
             let beyond = |o: &&Hit| !black(o) && (o.y - end).abs() < (h.y - end).abs();
