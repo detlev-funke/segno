@@ -236,8 +236,15 @@ pub fn to_json(page: &Page) -> String {
         Some(MeterSymbol::Cut) => "C|".into(),
         None => format!("{}/{}", m.beats, m.beat_type),
     });
+    let lyrics = page.lyrics.iter().map(|s| {
+        let syllabic = format!("{:?}", s.syllabic).to_lowercase();
+        json!({"sure": percent(s.score), "staff": s.staff, "verse": s.verse, "x": round(s.x), "y": round(s.y),
+            "w": round(2.0 * s.half_width), "h": round(2.0 * s.half_height), "text": s.text, "syllabic": syllabic,
+            "note": s.head})
+    });
+    let lyrics: Vec<Value> = lyrics.collect();
     let parts = page.systems.iter().map(|s| s.parts.len()).max().unwrap_or(0);
-    json!({"musicxml": to_musicxml(page), "hairpins": hairpins, "signatures": signatures, "changes": changes, "keys": page.keys, "parts": parts, "meter": meter, "measures": measures, "length": page.rhythm.length, "staves": staves, "barlines": barlines, "dynamics": dynamics, "accidentals": accidentals, "rests": rests,
+    json!({"musicxml": to_musicxml(page), "hairpins": hairpins, "signatures": signatures, "changes": changes, "keys": page.keys, "parts": parts, "lyrics": lyrics, "meter": meter, "measures": measures, "length": page.rhythm.length, "staves": staves, "barlines": barlines, "dynamics": dynamics, "accidentals": accidentals, "rests": rests,
         "notes": notes, "curves": curves})
     .to_string()
 }
