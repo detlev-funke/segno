@@ -365,7 +365,8 @@ impl<'a> Finder<'a> {
 
     /// Outer edge of a second line beside the stroke that is too pale or broken to be found by itself.
     fn faint_line(&self, stroke: &Stroke, side: f32) -> Option<f32> {
-        const DISTANCES: (f32, f32) = (0.4, 0.75);
+        // Stems of the last notes are further away.
+        const DISTANCES: (f32, f32) = (0.4, 0.7);
         const MIN_ROWS: f32 = 0.75;
         const MIN_INK: f32 = 0.2;
         const LEANS: [f32; 5] = [0.0, -0.15, 0.15, -0.3, 0.3];
@@ -435,7 +436,9 @@ impl<'a> Finder<'a> {
     fn has_dots(&self, edge: f32, side: f32) -> bool {
         // In small photos the dots are blurred.
         let min_dot = if self.small { 0.4 } else { 0.72 };
-        let steps = (0.25 * self.s) as i32..=(1.1 * self.s) as i32;
+        // There the second line is always known, so that the dots are close.
+        let reach = if self.small { 0.6 } else { 1.1 };
+        let steps = (0.25 * self.s) as i32..=(reach * self.s) as i32;
         let dot = |x: f32, step: i32| {
             (-2..=2).any(|dy| {
                 let y = self.staff.step_y(step) + dy as f32;
@@ -446,8 +449,17 @@ impl<'a> Finder<'a> {
         steps.into_iter().any(|d| {
             let x = edge + side * d as f32;
             // A thin line next to the thick one goes on in the other spaces.
-            let line = |step: i32| self.staff.cover.mean(x, self.staff.step_y(step), &self.dot) > 0.4;
-            (-1..=1).any(|shift| dot(x, 1) && dot(x + shift as f32, -1)) && !(line(3) && line(-3))
+            // In small photos it can be pale, but not much paler than what looks like dots.
+            let ink = |step: i32| self.staff.cover.mean(x, self.staff.step_y(step), &self.dot);
+            let max = if self.small {
+                0.4f32.min(0.5 * ink(1).min(ink(-1)))
+            } else {
+                0.4
+            };
+            let line = |step: i32| ink(step) > max;
+            // Two dots are about equally dark, unlike parts of flags and heads.
+            let alike = !self.small || ink(1).min(ink(-1)) >= 0.7 * ink(1).max(ink(-1));
+            alike && (-1..=1).any(|shift| dot(x, 1) && dot(x + shift as f32, -1)) && !(line(3) && line(-3))
         })
     }
 }
