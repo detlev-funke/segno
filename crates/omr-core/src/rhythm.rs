@@ -8,6 +8,7 @@ use crate::heads::{Alternative, HeadKind, NoteHead, StemDirection};
 use crate::rests::Rest;
 use crate::staff::Staff;
 use crate::systems::System;
+use std::cmp::Ordering;
 use std::ops::Range;
 
 /// Durations are counted in 768ths of a whole note, so that triplets come out even.
@@ -165,6 +166,13 @@ pub struct Printed {
     pub certain: bool,
 }
 
+/// Place and onset of everything in a measure that adds up.
+struct Reference {
+    staff: usize,
+    measure: usize,
+    onsets: Vec<(f32, u32)>,
+}
+
 /// Finds the length of the measures and corrects doubtful note values that contradict it.
 pub fn check_rhythm(
     staves: &[Staff],
@@ -307,6 +315,29 @@ pub fn check_rhythm(
         let begin = measures.iter().position(begins).filter(|_| own.len() == before.len())?;
         (m.check.measure == 0).then_some(begin)
     };
+    // Onsets in the measures that need no correction: what sounds together stands below each other.
+    let system_of = |staff: usize| systems.iter().position(|s| s.staves.contains(&staff));
+    let known: Vec<Reference> = measures
+        .iter()
+        .filter_map(|m| {
+            let n = length_at(m.check.staff).filter(|&n| fits(&m.events, n))?;
+            let onsets = onsets(&m.events, n, &staves[m.check.staff]);
+            let (staff, measure) = (m.check.staff, m.check.measure);
+            (onsets.len() > 1).then_some(Reference { staff, measure, onsets })
+        })
+        .collect();
+    // Number of staves that contradict these events.
+    let contradictions = |m: &Measure, events: &[Event], length: u32| {
+        let staff = &staves[m.check.staff];
+        let own = onsets(events, length, staff);
+        let same = |k: &&Reference| {
+            k.staff != m.check.staff && k.measure == m.check.measure && system_of(k.staff) == system_of(m.check.staff)
+        };
+        let others = known.iter().filter(same);
+        others
+            .filter(|k| disagree(&own, &k.onsets, staff.spacing_at(own.first().map_or(0.0, |o| o.0))))
+            .count()
+    };
     let mut joined: Vec<Option<Fit>> = vec![None; measures.len()];
     for (k, m) in measures.iter().enumerate() {
         let (Some(n), Some(begin)) = (length_at(m.check.staff), continued(m)) else {
@@ -326,7 +357,7 @@ pub fn check_rhythm(
         let fit = if fits(&events, n) {
             Fit::Exact
         } else if triplets(&events, n, heads, rests)
-            || correct(&all, n, heads, rests)
+            || correct_until(|e| fits(e, n), |_| 0, &all, heads, rests)
             || corrected_triplets(&events, n, heads, rests)
         {
             Fit::Corrected
@@ -340,9 +371,14 @@ pub fn check_rhythm(
             _ if joined.is_some() => joined.unwrap_or(Fit::Wrong),
             Some(n) if fits(&m.events, n) => Fit::Exact,
             Some(n) if held(&m.events, n).is_some() => Fit::Partial,
-            Some(n) if correct(&m.all, n, heads, rests) || triplets(&m.events, n, heads, rests) => Fit::Corrected,
+            Some(n)
+                if correct_until(|e| fits(e, n), |e| contradictions(&m, e, n), &m.all, heads, rests)
+                    || triplets(&m.events, n, heads, rests) =>
+            {
+                Fit::Corrected
+            }
             Some(n) if corrected_triplets(&m.events, n, heads, rests) => Fit::Corrected,
-            Some(n) if correct_until(|e| held(e, n).is_some(), &m.all, heads, rests) => Fit::Corrected,
+            Some(n) if correct_until(|e| held(e, n).is_some(), |_| 0, &m.all, heads, rests) => Fit::Corrected,
             Some(n) if m.may_be_short && m.check.sum < n || second_voice_pauses(&m.events, n) => Fit::Partial,
             Some(n) if uneven_split(&m.events, n, near(&staves[m.check.staff])).is_some() => Fit::Partial,
             _ => Fit::Wrong,
@@ -476,14 +512,10 @@ fn held(events: &[Event], length: u32) -> Option<usize> {
     (0..events.len()).find(|&i| longer(i) && fits(i))
 }
 
-/// Tries the alternative durations, the likely ones first, and applies them if the measure adds up then.
-fn correct(events: &[Event], length: u32, heads: &mut [NoteHead], rests: &mut [Rest]) -> bool {
-    correct_until(|e| fits(e, length), events, heads, rests)
-}
-
 /// The same with another condition than that the events fill the measure.
 fn correct_until(
     good: impl Fn(&[Event]) -> bool,
+    contradictions: impl Fn(&[Event]) -> usize,
     events: &[Event],
     heads: &mut [NoteHead],
     rests: &mut [Rest],
@@ -495,6 +527,8 @@ fn correct_until(
         .filter(|&i| !events[i].alternatives.is_empty())
         .collect();
     let max = if doubtful.len() > MAX_DOUBTFUL { 2 } else { MAX_COST };
+    // The cheapest change that no other staff contradicts, or else the cheapest of all.
+    let mut doubted = None;
     for cost in 1..=max {
         let mut found = Vec::new();
         choose(events, &doubtful, cost, &mut Vec::new(), &mut |choice| {
@@ -504,25 +538,36 @@ fn correct_until(
             }
             changed.retain(|e| e.duration > 0);
             if good(&changed) {
-                found.push(choice.to_vec());
+                found.push((contradictions(&changed), choice.to_vec()));
             }
         });
+        if found.is_empty() {
+            continue;
+        }
+        let agreeing = found.iter().filter(|f| f.0 == 0).count();
         // If several notes could be the wrong one, the measure stays marked.
-        if found.len() > 1 {
+        if agreeing > 1 {
             return false;
         }
-        let Some(choice) = found.pop() else { continue };
-        for (e, k) in choice {
-            if let Some(r) = events[e].rest {
-                rests[r].doubtful = false;
-            }
-            if let Some(other) = events[e].alternatives[k].note {
-                events[e].heads.iter().for_each(|&h| set_value(&mut heads[h], other));
-            }
+        if agreeing == 1 {
+            let choice = found.into_iter().find(|f| f.0 == 0);
+            doubted = Some(choice.into_iter().collect());
+            break;
         }
-        return true;
+        doubted.get_or_insert(found);
     }
-    false
+    let Some([(_, choice)]) = doubted.as_deref() else {
+        return false;
+    };
+    for &(e, k) in choice {
+        if let Some(r) = events[e].rest {
+            rests[r].doubtful = false;
+        }
+        if let Some(other) = events[e].alternatives[k].note {
+            events[e].heads.iter().for_each(|&h| set_value(&mut heads[h], other));
+        }
+    }
+    true
 }
 
 /// Calls `test` for all choices of alternatives (event, index) with exactly this total cost.
@@ -825,6 +870,35 @@ fn shared_rests(events: &[Event], length: u32) -> Option<Vec<bool>> {
 }
 
 /// Do two events start at the same time?
+/// Place and onset of all events, if the voices are complete.
+fn onsets(events: &[Event], length: u32, staff: &Staff) -> Vec<(f32, u32)> {
+    let mut out = Vec::new();
+    for voice in voices(events, length, staff) {
+        let own = || voice.iter().map(|&i| &events[i]).filter(|e| !e.full_rest);
+        if own().map(|e| e.duration).sum::<u32>() == length {
+            let mut time = 0;
+            out.extend(own().map(|e| {
+                time += e.duration;
+                (e.x, time - e.duration)
+            }));
+        }
+    }
+    out
+}
+
+/// Is something later in time further to the left, or something at the same time far away?
+fn disagree(a: &[(f32, u32)], b: &[(f32, u32)], spacing: f32) -> bool {
+    /// Voices and seconds are printed next to each other.
+    const NEAR: f32 = 0.7;
+    const FAR: f32 = 2.6;
+    let wrong = |a: &(f32, u32), b: &(f32, u32)| match a.1.cmp(&b.1) {
+        Ordering::Less => a.0 > b.0 + NEAR * spacing,
+        Ordering::Equal => (a.0 - b.0).abs() > FAR * spacing,
+        Ordering::Greater => b.0 > a.0 + NEAR * spacing,
+    };
+    a.iter().any(|a| b.iter().any(|b| wrong(a, b)))
+}
+
 fn near(staff: &Staff) -> impl Fn(&Event, &Event) -> bool + Copy + '_ {
     |a, b| (a.x - b.x).abs() < 0.7 * staff.spacing_at(a.x)
 }
@@ -889,9 +963,9 @@ pub(crate) fn voices(events: &[Event], length: u32, staff: &Staff) -> Vec<Vec<us
         };
         let (first, second) = (onsets(false), onsets(true));
         let wrong = |(a, t): &(&Event, u32), (b, u): &(&Event, u32)| match t.cmp(u) {
-            std::cmp::Ordering::Less => a.x > b.x && !near(a, b),
-            std::cmp::Ordering::Equal => !near(a, b),
-            std::cmp::Ordering::Greater => a.x < b.x && !near(a, b),
+            Ordering::Less => a.x > b.x && !near(a, b),
+            Ordering::Equal => !near(a, b),
+            Ordering::Greater => a.x < b.x && !near(a, b),
         };
         first
             .iter()

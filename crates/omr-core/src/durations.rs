@@ -157,7 +157,13 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             }
             let (x, y) = h.view;
             // Dots stand in a space: next to the head, or above or below the line it is on.
-            let shifts: &[f32] = if h.step % 2 == 0 { &[-0.5, 0.5] } else { &[0.0] };
+            let outside = !(-4..=4).contains(&h.step);
+            let shifts: &[f32] = match h.step % 2 {
+                0 => &[-0.5, 0.5],
+                // Without a line next to them, dots of old prints are higher at times.
+                _ if old && outside => &[0.0, -0.25],
+                _ => &[0.0],
+            };
             let edge = x + 0.62 * h.size * staff.spacing;
             // Dots are aligned at the right of a chord.
             let shift = right_edges
@@ -1142,6 +1148,8 @@ impl Marks<'_> {
         let (max_light, reach): (f32, (f32, f32)) = match shape {
             DotShape::Clear => (0.3, (0.25, 1.25)),
             DotShape::BehindFlag => (0.3, (0.25, 1.6)),
+            // Old prints leave more space, at the end of a measure most of all.
+            _ if self.old => (0.35, (0.25, 1.9)),
             _ => (0.35, (0.25, 1.6)),
         };
         let clear = matches!(shape, DotShape::Clear | DotShape::BehindFlag);
