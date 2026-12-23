@@ -1034,7 +1034,7 @@ impl Marks<'_> {
                 })
         };
         // Ink in the columns next to the stem, from the tip towards the head.
-        let runs = |x: usize| {
+        let runs = |x: usize, length: f32| {
             let (mut runs, mut run, mut last) = (0, 0.0, 0.0);
             // Thick staff lines of old prints alone are no flag.
             let mut beyond_lines = 0.0;
@@ -1065,14 +1065,16 @@ impl Marks<'_> {
             runs + is_flag(run, beyond_lines) as u32
         };
         // Blurred flags merge in some of the columns, so two agreeing columns are enough.
-        let counts = |side: f32| {
+        let counts = |side: f32, length: f32| {
             let column = |i: i32| stem.x + side * (0.2 + 0.05 * i as f32) * s;
-            let mut counts: Vec<u32> = (0..8).map(|i| runs(column(i).max(0.0) as usize)).collect();
+            let mut counts: Vec<u32> = (0..8).map(|i| runs(column(i).max(0.0) as usize, length)).collect();
             counts.sort_unstable_by(|a, b| b.cmp(a));
             counts
         };
-        let counts_left = counts(-1.0);
-        let counts = counts(1.0);
+        // A slur or grace note can end beside the stem, further away from its tip.
+        let near_tip = if self.old { length.min(s) } else { length };
+        let counts_left = counts(-1.0, near_tip);
+        let counts = counts(1.0, length);
         let count = if counts[3] == 0 { 0 } else { counts[1] };
         let other = counts.iter().copied().find(|&n| n > 0 && n != count);
         if count == 0 && !self.old && self.follows_flag(stem) {
@@ -1087,7 +1089,7 @@ impl Marks<'_> {
             return (0, (part || self.is_thin_flag(stem)).then_some(1));
         }
         // The stems of low bass notes in old prints get thicker towards the end.
-        let wide = |i: i32| runs((stem.x + (0.65 + 0.05 * i as f32) * s) as usize) > 0;
+        let wide = |i: i32| runs((stem.x + (0.65 + 0.05 * i as f32) * s) as usize, length) > 0;
         if self.old && stem.sign < 0.0 && stem.tip > self.staff.step_y(-7) && !(0..4).any(wide) {
             return (0, None);
         }
@@ -1370,8 +1372,20 @@ impl Marks<'_> {
                     _ => max_light,
                 };
                 let ring = |ring: &[Vec<Span>; 4]| ring.iter().all(|p| self.staff.cover.mean(x, y, p) <= light);
+                // A large dot of an old print can touch the staff line above it.
+                let touches = || {
+                    let line = ((0.3 * s) as i32..=(0.5 * s) as i32).any(|d| {
+                        let row = y as i32 - d;
+                        row >= 0 && !self.staff.cover.known(row as usize)
+                    });
+                    let others =
+                        |ring: &[Vec<Span>; 4]| ring[1..].iter().all(|p| self.staff.cover.mean(x, y, p) <= light);
+                    self.old && large && dark >= 0.9 && line && others(&sides[1])
+                };
                 let large_enough = !self.staff.written || self.staff.cover.mean(x, y, &core) >= 0.65;
-                large_enough && dark >= if clear { 0.65 } else { 0.7 } && sides[..1 + large as usize].iter().any(ring)
+                large_enough
+                    && dark >= if clear { 0.65 } else { 0.7 }
+                    && (sides[..1 + large as usize].iter().any(ring) || touches())
             })
         };
         // The end of a flag goes on upwards without a gap.
@@ -1386,6 +1400,19 @@ impl Marks<'_> {
                             && (x as usize) < self.staff.cover.width()
                             && self.staff.cover.at(x as usize, row as usize) >= 0.35
                     })
+            })
+        };
+        // Below the note, dots of old prints are clear of the staff line, but a slur of a grace note ends there.
+        let joins_line = |x: f32, y: f32| {
+            let mut rows = (y as i32..=(y + 0.5 * s) as i32).filter(|&row| self.staff.cover.known(row.max(0) as usize));
+            rows.all(|row| {
+                let mut columns = (x - 0.25 * s) as i32..=(x + 0.25 * s) as i32;
+                columns.any(|x| {
+                    let (x, row) = (x.max(0) as usize, row.max(0) as usize);
+                    x < self.staff.cover.width()
+                        && row < self.staff.cover.height()
+                        && self.staff.cover.at(x, row) >= 0.5
+                })
             })
         };
         let find = |from: f32, to: f32, y: f32| {
@@ -1403,6 +1430,7 @@ impl Marks<'_> {
                 let y = y + d * s;
                 match find(edge + reach.0 * s, edge + reach.1 * s, y) {
                     None => 0,
+                    Some(x) if self.old && d > &0.0 && joins_line(x, y) => 0,
                     Some(x) => {
                         let apart = if self.old { 1.1 } else { 0.95 };
                         let next = |x: f32| find(x + 0.45 * s, x + apart * s, y);
