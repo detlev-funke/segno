@@ -63,6 +63,8 @@ fn find_alike(staves: &[CleanStaff], bars: &dyn Fn(usize) -> Vec<Barline>, found
     const MIN_SAMPLE: f32 = 0.6;
     /// Rests reach 0.89, other symbols 0.85.
     const MIN_LIKENESS: f32 = 0.87;
+    /// At the usual height in small photos, others only reach 0.72.
+    const MIN_COARSE_LIKENESS: f32 = 0.8;
     /// Without the clef.
     const START: f32 = 2.6;
     for symbol in [2, 3] {
@@ -86,7 +88,12 @@ fn find_alike(staves: &[CleanStaff], bars: &dyn Fn(usize) -> Vec<Barline>, found
         for (i, staff) in staves.iter().enumerate() {
             let from = staff.geometry.from_page(staff.staff.x0, 0.0).0 + START * staff.spacing;
             for step in (-REACH..=REACH).step_by(2) {
-                for m in sample.find(staff, step, from, MIN_LIKENESS, &bars(i)) {
+                let min = if staff.is_coarse() && step == 0 {
+                    MIN_COARSE_LIKENESS
+                } else {
+                    MIN_LIKENESS
+                };
+                for m in sample.find(staff, step, from, min, &bars(i)) {
                     let clash = |o: &Match| {
                         let apart = (o.x - m.x).abs() >= 0.8 * (o.half_width + m.half_width);
                         !apart && o.y - o.above < m.y + m.below && o.y + o.below > m.y - m.above
@@ -96,7 +103,7 @@ fn find_alike(staves: &[CleanStaff], bars: &dyn Fn(usize) -> Vec<Barline>, found
                         k => {
                             k.map(|k| found[i].remove(k));
                             // The likeness is always higher than the quality of the shape.
-                            let score = MIN_SHAPE + 2.0 * (m.score - MIN_LIKENESS);
+                            let score = MIN_SHAPE + 2.0 * (m.score - MIN_LIKENESS).max(0.0);
                             found[i].push(Match { symbol, score, ..m });
                         }
                     }
