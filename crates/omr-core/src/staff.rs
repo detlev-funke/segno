@@ -112,8 +112,12 @@ pub fn detect_staves(img: &BinaryImage) -> Vec<Staff> {
             .filter(|(i, _)| detector.strip_center(*i) > staff.x1)
             .collect();
         tracks.extend([left, right].into_iter().filter(|t| t.len() >= MIN_HITS));
-        if !kept.iter().any(|k| collides(k, &staff)) {
-            kept.push(staff);
+        let mut others = kept.iter_mut().filter(|k| collides(k, &staff));
+        match (others.next(), others.next()) {
+            (None, _) => kept.push(staff),
+            // A track that starts one line too low ends early.
+            (Some(part), None) if is_part_of(part, &staff) => *part = staff,
+            _ => {}
         }
     }
     let mid = |s: &Staff| s.center_y((s.x0 + s.x1) / 2.0);
@@ -154,6 +158,14 @@ fn collides(a: &Staff, b: &Staff) -> bool {
     }
     let x = (lo + hi) / 2.0;
     (a.center_y(x) - b.center_y(x)).abs() < MIN_DISTANCE * a.spacing_at(x).max(b.spacing_at(x))
+}
+
+/// Are these the same lines, but followed much further in the second staff?
+fn is_part_of(part: &Staff, whole: &Staff) -> bool {
+    let s = part.spacing_at(part.x0);
+    let same = |x: f32| (part.center_y(x) - whole.center_y(x)).abs() < 0.3 * s;
+    let within = whole.x0 < part.x0 + s && whole.x1 > part.x1 - s;
+    within && same(part.x0) && same(part.x1) && whole.x1 - whole.x0 > part.x1 - part.x0 + 4.0 * s
 }
 
 /// Five equidistant lines in a strip.
