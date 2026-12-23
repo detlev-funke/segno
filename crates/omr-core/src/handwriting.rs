@@ -57,6 +57,8 @@ const STEPS: std::ops::RangeInclusive<i32> = -7..=10;
 
 /// The lowest notes are close to the lyrics.
 const MIN_LOWEST: f32 = 0.93;
+/// How close to a line or to the middle of a space the ink of a head is if it decides its step, in steps
+const CLEAR_STEP: f32 = 0.4;
 
 struct Shape {
     axes: (f32, f32),
@@ -788,8 +790,7 @@ impl StaffFinder<'_> {
 
     /// Width of what is black at this height
     fn width_at(&self, x: f32, y: f32) -> f32 {
-        let cover = &self.staff.cover;
-        let dark = |x: f32| x >= 0.0 && (x as usize) < cover.width() && cover.at(x as usize, y as usize) >= 0.4;
+        let dark = |x: f32| self.is_dark(x, y);
         let reach = |side: f32| {
             (0..2 * self.s as i32)
                 .take_while(|&d| dark(x + side * d as f32))
@@ -798,19 +799,43 @@ impl StaffFinder<'_> {
         reach(-1.0) + reach(1.0) - 1.0
     }
 
+    fn is_dark(&self, x: f32, y: f32) -> bool {
+        let cover = &self.staff.cover;
+        let within = x >= 0.0 && (x as usize) < cover.width() && y >= 0.0 && (y as usize) < cover.height();
+        within && cover.at(x as usize, y as usize) >= 0.4
+    }
+
+    /// Height of the middle of a filled head, from the columns that are as high as a head. A stem is higher.
+    fn ink_center(&self, x: f32, y: f32) -> Option<f32> {
+        let s = self.s;
+        let end = |x: f32, side: f32| {
+            let rows = (0..(1.2 * s) as i32).map(|d| y + side * d as f32);
+            // Paper shines through some heads.
+            let ink = |y: &f32| (0..3).any(|d| self.is_dark(x, y + side * d as f32));
+            rows.take_while(ink).last()
+        };
+        let mut centers: Vec<f32> = (-5..=5)
+            .map(|k| x + 0.1 * s * k as f32)
+            .filter_map(|x| end(x, -1.0).zip(end(x, 1.0)))
+            .filter(|(top, bottom)| (0.45 * s..=1.2 * s).contains(&(bottom - top)))
+            .map(|(top, bottom)| (top + bottom) / 2.0)
+            .collect();
+        centers.sort_by(f32::total_cmp);
+        (centers.len() >= 4).then(|| centers[centers.len() / 2])
+    }
+
     /// Step of a head. Ledger lines are drawn freely as well, so what counts is where they cross the head.
     /// Its height is corrected if it is beside such a line.
     fn written_step(&self, x: f32, y: f32, filled: bool) -> Option<(i32, f32)> {
         let s = self.s;
         let exact = (self.staff.step_y(0) - y) / (0.5 * s);
         if exact.abs() < 4.8 {
-            return Some((exact.round() as i32, y));
+            // Beside a stem or a flag, the shape matches a bit off the head. The ink shows where it really is.
+            let ink = self.ink_center(x, y).map(|y| (self.staff.step_y(0) - y) / (0.5 * s));
+            let step = ink.filter(|k| filled && (k - k.round()).abs() < CLEAR_STEP);
+            return Some((step.unwrap_or(exact).round() as i32, y));
         }
-        let cover = &self.staff.cover;
-        let dark = |x: f32, y: f32| {
-            let within = x >= 0.0 && (x as usize) < cover.width() && y >= 0.0 && (y as usize) < cover.height();
-            within && cover.at(x as usize, y as usize) >= 0.4
-        };
+        let dark = |x: f32, y: f32| self.is_dark(x, y);
         // Towards the staff
         let inwards = exact.signum();
         let at = |a: f32| (a * s) as i32;
@@ -819,7 +844,12 @@ impl StaffFinder<'_> {
             let black = |d: &i32| (-1..=1).any(|k| dark(x + *d as f32, y + dy + k as f32));
             columns.filter(black).count() as f32 / n
         };
-        let sides = |dy: f32| share(dy, at(-0.85)..at(-0.55)) >= 0.6 && share(dy, at(0.55)..at(0.85)) >= 0.6;
+        let both = |dy: f32, a: f32, b: f32| share(dy, at(-b)..at(-a)) >= 0.6 && share(dy, at(a)..at(b)) >= 0.6;
+        // Through the head, it may reach much farther on one side.
+        let sides = |dy: f32| {
+            let through = filled && dy.abs() <= 0.3 * s && both(dy, 0.45, 0.65);
+            both(dy, 0.55, 0.85) || through && (1.6 * s..2.6 * s).contains(&self.width_at(x, y + dy))
+        };
         let dash = |dy: f32| {
             // Below the head, the whole line can be seen, even if it is short.
             dy.abs() > 0.5 * s && share(dy, at(-0.5)..at(0.5)) >= 0.85 || sides(dy)
@@ -827,7 +857,7 @@ impl StaffFinder<'_> {
         let margin = (0.3 * s) as i32;
         let rows = (-margin..=(1.15 * s) as i32).map(|d| d as f32);
         // The outer line of the staff is none.
-        let ledger_line = |d: &f32| exact.abs() - 2.0 * d / s >= 5.4 && dash(d * inwards);
+        let ledger_line = |d: &f32| exact.abs() - 2.0 * d / s >= 5.0 && dash(d * inwards);
         let distance = rows.filter(ledger_line).min_by(|a, b| a.abs().total_cmp(&b.abs()));
         let Some(distance) = distance else {
             return (exact.abs() < 5.5).then_some((exact.round().clamp(-5.0, 5.0) as i32, y));
@@ -879,7 +909,11 @@ impl StaffFinder<'_> {
         let y = if beyond { ledger - 0.5 * s * inwards } else { y };
         let exact = (self.staff.step_y(0) - y) / (0.5 * s);
         // Wider than a head that lies there
-        let second = (-margin..=margin).map(|d| (distance + s + d as f32) * inwards);
+        let ledger_step = |d: f32| exact.abs() - 2.0 * d / s;
+        let second = (-margin..=margin)
+            .map(|d| distance + s + d as f32)
+            .filter(|&d| ledger_step(d) >= 5.0)
+            .map(|d| d * inwards);
         let ends = [at(-1.0)..at(-0.75), at(0.75)..at(1.0)];
         let second = second
             .into_iter()
@@ -891,7 +925,10 @@ impl StaffFinder<'_> {
             .min_by(|a, b| off(a).total_cmp(&off(b)))
             // Without a second line, a crooked one is the first.
             .map(|k| {
-                if line && k.abs() == 8 && (exact.abs() < 7.2 || exact.abs() < 7.35 && !second) {
+                let first = ledger_step(distance) < 7.35 && !second;
+                if line && k.abs() == 8 && (exact.abs() < 7.2 || exact.abs() < 7.35 && !second)
+                    || !line && k.abs() == 9 && first
+                {
                     k - 2 * k.signum()
                 } else {
                     k
