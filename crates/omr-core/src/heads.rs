@@ -455,6 +455,10 @@ fn drop_flag_loops(heads: &mut Vec<NoteHead>, staves: &[CleanStaff]) {
             continue;
         };
         let s = staves[h.staff].spacing;
+        // A real half note has room for more than the narrow gap at a flag.
+        let (rx, ry) = ((0.36 * s) as i32, (0.2 * s) as i32);
+        let hole: Vec<Span> = (-ry..=ry).map(|dy| Span { dy, x0: -rx, x1: rx }).collect();
+        let open = staves[h.staff].cover.mean(h.view.0, h.view.1, &hole) < 0.2;
         let from_tip = |o: &NoteHead| (o.view.1 - tip.1).abs();
         let behind = |o: &NoteHead| o.staff == h.staff && filled(o) && from_tip(o) > from_tip(h);
         if heads
@@ -473,7 +477,7 @@ fn drop_flag_loops(heads: &mut Vec<NoteHead>, staves: &[CleanStaff]) {
         let chord = heads
             .iter()
             .filter(|o| o.staff == next.staff && o.stem == next.stem && near(o.tip, next.tip, 1.0));
-        if chord.count() > 1 && from_tip(next) - from_tip(h) < 1.8 * s {
+        if !open && chord.count() > 1 && from_tip(next) - from_tip(h) < 1.8 * s {
             let (stem, stem_end) = (h.stem, h.stem_end);
             (heads[k].stem, heads[k].tip, heads[k].stem_end) = (stem, Some(tip), stem_end);
             loops.push(i);
@@ -2162,8 +2166,14 @@ impl<'a> StaffFinder<'a> {
                     inside = inside.max(rim + 0.1);
                     // Gaps between other symbols can be filled as well, but have no rim. The lines cut off the ends of
                     // steep heads.
-                    let steep = t.steep && 1.0 - self.staff.cover.mean(x, y, &t.core) >= 0.9;
-                    if rim < if steep { MIN_STEEP_RIM } else { MIN_RIM } {
+                    let on_line = step.abs() <= 4 && step % 2 == 0 && inside >= 0.9;
+                    let steep = t.steep && (1.0 - self.staff.cover.mean(x, y, &t.core) >= 0.9 || on_line);
+                    let min_rim = match (steep, on_line) {
+                        (false, _) => MIN_RIM,
+                        (true, false) => MIN_STEEP_RIM,
+                        (true, true) => 0.5,
+                    };
+                    if rim < min_rim {
                         continue;
                     }
                 }
@@ -2216,6 +2226,7 @@ impl<'a> StaffFinder<'a> {
     }
 
     fn heads_on(&self, stem: &Stem) -> Vec<NoteHead> {
+        const SURE: f32 = 0.88;
         let mut best: (f32, Vec<NoteHead>) = (0.0, Vec::new());
         // Flags look like steep hollow heads, so the usual shape comes first in both directions.
         for shapes in [[&self.normal, &self.cue], [&self.wide, &self.steep]] {
@@ -2243,7 +2254,13 @@ impl<'a> StaffFinder<'a> {
                 let filled = |k: HeadKind| best.1.iter().all(|h| h.kind[0].value == k);
                 let hollow = hits.iter().all(|h| self.white(h, t) > MIN_HOLE);
                 let beam = self.known.old && best.0 >= 0.9 && filled(HeadKind::Filled) && hollow;
-                if mean > best.0 + if single_cue { 0.1 } else { 0.0 } + if beam { 0.05 } else { 0.0 } {
+                // A stem cannot go on beyond a head at its end, so the direction with one more head there is right.
+                let more = hits.len() > best.1.len() && !best.1.is_empty() && best.1.iter().all(|h| h.score >= SURE);
+                let whole = !self.known.old
+                    && more
+                    && hits.iter().all(|h| h.score >= SURE)
+                    && best.1.iter().all(|b| hits.iter().any(|h| h.step == b.step));
+                if whole || mean > best.0 + if single_cue { 0.1 } else { 0.0 } + if beam { 0.05 } else { 0.0 } {
                     let tip = match direction {
                         StemDirection::Up => stem.top,
                         StemDirection::Down => stem.bottom,
@@ -2275,6 +2292,18 @@ impl<'a> StaffFinder<'a> {
         best.1
     }
 
+    /// Two black heads that touch each other look like a single one between them.
+    fn third_for_single(&self, stem: &Stem, direction: StemDirection, step: i32) -> Option<[Hit; 2]> {
+        const MIN_BOTH: f32 = 0.86;
+        let up = direction == StemDirection::Up;
+        let side = if up { -1.0 } else { 1.0 };
+        let x = stem.x + side * 0.55 * self.steep.width * self.s * self.staff.head_size;
+        let both = [step - 1, step + 1].map(|k| self.match_step(&self.steep, k, x, up));
+        let sure =
+            |h: &Hit| h.score >= MIN_BOTH && self.white(h, &self.steep) < 0.2 && self.has_ledgers(h, &self.steep);
+        both.iter().all(sure).then_some(both)
+    }
+
     /// Between the heads of a chord of steep half notes, the usual shape finds others that do not exist.
     fn steep_instead(&self, stem: &Stem, best: &mut (f32, Vec<NoteHead>)) {
         const MIN_MEAN: f32 = 0.86;
@@ -2284,6 +2313,20 @@ impl<'a> StaffFinder<'a> {
             return;
         };
         let hollow = |h: &NoteHead| h.kind[0].value == HeadKind::Hollow;
+        if let [head] = heads.as_mut_slice()
+            && !hollow(head)
+        {
+            self.third_for_single(stem, direction, head.step)
+                .into_iter()
+                .for_each(|third| {
+                    let note = |h: &Hit| NoteHead {
+                        tip: Some(tip),
+                        ..self.note(h, &self.steep, Some(direction))
+                    };
+                    *heads = third.iter().map(note).collect();
+                });
+            return;
+        }
         if !heads.iter().any(hollow) || heads.iter().any(|h| h.size < 1.0) {
             return;
         }
@@ -2497,7 +2540,7 @@ impl<'a> StaffFinder<'a> {
             let h = self.match_step(t, k, main_x, up);
             h.score >= SURE && self.has_ledgers(&h, t)
         };
-        if reach < END_TOLERANCE && !steps.iter().any(fits) {
+        if reach < END_TOLERANCE && !self.known.old && !steps.iter().any(fits) {
             steps = self.steps.clone().filter(|&k| usable(k, END_TOLERANCE)).collect();
         }
         let score = |x: f32, far_left: bool| {
@@ -2970,8 +3013,12 @@ impl<'a> StaffFinder<'a> {
                 let mut inside = self.staff.cover_solid.mean(x, y, &t.inside);
                 // Between two lines, the hole is open above and below, so it is not filled.
                 let space = step.abs() <= 3 && step % 2 != 0;
-                let open = inside < min_whole && self.known.old && space && self.has_walls(x, y, t);
-                let (max_white, min_rim) = if open { (0.98, 0.5) } else { (0.8, MIN_WHOLE_RIM) };
+                let open = inside < min_whole && space && self.has_walls(x, y, t);
+                let (max_white, min_rim) = match (open, self.known.old) {
+                    (true, true) => (0.98, 0.5),
+                    (true, false) => (0.98, 0.8),
+                    (false, _) => (0.8, MIN_WHOLE_RIM),
+                };
                 if open {
                     inside = OPEN_WHOLE;
                 }
@@ -2994,7 +3041,14 @@ impl<'a> StaffFinder<'a> {
                         0.6 * crowded
                     };
                 let white = 1.0 - mean(&t.core);
+                // Some prints have a large hole.
+                let clear = !self.known.old && inside >= 0.9 && mean(&t.rim) >= 0.65;
+                let max_white = if clear { 0.98 } else { max_white };
                 if alone < min_whole || !(0.12..max_white).contains(&white) || mean(&t.rim) < min_rim {
+                    continue;
+                }
+                // The space between other symbols and a barline is less clear.
+                if open && !self.known.old && (white < 0.82 || corners[0].max(corners[1]) > 0.1) {
                     continue;
                 }
                 let score = alone - 0.4 * corners[0].max(corners[1]);

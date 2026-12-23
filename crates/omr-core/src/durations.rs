@@ -175,6 +175,8 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                 0 => &[-0.5, 0.5],
                 // Without a line next to them, dots of old prints are higher at times.
                 _ if old && outside => &[0.0, -0.25],
+                // Outside the staff, there are no lines to guide the engraver.
+                _ if h.step.abs() >= 5 && !old && !staff.written => &[0.0, -0.15],
                 _ => &[0.0],
             };
             let edge = x + 0.62 * h.size * staff.spacing;
