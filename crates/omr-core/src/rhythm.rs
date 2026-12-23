@@ -368,6 +368,20 @@ fn set_value(head: &mut NoteHead, other: Alternative) {
 fn triplet_groups(events: &[Event]) -> Vec<(Vec<usize>, u32)> {
     let mut out: Vec<Vec<usize>> = Vec::new();
     for direction in [StemDirection::Up, StemDirection::Down] {
+        // A whole voice of equal notes and rests, where beams were missed
+        let voice = |i: &usize| {
+            let e = &events[*i];
+            e.stem == Some(direction) || e.rest.is_some() && !e.full_rest
+        };
+        let voice: Vec<usize> = (0..events.len()).filter(voice).collect();
+        let first = voice.first().map(|&i| events[i].duration);
+        let equal = voice
+            .iter()
+            .all(|&i| Some(events[i].duration) == first && events[i].bracket == 0);
+        if equal && voice.len() >= 6 && voice.len().is_multiple_of(6) {
+            out.push(voice);
+            continue;
+        }
         let mut group: Vec<usize> = Vec::new();
         for i in (0..events.len()).filter(|&i| events[i].stem == Some(direction) && events[i].bracket == 0) {
             group.push(i);
@@ -391,6 +405,8 @@ fn triplet_groups(events: &[Event]) -> Vec<(Vec<usize>, u32)> {
         let (&first, &last) = (g.first()?, g.last()?);
         let rest = |i: &usize| events[*i].rest.is_some() && normal(&events[*i]) == duration;
         g.extend((first..last).filter(rest));
+        g.sort_unstable();
+        g.dedup();
         if g.len() % 3 == 2 && g.len() < 6 {
             // Notes of the other voice can stand in between.
             let stem = events[first].stem;
@@ -770,6 +786,19 @@ mod tests {
         events.push(quarter);
         assert!(choose_triplets(&events, 3 * WHOLE / 8).is_none());
         assert!(!corrected_triplets(&events, 3 * WHOLE / 8, &mut [], &mut []));
+    }
+
+    #[test]
+    fn a_whole_voice_can_be_triplets_without_beams() {
+        let mut events = vec![event(Some(StemDirection::Up), 8, 0); 12];
+        for i in [0, 6] {
+            (events[i].stem, events[i].rest) = (None, Some(i));
+        }
+        let half = event(Some(StemDirection::Down), 2, 0);
+        events.extend([half.clone(), half]);
+        let mut chosen = choose_triplets(&events, WHOLE).unwrap();
+        chosen.sort_unstable();
+        assert_eq!(chosen, (0..12).map(|i| (i, WHOLE / 8)).collect::<Vec<_>>());
     }
 
     #[test]

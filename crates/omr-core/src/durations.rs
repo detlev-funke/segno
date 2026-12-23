@@ -258,6 +258,7 @@ fn occupied(staff: &CleanStaff, index: usize, heads: &[NoteHead], known: &Known)
 }
 
 /// Stem with the heads on it, in the straightened staff.
+#[derive(Clone)]
 struct Stem {
     x: f32,
     /// Free end.
@@ -443,6 +444,8 @@ impl Marks<'_> {
         let mut out = vec![Beams::default(); stems.len()];
         // Beams on the left and right side of each stem: number, slope and distance of the first one from the tip.
         let mut sides = vec![[(0u32, 0.0f32, 0.0f32); 2]; stems.len()];
+        // Stems connected by a beam.
+        let mut links: Vec<(usize, usize)> = Vec::new();
         for i in 0..stems.len() {
             let a = &stems[i];
             let next = (i + 1..stems.len()).find(|&j| a.may_share_beam(&stems[j], s));
@@ -458,8 +461,10 @@ impl Marks<'_> {
                 sides[i][1] = (n, slope, a.sign * (ya - a.tip));
                 sides[j][0] = (n, slope, b.sign * (yb - b.tip));
                 out[i].next = true;
+                links.push((i, j));
             }
         }
+        self.without_slurs(stems, &links, &mut sides);
         for (i, stem) in stems.iter().enumerate() {
             let [(left, left_slope, left_start), (right, right_slope, right_start)] = sides[i];
             let mut count = left.max(right);
@@ -501,6 +506,31 @@ impl Marks<'_> {
             out[i].doubt = Some(left.max(right)).filter(|&n| n < count);
         }
         out
+    }
+
+    /// A slur close to the beam can look like another beam outside of it. But only the outermost beam connects all
+    /// notes of a group, so where the outer one ends, it was a slur.
+    fn without_slurs(&self, stems: &[Stem], links: &[(usize, usize)], sides: &mut [[(u32, f32, f32); 2]]) {
+        for _ in 0..links.len() {
+            let mut changed = false;
+            for &(i, j) in links {
+                let s = stems[i].size * self.staff.spacing;
+                // How much further inside does the beam on the other side of the stem start?
+                let inside = |own: (u32, f32, f32), other: (u32, f32, f32)| {
+                    Some(other.2 - own.2).filter(|d| other.0 > 0 && (0.5 * s..1.25 * s).contains(d))
+                };
+                let (a, b) = (sides[i][1], sides[j][0]);
+                if let Some(d) = inside(a, sides[i][0]).or_else(|| inside(b, sides[j][1])) {
+                    let n = (a.0 - 1).max(1);
+                    sides[i][1] = (n, a.1, a.2 + d);
+                    sides[j][0] = (n, b.1, b.2 + d);
+                    changed = true;
+                }
+            }
+            if !changed {
+                return;
+            }
+        }
     }
 
     /// Distance between the tip of a stem and the center of a beam, 0 = outermost.
@@ -581,6 +611,21 @@ impl Marks<'_> {
     /// Number of flags to the right of the free end of a stem, and the number that is possible as well if they are
     /// blurred. They follow each other from the tip on.
     fn flags(&self, stem: &Stem) -> (u32, Option<u32>) {
+        const SHORT: f32 = 2.7;
+        let (count, other) = self.flags_up_to_tip(stem);
+        let s = self.staff.spacing * stem.size;
+        let length = (stem.head - stem.tip).abs();
+        if !self.old || count == 0 || length > SHORT * s {
+            return (count, other);
+        }
+        // A short stem may be broken between its flags.
+        let mut longer = stem.clone();
+        longer.tip = stem.head - stem.sign * 3.1 * s;
+        let more = self.flags_up_to_tip(&longer).0;
+        (count, if more == count + 1 { Some(more) } else { other })
+    }
+
+    fn flags_up_to_tip(&self, stem: &Stem) -> (u32, Option<u32>) {
         /// The stems of old prints are so thick that they reach into the columns beside them.
         const MAX_FLAG: f32 = 1.3;
         let cover = &self.staff.cover;
