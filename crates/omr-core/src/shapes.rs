@@ -33,6 +33,8 @@ pub(crate) struct Symbol {
     pub min: f32,
     /// Advantage over overlapping symbols, for shapes that contain another one and fit well.
     pub bonus: f32,
+    /// Is the symbol a little higher in some engravings?
+    pub floats: bool,
 }
 
 /// Place where a symbol fits, in the straightened staff.
@@ -148,7 +150,10 @@ pub(crate) fn find(
         let y = staff.step_y(step).round() as i32;
         for (symbol, (coarse, fine)) in shapes.sizes.iter().enumerate() {
             let min = symbols[symbol].min;
-            let scores: Vec<f32> = columns.iter().map(|&x| coarse.score(staff, x, y, MIN_COARSE)).collect();
+            let floats = symbols[symbol].floats;
+            let reach = if floats { 3 } else { 2 };
+            let coarse = |x: i32| [0, if floats { -3 } else { 0 }].map(|dy| coarse.score(staff, x, y + dy, MIN_COARSE));
+            let scores: Vec<f32> = columns.iter().map(|&x| coarse(x)).map(|v| v[0].max(v[1])).collect();
             for (i, &x) in columns.iter().enumerate() {
                 let around = &scores[i.saturating_sub(3)..(i + 4).min(scores.len())];
                 if scores[i] < MIN_COARSE || around.iter().any(|&v| v > scores[i]) {
@@ -156,7 +161,7 @@ pub(crate) fn find(
                 }
                 let mut best: Option<Match> = None;
                 for f in fine {
-                    for (dy, dx) in (-2..=2).flat_map(|dy| (-3..=3).map(move |dx| (dy, dx))) {
+                    for (dy, dx) in (-reach..=reach).flat_map(|dy| (-3..=3).map(move |dx| (dy, dx))) {
                         let score = f.score(staff, x + dx, y + dy, min) - 0.004 * (dx.abs() + dy.abs()) as f32;
                         if score >= best.map_or(min, |b| b.score) {
                             best = Some(Match {

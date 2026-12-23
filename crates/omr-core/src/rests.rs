@@ -194,6 +194,7 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
             min: if v <= 2 { MIN_PALE_BLOCK } else { MIN_DOUBTFUL },
             // A sixteenth rest contains an eighth rest.
             bonus: if v == 16 { 0.3 } else { 0.0 },
+            floats: v > 2,
         }
     });
     let shapes = Shapes::new(&symbols);

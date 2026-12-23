@@ -134,6 +134,7 @@ pub fn detect_clef_changes(staves: &[CleanStaff], barlines: &[Barline], clefs: &
             ends: true,
             min: MIN_CHANGE,
             bonus: 0.0,
+            floats: false,
         };
         Shapes::with_sizes(&[symbol], 0.78, &SIZES)
     });
@@ -183,6 +184,7 @@ pub fn detect_clefs(staves: &[CleanStaff], systems: &[System]) -> Vec<Clef> {
         ends: true,
         min: MIN_CLEF,
         bonus: 0.0,
+        floats: false,
     };
     let shapes = Shapes::new(&[
         symbol((glyphs::CLEF_G.0, &glyphs::CLEF_G.1)),
@@ -486,6 +488,7 @@ pub fn detect_meter(
         ends: false,
         min: MIN_DIGIT,
         bonus: 0.0,
+        floats: false,
     };
     let shapes = Shapes::new(&[
         symbol((glyphs::DIGIT_0.0, &glyphs::DIGIT_0.1)),

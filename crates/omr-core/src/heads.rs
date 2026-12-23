@@ -87,6 +87,9 @@ const WHOLE: (f32, f32) = (0.85, 0.48);
 const CUE_SIZE: f32 = 0.75;
 /// Old prints have half notes as wide as whole notes.
 const WIDE_HALF: (f32, f32) = (0.88, 0.47);
+/// Half notes of older engravings are narrow ovals that rise steeply.
+const STEEP_HALF: (f32, f32) = (0.72, 0.42);
+const STEEP_TILT: f32 = 32.0;
 /// Share of white pixels in the core from which a head counts as hollow.
 const MIN_HOLE: f32 = 0.1;
 /// The same compared with the rim. Pale filled heads reach 0.17, the smallest holes 0.25.
@@ -393,6 +396,7 @@ struct StaffFinder<'a> {
     normal: Template,
     cue: Template,
     wide: Template,
+    steep: Template,
     whole: Template,
     steps: std::ops::RangeInclusive<i32>,
     first_x: f32,
@@ -423,6 +427,7 @@ impl<'a> StaffFinder<'a> {
             normal: Template::normal(s * staff.head_size),
             cue: Template::new(HEAD, CUE_SIZE, 22.0, s * staff.head_size),
             wide: Template::new(WIDE_HALF, 1.0, 14.0, s * staff.head_size),
+            steep: Template::new(STEEP_HALF, 1.0, STEEP_TILT, s * staff.head_size),
             whole: Template::new(WHOLE, 1.0, 0.0, s * staff.head_size),
             steps: -reach..=reach,
             staff,
@@ -643,7 +648,7 @@ impl<'a> StaffFinder<'a> {
     /// A stem with its flag can look like a flat, but only a poor one, and it has a head.
     fn is_flagged_note(&self, stem: &Stem, known: &Known) -> bool {
         const MAX_SIGN: f32 = 0.4;
-        const MIN_HEAD: f32 = 0.95;
+        const MIN_HEAD: f32 = 0.9;
         let middle = self.staff.geometry.to_page(stem.x, (stem.top + stem.bottom) / 2.0);
         let mut signs = known.accidentals.iter().filter(|a| a.contains(middle.0, middle.1));
         let sure = |h: &NoteHead| h.score >= MIN_HEAD && h.kind[0].value == HeadKind::Filled;
@@ -863,11 +868,13 @@ impl<'a> StaffFinder<'a> {
 
     fn heads_on(&self, stem: &Stem) -> Vec<NoteHead> {
         let mut best: (f32, Vec<NoteHead>) = (0.0, Vec::new());
-        for direction in [StemDirection::Up, StemDirection::Down] {
-            for t in [&self.normal, &self.cue, &self.wide] {
-                if t.width > 1.0 && best.0 > 0.0 {
-                    continue;
-                }
+        // Flags look like steep hollow heads, so the usual shape comes first in both directions.
+        for shapes in [[&self.normal, &self.cue], [&self.wide, &self.steep]] {
+            if best.0 > 0.0 {
+                break;
+            }
+            let ways = [StemDirection::Up, StemDirection::Down].into_iter();
+            for (direction, t) in ways.flat_map(|d| shapes.map(|t| (d, t))) {
                 let hits = self.chord(stem, direction, t);
                 if hits.is_empty() {
                     continue;
@@ -936,7 +943,21 @@ impl<'a> StaffFinder<'a> {
                 })
                 .collect()
         };
-        let mut main = independent(&score(main_x, up));
+        // A black head at the end of the stem fits better than the white areas that a flag encloses next to it.
+        let mut candidates = score(main_x, up);
+        let black = |h: &Hit| self.white(h, t) <= 0.15;
+        // Two hollow heads a third apart are black in between as well.
+        let between = |h: &Hit| {
+            let beyond = h.step + if up { -1 } else { 1 };
+            candidates.iter().flatten().any(|o| o.step == beyond && !black(o))
+        };
+        let sure = |h: &Hit| black(h) && h.score >= SURE && (h.y - end).abs() <= END_TOLERANCE * s && !between(h);
+        if !self.known.old && candidates.iter().flatten().any(sure) {
+            for hit in &mut candidates {
+                *hit = hit.filter(black);
+            }
+        }
+        let mut main = independent(&candidates);
         // Every normal head also contains a cue head.
         let normal = |h: &Hit| {
             let reach = (0.4 * s) as i32;

@@ -115,6 +115,17 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                 blurred.push((h.view, marks.dots(&occupied, edge, y, shifts, true)));
             }
         }
+        // All notes of a chord are dotted or none is.
+        for stem in stems.iter().filter(|s| s.heads.len() > 1) {
+            let dotted = stem.heads.iter().filter(|&&h| heads[h].dots > 0).count();
+            let most = stem.heads.iter().map(|&h| heads[h].dots).max().unwrap_or(0);
+            let dots = if 3 * dotted <= stem.heads.len() { 0 } else { most };
+            for &h in &stem.heads {
+                if !heads[h].manual {
+                    heads[h].dots = dots;
+                }
+            }
+        }
         // The stem of a quarter next to a beam may be too broken to reach it.
         for k in (0..stems.len()).filter(|&k| old && beams[k].count == 0) {
             let beside = |n: usize| {
@@ -189,7 +200,9 @@ fn occupied(staff: &CleanStaff, index: usize, heads: &[NoteHead], known: &Known)
         let (w, d) = (0.75 * h.size * s, (0.5 * h.size + 0.12) * s);
         [h.view.0 - w, h.view.1 - d, h.view.0 + w, h.view.1 + d]
     });
-    let signs = known.accidentals.iter().filter(|a| a.staff == index).map(|a| a.view);
+    // The foot of a flat right before it looks like a dot.
+    let signs = known.accidentals.iter().filter(|a| a.staff == index);
+    let signs = signs.map(|a| [a.view[0] - 0.3 * s, a.view[1], a.view[2], a.view[3]]);
     let rests = known.rests.iter().filter(|r| r.staff == index).map(|r| {
         let h = r.half_height * r.view_half_width / r.half_width;
         let (x, y) = r.view;

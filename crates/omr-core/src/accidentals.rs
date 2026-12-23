@@ -104,6 +104,7 @@ pub(crate) fn shapes() -> Shapes {
             ends: true,
             min: 0.312,
             bonus: 0.0,
+            floats: false,
         }
     }))
 }
