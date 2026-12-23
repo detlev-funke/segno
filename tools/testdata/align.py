@@ -136,7 +136,7 @@ def main(folder, lines, notes, out):
             if mi == 0 and repeat:
                 bars[-1]["start"] = left
             first = len(heads)
-            align_measure(ink, group, clefs, measure, left, right, si * len(clefs), heads, accidentals, dynamics, rests, warnings)
+            align_measure(ink, group, clefs, measure, [x * zoom for x in measure.get("rests") or []], left, right, si * len(clefs), heads, accidentals, dynamics, rests, warnings)
             for h in heads[first:]:
                 h["order"] = (len(bars), h["t"])
     curves = connect(heads)
@@ -174,7 +174,7 @@ def connect(heads):
     return curves
 
 
-def align_measure(ink, group, clefs, measure, left, right, first_staff, heads, accidentals, dynamics, rests, warnings):
+def align_measure(ink, group, clefs, measure, known, left, right, first_staff, heads, accidentals, dynamics, rests, warnings):
     s = group[0].spacing((left + right) / 2)
     xs = np.arange(left + 1.0 * s, right - 0.6 * s, 1.0)
     onsets = measure["onsets"]
@@ -184,7 +184,10 @@ def align_measure(ink, group, clefs, measure, left, right, first_staff, heads, a
         for item in onset["items"]:
             staff = group[item["staff"] - 1]
             if not item["pitches"]:
-                sc = np.array([rest_score(ink, x, staff, s) for x in xs])
+                if known:
+                    sc = np.where(np.abs(xs - known.pop(0)) <= 0.5, 1.0, -9.0)
+                else:
+                    sc = np.array([rest_score(ink, x, staff, s) for x in xs])
                 total += sc
                 continue
             for p in item["pitches"]:
@@ -205,10 +208,12 @@ def align_measure(ink, group, clefs, measure, left, right, first_staff, heads, a
                 parts.append((onset["t"], item, p, up, staff, sc, arg))
         tables.append(total / len(onset["items"]))
         details.append(parts)
-    gap = int(1.2 * s)
+    # Next to a rest there is more space than between two notes, so that no stem is taken for one.
+    resting = [all(not item["pitches"] for item in onset["items"]) for onset in onsets]
+    gaps = [int((1.8 if a or b else 1.2) * s) for a, b in zip(resting, resting[1:])]
     cost = tables[0].copy()
     back = []
-    for t in tables[1:]:
+    for t, gap in zip(tables[1:], gaps):
         reach = np.maximum.accumulate(cost)
         prev = np.concatenate([np.full(gap, -1e9), reach[:-gap]])
         where = np.zeros(len(xs), int)

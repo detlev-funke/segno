@@ -77,6 +77,9 @@ export function parseTruth(text) {
     } else if ((m = /^([RL])(\d):\s*(.*)$/.exec(line)) && measure) {
       const staff = m[1] === 'R' ? 1 : 2;
       measure.voices.push({ staff, voice: (staff - 1) * 4 + Number(m[2]), notes: m[3].split(/\s+/).map(parseNote) });
+    } else if ((m = /^rests\s+([\d ]+)$/.exec(line)) && measure) {
+      // Where the rests of the measure are, if they cannot be found automatically
+      measure.rests = m[1].split(/\s+/).map(Number);
     } else if ((m = /^lyrics\s+(\S+)$/.exec(line))) {
       lyrics = { from: m[1], verses: [] };
       score.lyrics.push(lyrics);
@@ -334,7 +337,7 @@ export function toOnsets(score) {
     }
     const onsets = [...at.entries()].sort((a, b) => a[0] - b[0]).map(([t, items]) => ({ t, items }));
     systems[m.system].measures.push({
-      name: m.name,
+      name: m.name, rests: m.rests,
       bar: ['repeat-end', 'double', 'final', 'open'].find((f) => m.flags.includes(f)) ?? (next?.flags.includes('repeat-start') ? 'repeat-start' : 'single'),
       // A repeat sign after the clef
       start: i === 0 && m.flags.includes('repeat-start'),
