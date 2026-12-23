@@ -231,7 +231,7 @@ impl Recognizer {
             }
             return self.run(by_hand);
         }
-        let mut heads = merge_heads(found, views, &known.barlines);
+        let mut heads = merge_heads(found, views, &known.barlines, old);
         // No notes stand between the clef and the key signature.
         heads.retain(|h| !key_signs.iter().any(|k| k.staff == h.staff && h.x < k.x));
         let written = views.iter().any(|v| v.written);

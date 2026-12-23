@@ -369,7 +369,7 @@ pub(crate) fn move_to_heads(staves: &[CleanStaff], signs: &mut Vec<Accidental>, 
 /// Searches the heads between the symbols that are already known.
 pub fn detect_heads(staves: &[CleanStaff], known: &Known) -> Vec<NoteHead> {
     let found = (0..staves.len()).map(|i| heads_on_staff(staves, i, &known.around(i)));
-    merge_heads(found.collect(), staves, &known.barlines)
+    merge_heads(found.collect(), staves, &known.barlines, known.old)
 }
 
 /// Heads in the view of one staff. `known`: see [`Known::around`].
@@ -426,7 +426,12 @@ pub(crate) fn heads_on_staff(staves: &[CleanStaff], i: usize, known: &Known) -> 
 const MIN_CROSSES: usize = 3;
 const CLEAR_CROSS: f32 = 0.85;
 
-pub(crate) fn merge_heads(found: Vec<Vec<NoteHead>>, staves: &[CleanStaff], barlines: &[Barline]) -> Vec<NoteHead> {
+pub(crate) fn merge_heads(
+    found: Vec<Vec<NoteHead>>,
+    staves: &[CleanStaff],
+    barlines: &[Barline],
+    old: bool,
+) -> Vec<NoteHead> {
     let all = found.into_iter().flatten().collect();
     let mut heads = resolve_neighbours(all, staves);
     // A few vague ones are more likely parts of something else.
@@ -436,13 +441,13 @@ pub(crate) fn merge_heads(found: Vec<Vec<NoteHead>>, staves: &[CleanStaff], barl
     for h in &mut heads {
         h.measure = measure_index(barlines, h.staff, h.x);
     }
-    drop_flag_loops(&mut heads, staves);
+    drop_flag_loops(&mut heads, staves, old);
     heads
 }
 
 /// The space between a flag and its stem can look like a hollow head, but notes on a stem are either all hollow or
 /// all filled. If the filled head was taken for a part of the other voice, it gets the stem.
-fn drop_flag_loops(heads: &mut Vec<NoteHead>, staves: &[CleanStaff]) {
+fn drop_flag_loops(heads: &mut Vec<NoteHead>, staves: &[CleanStaff], old: bool) {
     let filled = |h: &NoteHead| h.kind[0].value == HeadKind::Filled;
     let near = |a: Option<(f32, f32)>, b: Option<(f32, f32)>, d: f32| match (a, b) {
         (Some(a), Some(b)) => (a.0 - b.0).abs() < d && (a.1 - b.1).abs() < 1.0,
@@ -458,7 +463,7 @@ fn drop_flag_loops(heads: &mut Vec<NoteHead>, staves: &[CleanStaff]) {
         // A real half note has room for more than the narrow gap at a flag.
         let (rx, ry) = ((0.36 * s) as i32, (0.2 * s) as i32);
         let hole: Vec<Span> = (-ry..=ry).map(|dy| Span { dy, x0: -rx, x1: rx }).collect();
-        let open = staves[h.staff].cover.mean(h.view.0, h.view.1, &hole) < 0.2;
+        let open = !old && staves[h.staff].cover.mean(h.view.0, h.view.1, &hole) < 0.2;
         let from_tip = |o: &NoteHead| (o.view.1 - tip.1).abs();
         let behind = |o: &NoteHead| o.staff == h.staff && filled(o) && from_tip(o) > from_tip(h);
         if heads
@@ -1314,6 +1319,8 @@ impl<'a> StaffFinder<'a> {
     /// Between the black head of one voice and the half note of the other one, there seems to be another black head.
     fn halves_below_black(&self, chords: &mut [Chord]) {
         const MIN_HALF: f32 = 0.9;
+        const MIN_STEEP: f32 = 0.81;
+        const MAX_BESIDE_STEEP: f32 = 0.8;
         const MIN_WHITE: f32 = 0.6;
         let s = self.s;
         let black = |h: &NoteHead| h.kind[0].value == HeadKind::Filled;
@@ -1335,10 +1342,22 @@ impl<'a> StaffFinder<'a> {
             if !chords.iter().any(|c| c.1.iter().any(other)) {
                 continue;
             }
-            let t = &self.normal;
-            let x = stem.x - beyond as f32 * 0.55 * s * self.staff.head_size;
-            let half = self.match_step(t, head.step + beyond, x, up);
-            if half.score >= MIN_HALF && self.white(&half, t) >= MIN_WHITE && self.has_ledgers(&half, t) {
+            let half = |t: &Template| {
+                let x = stem.x - beyond as f32 * 0.55 * t.width * s * self.staff.head_size;
+                self.match_step(t, head.step + beyond, x, up)
+            };
+            // Steep ones match less well, but so does what is left of the black head.
+            let (normal, steep) = (half(&self.normal), half(&self.steep));
+            let is_steep = normal.score < MIN_HALF && steep.score >= MIN_STEEP && head.score < MAX_BESIDE_STEEP;
+            let (t, half) = if is_steep {
+                (&self.steep, steep)
+            } else {
+                (&self.normal, normal)
+            };
+            if half.score >= if is_steep { MIN_STEEP } else { MIN_HALF }
+                && self.white(&half, t) >= MIN_WHITE
+                && self.has_ledgers(&half, t)
+            {
                 let half = NoteHead {
                     tip: head.tip,
                     ..self.note(&half, t, Some(direction))
@@ -2167,7 +2186,8 @@ impl<'a> StaffFinder<'a> {
                     // Gaps between other symbols can be filled as well, but have no rim. The lines cut off the ends of
                     // steep heads.
                     let on_line = step.abs() <= 4 && step % 2 == 0 && inside >= 0.9;
-                    let steep = t.steep && (1.0 - self.staff.cover.mean(x, y, &t.core) >= 0.9 || on_line);
+                    let steep =
+                        t.steep && !self.known.old && (1.0 - self.staff.cover.mean(x, y, &t.core) >= 0.9 || on_line);
                     let min_rim = match (steep, on_line) {
                         (false, _) => MIN_RIM,
                         (true, false) => MIN_STEEP_RIM,
@@ -2554,7 +2574,8 @@ impl<'a> StaffFinder<'a> {
                         min_score
                     };
                     let h = Some(self.match_step(t, k, x, far_left)).filter(|h| self.has_ledgers(h, t))?;
-                    (h.score >= min_score - if t.size < 1.0 { 0.05 } else { 0.0 }).then_some((h, h.score >= min_score))
+                    (h.score >= min_score - if t.size < 1.0 && !self.known.old { 0.05 } else { 0.0 })
+                        .then_some((h, h.score >= min_score))
                 })
                 .collect::<Vec<_>>()
         };
@@ -2722,7 +2743,10 @@ impl<'a> StaffFinder<'a> {
         // The same in larger scans if the head is beyond doubt.
         let clear = |h: &Hit| h.score >= 0.88 && white(h) <= 0.02 && (h.y - free).abs() >= SURE_LENGTH * s;
         let sure = sure || !self.known.old && t.size == 1.0 && !wide && hits.iter().all(clear);
-        if !long && !sure && !last.is_some_and(|h| self.leaves_head_thin(stem, h.y, t.size, up, h.score >= 0.94)) {
+        if !long
+            && !sure
+            && !last.is_some_and(|h| self.leaves_head_thin(stem, h.y, t.size, up, h.score >= 0.94 && !self.known.old))
+        {
             return Vec::new();
         }
         hits
