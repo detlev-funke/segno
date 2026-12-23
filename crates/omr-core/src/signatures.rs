@@ -332,6 +332,35 @@ pub fn detect_keys(
         };
         KEYS.map(|key| sum(key) / n).collect()
     };
+    // The lines of a page begin alike. Where a line has no sign yet, it is sought where the others have it.
+    let alike = |i: usize, key: i32, found: &[Accidental]| -> Vec<Accidental> {
+        const MIN_ALIKE: f32 = 0.15;
+        const MIN_LINES: usize = 2;
+        let (flat, s) = (key < 0, staves[i].spacing);
+        let kind = if flat {
+            AccidentalKind::Flat
+        } else {
+            AccidentalKind::Sharp
+        };
+        let sign = |n: usize| {
+            let step = key_step(&clefs[i], flat, n);
+            if clefs[i].score == 0.0 || found.iter().any(|a| a.step == step) {
+                return None;
+            }
+            let center = |m: &Accidental| (m.view[0] + m.view[2]) / 2.0;
+            let offset = |j: usize| {
+                let m = places(j, key).signs[n].filter(|_| clefs[j].score > 0.0)?;
+                Some((center(&m) - clefs[j].end) / staves[j].spacing)
+            };
+            let mut offsets: Vec<f32> = (0..staves.len()).filter_map(offset).collect();
+            offsets.sort_by(f32::total_cmp);
+            let usual = *offsets.get(offsets.len() / 2).filter(|_| offsets.len() >= MIN_LINES)?;
+            let columns = |a: f32| (clefs[i].end + (usual + a) * s) as i32;
+            let hit = best_sign(&staves[i], &shapes, kind, step, MIN_ALIKE, columns(-0.5)..columns(0.5))?;
+            Some(Accidental { staff: i, ..hit })
+        };
+        (0..key.unsigned_abs() as usize).filter_map(sign).collect()
+    };
     let supports: Vec<Vec<f32>> = systems.iter().map(support).collect();
     let page = |k: usize| supports.iter().map(|s| s[k]).sum::<f32>() / supports.len().max(1) as f32;
     let mut own = Vec::new();
@@ -358,7 +387,8 @@ pub fn detect_keys(
                 let found = matching(&all[i], &clefs[i], key);
                 let expected = places(i, key).signs.iter().take(key.unsigned_abs() as usize);
                 let missed = expected.flatten().filter(|m| !found.iter().any(|a| a.step == m.step));
-                own.extend(missed.copied().collect::<Vec<_>>());
+                let mut found: Vec<Accidental> = missed.copied().chain(found.iter().copied()).collect();
+                found.extend(alike(i, key, &found));
                 own.extend(found);
             }
             key
