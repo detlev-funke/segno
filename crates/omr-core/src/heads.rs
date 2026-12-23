@@ -458,6 +458,19 @@ impl<'a> StaffFinder<'a> {
         let mut found: Vec<NoteHead> = Vec::new();
         let strokes = self.strokes();
         let mut stems = without_accidentals(&strokes, self.s);
+        if known.old {
+            // The thick rim of a half note runs beside its stem like the second stroke of an accidental.
+            let half = |m: &&Stem| {
+                let clear = |h: &NoteHead| h.kind[0].value == HeadKind::Hollow && (h.x - m.x).abs() > 0.8 * self.s;
+                !stems
+                    .iter()
+                    .any(|o| (o.x - m.x).abs() < self.s && o.top < m.bottom && m.top < o.bottom)
+                    && self.heads_on(m).iter().any(clear)
+            };
+            let halves: Vec<Stem> = strokes.iter().filter(half).copied().collect();
+            stems.extend(halves);
+            stems.sort_by(|a, b| a.x.total_cmp(&b.x));
+        }
         stems.retain(|m| !self.on_barline(m.x) && (!self.in_sign(m, known) || self.is_flagged_note(m, known)));
         let wholes = self.whole_notes(&strokes);
         if known.old {
@@ -1057,13 +1070,56 @@ impl<'a> StaffFinder<'a> {
                 }
             }
         }
+        self.add_other_size(stem, &mut best.1);
         best.1
+    }
+
+    /// Small and normal heads can share a stem, for instance if a note is optional.
+    fn add_other_size(&self, stem: &Stem, heads: &mut Vec<NoteHead>) {
+        /// Parts of other symbols often look like a small head.
+        const MIN_SMALL: f32 = 0.93;
+        const MIN_NORMAL: f32 = 0.8;
+        /// Free stem beyond the heads.
+        const MIN_FREE: f32 = 1.6;
+        let s = self.s;
+        let Some(first) = heads.first() else { return };
+        let (Some(direction), Some(tip)) = (first.stem, first.tip) else {
+            return;
+        };
+        let filled = heads.iter().all(|h| h.kind[0].value == HeadKind::Filled);
+        let small = first.size == CUE_SIZE;
+        if self.known.old || !filled || !small && first.size != 1.0 || stem.bottom - stem.top < 2.5 * s {
+            return;
+        }
+        let (t, min) = if small {
+            (&self.normal, MIN_NORMAL)
+        } else {
+            (&self.cue, MIN_SMALL)
+        };
+        let up = direction == StemDirection::Up;
+        let offset = 0.55 * t.width * t.size * s * self.staff.head_size;
+        let x = if up { stem.x - offset } else { stem.x + offset };
+        for step in self.steps.clone() {
+            let y = self.staff.step_y(step);
+            let on_stem = y > stem.top - 0.7 * s && y < stem.bottom + 0.7 * s && (y - tip.1).abs() >= MIN_FREE * s;
+            if !on_stem || heads.iter().any(|h| (h.step - step).abs() < 2) {
+                continue;
+            }
+            let h = self.match_step(t, step, x, up);
+            if h.score >= min && self.white(&h, t) <= MIN_HOLE && self.has_ledgers(&h, t) {
+                heads.push(NoteHead {
+                    tip: Some(tip),
+                    ..self.note(&h, t, Some(direction))
+                });
+            }
+        }
     }
 
     /// Heads of a chord on a stem with the given direction.
     fn chord(&self, stem: &Stem, direction: StemDirection, t: &Template) -> Vec<Hit> {
         const END_TOLERANCE: f32 = 0.85;
         const SURE_TOLERANCE: f32 = 3.0;
+        const THICK_TOLERANCE: f32 = 1.15;
         const SURE: f32 = 0.85;
         const SURE_LENGTH: f32 = 2.5;
         let s = self.s;
@@ -1157,7 +1213,13 @@ impl<'a> StaffFinder<'a> {
         // The end of a slur at the head makes the stroke longer, so a head that fits well may be further from its end.
         let at_end = |h: &Hit| {
             let sure = t.size == 1.0 && h.score >= SURE && (h.y - free).abs() >= SURE_LENGTH * s;
-            let tolerance = if sure { SURE_TOLERANCE } else { END_TOLERANCE };
+            // The thick rim of old prints reaches beyond the head.
+            let thick = self.known.old && wide && h.score >= SURE && white(h) >= 0.6;
+            let tolerance = match (sure, thick) {
+                (true, _) => SURE_TOLERANCE,
+                (_, true) => THICK_TOLERANCE,
+                _ => END_TOLERANCE,
+            };
             (h.y - end).abs() <= (tolerance + 2.0 * self.play()) * s
         };
         if !main.iter().any(at_end) {

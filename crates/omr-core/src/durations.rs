@@ -33,6 +33,7 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             old,
             coarse: s < COARSE,
         };
+        stems.iter_mut().for_each(|stem| marks.leave_text(stem));
         if old {
             stems.iter_mut().for_each(|stem| marks.reach_beam(stem));
             marks.follow_beams(&mut stems);
@@ -236,6 +237,7 @@ fn stems(staff: &CleanStaff, index: usize, heads: &[NoteHead]) -> Vec<Stem> {
         match out.iter_mut().find(same) {
             Some(s) => {
                 s.heads.push(i);
+                s.size = s.size.max(h.size);
                 if (h.view.1 - tip).abs() < (s.head - tip).abs() {
                     s.head = h.view.1;
                 }
@@ -532,6 +534,52 @@ impl Marks<'_> {
         (count, other)
     }
 
+    /// Letters, hairpins and other symbols in line with the stem can seem to prolong it. Cuts it off at a gap.
+    fn leave_text(&self, stem: &mut Stem) {
+        /// Normal stems are 3.5 staff spacings long.
+        const MIN_LONG: f32 = 3.8;
+        const MIN_REST: f32 = 2.6;
+        const MIN_GAP: f32 = 0.4;
+        let cover = &self.staff.cover;
+        let s = self.staff.spacing;
+        let length = (stem.head - stem.tip).abs();
+        if length < MIN_LONG * s {
+            return;
+        }
+        // Stems of beamed notes can be longer, and are often broken in old prints.
+        let at_beam = (-(0.3 * s) as i32..=(1.1 * s) as i32).any(|d| {
+            let y = stem.tip - stem.sign * d as f32;
+            let side = |w: f32| self.is_band((stem.x, y), (stem.x + w * s, y), stem.size);
+            side(1.3) || side(-1.3)
+        });
+        if at_beam {
+            return;
+        }
+        let x = stem.x as usize;
+        let blank = |d: i32| {
+            let y = stem.head - stem.sign * d as f32;
+            let inside = y >= 0.0 && (y as usize) < cover.height();
+            // Rows at line height say nothing.
+            inside
+                && (!cover.known(y as usize)
+                    || (x.saturating_sub(3)..(x + 4).min(cover.width())).all(|x| cover.at(x, y as usize) < 0.3))
+        };
+        let known = |d: i32| {
+            let y = stem.head - stem.sign * d as f32;
+            y >= 0.0 && (y as usize) < cover.height() && cover.known(y as usize)
+        };
+        let mut from = (MIN_REST * s) as i32;
+        while (from as f32) < length {
+            let gap = (from..length as i32).take_while(|&d| blank(d)).count() as i32;
+            let seen = (from..from + gap).filter(|&d| known(d)).count();
+            if gap as f32 >= MIN_GAP * s && 2 * seen as i32 >= gap {
+                stem.tip = stem.head - stem.sign * from as f32;
+                return;
+            }
+            from += gap + 1;
+        }
+    }
+
     /// Rows from the tip of a stem to the stem itself if a tenuto dash at its end was taken for a part of it.
     fn dash_at_tip(&self, stem: &Stem) -> i32 {
         const MAX_DASH: f32 = 0.6;
@@ -548,7 +596,20 @@ impl Marks<'_> {
         let dash = (from..).take_while(|&d| own(d)).count() as i32;
         let gap = (from + dash..from + dash + s as i32).take_while(|&d| !own(d)).count() as i32;
         let is_dash = dash as f32 <= MAX_DASH * s && gap as f32 >= MIN_GAP * s;
-        if is_dash { from + dash + gap } else { 0 }
+        // Flags go on beside the gap, dashes do not.
+        let beside = (from + dash..from + dash + gap).filter(|&d| {
+            let y = stem.tip + stem.sign * d as f32;
+            let inside = y >= 0.0 && (y as usize) < cover.height() && cover.known(y as usize);
+            let columns = (0.25 * s) as usize..(0.9 * s) as usize;
+            inside
+                && columns
+                    .clone()
+                    .filter(|dx| cover.at((stem.x as usize + dx).min(cover.width() - 1), y as usize) >= DARK_FLAG)
+                    .count()
+                    >= 3
+        });
+        let flag = beside.count() >= 2;
+        if is_dash && !flag { from + dash + gap } else { 0 }
     }
 
     /// Does a line start at the stem, leave it and move away from it on the way to the head? In many prints flags are

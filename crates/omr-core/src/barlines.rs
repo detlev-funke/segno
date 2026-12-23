@@ -102,11 +102,37 @@ impl<'a> Finder<'a> {
             }
         }
         let start = self.staff.geometry.left_edge() + 1.0 * self.s;
-        groups
+        let mut bars: Vec<Barline> = groups
             .iter()
             .map(|g| self.classify(g))
             .filter(|b| b.u0 > start || b.kind == BarlineKind::RepeatStart)
-            .collect()
+            .collect();
+        self.without_narrow_measures(&mut bars);
+        bars
+    }
+
+    /// No note fits between two barlines this close. One of them is a stem as long as the staff is high.
+    fn without_narrow_measures(&self, bars: &mut Vec<Barline>) {
+        const MIN_MEASURE: f32 = 2.0;
+        let row = |step: i32| self.staff.step_y(step) as i32;
+        let ink = |from: f32, to: f32| {
+            let columns = from.max(0.0) as i32..to.max(0.0) as i32;
+            self.staff.cover.total(columns, row(4)..row(-4))
+        };
+        let mut i = 1;
+        while i < bars.len() {
+            let (a, b) = (&bars[i - 1], &bars[i]);
+            let single = a.kind == BarlineKind::Single && b.kind == BarlineKind::Single;
+            if single && b.u0 - a.u1 < MIN_MEASURE * self.s {
+                // The head is on the far side of its stem.
+                let (gap, width) = (0.15 * self.s, 1.2 * self.s);
+                let before = ink(a.u0 - gap - width, a.u0 - gap);
+                let after = ink(b.u1 + gap, b.u1 + gap + width);
+                bars.remove(if after > before { i } else { i - 1 });
+            } else {
+                i += 1;
+            }
+        }
     }
 
     /// Adjacent columns that are dark over the full height of the staff. Pale ones, as in small photos, count as well if

@@ -182,8 +182,9 @@ pub fn check_rhythm(
     let share = |n: u32| support(n) as f32 / telling.len().max(1) as f32;
     // Notes are more often missed than invented, so many longer measures contradict a length.
     let contradicted = |n: u32| {
-        let longer = |m: &&&Measure| 2 * m.check.sum >= 3 * n && !fits(&m.events, n);
-        telling.iter().filter(longer).count() > support(n)
+        let explained = |m: &Measure| fits(&m.events, n) || choose_triplets(&m.events, n).is_some();
+        let longer = telling.iter().filter(|m| 2 * m.check.sum >= 3 * n && !explained(m));
+        longer.count() > telling.iter().filter(|m| explained(m)).count()
     };
     let possible: Vec<u32> = lengths.iter().copied().filter(|&n| !contradicted(n)).collect();
     let best = possible.iter().copied().max_by_key(|&n| support(n));
