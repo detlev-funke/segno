@@ -1139,12 +1139,13 @@ impl<'a> StaffFinder<'a> {
     /// other way round. The upper heads belong to the stem that goes up.
     fn divide_voices(&self, chords: &mut [Chord]) {
         let s = self.s;
-        let goes = |c: &Chord, d: StemDirection| c.1.first().is_some_and(|h| h.stem == Some(d) && h.size >= 1.0);
+        let goes = |c: &Chord, d: StemDirection| c.1.first().is_some_and(|h| h.stem == Some(d));
         for i in 0..chords.len() {
             if !goes(&chords[i], StemDirection::Up) {
                 continue;
             }
-            let shared = |a: &NoteHead, b: &NoteHead| a.step == b.step && (a.x - b.x).abs() < 0.5 * s;
+            let shared =
+                |a: &NoteHead, b: &NoteHead| a.step == b.step && a.size == b.size && (a.x - b.x).abs() < 0.5 * s;
             let other = (0..chords.len()).find(|&k| {
                 goes(&chords[k], StemDirection::Down)
                     && (chords[k].0.x - chords[i].0.x).abs() < 1.8 * s
@@ -1296,6 +1297,12 @@ impl<'a> StaffFinder<'a> {
             stem: Stem,
             weight: usize,
         }
+        // Outside the staff, there is only a line if it can be seen.
+        let lines = self.staff.step_y(5)..self.staff.step_y(-5);
+        let no_ledger = |x: usize, y: usize| {
+            let white = || (x - 1..=x + 1).all(|x| cover.at(x, y) < 0.15);
+            !self.known.old && !lines.contains(&(y as f32)) && white()
+        };
         let mut columns: Vec<Column> = Vec::new();
         for x in 1..w - 1 {
             // Slightly slanted stems: neighboring columns count too.
@@ -1309,7 +1316,7 @@ impl<'a> StaffFinder<'a> {
                 // At line height it is always dark, so a stroke can neither start, end nor break there.
                 let (start, mut end, mut gap) = (y, y, 0);
                 while y < h && gap <= max_gap(y) {
-                    if cover.known(y) {
+                    if cover.known(y) || no_ledger(x, y) {
                         if black(y) {
                             (end, gap) = (y, 0);
                         } else {
@@ -1700,6 +1707,12 @@ impl<'a> StaffFinder<'a> {
             steps
                 .iter()
                 .map(|&k| {
+                    // Small heads high above the staff are drawn through by their ledger line.
+                    let min_score = if t.size < 1.0 && k.abs() >= 8 {
+                        min_score - 0.02
+                    } else {
+                        min_score
+                    };
                     Some(self.match_step(t, k, x, far_left)).filter(|h| h.score >= min_score && self.has_ledgers(h, t))
                 })
                 .collect()
@@ -1726,10 +1739,16 @@ impl<'a> StaffFinder<'a> {
                 .map(|k| self.match_step(t, h.step + beyond * k, main_x, up))
                 .any(|o| o.score >= 0.6 && self.white(&o, t) >= 0.55)
         };
+        // Nothing white at all, and the white area starts right below it.
+        let solid = |h: &Hit| {
+            let beyond = h.step + if up { 1 } else { -1 };
+            let next = |o: &Hit| o.step == beyond && !black(o) && o.score <= h.score + 0.03;
+            self.white(h, t) <= 0.02 && candidates.iter().flatten().any(next)
+        };
         // Right at the end of the stem, where the center of its first head belongs, a blurred one will do.
         let sure = |h: &Hit| {
             let distance = (h.y - end).abs() / s;
-            let blurred = || h.score >= 0.8 && distance <= 0.35 && flag(h);
+            let blurred = || h.score >= 0.8 && distance <= 0.35 && (flag(h) || solid(h));
             let fits = h.score >= SURE && distance <= END_TOLERANCE || blurred();
             black(h) && fits && !between(h)
         };
@@ -1805,7 +1824,9 @@ impl<'a> StaffFinder<'a> {
         let min_stem = if self.coarse { 2.0 } else { 2.3 };
         let short = |h: &Hit| stem.bottom - stem.top < min_stem * s || (h.y - free).abs() < 1.6 * s;
         // A broken or cramped stem is only trusted next to a head that clearly is one.
-        let clear = |h: &Hit| h.score >= 0.8 && white(h) > 0.3;
+        // Heads keep a distance to accidentals, but the space between a sign and a parenthesis looks like a hollow one.
+        let at_sign = |h: &Hit| self.known.on_sign(self.staff.geometry.to_page(h.x - 0.45 * s, h.y));
+        let clear = |h: &Hit| h.score >= 0.8 && white(h) > 0.3 && (self.known.old || !at_sign(h));
         if t.size == 1.0 && main.iter().any(|h| short(h) && !clear(h)) {
             return Vec::new();
         }

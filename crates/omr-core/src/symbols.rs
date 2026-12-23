@@ -180,7 +180,23 @@ pub fn clean_staves(level: &GrayImage, staves: &[Staff]) -> Vec<CleanStaff> {
 impl CleanStaff {
     /// `level`: leveled gray image of the page, see [`crate::binarize::level`].
     pub fn new(level: &GrayImage, staff: &Staff, verticals: &Verticals) -> Self {
-        let mut geometry = dewarp(level, staff, verticals, &DewarpOptions::default());
+        Self::with_options(level, staff, verticals, &DewarpOptions::default())
+    }
+
+    /// The same staff with more space above and below, for notes on many ledger lines.
+    pub(crate) fn taller(&self, level: &GrayImage) -> Self {
+        let options = DewarpOptions {
+            margin_y: 8.0,
+            ..DewarpOptions::default()
+        };
+        Self {
+            head_size: self.head_size,
+            ..Self::with_options(level, &self.staff, &self.geometry.verticals, &options)
+        }
+    }
+
+    fn with_options(level: &GrayImage, staff: &Staff, verticals: &Verticals, options: &DewarpOptions) -> Self {
+        let mut geometry = dewarp(level, staff, verticals, options);
         sharpen(&mut geometry);
         let raw = BinaryImage::from_level(&geometry.image);
         let (w, h) = (raw.width(), raw.height());

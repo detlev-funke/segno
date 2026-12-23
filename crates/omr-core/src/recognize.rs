@@ -9,7 +9,7 @@ use crate::curves::{Curve, CurveKind, detect_curves};
 use crate::durations::detect_durations;
 use crate::dynamics::{Dynamic, detect_dynamics};
 use crate::faint::find_staves;
-use crate::heads::{Known, NoteHead, heads_on_staff, merge_heads};
+use crate::heads::{Known, NoteHead, StemDirection, heads_on_staff, merge_heads};
 use crate::musicxml::sounds;
 use crate::rests::{Rest, detect_rests, free_doubtful, without_dashes};
 use crate::rhythm::{Printed, Rhythm, check_rhythm};
@@ -65,6 +65,8 @@ pub struct Recognizer {
     changes: Vec<Change<StaffFrame>>,
     /// The white dots in black areas of old prints are gone.
     filled: bool,
+    /// Some views were enlarged, see [`is_cut_off`].
+    taller: bool,
     views: Vec<CleanStaff>,
     cache: Cache,
 }
@@ -107,6 +109,21 @@ impl<K: PartialEq, V: Clone> Memo<K, V> {
     }
 }
 
+/// Do several stems of a staff end at the edge of its view? Then their beams are outside.
+fn is_cut_off(view: &CleanStaff, heads: &[NoteHead]) -> bool {
+    const MIN_STEMS: usize = 3;
+    /// Heads far from the staff, in steps.
+    const MIN_STEP: i32 = 7;
+    let near = 0.3 * view.spacing;
+    let height = view.cover.height() as f32;
+    let at_edge = |h: &&NoteHead| match (h.stem, h.tip) {
+        (Some(StemDirection::Up), Some((_, y))) => h.step >= MIN_STEP && y <= near,
+        (Some(StemDirection::Down), Some((_, y))) => h.step <= -MIN_STEP && y >= height - near,
+        _ => false,
+    };
+    heads.iter().filter(at_edge).count() >= MIN_STEMS
+}
+
 impl Recognizer {
     pub fn new(image: &GrayImage) -> Self {
         let level = level(image, Binarization::Auto);
@@ -118,6 +135,7 @@ impl Recognizer {
             level,
             changes: Vec::new(),
             filled: false,
+            taller: false,
             cache: Cache::default(),
         }
     }
@@ -128,6 +146,7 @@ impl Recognizer {
             corrections::staves(&mut self.staves, &by_hand.staves, &BinaryImage::from_level(&self.level));
             self.views = clean_staves(&self.level, &self.staves);
             self.changes = by_hand.staves.clone();
+            self.taller = false;
             self.cache = Cache::default();
         }
         let (staves, views, cache) = (&self.staves, &self.views, &mut self.cache);
@@ -189,7 +208,17 @@ impl Recognizer {
         cache.heads.resize_with(views.len(), Memo::default);
         let found = cache.heads.iter_mut().enumerate();
         let found = found.map(|(i, memo)| memo.get(known.around(i), |known| heads_on_staff(views, i, known)));
-        let mut heads = merge_heads(found.collect(), views, &known.barlines);
+        let found: Vec<Vec<NoteHead>> = found.collect();
+        let cut_off: Vec<usize> = (0..views.len()).filter(|&i| is_cut_off(&views[i], &found[i])).collect();
+        if !self.taller && !old && !cut_off.is_empty() {
+            self.taller = true;
+            self.cache = Cache::default();
+            for i in cut_off {
+                self.views[i] = self.views[i].taller(&self.level);
+            }
+            return self.run(by_hand);
+        }
+        let mut heads = merge_heads(found, views, &known.barlines);
         // No notes stand between the clef and the key signature.
         heads.retain(|h| !key_signs.iter().any(|k| k.staff == h.staff && h.x < k.x));
         corrections::notes(&mut heads, &by_hand.notes, views, &known.barlines);

@@ -47,6 +47,17 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             } else {
                 marks.flags(stem)
             };
+            // The heads on a stem are all black or all hollow. A narrow hole is easier to miss than to invent.
+            let kind = |h: usize| heads[h].kind[0].value;
+            let same_size = stem.heads.iter().all(|&h| heads[h].size == heads[stem.heads[0]].size);
+            let hollow = stem.heads.iter().find(|&&h| kind(h) == HeadKind::Hollow);
+            let mixed = stem.heads.iter().any(|&h| kind(h) == HeadKind::Filled);
+            if let (Some(&hollow), true) = (hollow, mixed && same_size && !old && count == 0) {
+                let kinds = heads[hollow].kind.clone();
+                for &h in &stem.heads {
+                    heads[h].kind = kinds.clone();
+                }
+            }
             // Where a flag meets the stem, it can look like a dot.
             let s = staff.spacing;
             let end = stem.head - stem.sign * 0.9 * s;
@@ -528,10 +539,22 @@ impl Marks<'_> {
                             .any(|y| self.staff.cover.at(x as usize, y) < DARK)
                     };
                     let far = || (4..=8).map(step).find(|d| band(d) && free(*d));
+                    // A single thick beam is not as thick as two.
+                    let thick = || {
+                        let x = (x0 + x1) / 2.0;
+                        let row = |d: i32| at(x, d as f32).max(0.0) as usize;
+                        let cover = &self.staff.cover;
+                        let inside = |d: &i32| row(*d) < cover.height();
+                        let dark = |d: &i32| !cover.known(row(*d)) || cover.at(x as usize, row(*d)) >= DARK;
+                        let run = (start as i32..(2.0 * s) as i32).take_while(|d| inside(d) && dark(d));
+                        let end = run.filter(|&d| cover.known(row(d))).last().unwrap_or(0);
+                        let hidden = inside(&(end + 1)) && !cover.known(row(end + 1));
+                        end as f32 >= if hidden { 0.88 } else { 0.95 } * stem.size * s
+                    };
                     // The thick beams of old prints look like two if the space between them does not have to be visible.
                     let near = (-3..=3)
                         .map(step)
-                        .find(|d| band(d) && (!self.old && !self.coarse || free(*d)));
+                        .find(|d| band(d) && (free(*d) || !self.old && !self.coarse && (count > 1 || thick())));
                     near.or_else(far)
                 };
                 let left = (left > 0).then(|| hook(-1.0, left_slope)).flatten();
@@ -939,6 +962,7 @@ impl Marks<'_> {
         };
         // Right edge of the line, its last row and the number of rows.
         let mut line: Option<(i32, i32, u32)> = None;
+        let mut start = 0;
         let mut edge: Option<(i32, i32)> = None;
         let mut narrowest = i32::MAX;
         for d in 0..((stem.head - stem.tip).abs() - 0.4 * s).max(0.0) as i32 {
@@ -951,7 +975,11 @@ impl Marks<'_> {
                 let steps = d - last;
                 let near = |r: &&(i32, i32)| {
                     let width = r.1 - r.0;
-                    (x - 2 * steps - 1..=x + 2 * steps + 2).contains(&r.1) && (r.0 <= 2 || (width as f32) < 0.7 * s)
+                    // The stem itself goes on beside the flag.
+                    let stem = r.0 <= 2 && r.1 <= narrowest + 1;
+                    !stem
+                        && (x - 2 * steps - 1..=x + 2 * steps + 2).contains(&r.1)
+                        && (r.0 <= 2 || (width as f32) < 0.7 * s)
                 };
                 match runs.iter().filter(near).min_by_key(|r| (r.1 - x).abs()) {
                     Some(r) => line = Some((r.1, d, n + 1)),
@@ -976,17 +1004,23 @@ impl Marks<'_> {
                 });
             if let Some(r) = left {
                 line = Some((r.1, d, 1));
+                start = d;
                 continue;
             }
             let grows = edge.is_some_and(|(x, last)| own - x <= 4 + 2 * (d - last));
             if grows && (0.35 * s..1.1 * s).contains(&(own as f32)) {
                 line = Some((own, d, 1));
+                start = d;
             }
             if edge.is_none() || grows {
                 edge = Some((own, d));
             }
         }
-        line.is_some_and(|(x, _, n)| n as f32 >= MIN_ROWS * s && x as f32 >= MIN_AWAY * s)
+        // Staff lines can hide some of its rows.
+        let long = |last: i32, n: u32| {
+            n as f32 >= MIN_ROWS * s || n as f32 >= 0.9 * s && (last - start) as f32 >= 1.2 * MIN_ROWS * s
+        };
+        line.is_some_and(|(x, last, n)| long(last, n) && x as f32 >= MIN_AWAY * s)
     }
 
     /// Is there a thin line that leaves the stem below its free end and goes on beside it?

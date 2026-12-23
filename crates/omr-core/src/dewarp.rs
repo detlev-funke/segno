@@ -30,7 +30,7 @@ pub struct StaffImage {
     pub spacing: f32,
     margin_y: f32,
     staff: Staff,
-    verticals: Verticals,
+    pub(crate) verticals: Verticals,
     /// Page x of the middle line for each column.
     page_x: Vec<f32>,
 }
