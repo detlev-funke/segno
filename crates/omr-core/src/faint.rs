@@ -2,6 +2,9 @@
 //! threshold separates them. Here a line is what is darker than the paper right above and below it.
 
 use crate::binarize::{Binarization, BinaryImage, level};
+use crate::corrections::Corrections;
+use crate::recognize::Recognizer;
+use crate::rhythm::Fit;
 use crate::runs::{ColumnRuns, estimate_scale};
 use crate::signatures::detect_clefs;
 use crate::staff::{Polyline, Staff, detect_staves};
@@ -80,6 +83,8 @@ fn joined(mut staves: Vec<Staff>) -> Vec<Staff> {
 
 /// How often the page has to be turned clockwise by 90 degrees to be upright (0..4).
 pub fn turns(image: &GrayImage) -> u32 {
+    /// Clefs that decide on their own are this much better than those of the page upside down.
+    const MIN_RATIO: f32 = 2.0;
     let staves = |image: &GrayImage| {
         let level = level(image, Binarization::Auto);
         let staves = joined(detect_staves(&BinaryImage::from_level(&level)));
@@ -109,11 +114,22 @@ pub fn turns(image: &GrayImage) -> u32 {
     };
     let (w, h) = (turned.width() as f32, turned.height() as f32);
     let flipped: Vec<Staff> = up.iter().rev().map(|s| flipped(s, w, h)).collect();
-    if clefs(&level, &up) >= clefs(&rotate180(&level), &flipped) {
-        1
+    let (a, b) = (clefs(&level, &up), clefs(&rotate180(&level), &flipped));
+    let upright = if a.max(b) > MIN_RATIO * a.min(b) {
+        a > b
     } else {
-        3
-    }
+        // The clefs are not legible. Upside down, there are hardly any measures that add up.
+        let fitting = |image: &GrayImage| {
+            let page = Recognizer::new(image).run(&Corrections::default());
+            page.rhythm
+                .measures
+                .iter()
+                .filter(|m| matches!(m.fit, Fit::Exact | Fit::Corrected))
+                .count()
+        };
+        fitting(&turned) >= fitting(&rotate180(&turned))
+    };
+    if upright { 1 } else { 3 }
 }
 
 /// Turns an image clockwise by 90 degrees, several times.
