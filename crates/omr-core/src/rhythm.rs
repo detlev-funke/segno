@@ -567,7 +567,24 @@ fn splits(events: &[Event], length: u32) -> Vec<Vec<bool>> {
             (up + total - part == length && down + part == length).then_some(second)
         })
         .chain(shared_rests(events, length))
+        .chain(brief_unison(events, length))
         .collect()
+}
+
+/// A single voice whose notes have a second stem in some places, where another voice joins in for a moment.
+fn brief_unison(events: &[Event], length: u32) -> Option<Vec<bool>> {
+    let voice = |d: StemDirection| events.iter().filter(move |e| e.stem != Some(d.opposite()));
+    let of = |d: StemDirection| events.iter().filter(move |e| e.stem == Some(d));
+    let doubled = |d: StemDirection| {
+        let main = || voice(d.opposite());
+        // Same head, so exactly the same place.
+        let twin = |e: &Event| main().any(|m| m.stem.is_some() && (m.x - e.x).abs() < 0.5 && m.duration == e.duration);
+        of(d).count() > 0 && of(d).all(twin) && main().map(|e| e.duration).sum::<u32>() == length
+    };
+    let second = [StemDirection::Down, StemDirection::Up]
+        .into_iter()
+        .find(|&d| doubled(d))?;
+    Some(events.iter().map(|e| e.stem == Some(second)).collect())
 }
 
 /// Two voices for which the same rests count.
@@ -712,6 +729,17 @@ mod tests {
         let double = [event(up, 2, 0), event(down, 1, 0), event(None, 2, 0)];
         assert!(fill(&double, WHOLE));
         assert!(!fill(&double[..2], WHOLE));
+    }
+
+    #[test]
+    fn a_note_with_two_stems_counts_once() {
+        let at = |x: f32, e: Event| Event { x, ..e };
+        let (up, down) = (Some(StemDirection::Up), Some(StemDirection::Down));
+        let voice = [at(0.0, event(down, 2, 1)), at(90.0, event(down, 4, 0))];
+        let with = |other: Event| [&voice[..], &[other]].concat();
+        assert!(fill(&with(at(90.0, event(up, 4, 0))), WHOLE));
+        assert!(!fill(&with(at(50.0, event(up, 4, 0))), WHOLE));
+        assert!(!fill(&with(at(90.0, event(up, 8, 0))), WHOLE));
     }
 
     /// Beamed notes with the stem down.

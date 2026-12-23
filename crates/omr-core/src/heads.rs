@@ -43,6 +43,15 @@ pub enum StemDirection {
     Down,
 }
 
+impl StemDirection {
+    pub fn opposite(self) -> Self {
+        match self {
+            Self::Up => Self::Down,
+            Self::Down => Self::Up,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct NoteHead {
     /// Index of the staff.
@@ -550,6 +559,9 @@ impl<'a> StaffFinder<'a> {
                 .for_each(without_stem);
         }
         found.retain(|h| !self.on_barline(h.x));
+        if !known.old {
+            self.divide_mixed_chords(&mut found);
+        }
         let flags: Vec<bool> = found
             .iter()
             .map(|h| found.iter().any(|n| self.between_flags(h, n)))
@@ -562,6 +574,26 @@ impl<'a> StaffFinder<'a> {
             h.stem_end = h.tip.map(|(x, y)| self.staff.geometry.to_page(x, y));
         }
         found
+    }
+
+    /// The stem of a black head can touch a half note below or above it, which has its own stem in the other direction.
+    fn divide_mixed_chords(&self, found: &mut [NoteHead]) {
+        let hollow = |h: &NoteHead| h.kind[0].value == HeadKind::Hollow;
+        let all = found.to_vec();
+        for h in found.iter_mut().filter(|h| hollow(h) && h.tip.is_some()) {
+            let near = |o: &&NoteHead, dy: f32| (o.x - h.x).abs() < 0.6 * self.s && (o.y - h.y).abs() < dy * self.s;
+            // The black head is between the half note and the free end of the stem.
+            let towards_tip = |o: &NoteHead| h.tip.is_some_and(|t| (h.y - o.y) * (o.y - t.1) > 0.0);
+            let mixed = all
+                .iter()
+                .any(|o| !hollow(o) && o.tip == h.tip && near(&o, 1.7) && towards_tip(o));
+            let own = all
+                .iter()
+                .find(|o| hollow(o) && o.tip.is_some() && o.stem != h.stem && near(o, 2.7));
+            if let (true, Some(own)) = (mixed, own) {
+                (h.stem, h.tip) = (own.stem, own.tip);
+            }
+        }
     }
 
     /// A black head can touch the stem of a half note in the other voice, which then seems to belong to it. If the
@@ -1116,6 +1148,43 @@ impl<'a> StaffFinder<'a> {
     }
 
     /// Heads of a chord on a stem with the given direction.
+    /// The short second beam of a dotted rhythm looks like a black head. The long beam runs past it at the end of the
+    /// stem.
+    fn is_short_beam(&self, h: &Hit, stem: &Stem) -> bool {
+        const DISTANCE: std::ops::Range<f32> = 0.7..1.9;
+        const LENGTH: f32 = 3.0;
+        const MAX_SLOPE: f32 = 0.3;
+        const HALF: f32 = 0.18;
+        const MIN_SHARE: f32 = 0.95;
+        let s = self.s;
+        let cover = &self.staff.cover;
+        let side = (h.x - stem.x).signum();
+        let dark = |x: f32, y: f32| {
+            x >= 0.0
+                && (x as usize) < cover.width()
+                && y >= 0.0
+                && (y as usize) < cover.height()
+                && cover.at(x as usize, y as usize) >= 0.5
+        };
+        let columns: Vec<f32> = (4..=(LENGTH * s) as i32).step_by(2).map(|d| d as f32).collect();
+        let beam = |y: f32, slope: f32| {
+            let band = |d: &&f32| {
+                let y = y + slope * **d;
+                [-HALF, -0.5 * HALF, 0.0, 0.5 * HALF, HALF]
+                    .iter()
+                    .all(|k| dark(stem.x + side * **d, y + k * s))
+            };
+            columns.iter().filter(band).count() as f32 >= MIN_SHARE * columns.len() as f32
+        };
+        [(stem.top, 1.0), (stem.bottom, -1.0)]
+            .into_iter()
+            .any(|(end, inwards)| {
+                let mut starts = (0..=6).map(|k| end + inwards * k as f32 * 0.1 * s);
+                DISTANCE.contains(&((h.y - end) * inwards / s))
+                    && starts.any(|y| (-6..=6).any(|k| beam(y, k as f32 * MAX_SLOPE / 6.0)))
+            })
+    }
+
     fn chord(&self, stem: &Stem, direction: StemDirection, t: &Template) -> Vec<Hit> {
         const END_TOLERANCE: f32 = 0.85;
         const SURE_TOLERANCE: f32 = 3.0;
@@ -1166,6 +1235,9 @@ impl<'a> StaffFinder<'a> {
         // A black head at the end of the stem fits better than the white areas that a flag encloses next to it.
         let mut candidates = score(main_x, up);
         let black = |h: &Hit| self.white(h, t) <= 0.15;
+        for hit in &mut candidates {
+            *hit = hit.filter(|h| !(black(h) && self.is_short_beam(h, stem)));
+        }
         // Two hollow heads a third apart are black in between as well.
         let between = |h: &Hit| {
             let beyond = h.step + if up { -1 } else { 1 };

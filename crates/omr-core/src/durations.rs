@@ -103,7 +103,20 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
         }
         // Dots that are larger than usual count only if the measure needs them.
         let mut blurred: Vec<((f32, f32), u32)> = Vec::new();
-        for h in heads.iter_mut().filter(|h| h.staff == i && !h.manual) {
+        let usual = if old { DotShape::Large } else { DotShape::Usual };
+        let right_edges: Vec<((f32, f32), f32)> = stems
+            .iter()
+            .flat_map(|stem| {
+                let right = stem.heads.iter().map(|&h| heads[h].view.0).fold(f32::MIN, f32::max);
+                stem.heads.iter().map(move |&h| (h, right))
+            })
+            .map(|(h, right)| (heads[h].view, right))
+            .collect();
+        let beamed: Vec<usize> = (0..stems.len())
+            .filter(|&k| beams[k].count > 0)
+            .flat_map(|k| stems[k].heads.iter().copied())
+            .collect();
+        for (k, h) in heads.iter_mut().enumerate().filter(|(_, h)| h.staff == i && !h.manual) {
             if h.stem.is_none() {
                 h.value = 1;
             }
@@ -111,9 +124,24 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             // Dots stand in a space: next to the head, or above or below the line it is on.
             let shifts: &[f32] = if h.step % 2 == 0 { &[-0.5, 0.5] } else { &[0.0] };
             let edge = x + 0.62 * h.size * staff.spacing;
-            h.dots = marks.dots(&occupied, edge, y, shifts, old);
+            // Dots are aligned at the right of a chord.
+            let shift = right_edges
+                .iter()
+                .find(|r| r.0 == h.view)
+                .map_or(0.0, |r| (r.1 - x).max(0.0));
+            let edge = edge + if shift < 1.5 * s && !old { shift } else { 0.0 };
+            let find = |shape: DotShape| marks.dots(&occupied, edge, y, shifts, shape);
+            let flagged = h.value >= 8 && h.stem == Some(StemDirection::Up) && !beamed.contains(&k);
+            let shape = match flagged {
+                _ if old => usual,
+                _ if s < COARSE => DotShape::Small,
+                true => DotShape::BehindFlag,
+                false => DotShape::Clear,
+            };
+            h.dots = find(shape);
             if h.dots == 0 && !old {
-                blurred.push((h.view, marks.dots(&occupied, edge, y, shifts, true)));
+                let other = [DotShape::Usual, DotShape::Large].map(find);
+                blurred.push((h.view, if other[0] > 0 { other[0] } else { other[1] }));
             }
         }
         // All notes of a chord are dotted or none is.
@@ -185,13 +213,27 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             let y = staff.step_y(r.step);
             rest_dots.push((
                 k,
-                marks.dots(&occupied, r.view.0 + r.view_half_width, y, &[-0.5, 0.5], old),
+                marks.dots(&occupied, r.view.0 + r.view_half_width, y, &[-0.5, 0.5], usual),
             ));
         }
     }
     for (k, dots) in rest_dots {
         known.rests[k].dots = dots;
     }
+}
+
+/// What counts as a dot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DotShape {
+    /// Beyond doubt.
+    Clear,
+    /// The same, behind the flag of the note.
+    BehindFlag,
+    Usual,
+    /// For small images, where flags end close to the head.
+    Small,
+    /// Larger, as in blurred images and old prints.
+    Large,
 }
 
 /// Boxes (x0, y0, x1, y1) of the known symbols in the straightened staff. No dots are searched there.
@@ -715,8 +757,17 @@ impl Marks<'_> {
 
     /// Augmentation dots to the right of `edge`, at one of the heights `y + shift` (in staff spacings).
     /// `large`: dots of old prints and blurred scans are larger.
-    fn dots(&self, occupied: &[[f32; 4]], edge: f32, y: f32, shifts: &[f32], large: bool) -> u32 {
-        const REACH: (f32, f32) = (0.25, 1.6);
+    fn dots(&self, occupied: &[[f32; 4]], edge: f32, y: f32, shifts: &[f32], shape: DotShape) -> u32 {
+        let large = shape == DotShape::Large;
+        // Ends of flags, digits and gaps between heads look like bad dots, or are further away.
+        let (max_light, reach): (f32, (f32, f32)) = match shape {
+            DotShape::Clear => (0.3, (0.25, 1.25)),
+            DotShape::BehindFlag => (0.3, (0.25, 1.6)),
+            _ => (0.35, (0.25, 1.6)),
+        };
+        let clear = matches!(shape, DotShape::Clear | DotShape::BehindFlag);
+        // Small dots are paler, but have nothing around them.
+        const MIN_CONTRAST: f32 = 0.5;
         let s = self.staff.spacing;
         let inside: Vec<Span> = spans(s as i32, |x, y| x.hypot(y) <= 0.15 * s);
         // White on each of the four sides: a stem is as narrow as a dot, but goes on above and below.
@@ -743,25 +794,46 @@ impl Marks<'_> {
             })
         };
         let dot = |x: f32, y: f32| {
-            let j = (0.12 * s) as i32;
+            let j = (if self.old || shape == DotShape::Small {
+                0.12
+            } else {
+                0.16
+            } * s) as i32;
             (-j..=j).any(|dy| {
                 let y = y + dy as f32;
-                self.staff.cover.mean(x, y, &inside) >= 0.7
-                    && sides[..1 + large as usize]
-                        .iter()
-                        .any(|ring| ring.iter().all(|p| self.staff.cover.mean(x, y, p) <= 0.35))
+                let dark = self.staff.cover.mean(x, y, &inside);
+                let light = match shape {
+                    _ if clear => max_light.min(dark - MIN_CONTRAST),
+                    _ => max_light,
+                };
+                let ring = |ring: &[Vec<Span>; 4]| ring.iter().all(|p| self.staff.cover.mean(x, y, p) <= light);
+                dark >= if clear { 0.65 } else { 0.7 } && sides[..1 + large as usize].iter().any(ring)
+            })
+        };
+        // The end of a flag goes on upwards without a gap.
+        let flag_end = |x: f32, y: f32| {
+            ((0.2 * s) as i32..=(0.8 * s) as i32).all(|d| {
+                let row = y as i32 - d;
+                let mut columns = (x - 0.3 * s) as i32..=(x + 0.3 * s) as i32;
+                row < 0
+                    || !self.staff.cover.known(row as usize)
+                    || columns.any(|x| {
+                        x >= 0
+                            && (x as usize) < self.staff.cover.width()
+                            && self.staff.cover.at(x as usize, row as usize) >= 0.35
+                    })
             })
         };
         let find = |from: f32, to: f32, y: f32| {
-            (from as i32..=to as i32)
-                .map(|x| x as f32)
-                .find(|&x| dot(x, y) && !repeat(x) && !taken(x, y))
+            (from as i32..=to as i32).map(|x| x as f32).find(|&x| {
+                dot(x, y) && !repeat(x) && !taken(x, y) && !(shape == DotShape::BehindFlag && flag_end(x, y))
+            })
         };
         shifts
             .iter()
             .map(|d| {
                 let y = y + d * s;
-                match find(edge + REACH.0 * s, edge + REACH.1 * s, y) {
+                match find(edge + reach.0 * s, edge + reach.1 * s, y) {
                     None => 0,
                     Some(x) => {
                         let next = |x: f32| find(x + 0.45 * s, x + 0.95 * s, y);
