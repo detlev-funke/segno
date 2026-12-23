@@ -824,7 +824,9 @@ pub fn detect_curves(
             own.retain(|f| !on_beam(&f.arc, view, &beams));
         }
         if view.is_coarse() {
-            own.retain(|f| !on_bracket(f, &all[staff], heads, view.spacing));
+            own.retain(|f| {
+                !on_bracket(f, &all[staff], heads, view.spacing) && !among_stems(f, &all[staff], view.spacing)
+            });
         }
         found.extend(own);
     }
@@ -880,6 +882,19 @@ fn beams(chords: &[Chord], view: &CleanStaff) -> Vec<Beam> {
         joined.then_some([page(a.tip?), page(b.tip?)])
     };
     chords.iter().enumerate().filter_map(part).collect()
+}
+
+/// Beams that are hard to see can look like a curve between the heads and the ends of the stems.
+fn among_stems(f: &Found, chords: &[Chord], s: f32) -> bool {
+    let among = |end: End, y: f32| {
+        let End::Chord(i) = end else { return false };
+        chords[i].tip.is_some_and(|tip| match chords[i].stem {
+            Some(StemDirection::Up) => f.above && y > tip.1 + 0.2 * s && y < chords[i].top,
+            Some(StemDirection::Down) => !f.above && y < tip.1 - 0.2 * s && y > chords[i].bottom,
+            None => false,
+        })
+    };
+    among(f.from, f.arc.first().1) && among(f.to, f.arc.last().1)
 }
 
 /// Is it one half of the bracket of a triplet, beside its number?

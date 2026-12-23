@@ -268,6 +268,19 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                 }
             }
         }
+        // In small photos, dots are often too pale. An eighth and a sixteenth under a beam of their own need one.
+        let mut pale_dots: Vec<(f32, f32)> = Vec::new();
+        for k in (0..stems.len()).filter(|&k| marks.coarse && beams[k].next && (k == 0 || !beams[k - 1].next)) {
+            let pair = beams.get(k + 1).filter(|b| !b.next);
+            let eighth = match pair.map(|b| (beams[k].count, b.count)) {
+                Some((1, 2)) => k,
+                Some((2, 1)) => k + 1,
+                _ => continue,
+            };
+            if !dotted(eighth) {
+                pale_dots.extend(stems[eighth].heads.iter().map(|&h| heads[h].view));
+            }
+        }
         // A short extra beam without a dotted neighbor may just be a thick place of the main beam.
         for k in (0..stems.len()).filter(|&k| beams[k].count > 1) {
             let fewer = beams[k].count - 1;
@@ -276,8 +289,14 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             let mut joined = joined.iter().filter(|j| j.0).map(|j| j.1).peekable();
             if joined.peek().is_some() && joined.all(|n| beams.get(n).is_some_and(|b| b.count <= fewer) && !dotted(n)) {
                 for &h in &stems[k].heads {
+                    let pale = |n: usize| {
+                        stems
+                            .get(n)
+                            .is_some_and(|s| pale_dots.contains(&heads[s.heads[0]].view))
+                    };
+                    let cost = if pale(k + 1) || k > 0 && pale(k - 1) { 2 } else { 1 };
                     others[h].retain(|o| o.0 != 4 << fewer);
-                    others[h].push((4 << fewer, 1));
+                    others[h].push((4 << fewer, cost));
                 }
             }
         }
@@ -300,6 +319,9 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             };
             if let Some(d) = dotted.iter().find(twin).filter(|_| dots == 0) {
                 h.alternatives.push(other(value, d.2, 2));
+            }
+            if dots == 0 && pale_dots.contains(&h.view) {
+                h.alternatives.push(other(value, 1, 1));
             }
             if dots > 0 {
                 // The end of a flag looks like a dot.
