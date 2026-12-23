@@ -6,6 +6,7 @@ use crate::heads::head_size;
 use crate::staff::{LINES, Staff};
 use crate::verticals::Verticals;
 use image::GrayImage;
+use std::ops::Range;
 
 /// Straightened staff. All dimensions are relative to [`CleanStaff::spacing`].
 pub struct CleanStaff {
@@ -35,6 +36,8 @@ pub struct Cover {
     height: usize,
     /// `width + 1` cumulative values per row.
     sums: Vec<f32>,
+    /// Sum of all known rows above and pixels to the left, `width + 1` per row.
+    area: Vec<f64>,
     known: Vec<bool>,
 }
 
@@ -57,10 +60,19 @@ impl Cover {
                 sums.push(sum);
             }
         }
+        let mut area = vec![0.0f64; (width + 1) * (height + 1)];
+        for (y, &known) in known.iter().enumerate() {
+            let row = y * (width + 1);
+            for x in 0..=width {
+                let own = if known { sums[row + x] as f64 } else { 0.0 };
+                area[row + width + 1 + x] = area[row + x] + own;
+            }
+        }
         Self {
             width,
             height,
             sums,
+            area,
             known,
         }
     }
@@ -104,6 +116,14 @@ impl Cover {
     /// Mean coverage including the rows at line height; outside the image is paper.
     pub fn mean_all(&self, x: i32, y: i32, spans: &[Span]) -> f32 {
         self.sum(x, y, spans, |_| true)
+    }
+
+    /// Total coverage of the known rows in a rectangle, ends exclusive.
+    pub fn total(&self, x: Range<i32>, y: Range<i32>) -> f32 {
+        let column = |x: i32| x.clamp(0, self.width as i32) as usize;
+        let row = |y: i32| y.clamp(0, self.height as i32) as usize * (self.width + 1);
+        let (x0, x1, y0, y1) = (column(x.start), column(x.end), row(y.start), row(y.end));
+        (self.area[y1 + x1] - self.area[y0 + x1] - self.area[y1 + x0] + self.area[y0 + x0]) as f32
     }
 
     #[inline]

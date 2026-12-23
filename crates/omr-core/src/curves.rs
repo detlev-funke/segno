@@ -646,6 +646,8 @@ fn tie_between(view: &CleanStaff, taken: &Taken, a: (f32, f32), b: (f32, f32)) -
     };
     let visible = |y: f32| y >= 0.0 && (y as usize) < view.cover.height() && view.cover.known(y as usize);
     let mut best: Option<(f32, bool, Stroke)> = None;
+    // Height of the arc at each point, for the lengths that occur.
+    let mut arcs: Vec<(usize, Vec<f32>)> = Vec::new();
     for side in [-1.0f32, 1.0] {
         for i in 0..5 * 5 * 6 * 7 {
             let from = a.0 + (0.4 + 0.22 * (i % 5) as f32) * s;
@@ -656,13 +658,21 @@ fn tie_between(view: &CleanStaff, taken: &Taken, a: (f32, f32), b: (f32, f32)) -
                 continue;
             }
             let n = (to - from) as usize;
-            let point = |k: usize| {
-                let t = (k as f32 + 0.5) / n as f32;
-                let high = (1.0 - (2.0 * t - 1.0).powi(2)).powf(0.8);
-                (from + t * (to - from), y + side * (start + belly * high))
-            };
+            let place = |k: usize| (k as f32 + 0.5) / n as f32;
+            let arc = arcs.iter().position(|a| a.0 == n).unwrap_or_else(|| {
+                let high = |k: usize| (1.0 - (2.0 * place(k) - 1.0).powi(2)).powf(0.8);
+                arcs.push((n, (0..n).map(high).collect()));
+                arcs.len() - 1
+            });
+            let high = &arcs[arc].1;
+            let point = |k: usize| (from + place(k) * (to - from), y + side * (start + belly * high[k]));
             let (mut seen, mut dark, mut beside) = (0.0, 0.0, 0.0);
+            // With more white than this, it cannot become dark enough.
+            let max_white = (1.0 - TIE.0) * n as f32 + 0.01;
             for (x, y) in (0..n).map(point) {
+                if seen - dark > max_white {
+                    break;
+                }
                 if !visible(y) || taken.in_box(x, y) {
                     continue;
                 }
@@ -672,7 +682,7 @@ fn tie_between(view: &CleanStaff, taken: &Taken, a: (f32, f32), b: (f32, f32)) -
                 let clear = |d: f32| if visible(y + d) { ink(x, y + d) } else { 0.0 };
                 beside += clear(-0.32 * s).max(clear(0.32 * s));
             }
-            if seen < TIE.1 * n as f32 || seen < 0.3 * s {
+            if seen - dark > max_white || seen < TIE.1 * n as f32 || seen < 0.3 * s {
                 continue;
             }
             // The more of it is visible, the better.

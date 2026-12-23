@@ -113,8 +113,12 @@ impl Shapes {
         let mut best: Option<Match> = None;
         for f in &self.sizes[symbol].1 {
             for dy in -2..=2 {
-                for x in columns.clone() {
-                    let score = f.score(staff, x, y + dy, min);
+                let blank = f.blank(staff, y + dy, min);
+                for x in columns.clone().filter(|&x| !blank(x)) {
+                    let score = {
+                        let bound = best.map_or(min, |b| b.score);
+                        f.score(staff, x, y + dy, min, bound)
+                    };
                     if score > best.map_or(min, |b| b.score) {
                         best = Some(Match {
                             symbol,
@@ -152,8 +156,13 @@ pub(crate) fn find(
             let min = symbols[symbol].min;
             let floats = symbols[symbol].floats;
             let reach = if floats { 3 } else { 2 };
-            let coarse = |x: i32| [0, if floats { -3 } else { 0 }].map(|dy| coarse.score(staff, x, y + dy, MIN_COARSE));
-            let scores: Vec<f32> = columns.iter().map(|&x| coarse(x)).map(|v| v[0].max(v[1])).collect();
+            let mut scores = vec![0.0f32; columns.len()];
+            for dy in [0, -3].into_iter().take(1 + floats as usize) {
+                let blank = coarse.blank(staff, y + dy, MIN_COARSE);
+                for (score, &x) in scores.iter_mut().zip(&columns).filter(|(_, x)| !blank(**x)) {
+                    *score = score.max(coarse.score(staff, x, y + dy, MIN_COARSE, MIN_COARSE));
+                }
+            }
             for (i, &x) in columns.iter().enumerate() {
                 let around = &scores[i.saturating_sub(3)..(i + 4).min(scores.len())];
                 if scores[i] < MIN_COARSE || around.iter().any(|&v| v > scores[i]) {
@@ -162,7 +171,8 @@ pub(crate) fn find(
                 let mut best: Option<Match> = None;
                 for f in fine {
                     for (dy, dx) in (-reach..=reach).flat_map(|dy| (-3..=3).map(move |dx| (dy, dx))) {
-                        let score = f.score(staff, x + dx, y + dy, min) - 0.004 * (dx.abs() + dy.abs()) as f32;
+                        let bound = best.map_or(min, |b| b.score);
+                        let score = f.score(staff, x + dx, y + dy, min, bound) - 0.004 * (dx.abs() + dy.abs()) as f32;
                         if score >= best.map_or(min, |b| b.score) {
                             best = Some(Match {
                                 symbol,
@@ -290,8 +300,22 @@ impl Shape {
         }
     }
 
+    /// Tells quickly at which columns there is too little ink around for the shape to reach `min`.
+    fn blank<'a>(&'a self, staff: &'a CleanStaff, y: i32, min: f32) -> impl Fn(i32) -> bool + 'a {
+        let cover = &staff.cover;
+        let shown = |s: &&Span| (0..cover.height() as i32).contains(&(y + s.dy)) && cover.known((y + s.dy) as usize);
+        let (mut n, mut x0, mut x1, mut y0, mut y1) = (0, i32::MAX, i32::MIN, i32::MAX, i32::MIN);
+        for s in self.ink.all.iter().filter(shown) {
+            n += s.x1 - s.x0;
+            (x0, x1, y0, y1) = (x0.min(s.x0), x1.max(s.x1), y0.min(y + s.dy), y1.max(y + s.dy + 1));
+        }
+        move |x| n == 0 || cover.total(x + x0..x + x1, y0..y1) < min * n as f32 - 0.01
+    }
+
     /// Half average, half the worst fields; 0 if below `min`.
-    fn score(&self, staff: &CleanStaff, x: i32, y: i32, min: f32) -> f32 {
+    /// `bound`: lower results do not matter and can be returned as 0.
+    fn score(&self, staff: &CleanStaff, x: i32, y: i32, min: f32, bound: f32) -> f32 {
+        const SLACK: f32 = 1e-4;
         // Signs of very high and low notes are cut off at the edge of the view.
         let h = staff.cover.height() as i32;
         let visible = |p: &[Span]| p.partition_point(|s| y + s.dy < 0)..p.partition_point(|s| y + s.dy < h);
@@ -304,19 +328,19 @@ impl Shape {
         if average < min {
             return 0.0;
         }
+        // Not even a perfect rest of the shape would be enough.
+        if (average + 1.0) / 2.0 < bound - SLACK {
+            return 0.0;
+        }
         let shown = |p: &&Vec<Span>| visible(p).len() == p.len();
         // Flat symbols have fields entirely at line height.
         let known = |p: &&Vec<Span>| p.iter().any(|s| staff.cover.known((y + s.dy) as usize));
-        let missing = self
-            .ink
-            .parts
-            .iter()
-            .filter(shown)
-            .filter(known)
-            .map(|p| mean(p))
-            .fold(1.0, f32::min);
-        if missing < MIN_FIELD {
-            return 0.0;
+        let mut missing = 1.0f32;
+        for p in self.ink.parts.iter().filter(shown).filter(known) {
+            missing = missing.min(mean(p));
+            if missing < MIN_FIELD || (average + missing) / 2.0 < bound - SLACK {
+                return 0.0;
+            }
         }
         let continued = self.ends.iter().map(|p| mean(p)).fold(0.0, f32::max);
         if continued > MAX_CONTINUED {
