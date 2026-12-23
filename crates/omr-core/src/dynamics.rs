@@ -36,7 +36,7 @@ const SIZES: [f32; 7] = [0.8, 0.88, 0.96, 1.05, 1.15, 1.25, 1.35];
 const MIN_LETTER: f32 = 0.45;
 const MIN_MARK: f32 = 0.55;
 /// Broken heads can look like a single letter, but hardly like two.
-const MIN_SINGLE: f32 = 0.66;
+const MIN_SINGLE: f32 = 0.675;
 /// A clef takes up at least this much of the start of the line.
 const CLEF_WIDTH: f32 = 2.6;
 
@@ -374,6 +374,22 @@ fn find(cover: &Cover, blob: &Blob, l: &Letter, s: f32) -> Vec<Hit> {
     out
 }
 
+/// Words like "rit." and "play" and measure numbers resemble marks as a whole, but not in every letter.
+fn is_word(g: &[Hit], s: f32) -> bool {
+    /// A second "p" has at least this quality.
+    const MIN_P: f32 = 0.63;
+    /// Two digits resemble small letters.
+    const MIN_FF: f32 = 0.85;
+    let Some((first, others)) = g.split_first().filter(|(_, o)| !o.is_empty()) else {
+        return false;
+    };
+    others.iter().any(|l| match (first.name, l.name) {
+        (_, 'p') => l.score < MIN_P,
+        ('m', 'f') => (l.y - first.y).abs() > 0.4 * s,
+        _ => first.size < MIN_FF && l.size < MIN_FF,
+    })
+}
+
 /// The mark that explains the ink best, with its quality.
 fn best_mark(hits: &[Hit], blob: &Blob, s: f32) -> Option<(String, f32)> {
     let follows = |a: &Hit, b: &Hit| {
@@ -398,8 +414,13 @@ fn best_mark(hits: &[Hit], blob: &Blob, s: f32) -> Option<(String, f32)> {
             let mark: String = g.iter().map(|l| l.name).collect();
             if MARKS.contains(&mark.as_str()) {
                 let q = quality(g);
-                let min = if g.len() == 1 { MIN_SINGLE } else { MIN_MARK };
-                if q >= min && best.as_ref().is_none_or(|b| q > b.1) {
+                let min = match mark.as_str() {
+                    "p" | "f" => MIN_SINGLE,
+                    // Short words with a "y" at the end.
+                    "mf" => 0.6,
+                    _ => MIN_MARK,
+                };
+                if q >= min && !is_word(g, s) && best.as_ref().is_none_or(|b| q > b.1) {
                     best = Some((mark, q));
                 }
             }

@@ -692,8 +692,16 @@ impl<'a> StaffFinder<'a> {
             self.without_heads_in_flags(&mut chords);
         }
         self.divide_voices(&mut chords);
+        let mut wholes = wholes;
         if !known.old {
+            self.drop_flags_at_heads(&mut chords);
             self.halves_of_other_voice(&mut chords);
+            for (stem, heads) in &mut chords {
+                if let Some((whole, black)) = self.whole_at_quarter(stem, heads) {
+                    *heads = vec![black];
+                    wholes.push(whole);
+                }
+            }
         }
         // Seconds between two voices replace whatever else was seen on their common stem.
         for (stem, heads) in &mut chords {
@@ -1207,6 +1215,53 @@ impl<'a> StaffFinder<'a> {
                 (h.stem, h.tip) = (own.stem, own.tip);
             }
         }
+    }
+
+    /// A whole note can touch the quarter of the other voice, so that its side seems to belong to the stem.
+    fn whole_at_quarter(&self, stem: &Stem, heads: &[NoteHead]) -> Option<(NoteHead, NoteHead)> {
+        let [only] = heads else { return None };
+        let (direction, tip) = (only.stem?, only.tip?);
+        let t = &self.normal;
+        let wide = only.kind[0].value == HeadKind::Hollow && only.score >= 0.9;
+        let up = direction == StemDirection::Up;
+        let side = if up { -1.0 } else { 1.0 };
+        let x = stem.x + side * 0.55 * self.s * self.staff.head_size;
+        // The hole of a whole note is in the middle, so it fits the shape of whole notes.
+        let whole = self.match_step(&self.wide, only.step, only.x, up);
+        let black = self.match_step(t, only.step + if up { 2 } else { -2 }, x, up);
+        let free = (black.y - tip.1).abs() >= 1.6 * self.s;
+        let clear = black.score >= 0.9 && self.white(&black, t) <= 0.05 && self.has_ledgers(&black, t);
+        (wide && whole.score >= 0.95 && self.white(&whole, &self.wide) >= 0.5 && free && clear).then(|| {
+            let black = NoteHead {
+                tip: only.tip,
+                ..self.note(&black, t, Some(direction))
+            };
+            (self.note(&whole, &self.whole, None), black)
+        })
+    }
+
+    /// The tip of a flag that reaches back to its own head is not the stem of a second voice.
+    fn drop_flags_at_heads(&self, chords: &mut Vec<Chord>) {
+        let s = self.s;
+        let flag = |(stem, heads): &Chord| {
+            let [head] = heads.as_slice() else { return false };
+            let runs_on = match head.stem {
+                Some(StemDirection::Up) => stem.bottom - head.y,
+                Some(StemDirection::Down) => head.y - stem.top,
+                None => return false,
+            };
+            let better = |o: &NoteHead| {
+                o.stem.is_some()
+                    && o.stem != head.stem
+                    && o.step == head.step
+                    && (o.x - head.x).abs() < 0.5 * s
+                    && o.score > head.score
+            };
+            head.score < 0.88 && runs_on > 1.8 * s && chords.iter().any(|c| c.1.iter().any(better))
+        };
+        let flags: Vec<bool> = chords.iter().map(flag).collect();
+        let mut flags = flags.into_iter();
+        chords.retain(|_| !flags.next().unwrap_or(false));
     }
 
     /// A black head can touch the stem of a half note in the other voice, which then seems to belong to it. If the
@@ -2386,6 +2441,9 @@ impl<'a> StaffFinder<'a> {
         // A pale stem that ends just before a clearly black head.
         let faded = |h: &Hit| black(h) && h.score >= 0.75 && (h.y - end) * if up { 1.0 } else { -1.0 } >= 0.3 * s;
         let sure = sure || self.coarse && hits.iter().all(faded);
+        // The same in larger scans if the head is beyond doubt.
+        let clear = |h: &Hit| h.score >= 0.88 && white(h) <= 0.02 && (h.y - free).abs() >= SURE_LENGTH * s;
+        let sure = sure || !self.known.old && t.size == 1.0 && !wide && hits.iter().all(clear);
         if !long && !sure && !last.is_some_and(|h| self.leaves_head_thin(stem, h.y, t.size, up)) {
             return Vec::new();
         }

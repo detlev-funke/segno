@@ -150,6 +150,14 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
         } else {
             Vec::new()
         };
+        // Flags of the upper voice also hang next to a head that belongs to both voices.
+        let has_flag = |k: usize| {
+            let h: &NoteHead = &heads[k];
+            h.staff == i && h.value >= 8 && h.stem == Some(StemDirection::Up) && !beamed.contains(&k)
+        };
+        let flagged: Vec<bool> = (0..heads.len())
+            .map(|k| has_flag(k) || (0..heads.len()).any(|o| has_flag(o) && unison(&heads[o], &heads[k], s)))
+            .collect();
         for (k, h) in heads.iter_mut().enumerate().filter(|(_, h)| h.staff == i && !h.manual) {
             if h.stem.is_none() {
                 h.value = 1;
@@ -180,8 +188,7 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                     0.0
                 };
             let find = |shape: DotShape| marks.dots(&occupied, edge, y, shifts, shape);
-            let flagged = h.value >= 8 && h.stem == Some(StemDirection::Up) && !beamed.contains(&k);
-            let shape = match flagged {
+            let shape = match flagged[k] {
                 _ if old => usual,
                 _ if s < COARSE => DotShape::Small,
                 true => DotShape::BehindFlag,
@@ -214,6 +221,21 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             for &h in &stem.heads {
                 if !heads[h].manual {
                     heads[h].dots = dots;
+                }
+            }
+        }
+        // A beam that is only suspected at one stem belongs to the next one as well.
+        for k in (0..stems.len()).filter(|&k| beams[k].count == 0) {
+            let suspected = |n: usize| {
+                let near = stems[n].sign == stems[k].sign && (stems[n].x - stems[k].x).abs() < 5.0 * staff.spacing;
+                let value = |&h: &usize| heads[h].value == 4 && others[h].contains(&(8, 1));
+                near && beams[n].count == 0 && stems[n].heads.iter().any(value)
+            };
+            if (0..stems.len()).any(|n| n != k && suspected(n)) {
+                for &h in stems[k].heads.iter().filter(|&&h| heads[h].value == 4) {
+                    if !others[h].iter().any(|o| o.0 == 8) {
+                        others[h].push((8, 2));
+                    }
                 }
             }
         }
@@ -259,11 +281,26 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                 }
             }
         }
+        // Notes of two voices at the same time often have the same value, so that one dot can stand for the other.
+        let dotted: Vec<(f32, u32, u32, Option<StemDirection>)> = heads
+            .iter()
+            .filter(|h| h.staff == i && h.dots > 0)
+            .map(|h| (h.view.0, h.value, h.dots, h.stem))
+            .collect();
         let own = heads.iter_mut().zip(&others).filter(|(h, _)| h.staff == i && !h.manual);
         for (h, others) in own {
             let (value, dots) = (h.value, h.dots);
             let other = |value: u32, dots: u32, cost: u32| Alternative { value, dots, cost };
             h.alternatives = others.iter().map(|&(v, cost)| other(v, dots, cost)).collect();
+            if dots > 1 {
+                h.alternatives.push(other(value, dots - 1, 1));
+            }
+            let twin = |d: &&(f32, u32, u32, Option<StemDirection>)| {
+                (d.0 - h.view.0).abs() < 0.6 * staff.spacing && d.1 == value && d.3 != h.stem
+            };
+            if let Some(d) = dotted.iter().find(twin).filter(|_| dots == 0) {
+                h.alternatives.push(other(value, d.2, 2));
+            }
             if dots > 0 {
                 // The end of a flag looks like a dot.
                 let flag = value >= 8 && !h.beam && h.stem == Some(StemDirection::Up);

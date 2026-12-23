@@ -149,6 +149,8 @@ pub(crate) struct Event {
     joined: bool,
     /// A head of another voice at the same place.
     unison: Option<usize>,
+    /// Another voice has a note at the same place, so the measure cannot be a single voice.
+    together: bool,
     /// One of three notes in the time of two.
     pub triplet: bool,
     /// See [`NoteHead::bracket`].
@@ -165,6 +167,9 @@ pub struct Printed {
     pub length: u32,
     pub certain: bool,
 }
+
+/// Contradictions if the notes of one staff exclude each other.
+const IMPOSSIBLE: usize = 100;
 
 /// Place and onset of everything in a measure that adds up.
 struct Reference {
@@ -335,17 +340,26 @@ pub fn check_rhythm(
     let contradictions = |m: &Measure, events: &[Event], length: u32| {
         let staff = &staves[m.check.staff];
         let own = onsets(events, length, staff);
+        if own.is_empty() {
+            return 1;
+        }
         let same = |k: &&Reference| {
             k.staff != m.check.staff && k.measure == m.check.measure && system_of(k.staff) == system_of(m.check.staff)
         };
         let others = known.iter().filter(same);
-        let spacing = staff.spacing_at(own.first().map_or(0.0, |o| o.0));
+        let spacing = staff.spacing_at(own[0].0);
         // The same place cannot be two times either.
         let twice = |a: &(f32, u32)| {
             let same = |b: &&(f32, u32)| b.1 != a.1 && (a.0 - b.0).abs() < 0.3 * spacing;
             own.iter().any(|b| same(&b))
         };
-        others.filter(|k| disagree(&own, &k.onsets, spacing)).count() + own.iter().any(twice) as usize
+        others.filter(|k| disagree(&own, &k.onsets, spacing)).count()
+            + if own.iter().any(twice) { IMPOSSIBLE } else { 0 }
+    };
+    // Triplets that add up, but with notes at the same place at two times.
+    let misplaced = |m: &Measure, n: u32| {
+        let chosen = choose_triplets(&m.events, n);
+        chosen.is_some_and(|t| contradictions(m, &with_triplets(&m.events, &t), n) >= IMPOSSIBLE)
     };
     let mut joined: Vec<Option<Fit>> = vec![None; measures.len()];
     for (k, m) in measures.iter().enumerate() {
@@ -367,7 +381,7 @@ pub fn check_rhythm(
             Fit::Exact
         } else if triplets(&events, n, heads, rests)
             || correct_until(|e| fits(e, n), |_| 0, false, &all, heads, rests)
-            || corrected_triplets(&events, n, heads, rests)
+            || corrected_triplets(&events, n, |_| 0, false, heads, rests)
         {
             Fit::Corrected
         } else {
@@ -401,13 +415,37 @@ pub fn check_rhythm(
                     &m.all,
                     heads,
                     rests,
-                ) || triplets(&m.events, n, heads, rests) =>
+                ) || misplaced(&m, n)
+                    && corrected_triplets(&m.events, n, |e| contradictions(&m, e, n), true, heads, rests)
+                    || triplets(&m.events, n, heads, rests) =>
             {
                 Fit::Corrected
             }
-            Some(n) if corrected_triplets(&m.events, n, heads, rests) => Fit::Corrected,
+            Some(n) if corrected_triplets(&m.events, n, |e| contradictions(&m, e, n), false, heads, rests) => {
+                Fit::Corrected
+            }
             Some(n) if correct_until(|e| held(e, n).is_some(), |_| 0, false, &m.all, heads, rests) => Fit::Corrected,
-            Some(n) if m.may_be_short && m.check.sum < n || second_voice_pauses(&m.events, n) => Fit::Partial,
+            // The second voice can begin late, but only the other staves tell which value is wrong then.
+            Some(n)
+                if uneven_split(&m.events, n, near(&staves[m.check.staff])).is_none()
+                    && !second_voice_pauses(&m.events, n)
+                    && correct_until(
+                        |e| uneven_split(e, n, near(&staves[m.check.staff])).is_some(),
+                        |e| contradictions(&m, e, n),
+                        true,
+                        &m.all,
+                        heads,
+                        rests,
+                    ) =>
+            {
+                Fit::Corrected
+            }
+            Some(n)
+                if m.may_be_short && (m.check.sum < n || both_short(&m.events, n))
+                    || second_voice_pauses(&m.events, n) =>
+            {
+                Fit::Partial
+            }
             Some(n) if uneven_split(&m.events, n, near(&staves[m.check.staff])).is_some() => Fit::Partial,
             _ => Fit::Wrong,
         };
@@ -452,6 +490,7 @@ pub(crate) fn events(staff: &Staff, index: usize, measure: usize, heads: &[NoteH
                 cue: cue(h),
                 joined: h.beam,
                 unison: None,
+                together: false,
                 triplet: h.triplet,
                 bracket: h.bracket,
                 rest: None,
@@ -475,6 +514,7 @@ pub(crate) fn events(staff: &Staff, index: usize, measure: usize, heads: &[NoteH
             cue: false,
             joined: false,
             unison: None,
+            together: false,
             triplet: r.triplet,
             bracket: 0,
             rest: Some(k),
@@ -482,6 +522,11 @@ pub(crate) fn events(staff: &Staff, index: usize, measure: usize, heads: &[NoteH
             alternatives: r.doubtful.then(|| Change::rest(r)).into_iter().collect(),
         });
     for i in 0..notes.len() {
+        let beside = |a: &NoteHead, b: &NoteHead| {
+            let opposite = a.stem.is_some() && b.stem.is_some() && a.stem != b.stem;
+            opposite && (a.x - b.x).abs() < 0.3 * staff.spacing_at(a.x)
+        };
+        notes[i].1.together = notes.iter().any(|o| beside(notes[i].0, o.0));
         let shared = |a: &NoteHead, b: &NoteHead| {
             a.step == b.step && a.stem != b.stem && (a.x - b.x).abs() < 0.2 * staff.spacing_at(a.x)
         };
@@ -561,7 +606,12 @@ fn correct_until(
     // `strict`: only changes that no other staff contradicts.
     // The cheapest change that no other staff contradicts, or else the cheapest of all.
     let mut doubted = None;
-    for cost in 1..=max {
+    for cost in 1..=MAX_COST {
+        // Beyond that, only if everything found so far is impossible.
+        let impossible = |f: &Vec<(usize, _)>| f.iter().all(|f| f.0 >= IMPOSSIBLE);
+        if cost > max && !(cost == max + 1 && doubted.as_ref().is_some_and(impossible)) {
+            break;
+        }
         let mut found = Vec::new();
         choose(events, &doubtful, cost, &mut Vec::new(), &mut |choice| {
             let mut changed = events.to_vec();
@@ -586,12 +636,14 @@ fn correct_until(
             doubted = Some(choice.into_iter().collect());
             break;
         }
-        doubted.get_or_insert(found);
+        if doubted.as_ref().is_none_or(impossible) {
+            doubted = Some(found);
+        }
     }
     let Some([(contradictions, choice)]) = doubted.as_deref() else {
         return false;
     };
-    if strict && *contradictions > 0 {
+    if strict && *contradictions > 0 || *contradictions >= IMPOSSIBLE {
         return false;
     }
     for &(e, k) in choice {
@@ -775,7 +827,14 @@ fn triplets(events: &[Event], length: u32, heads: &mut [NoteHead], rests: &mut [
 }
 
 /// The same if one other note value is wrong as well, or if all whole notes are half notes with broken stems.
-fn corrected_triplets(events: &[Event], length: u32, heads: &mut [NoteHead], rests: &mut [Rest]) -> bool {
+fn corrected_triplets(
+    events: &[Event],
+    length: u32,
+    contradictions: impl Fn(&[Event]) -> usize,
+    strict: bool,
+    heads: &mut [NoteHead],
+    rests: &mut [Rest],
+) -> bool {
     const MAX_COST: u32 = 2;
     let half = |e: &Event| e.alternatives.iter().position(|a| a.duration == WHOLE / 2);
     let whole = |e: &Event| !e.heads.is_empty() && e.duration == WHOLE;
@@ -806,16 +865,19 @@ fn corrected_triplets(events: &[Event], length: u32, heads: &mut [NoteHead], res
         };
         c.iter().any(|&(e, _)| small(e))
     };
-    let mut works = choices.iter().filter(|c| {
+    let works = choices.iter().filter_map(|c| {
         let events = changed(c);
-        choose_triplets(&events, length).is_some_and(|t| {
-            let made = |&&(e, _): &&(usize, usize)| t.iter().any(|&(i, _)| i == e);
-            let made: Vec<(usize, usize)> = c.iter().filter(made).copied().collect();
-            !invented(&events, &made)
-        })
+        let t = choose_triplets(&events, length)?;
+        let made = |&&(e, _): &&(usize, usize)| t.iter().any(|&(i, _)| i == e);
+        let made: Vec<(usize, usize)> = c.iter().filter(made).copied().collect();
+        (!invented(&events, &made)).then(|| (c, contradictions(&with_triplets(&events, &t))))
     });
-    let (Some(choice), None) = (works.next(), works.next()) else {
-        return false;
+    let works: Vec<(&Vec<(usize, usize)>, usize)> = works.collect();
+    let agreeing: Vec<_> = works.iter().filter(|w| w.1 == 0).collect();
+    let choice = match (agreeing.as_slice(), works.as_slice()) {
+        ([(choice, _)], _) => *choice,
+        ([], [(choice, _)]) if !strict => *choice,
+        _ => return false,
     };
     for &(e, k) in choice {
         if let Some(other) = events[e].alternatives[k].note {
@@ -823,6 +885,20 @@ fn corrected_triplets(events: &[Event], length: u32, heads: &mut [NoteHead], res
         }
     }
     triplets(&changed(choice), length, heads, rests)
+}
+
+/// Two voices of the same length that both end early.
+fn both_short(events: &[Event], length: u32) -> bool {
+    let durations = |stem: Option<StemDirection>| -> Vec<u32> {
+        let mut own: Vec<u32> = events.iter().filter(|e| e.stem == stem).map(|e| e.duration).collect();
+        own.sort_unstable();
+        own
+    };
+    let (up, down) = (durations(Some(StemDirection::Up)), durations(Some(StemDirection::Down)));
+    let rests = durations(None);
+    let (up, down): (u32, u32) = (up.iter().sum(), down.iter().sum());
+    let paired = rests.len() % 2 == 0 && rests.chunks(2).all(|p| p[0] == p[1]);
+    up > 0 && up == down && paired && up + rests.iter().sum::<u32>() / 2 < length
 }
 
 /// Does one voice fill the measure while the other one has fewer notes? Its rests are often not printed.
@@ -880,7 +956,7 @@ fn splits(events: &[Event], length: u32) -> Vec<Vec<bool>> {
     if rests == 1 && events.len() > 1 && others == length {
         return vec![events.iter().map(|e| e.full_rest).collect()];
     }
-    if events.iter().map(|e| e.duration).sum::<u32>() == length {
+    if !events.iter().any(|e| e.together) && events.iter().map(|e| e.duration).sum::<u32>() == length {
         return vec![vec![false; events.len()]];
     }
     let sum = |d: StemDirection| -> u32 { events.iter().filter(|e| e.stem == Some(d)).map(|e| e.duration).sum() };
@@ -900,6 +976,7 @@ fn splits(events: &[Event], length: u32) -> Vec<Vec<bool>> {
             (up + total - part == length && down + part == length).then_some(second)
         })
         .chain(shared_rests(events, length))
+        .chain(last_rest_shared(events, length))
         .chain(brief_unison(events, length))
         .collect()
 }
@@ -918,6 +995,25 @@ fn brief_unison(events: &[Event], length: u32) -> Option<Vec<bool>> {
         .into_iter()
         .find(|&d| doubled(d))?;
     Some(events.iter().map(|e| e.stem == Some(second)).collect())
+}
+
+/// Two voices that both end with the same rest, printed once. Earlier rests belong to one of them.
+fn last_rest_shared(events: &[Event], length: u32) -> Option<Vec<bool>> {
+    let (last, others) = events.split_last()?;
+    let has = |d: StemDirection| others.iter().any(|e| e.stem == Some(d));
+    if last.rest.is_none() || last.full_rest || !has(StemDirection::Up) || !has(StemDirection::Down) {
+        return None;
+    }
+    let free = others.iter().filter(|e| e.stem.is_none()).count();
+    let left = length.checked_sub(last.duration)?;
+    let sum = |d: StemDirection| -> u32 { others.iter().filter(|e| e.stem == Some(d)).map(|e| e.duration).sum() };
+    if !(1..=3).contains(&free) || sum(StemDirection::Down) != left {
+        return None;
+    }
+    // Only the upper voice is allowed to have rests of its own.
+    let rests: u32 = others.iter().filter(|e| e.stem.is_none()).map(|e| e.duration).sum();
+    (sum(StemDirection::Up) + rests == left)
+        .then(|| events.iter().map(|e| e.stem == Some(StemDirection::Down)).collect())
 }
 
 /// Two voices for which the same rests count.
@@ -1081,6 +1177,7 @@ mod tests {
             cue: false,
             joined: false,
             unison: None,
+            together: false,
             triplet: false,
             bracket: 0,
             rest: None,
@@ -1142,7 +1239,14 @@ mod tests {
         })];
         events.push(quarter);
         assert!(choose_triplets(&events, 3 * WHOLE / 8).is_none());
-        assert!(!corrected_triplets(&events, 3 * WHOLE / 8, &mut [], &mut []));
+        assert!(!corrected_triplets(
+            &events,
+            3 * WHOLE / 8,
+            |_| 0,
+            false,
+            &mut [],
+            &mut []
+        ));
     }
 
     #[test]
@@ -1167,7 +1271,7 @@ mod tests {
             dots: 0,
             cost: 1,
         })];
-        assert!(corrected_triplets(&events, WHOLE / 2, &mut [], &mut []));
+        assert!(corrected_triplets(&events, WHOLE / 2, |_| 0, false, &mut [], &mut []));
     }
 
     /// One staff per system. Each measure has this number of quarter rests; the last barline of a staff is final.
