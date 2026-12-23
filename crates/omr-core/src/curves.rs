@@ -918,12 +918,14 @@ fn on_bracket(f: &Found, chords: &[Chord], heads: &[NoteHead], s: f32) -> bool {
 
 /// Beams drawn by hand can be as thin as curves.
 fn on_beam(arc: &Stroke, view: &CleanStaff, beams: &[Beam]) -> bool {
+    // The ends of the stems are less exact in small photos.
+    let reach = if view.is_coarse() { 0.6 } else { 0.4 };
     let close = |p: &&(f32, f32)| {
         let (x, y) = view.geometry.to_page(p.0, p.1);
         let s = view.staff.spacing_at(x);
         beams.iter().any(|[a, b]| {
             let level = a.1 + (x - a.0) / (b.0 - a.0).max(1.0) * (b.1 - a.1);
-            (a.0 - 0.3 * s..b.0 + 0.3 * s).contains(&x) && (y - level).abs() < 0.4 * s
+            (a.0 - 0.3 * s..b.0 + 0.3 * s).contains(&x) && (y - level).abs() < reach * s
         })
     };
     arc.points.iter().filter(close).count() as f32 > 0.7 * arc.points.len() as f32
