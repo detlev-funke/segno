@@ -858,6 +858,7 @@ impl<'a> StaffFinder<'a> {
             self.without_letters_as_stems(&mut found);
             self.without_parts_of_signs(&mut found);
             self.divide_stacked_halves(&mut found);
+            self.without_rims_as_stems(&mut found);
             self.complete_chords(&mut found);
             // The gap between two flags.
             let sure = found.clone();
@@ -1886,6 +1887,54 @@ impl<'a> StaffFinder<'a> {
             false
         });
         found.extend(more);
+    }
+
+    /// The rim of the next half note of a chord can look like a very short stem that goes the other way.
+    fn without_rims_as_stems(&self, found: &mut Vec<NoteHead>) {
+        const MAX_LENGTH: f32 = 2.4;
+        const MIN_CLOSED: f32 = 0.85;
+        const MIN_RIM: f32 = 0.7;
+        let s = self.s;
+        let hollow = |h: &NoteHead| h.kind[0].value == HeadKind::Hollow;
+        for i in 0..found.len() {
+            let h = &found[i];
+            let Some(tip) = h.tip.filter(|t| hollow(h) && (t.1 - h.view.1).abs() < MAX_LENGTH * s) else {
+                continue;
+            };
+            let up = if tip.1 < h.view.1 { 1 } else { -1 };
+            let chord = |o: &&NoteHead| {
+                let behind = (h.step - o.step) * up > 0 && (h.step - o.step).abs() <= 4;
+                hollow(o) && o.stem.is_some() && o.stem != h.stem && behind && (o.view.0 - h.view.0).abs() < 0.35 * s
+            };
+            let Some(other) = found.iter().find(chord) else {
+                continue;
+            };
+            let rings = [2, 3, 4].iter().flat_map(|d| {
+                let step = h.step + d * up;
+                let y = self.staff.step_y(step);
+                (-8..=8).map(move |d| (step, h.view.0 + 0.05 * d as f32 * s, y))
+            });
+            let rated = rings.filter(|r| (r.2 - tip.1).abs() < s).filter_map(|(step, x, y)| {
+                let (closed, rim, _) = self.ring(x, y);
+                let score = 0.5 * (closed + rim);
+                (closed >= MIN_CLOSED && rim >= MIN_RIM).then_some(Hit { step, x, y, score })
+            });
+            let Some(hit) = rated.max_by(|a, b| a.score.total_cmp(&b.score)) else {
+                continue;
+            };
+            let (stem, tip) = (other.stem, other.tip);
+            let head = NoteHead {
+                tip,
+                ..self.note(&hit, &self.wide, stem)
+            };
+            (found[i].stem, found[i].tip) = (stem, tip);
+            if !found
+                .iter()
+                .any(|o| o.step == head.step && (o.view.0 - head.view.0).abs() < s)
+            {
+                found.push(head);
+            }
+        }
     }
 
     /// Adds whole notes a third above or below others: the sides of a stack look like a stem there.
