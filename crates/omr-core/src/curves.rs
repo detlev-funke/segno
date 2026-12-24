@@ -1154,7 +1154,7 @@ fn ties(
                     let up = c.stem == Some(StemDirection::Up);
                     c.tip.is_some_and(|tip| up && y - top > 0.4 * (y - tip.1))
                 };
-                near(a, heads[h].view.1) && near(&chords[j], heads[o].view.1)
+                a.beam && near(a, heads[h].view.1) && near(&chords[j], heads[o].view.1)
             };
             let tie = tie_between(view, taken, heads[h].view, heads[o].view);
             if let Some((score, above, arc)) = tie.filter(|t| !t.1 || !on_beam(&t.2)) {

@@ -15,12 +15,10 @@ pub struct CleanStaff {
     pub geometry: StaffImage,
     /// Ink without staff lines.
     pub ink: BinaryImage,
-    /// Like `ink`, but with small holes filled: half and whole noteheads become solid blobs.
-    pub solid: BinaryImage,
     pub spacing: f32,
     /// Ink coverage in shades of gray, staff lines included.
     pub cover: Cover,
-    /// Like `cover`, with small holes filled.
+    /// Like `cover`, with small holes filled, but without [`Cover::total`] and [`Cover::mean_in`].
     pub cover_solid: Cover,
     /// Apparent thickness of the staff lines at a coverage of 0.3 and 0.45. Blur widens stems and barlines just as much.
     pub line_widths: [f32; 2],
@@ -40,7 +38,7 @@ pub struct Cover {
     height: usize,
     /// `width + 1` cumulative values per row.
     sums: Vec<f32>,
-    /// Sum of all known rows above and pixels to the left, `width + 1` per row.
+    /// Sum of all known rows above and pixels to the left, `width + 1` per row. Takes twice the memory of `sums`.
     area: Vec<f64>,
     known: Vec<bool>,
 }
@@ -285,7 +283,7 @@ impl CleanStaff {
             })
             .collect();
         let cover = Cover::new(w, h, known.clone(), |x, y| gray[y * w + x]);
-        let cover_solid = Cover::new(w, h, known, |x, y| {
+        let cover_solid = Cover::without_area(w, h, known, |x, y| {
             if filled.get(x, y) && !raw.get(x, y) {
                 1.0
             } else {
@@ -298,7 +296,6 @@ impl CleanStaff {
             staff: staff.clone(),
             geometry,
             ink,
-            solid,
             spacing,
             cover,
             cover_solid,
