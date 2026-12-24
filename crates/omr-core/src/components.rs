@@ -39,6 +39,20 @@ impl Component {
         self.area / (self.width() * rows.len() as f32)
     }
 
+    /// Both as one.
+    pub fn joined(&self, other: &Component) -> Component {
+        let mut rows: Vec<(usize, usize, usize)> = self.rows.iter().chain(&other.rows).copied().collect();
+        rows.sort_unstable();
+        Component {
+            rows,
+            left: self.left.min(other.left),
+            right: self.right.max(other.right),
+            top: self.top.min(other.top),
+            bottom: self.bottom.max(other.bottom),
+            area: self.area + other.area,
+        }
+    }
+
     /// First and last column of all stretches in a row.
     pub fn extent(&self, row: usize) -> Option<(usize, usize)> {
         let own = self.rows.iter().filter(|r| r.0 == row);

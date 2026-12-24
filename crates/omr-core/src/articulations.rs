@@ -102,7 +102,7 @@ pub(crate) fn detect_articulations(views: &[CleanStaff], heads: &[NoteHead], kno
         let s = view.spacing;
         let all = all_components(view);
         let own: Vec<&NoteHead> = heads.iter().filter(|h| h.staff == i).collect();
-        let marks = marks(view, &all, i, &own, known);
+        let marks = marks(view, &with_torn_accents(all, s), i, &own, known);
         let mut used = vec![false; marks.len()];
         for place in places(view, i, heads, &known.rests) {
             for above in [true, false] {
@@ -146,6 +146,37 @@ pub(crate) fn detect_articulations(views: &[CleanStaff], heads: &[NoteHead], kno
     kept
 }
 
+/// A staff line can cut a small piece off the open end of an accent.
+fn with_torn_accents(mut all: Vec<Component>, s: f32) -> Vec<Component> {
+    const MAX_GAP: f32 = 0.15;
+    let is_piece = |o: &Component| o.width() < 0.8 * s && o.height() < 0.4 * s;
+    let torn = |c: &Component| {
+        let size = (1.0..2.5).contains(&(c.width() / s)) && (0.5..1.35).contains(&(c.height() / s));
+        size && c.filled() <= 0.62 && kind(c, s).is_none()
+    };
+    let mut found: Vec<(usize, usize, Component)> = Vec::new();
+    for (i, c) in all.iter().enumerate().filter(|(_, c)| torn(c)) {
+        for (j, o) in all.iter().enumerate().filter(|&(j, o)| j != i && is_piece(o)) {
+            let gap = (o.left - c.right).max(c.left - o.right);
+            let level = (o.top - c.bottom).max(c.top - o.bottom);
+            if gap.max(level) > MAX_GAP * s || found.iter().any(|f| f.0 == i || f.1 == j) {
+                continue;
+            }
+            let whole = c.joined(o);
+            if kind(&whole, s).is_some_and(|k| k.0 == ArticulationKind::Accent) {
+                found.push((i, j, whole));
+            }
+        }
+    }
+    let used: Vec<usize> = found.iter().map(|f| f.1).collect();
+    for (i, _, whole) in found {
+        all[i] = whole;
+    }
+    let mut index = 0..;
+    all.retain(|_| !used.contains(&index.next().unwrap_or_default()));
+    all
+}
+
 /// Marks that belong to a note, from the inside to the outside.
 fn stack(place: &Place, marks: &[Mark], above: bool, s: f32) -> Vec<usize> {
     let side = if above { -1.0 } else { 1.0 };
@@ -181,7 +212,15 @@ fn stack(place: &Place, marks: &[Mark], above: bool, s: f32) -> Vec<usize> {
     let mut out = Vec::new();
     for k in order {
         let distance = side * (marks[k].center().1 - from) / s;
-        if distance < 0.2 {
+        // An accent can stand beside the end of the stem, above the head.
+        let beside_tip = marks[k].kind == ArticulationKind::Accent
+            && out.is_empty()
+            && distance > -0.6
+            && place.tip.filter(|_| toward_stem).is_some_and(|t| {
+                let (x, y) = marks[k].center();
+                (t.0 - x).abs() >= 0.4 * s && side * (y - head) >= 1.5 * s
+            });
+        if distance < 0.2 && !beside_tip {
             continue;
         }
         let reach = match marks[k].kind {
@@ -192,7 +231,9 @@ fn stack(place: &Place, marks: &[Mark], above: bool, s: f32) -> Vec<usize> {
         if distance > reach {
             continue;
         }
-        from = marks[k].center().1;
+        // The next one stands further outwards than both.
+        let y = marks[k].center().1;
+        from = if side * (y - from) > 0.0 { y } else { from };
         out.push(k);
     }
     out
