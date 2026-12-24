@@ -837,7 +837,19 @@ impl<'a> StaffFinder<'a> {
                 .any(|r| r.step == w.step && (r.x - w.x).abs() < 0.3 * self.s)
         };
         for head in wholes {
-            self.merge(&mut found, head);
+            // The outer half note of an octave, whose stem is broken between the two
+            let half = |h: &NoteHead| h.kind[0].value == HeadKind::Hollow && h.score >= 0.9;
+            let octave = |h: &NoteHead| {
+                let own = h.step == head.step && (h.view.0 - head.view.0).abs() < 0.3 * self.s;
+                let aligned = |o: &NoteHead| match (h.tip, o.tip) {
+                    (Some(a), Some(b)) => (a.0 - b.0).abs() < 0.2 * self.s && (o.step - h.step).abs() == 7,
+                    _ => false,
+                };
+                known.old && half(h) && own && found.iter().any(|o| half(o) && o.stem == h.stem && aligned(o))
+            };
+            if !found.iter().any(octave) {
+                self.merge(&mut found, head);
+            }
         }
         if self.coarse {
             let lost = self.heads_at_beam_ends(&found);

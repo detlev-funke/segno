@@ -1166,6 +1166,7 @@ pub fn detect_curves(
     let beams: Vec<Beam> = all.iter().zip(views).flat_map(|(c, v)| beams(c, v)).collect();
     let mut found = Vec::new();
     let mut short = Vec::new();
+    let (mut wide, mut lined) = (Vec::new(), Vec::new());
     for (staff, view) in views.iter().enumerate() {
         let mut taken = Taken::new(views, staff, heads, known, hairpins);
         taken.beams = groups(&all[staff])
@@ -1186,13 +1187,41 @@ pub fn detect_curves(
                 && !at_grace(a, &taken, s)
                 && a.arch().abs() < (MIN_ARCH.0 * s).max((MIN_ARCH.1 * length).min(FLAT * s))
         };
-        let mut own: Vec<Found> = arcs(view, &taken)
+        let all_arcs = arcs(view, &taken);
+        if known.old {
+            let lost = all_arcs
+                .iter()
+                .filter(|a| connect(view, staff, &all[staff], (*a).clone(), true, true).is_none());
+            let below = systems
+                .iter()
+                .any(|y| y.staves.contains(&staff) && y.staves.contains(&(staff + 1)));
+            wide.extend(
+                lost.filter(|_| below)
+                    .filter_map(|a| over_two_staves(views, &all, staff, a)),
+            );
+            lined.extend(ties_on_line(view, staff, &all[staff], heads));
+        }
+        // How bent an uncertain one has to be: long ones are flat, but without the gaps of a line
+        // through letters.
+        let bend = |a: &Stroke| {
+            let long = known.old && a.last().0 - a.first().0 > 6.0 * view.spacing;
+            let whole = a.points.len() as f32 > 0.8 * (a.last().0 - a.first().0);
+            if long && whole && smooth(a) < 0.08 * view.spacing {
+                0.28
+            } else {
+                0.4
+            }
+        };
+        let mut own: Vec<Found> = all_arcs
             .into_iter()
             .filter_map(|a| {
                 let whole = known.old || at_grace(&a, &taken, view.spacing);
                 connect(view, staff, &all[staff], a, known.old, whole)
             })
-            .filter(|f| f.cost <= MAX_COST || view.written || f.arc.arch().abs() > 0.4 * view.spacing || is_tie(f))
+            .filter(|f| {
+                let bent = f.arc.arch().abs() > bend(&f.arc) * view.spacing;
+                f.cost <= MAX_COST || view.written || bent || is_tie(f)
+            })
             .filter(|f| !is_flat(&f.arc, view.spacing) || taken.over_beam(&f.arc, view.spacing) || is_tie(f))
             .collect();
         if view.written {
@@ -1246,8 +1275,29 @@ pub fn detect_curves(
             kept.push(f);
         }
     }
+    lined.retain(|t: &LineTie| {
+        let same = |k: &Found| k.staff == t.staff && overlap(&k.arc, &t.arc, views[t.staff].spacing);
+        !kept.iter().any(same)
+    });
     let lines = lines(systems, &known.clefs, heads);
     let (mut out, open) = finish(views, systems, &lines, heads, &all, kept, known.old);
+    for tie in lined {
+        // The outer notes come first, unless they are tied already.
+        let used = |&(a, b): &(usize, usize)| out.iter().any(|c| c.from == a && c.to == b && c.kind == CurveKind::Tie);
+        if let Some(&(from, to)) = tie.pairs.iter().find(|&p| !used(p)) {
+            out.push(Curve {
+                staff: tie.staff,
+                kind: CurveKind::Tie,
+                above: tie.above,
+                from,
+                to,
+                parts: vec![on_page(&views[tie.staff], &tie.arc)],
+                score: 0.6,
+                manual: false,
+            });
+        }
+    }
+    out.extend(wide);
     for (f, from, to) in short {
         out.push(Curve {
             staff: f.staff,
@@ -1580,7 +1630,6 @@ fn on_page(view: &CleanStaff, arc: &Stroke) -> Vec<(f32, f32)> {
     some.map(|p| view.geometry.to_page(p.0, p.1)).collect()
 }
 
-/// Joins the parts before and after a line break and decides between tie and slur.
 /// Flat and wavy: the upper or lower edges of the letters of a word.
 fn is_text(arc: &Stroke, s: f32) -> bool {
     const MAX_BOW: f32 = 0.3;
@@ -1596,6 +1645,139 @@ fn is_text(arc: &Stroke, s: f32) -> bool {
     flat && arc.points.windows(3).filter(turns).count() as f32 >= MIN_WAVES * length / s
 }
 
+/// A tie that runs along the top or the bottom line
+struct LineTie {
+    staff: usize,
+    above: bool,
+    arc: Stroke,
+    /// The notes that it can belong to, the outer ones first
+    pairs: Vec<(usize, usize)>,
+}
+
+/// Long ties of old prints are straight, and some run so close along the outer lines of a staff that only their ends,
+/// which cross the line, tell them from it.
+fn ties_on_line(view: &CleanStaff, staff: usize, chords: &[Chord], heads: &[NoteHead]) -> Vec<LineTie> {
+    const MIN_LENGTH: f32 = 5.0;
+    let s = view.spacing;
+    let cover = &view.cover;
+    let ink = |x: usize, y: f32| y >= 0.0 && cover.known(y as usize) && cover.at(x, y as usize) >= 0.5;
+    let mut out = Vec::new();
+    for (line, side) in [(0, -1.0), (LINES - 1, 1.0)] {
+        let y0 = view.geometry.line_y(line);
+        if y0 - s < 0.0 || y0 + s >= cover.height() as f32 {
+            continue;
+        }
+        let rows = |from: f32, to: f32| ((from * s) as usize..=(to * s) as usize).map(|d| d as f32);
+        let outside = |x: usize| {
+            let dark: Vec<f32> = rows(0.25, 0.6).map(|d| y0 + side * d).filter(|&y| ink(x, y)).collect();
+            (!dark.is_empty()).then(|| dark.iter().sum::<f32>() / dark.len() as f32)
+        };
+        let hook = |x: usize| rows(0.15, 0.4).filter(|d| ink(x, y0 - side * d)).count() >= (0.12 * s) as usize;
+        let hooks = |from: f32, to: f32| {
+            let range = from.max(0.0) as usize..(to.max(0.0) as usize).min(cover.width());
+            let all: Vec<usize> = range.clone().filter(|&x| hook(x)).collect();
+            (all, range.len())
+        };
+        let band: Vec<Option<f32>> = (0..cover.width()).map(outside).collect();
+        let mut x = 0;
+        while x < band.len() {
+            if band[x].is_none() {
+                x += 1;
+                continue;
+            }
+            let start = x;
+            let mut end = x;
+            while x < band.len() && x - end <= (0.3 * s) as usize {
+                if band[x].is_some() {
+                    end = x;
+                }
+                x += 1;
+            }
+            let (p, q) = (start as f32, end as f32);
+            if q - p < MIN_LENGTH * s {
+                continue;
+            }
+            let (left, right) = (hooks(p - 0.7 * s, p + 0.6 * s).0, hooks(q - 0.6 * s, q + 0.7 * s).0);
+            let (crossed, columns) = hooks(p + s, q - s);
+            let (Some(&a), Some(&b)) = (left.first(), right.last()) else {
+                continue;
+            };
+            if crossed.len() as f32 > 0.1 * columns as f32 {
+                continue;
+            }
+            let (a, b) = (a as f32, b as f32);
+            let mut best: Option<(f32, Vec<(usize, usize)>)> = None;
+            for (i, first) in chords.iter().enumerate().filter(|(_, c)| c.x < a && a - c.x < 6.0 * s) {
+                let next = chords[i + 1..].iter().find(|c| c.voice == first.voice);
+                let Some(last) = next.filter(|c| c.x > b - 0.3 * s && c.x - b < 3.0 * s) else {
+                    continue;
+                };
+                let same = |&h: &usize| {
+                    let other = last.heads.iter().find(|&&o| heads[o].step == heads[h].step)?;
+                    Some((h, *other))
+                };
+                let mut pairs: Vec<(usize, usize)> = first.heads.iter().filter_map(same).collect();
+                pairs.sort_by_key(|p| side as i32 * -heads[p.0].step);
+                pairs.reverse();
+                let far = a - first.x + last.x - b;
+                if !pairs.is_empty() && best.as_ref().is_none_or(|b| far < b.0) {
+                    best = Some((far, pairs));
+                }
+            }
+            if let Some((_, pairs)) = best {
+                let end = y0 - side * 0.35 * s;
+                let middle = (a as usize + 1..b as usize).filter_map(|x| Some((x as f32, band[x]?)));
+                let points = std::iter::once((a, end)).chain(middle).chain([(b, end)]).collect();
+                out.push(LineTie {
+                    staff,
+                    above: side < 0.0,
+                    arc: Stroke { points },
+                    pairs,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Beams of old prints lead from one staff to the other. A slur over all of them can begin and end above notes of the
+/// lower staff.
+fn over_two_staves(views: &[CleanStaff], chords: &[Vec<Chord>], staff: usize, arc: &Stroke) -> Option<Curve> {
+    let s = views[staff].spacing;
+    if arc.arch() > -0.6 * s || arc.last().0 - arc.first().0 < 10.0 * s {
+        return None;
+    }
+    // Distance of the end of the slur from the closest stem below it, measured on the page
+    let nearest = |p: (f32, f32), range: std::ops::Range<f32>, side: f32| {
+        let (x, _) = views[staff].geometry.to_page(p.0, p.1);
+        let unit = views[staff].staff.spacing_at(x);
+        let of = |k: usize| {
+            let view = &views[k];
+            let up = chords[k].iter().filter(|c| c.stem == Some(StemDirection::Up));
+            up.filter_map(move |c| {
+                let tip = c.tip?;
+                let off = side * (x - view.geometry.to_page(tip.0, tip.1).0) / unit;
+                Some((off, k, c.heads[c.heads.len() - 1]))
+            })
+        };
+        let near = of(staff).chain(of(staff + 1)).filter(|t| range.contains(&t.0));
+        near.min_by(|a, b| a.0.abs().total_cmp(&b.0.abs()))
+    };
+    let from = nearest(arc.first(), -0.8..0.8, 1.0)?;
+    let to = nearest(arc.last(), -0.8..2.4, 1.0)?;
+    (from.1 > staff && to.1 > staff).then(|| Curve {
+        staff,
+        kind: CurveKind::Slur,
+        above: true,
+        from: from.2,
+        to: to.2,
+        parts: vec![on_page(&views[staff], arc)],
+        score: 0.5,
+        manual: false,
+    })
+}
+
+/// Joins the parts before and after a line break and decides between tie and slur.
 fn finish(
     views: &[CleanStaff],
     systems: &[System],
