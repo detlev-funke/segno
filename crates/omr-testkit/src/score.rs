@@ -85,7 +85,7 @@ fn pitch(node: Node) -> (i32, i32) {
     )
 }
 
-/// Tie or slur between two notes given by measure, staff and onset.
+/// Tie or slur between two notes given by measure, staff and twice the onset, plus one for all but grace notes.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Curve {
     pub tie: bool,
@@ -120,7 +120,8 @@ pub fn curves(musicxml: &str) -> Vec<Curve> {
                     "forward" => time += duration,
                     "note" => {
                         if child(item, "chord").is_none() {
-                            onset = time;
+                            // Grace notes come right before the note at the same time.
+                            onset = 2 * time + child(item, "grace").is_none() as i32;
                             time += duration;
                         }
                         let staff = first_staff + number(item, "staff").unwrap_or(1) as usize - 1;
@@ -151,7 +152,14 @@ pub fn curves(musicxml: &str) -> Vec<Curve> {
         for (at, starts, key) in ends {
             if starts {
                 open.push((at, key));
-            } else if let Some(i) = open.iter().rposition(|o| o.1 == key && o.0 != at) {
+                continue;
+            }
+            // Both staves of a part can use the same number at the same time.
+            let find = |staff: Option<usize>| {
+                let fits = |o: &((usize, usize, u32), Key)| o.1 == key && o.0 != at && staff.is_none_or(|s| o.0.1 == s);
+                open.iter().rposition(fits)
+            };
+            if let Some(i) = find(Some(at.1)).or_else(|| find(None)) {
                 let from = open.remove(i).0;
                 let pitch = key.0.then_some(key.1);
                 out.push(Curve {

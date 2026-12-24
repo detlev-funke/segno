@@ -5,6 +5,7 @@ use crate::barlines::{Barline, BarlineKind, measure_index};
 use crate::breaths::{BREATH, before_breaths};
 use crate::chords::{ChordSymbol, Harmony, harmony, is_german};
 use crate::curves::{Curve, CurveKind};
+use crate::graces::Grace;
 use crate::hairpins::{Hairpin, HairpinKind};
 use crate::heads::{NoteHead, StemDirection};
 use crate::lyrics::{Syllabic, Syllable};
@@ -398,11 +399,22 @@ impl<'a> Writer<'a> {
             for e in voice {
                 // A voice with gaps follows the notes of the other one at the same place.
                 let beside = |o: &&(u32, usize, u32)| (events[o.1].x - events[e].x).abs() < s.spacing_at(events[e].x);
-                if !complete && let Some(o) = out.iter().flatten().find(beside) {
+                if !complete
+                    && !events[e].grace
+                    && let Some(o) = out.iter().flatten().find(beside)
+                {
                     t = t.max(o.0);
                 }
                 placed.push((t, e, events[e].duration));
                 t += events[e].duration;
+            }
+            // Grace notes are written right before their main note.
+            for i in (1..placed.len())
+                .rev()
+                .filter(|&i| events[placed[i - 1].1].grace)
+                .collect::<Vec<_>>()
+            {
+                placed[i - 1].0 = placed[i].0;
             }
             out.push(placed);
         }
@@ -507,7 +519,7 @@ impl<'a> Writer<'a> {
             let mut chords: Vec<_> = own.map(|c| (c.0.onset, chord_xml(c.1, c.2.as_ref()))).collect();
             chords.sort_by_key(|c| c.0);
             for (v, voice) in self.placed(staff, &events).into_iter().enumerate() {
-                let mut beamed = false;
+                let (mut beamed, mut small_beamed) = (false, false);
                 self.shift(&mut cursor, 0);
                 // Beams join notes shorter than a quarter.
                 let short = |e: usize| {
@@ -545,9 +557,21 @@ impl<'a> Writer<'a> {
                         voice: 4 * k + v + 1,
                         duration,
                         tuplet: brackets[i],
-                        beamable: short(e) && order.get(i + 1).is_some_and(|&n| short(n)),
+                        beamable: {
+                            // A group of grace notes can stand between two notes under a beam.
+                            let mut next = order[i + 1..].iter();
+                            short(e)
+                                && next
+                                    .find(|&&n| events[n].grace == events[e].grace)
+                                    .is_some_and(|&n| short(n))
+                        },
                     };
-                    self.event(&events[e], &context, &mut beamed);
+                    let beamed = if events[e].grace {
+                        &mut small_beamed
+                    } else {
+                        &mut beamed
+                    };
+                    self.event(&events[e], &context, beamed);
                     cursor += duration;
                     self.directions(k, wedges.iter().filter(|w| w.stop == Some(i)), false);
                 }
@@ -639,7 +663,9 @@ impl<'a> Writer<'a> {
             .filter(|d| measure_index(&page.barlines, staff, d.x) == measure);
         own.filter_map(|d| {
             let distance = |e: &usize| (events[*e].x - d.x).abs();
-            let e = (0..events.len()).min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
+            let e = (0..events.len())
+                .filter(|&e| !events[e].grace)
+                .min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
             Some((e, d.mark.as_str(), d.y < page.staves[staff].center_y(d.x)))
         })
         .collect()
@@ -743,6 +769,15 @@ impl<'a> Writer<'a> {
                 Some(StemDirection::Down) => "<stem>down</stem>",
                 None => "",
             };
+            let duration = match head.grace {
+                None => format!("<duration>{duration}</duration>"),
+                Some(_) => String::new(),
+            };
+            let grace = match head.grace {
+                None => "",
+                Some(Grace::Plain) => "<grace/>",
+                Some(Grace::Slash) => "<grace slash=\"yes\"/>",
+            };
             let (tie, notations) = self.notations(
                 *h,
                 if i == 0 { &event.heads } else { &[] },
@@ -750,7 +785,7 @@ impl<'a> Writer<'a> {
             );
             let _ = writeln!(
                 self.out,
-                "<note id=\"note-{h}\">{}<pitch><step>{letter}</step>{alter}<octave>{}</octave></pitch><duration>{duration}</duration>{tie}\
+                "<note id=\"note-{h}\">{grace}{}<pitch><step>{letter}</step>{alter}<octave>{}</octave></pitch>{duration}{tie}\
                  <voice>{voice}</voice>{}{accidental}{}{stem}{}<staff>{staff}</staff>{}{notations}{}</note>",
                 if i > 0 { "<chord/>" } else { "" },
                 pitch.div_euclid(7),
@@ -807,6 +842,14 @@ const TRIPLET: &str =
 /// Where triplets start and stop, for each event of a voice.
 fn tuplets(events: &[Event], voice: &[usize]) -> Vec<&'static str> {
     let mut out = vec![""; voice.len()];
+    if voice.iter().any(|&e| events[e].grace) {
+        let places: Vec<usize> = (0..voice.len()).filter(|&i| !events[voice[i]].grace).collect();
+        let others: Vec<usize> = places.iter().map(|&i| voice[i]).collect();
+        for (i, mark) in places.into_iter().zip(tuplets(events, &others)) {
+            out[i] = mark;
+        }
+        return out;
+    }
     let mut i = 0;
     while i < voice.len() {
         let run = voice[i..].iter().take_while(|&&e| events[e].triplet).count();

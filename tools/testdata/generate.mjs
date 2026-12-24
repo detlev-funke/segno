@@ -113,6 +113,16 @@ const SCORES = [
     fifths: -2,
     parts: [{ name: 'Piano', staves: [{ ...treble, chords: true, curves: true }, { ...bass, curves: true }] }],
   },
+  {
+    name: 'graces',
+    title: 'Grace notes',
+    seed: 8,
+    measures: 26,
+    beats: 3,
+    beatType: 4,
+    fifths: 1,
+    parts: [{ name: 'Piano', staves: [{ ...treble, graces: 0.3 }, { ...bass, graces: 0.15 }] }],
+  },
 ];
 
 /** Minimal SVG parser, sufficient for the regular output of Verovio. */
@@ -259,12 +269,15 @@ function staffIndex(staff, staves) {
   return staves.findIndex((s) => s.ys[0] === top);
 }
 
-/** SMuFL noteheads with their width in staff spacings (Bravura/Leipzig). */
+/** Units of the music font in one staff spacing. */
+const UNITS = 250;
+
+/** SMuFL noteheads with their width in staff spacings (Bravura/Leipzig). Grace notes are smaller. */
 const HEADS = { E0A2: ['whole', 1.69], E0A3: ['hollow', 1.18], E0A4: ['filled', 1.18] };
 
 /**
  * Center of each notehead with its staff, step (half staff spacings above the middle line), note value
- * (4 = quarter) and number of dots.
+ * (4 = quarter) and number of dots, and for grace notes whether their stem has a slash.
  */
 function headTruth(margin, staves) {
   const heads = [];
@@ -278,14 +291,16 @@ function headTruth(margin, staves) {
     for (const kind of ['chord', 'note']) {
       for (const n of [...walk(staff)].filter((n) => hasClass(n, kind) && n.attrs['data-dur'])) {
         const value = { value: Number(n.attrs['data-dur']), dots: Number(n.attrs['data-dots'] ?? 0) };
+        const grace = { acc: 'plain', unacc: 'slash' }[n.attrs['data-grace']];
+        if (grace) value.grace = grace;
         [...walk(n)].filter((h) => hasClass(h, 'notehead')).forEach((h) => values.has(h) || values.set(h, value));
       }
     }
     for (const head of [...walk(staff)].filter((n) => hasClass(n, 'notehead'))) {
       for (const use of head.children.filter((c) => c.tag === 'use')) {
         const [kind, width] = HEADS[use.attrs['xlink:href'].slice(1, 5)];
-        const [x, y] = use.attrs.transform.match(/-?[\d.]+/g).map(Number);
-        heads.push({ id: noteOf.get(head), staff: index, step: Math.round((2 * (ys[2] - y)) / spacing), kind, ...values.get(head), x: x + (width * spacing) / 2, y });
+        const [x, y, scale] = use.attrs.transform.match(/-?[\d.]+/g).map(Number);
+        heads.push({ id: noteOf.get(head), staff: index, step: Math.round((2 * (ys[2] - y)) / spacing), kind, ...values.get(head), x: x + (width * UNITS * scale) / 2, y });
       }
     }
   }
@@ -305,8 +320,8 @@ function accidentalTruth(margin, staves) {
     for (const sign of [...walk(staff)].filter((n) => hasClass(n, 'accid') || hasClass(n, 'keyAccid'))) {
       for (const use of sign.children.filter((c) => c.tag === 'use')) {
         const [kind, width] = ACCIDENTALS[use.attrs['xlink:href'].slice(1, 5)];
-        const [x, y] = use.attrs.transform.match(/-?[\d.]+/g).map(Number);
-        out.push({ staff: index, step: Math.round((2 * (ys[2] - y)) / spacing), kind, x: x + (width * spacing) / 2, y });
+        const [x, y, scale] = use.attrs.transform.match(/-?[\d.]+/g).map(Number);
+        out.push({ staff: index, step: Math.round((2 * (ys[2] - y)) / spacing), kind, x: x + (width * UNITS * scale) / 2, y });
       }
     }
   }
@@ -332,7 +347,7 @@ const tk = new VerovioToolkit(await createVerovioModule());
 mkdirSync(OUT, { recursive: true });
 for (const score of SCORES) {
   const xml = makeScore(score);
-  tk.setOptions({ pageWidth: PAGE.width, pageHeight: PAGE.height, scale: 100, header: 'none', footer: 'none', staffLineWidth: 0.26, xmlIdSeed: score.seed, svgAdditionalAttribute: ['note@dur', 'note@dots', 'chord@dur', 'chord@dots', 'rest@dur', 'rest@dots', 'slur@startid', 'slur@endid', 'tie@startid', 'tie@endid'] });
+  tk.setOptions({ pageWidth: PAGE.width, pageHeight: PAGE.height, scale: 100, header: 'none', footer: 'none', staffLineWidth: 0.26, xmlIdSeed: score.seed, svgAdditionalAttribute: ['note@dur', 'note@dots', 'note@grace', 'chord@dur', 'chord@dots', 'rest@dur', 'rest@dots', 'slur@startid', 'slur@endid', 'tie@startid', 'tie@endid'] });
   // Verovio prints them although they are hidden.
   const shown = xml.replace(/<degree print-object="no">.*?<\/degree>/g, '');
   if (!tk.loadData(shown)) throw new Error(`Verovio could not load ${score.name}`);

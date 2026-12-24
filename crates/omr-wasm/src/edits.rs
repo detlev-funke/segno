@@ -4,7 +4,9 @@ use omr_core::corrections::{
     AccidentalAt, Change, ChordAt, ClefAt, Corrections, CurveAt, DynamicAt, HairpinAt, Joint, NoteAt, Point, RestAt,
     StaffFrame, SyllableAt, Titles,
 };
-use omr_core::{AccidentalKind, BREATH, BarlineKind, ClefKind, CurveKind, HairpinKind, MeterSymbol, StemDirection};
+use omr_core::{
+    AccidentalKind, BREATH, BarlineKind, ClefKind, CurveKind, Grace, HairpinKind, MeterSymbol, StemDirection,
+};
 use serde::Deserialize;
 
 /// `at` is the center of the symbol that is replaced or removed, `on` a point on the middle line of a staff.
@@ -159,6 +161,8 @@ pub struct Note {
     /// Missing in corrections that were stored before triplets were read.
     #[serde(default)]
     triplet: bool,
+    #[serde(default)]
+    grace: Option<GraceName>,
 }
 
 /// Tie or slur between two heads, given by their centers.
@@ -185,6 +189,13 @@ pub struct Chord {
     on: Point,
     place: Option<Point>,
     text: String,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GraceName {
+    Plain,
+    Slash,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -279,6 +290,10 @@ pub fn corrections(edits: Vec<Edit>) -> Corrections {
                 beam: n.beam,
                 cue: n.cue,
                 triplet: n.triplet,
+                grace: n.grace.map(|g| match g {
+                    GraceName::Plain => Grace::Plain,
+                    GraceName::Slash => Grace::Slash,
+                }),
             })),
             Edit::Curves { at, new } => out.curves.push(change(at, new, |c| CurveAt {
                 kind: if c.tie { CurveKind::Tie } else { CurveKind::Slur },

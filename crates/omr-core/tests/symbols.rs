@@ -2,13 +2,13 @@
 
 use omr_core::corrections::Change;
 use omr_core::{
-    Accidental, AccidentalKind, Barline, BarlineKind, ClefKind, Corrections, Curve, CurveKind, Dynamic, Fit, Hairpin,
-    HairpinKind, HeadKind, NoteHead, Recognizer, Rest, Staff, to_musicxml,
+    Accidental, AccidentalKind, Barline, BarlineKind, ClefKind, Corrections, Curve, CurveKind, Dynamic, Fit, Grace,
+    Hairpin, HairpinKind, HeadKind, NoteHead, Recognizer, Rest, Staff, to_musicxml,
 };
 use omr_testkit::score::{self, difference, notes};
 use omr_testkit::{
-    CASES, FIXTURES, Page, TruthBar, TruthBarline, TruthCurve, TruthCurveKind, TruthHead, TruthKind, TruthSign, load,
-    load_drafts, load_real,
+    CASES, FIXTURES, Page, TruthBar, TruthBarline, TruthCurve, TruthCurveKind, TruthGrace, TruthHead, TruthKind,
+    TruthSign, load, load_drafts, load_real,
 };
 use std::sync::Mutex;
 
@@ -31,7 +31,7 @@ struct Score {
     /// Length of the measures in 768ths of a whole note, and measures reported as wrong.
     length: Option<u32>,
     wrong_measures: usize,
-    /// Heads with a wrong note value or number of dots.
+    /// Heads with a wrong note value or number of dots, or mistaken for a grace note.
     wrong_values: usize,
     /// Wrong clefs, keys and time signatures.
     signature_errors: usize,
@@ -71,6 +71,13 @@ fn same_kind(t: TruthKind, k: HeadKind) -> bool {
             | (TruthKind::Hollow, HeadKind::Hollow)
             | (TruthKind::Whole, HeadKind::Whole)
     )
+}
+
+fn truth_grace(g: Grace) -> TruthGrace {
+    match g {
+        Grace::Plain => TruthGrace::Plain,
+        Grace::Slash => TruthGrace::Slash,
+    }
 }
 
 fn same_bar(t: TruthBar, k: BarlineKind) -> bool {
@@ -422,7 +429,7 @@ fn evaluate(label: &str, page: &Page) -> Score {
                 } else {
                     wrong_kind.push(*t);
                 }
-                if (h.value, h.dots) != (t.value, t.dots) {
+                if (h.value, h.dots, h.grace.map(truth_grace)) != (t.value, t.dots, t.grace) {
                     wrong_values.push((*t, h.value, h.dots));
                 }
             }
@@ -452,31 +459,66 @@ fn evaluate(label: &str, page: &Page) -> Score {
     score
 }
 
-/// Known weak spots with their own minimum recall: double flags merge with the stem in the noisy scan.
-const KNOWN_WEAK: [(&str, f32); 1] = [("rhythm/scan", 0.97)];
+/// Known weak spots with their own limits.
+struct Limits {
+    recall: f32,
+    values: f32,
+    /// Shares of the curves and of the notes in the output that may be missing.
+    curves: f32,
+    score: f32,
+    accidentals: usize,
+}
+
+fn limits(label: &str) -> Limits {
+    let usual = Limits {
+        recall: 0.98,
+        values: 0.95,
+        curves: 0.07,
+        score: if label.ends_with("/clean") { 0.01 } else { 0.08 },
+        accidentals: 4,
+    };
+    match label {
+        // Double flags merge with the stem in the noisy scan.
+        "rhythm/scan" => Limits { recall: 0.97, ..usual },
+        // Grace notes are half as large: noise and blur break their stems, strokes and slurs.
+        "graces/perspective" => Limits { curves: 0.1, ..usual },
+        "graces/photo" => Limits { curves: 0.17, ..usual },
+        "graces/scan" => Limits {
+            recall: 0.95,
+            values: 0.92,
+            curves: 0.47,
+            score: 0.19,
+            accidentals: 5,
+        },
+        _ => usual,
+    }
+}
 
 fn check(name: &str) {
-    let length = if ["lyrics", "trio"].contains(&name) { 576 } else { 768 };
+    let length = if ["lyrics", "trio", "graces"].contains(&name) {
+        576
+    } else {
+        768
+    };
     let mut failures = Vec::new();
     for (case, distort) in CASES {
         let label = format!("{name}/{case}");
         let page = distort(load(name));
         let r = evaluate(&label, &page);
-        let known = KNOWN_WEAK.iter().find(|k| k.0 == label);
-        let min_recall = known.map_or(0.98, |k| k.1);
-        if r.recall() < min_recall
+        let limits = limits(&label);
+        if r.recall() < limits.recall
             || r.precision() < 0.97
             || r.kinds() < 0.99
-            || r.values() < 0.95
-            || r.accidental_errors > 4
+            || r.values() < limits.values
+            || r.accidental_errors > limits.accidentals
             || r.rest_errors > 0
             || r.barline_errors > 0
             || r.dynamics_errors > 0
             || r.hairpin_errors > 0
             || r.signature_errors > 0
-            || r.curve_errors.0 as f32 > 0.07 * page.curves.len() as f32
+            || r.curve_errors.0 as f32 > limits.curves * page.curves.len() as f32
             || r.curve_errors.1 > 2
-            || r.score_missing > if case == "clean" { 0.01 } else { 0.08 }
+            || r.score_missing > limits.score
             || !r.rhythm_ok(length)
         {
             failures.push(label);
@@ -523,6 +565,11 @@ fn trio() {
 #[test]
 fn slurs() {
     check("slurs");
+}
+
+#[test]
+fn graces() {
+    check("graces");
 }
 
 #[test]

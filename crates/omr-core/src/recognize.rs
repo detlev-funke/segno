@@ -1,5 +1,6 @@
 //! The whole recognition of a page.
 
+use crate::accidentals::complete_at_graces;
 use crate::accidentals::{Accidental, assign_accidentals, detect_accidentals};
 use crate::barlines::{Barline, detect_barlines};
 use crate::binarize::{Binarization, BinaryImage, fill_dots, level};
@@ -12,6 +13,7 @@ use crate::curves::{Curve, CurveKind, detect_curves};
 use crate::durations::detect_durations;
 use crate::dynamics::{Dynamic, detect_dynamics};
 use crate::faint::find_staves;
+use crate::graces::mark_graces;
 use crate::hairpins::{Hairpin, assign_hairpins, detect_hairpins};
 use crate::heads::{
     Known, NoteHead, StemDirection, add_written_signs, heads_on_staff, merge_heads, move_to_heads,
@@ -274,11 +276,15 @@ impl Recognizer {
         known.rests.retain(|r| !far(r));
         without_written_heads(views, &mut signs, &heads);
         move_to_heads(views, &mut signs, &heads);
+        if !old {
+            complete_at_graces(views, &mut signs, &heads);
+        }
         known.accidentals = assign_accidentals(&mut heads, signs, views);
         known.accidentals.extend(key_signs);
         detect_durations(views, &mut known, &mut heads);
         cross_staves(views, &mut systems, !by_hand.joints.is_empty(), &mut known, &mut heads);
         mark_brackets(views, &mut heads);
+        mark_graces(views, &mut heads, &known.accidentals, old);
         let printed = known.meter.as_ref().map(|m| Printed {
             length: m.length(),
             certain: by_hand.meter.is_some(),

@@ -72,7 +72,19 @@ function beamTags(cell, i) {
   return out;
 }
 
+/** The slur between grace notes and the note that they lead to. */
+const GRACE_SLUR = Object.fromEntries(['start', 'stop'].map((t) => [t, `<notations><slur type="${t}" number="6"/></notations>`]));
+
 const SYLLABLES = ['la', 'ri', 'do', 'sol', 'mein', 'Herz', 'und', 'Licht', 'der', 'Mai', 'ist', 'nun'];
+
+/** Values of the grace notes before a note, and how often each group occurs. With the first ones, the stem has a slash. */
+const GRACES = [
+  { types: ['eighth'], slash: true },
+  { types: ['eighth'], slash: true },
+  { types: ['eighth'], slash: false },
+  { types: ['16th', '16th'], slash: false },
+  { types: ['16th', '16th', '16th'], slash: false },
+];
 
 /** Decides on slurs and fills in the places of ties and slurs. */
 function withCurves(xml, struck, c) {
@@ -129,7 +141,7 @@ function harmonyXml(symbol) {
 
 /**
  * With `curves`, a staff has ties and slurs, with `symbols`, a part has these chord symbols above it. `wedges` are hairpins of one measure each.
- * opts: { title, seed, measures, bars: { measure: 'double' | 'repeat-start' | 'repeat-end' }, dynamics: { measure: 'mf' }, wedges: { measure: 'crescendo' | 'diminuendo' }, beats, beatType, fifths, parts: [{ name, staves: [{ clef, low, high, style, chords, curves, rests: probability, breaths: probability }], lyrics, symbols }] }
+ * opts: { title, seed, measures, bars: { measure: 'double' | 'repeat-start' | 'repeat-end' }, dynamics: { measure: 'mf' }, wedges: { measure: 'crescendo' | 'diminuendo' }, beats, beatType, fifths, parts: [{ name, staves: [{ clef, low, high, style, chords, curves, rests: probability, breaths: probability, graces: probability }], lyrics, symbols }] }
  * low/high are diatonic steps (octave * 7 + step).
  */
 export function makeScore(opts) {
@@ -140,6 +152,7 @@ export function makeScore(opts) {
   const c = rng(opts.seed + 100);
   const b = rng(opts.seed + 200);
   const h = rng(opts.seed + 300);
+  const g = rng(opts.seed + 300);
   const measureLen = (opts.beats * 4 * DIVISIONS) / opts.beatType;
   const parts = opts.parts.map((part, pi) => {
     const pos = part.staves.map((s) => Math.round((s.low + s.high) / 2));
@@ -172,6 +185,22 @@ export function makeScore(opts) {
         const sounding = (d) => altered.get(d) ?? (inKey.includes(STEPS[d % 7]) ? Math.sign(opts.fifths) : 0);
         if (si > 0) xml += `<backup><duration>${measureLen}</duration></backup>`;
         let time = 0;
+        /** Grace notes that lead to a note from below or above, with a slur. */
+        const graceNotes = (to, staff) => {
+          const { types, slash } = g.pick(GRACES);
+          const from = g.pick([-1, 1]);
+          return types
+            .map((type, i) => {
+              const d = to + from * (types.length - i);
+              const sharp = types.length === 1 && g.chance(0.15) && sounding(d) === 0;
+              if (sharp) altered.set(d, 1);
+              const alter = sounding(d) ? `<alter>${sounding(d)}</alter>` : '';
+              const pitch = `<pitch><step>${STEPS[d % 7]}</step>${alter}<octave>${Math.floor(d / 7)}</octave></pitch>`;
+              const beam = types.length === 1 ? '' : beamTags(types.map((t) => [1, t]), i);
+              return `<note><grace${slash ? ' slash="yes"' : ''}/>${pitch}<voice>${staff + 1}</voice><type>${type}</type>${sharp ? '<accidental>sharp</accidental>' : ''}<stem>up</stem><staff>${staff + 1}</staff>${beam}${i ? '' : GRACE_SLUR.start}</note>`;
+            })
+            .join('');
+        };
         for (const cell of fillMeasure(r, measureLen, s.style)) {
           cell.forEach((note, i) => {
             const [dur, type, dots] = note;
@@ -208,11 +237,13 @@ export function makeScore(opts) {
             const breath = s.breaths && b.chance(s.breaths) ? '<notations><articulations><breath-mark>comma</breath-mark></articulations></notations>' : '';
             const id = ids++;
             const place = (what, k) => (s.curves ? `{${what}${id}.${k}}` : '');
+            const graces = s.graces && g.chance(s.graces) ? graceNotes(steps[0], si) : null;
+            if (graces) xml += graces;
             const timed = tail.replace('</duration>', (t) => t + '{}');
             steps.forEach((d, k) => {
               const own = timed.replace('{}', place('t', k));
               const first = k === 0;
-              xml += `<note>${first ? '' : '<chord/>'}${pitch(d)}${own}${first ? accidental : ''}<staff>${si + 1}</staff>${first ? beamTags(cell, i) : ''}${place('n', k)}${first ? breath + lyric : ''}</note>`;
+              xml += `<note>${first ? '' : '<chord/>'}${pitch(d)}${own}${first ? accidental : ''}<staff>${si + 1}</staff>${first ? beamTags(cell, i) : ''}${place('n', k)}${first ? (graces ? GRACE_SLUR.stop : '') + breath + lyric : ''}</note>`;
             });
             if (again) previous.tied = steps.length;
             struck[si].push({ id, steps, alters: steps.map(sounding), tied: 0, stop: again ? steps.length : 0 });

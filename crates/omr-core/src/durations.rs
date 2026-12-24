@@ -409,10 +409,13 @@ struct Stem {
 }
 
 impl Stem {
+    fn is_small(&self) -> bool {
+        self.size < 0.9
+    }
     /// Can the other stem be the neighbor at a beam? `s`: staff spacing.
     fn may_share_beam(&self, other: &Stem, s: f32) -> bool {
         // Small notes can form a voice of their own above the others.
-        let same_voice = (self.size < 0.9) == (other.size < 0.9) || (self.tip - other.tip).abs() < 2.5 * s;
+        let same_voice = self.is_small() == other.is_small() || (self.tip - other.tip).abs() < 2.5 * s;
         self.sign == other.sign && (other.x - self.x).abs() > 0.6 * s && same_voice
     }
 }
@@ -611,14 +614,22 @@ impl Marks<'_> {
         for i in 0..stems.len() {
             let a = &stems[i];
             let next = (i + 1..stems.len()).find(|&j| a.may_share_beam(&stems[j], s));
-            let Some(j) = next else { continue };
-            let b = &stems[j];
-            let crosses = self.bars.iter().any(|m| m.u0 > a.x && m.u1 < b.x);
-            if crosses || b.x - a.x > MAX_LENGTH * s {
-                continue;
-            }
-            let (n, ya, yb) = self.levels((a.x, a.tip), (b.x, b.tip), a.sign, a.size);
-            if n > 0 {
+            // Grace notes can stand between two notes under a beam.
+            let same_size = |j: &usize| a.is_small() == stems[*j].is_small() && a.may_share_beam(&stems[*j], s);
+            let beyond = next
+                .and_then(|n| (n..stems.len()).find(same_size))
+                .filter(|&j| Some(j) != next);
+            let beam_to = |j: usize| {
+                let b = &stems[j];
+                let crosses = self.bars.iter().any(|m| m.u0 > a.x && m.u1 < b.x);
+                if crosses || b.x - a.x > MAX_LENGTH * s {
+                    return None;
+                }
+                let levels = self.levels((a.x, a.tip), (b.x, b.tip), a.sign, a.size);
+                (levels.0 > 0).then_some((j, levels))
+            };
+            if let Some((j, (n, ya, yb))) = next.into_iter().chain(beyond).find_map(beam_to) {
+                let b = &stems[j];
                 let slope = (yb - ya) / (b.x - a.x);
                 sides[i][1] = (n, slope, a.sign * (ya - a.tip));
                 sides[j][0] = (n, slope, b.sign * (yb - b.tip));

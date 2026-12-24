@@ -4,8 +4,9 @@ mod edits;
 
 use image::GrayImage;
 use omr_core::{
-    AccidentalKind, BarlineKind, Clef, ClefKind, Corrections, CurveKind, Fit, HairpinKind, HeadKind, MeterSymbol, Page,
-    Recognizer, Staff, StemDirection, chord_places, confidence, harmony, is_german, sounds, to_musicxml, turned, turns,
+    AccidentalKind, BarlineKind, Clef, ClefKind, Corrections, CurveKind, Fit, Grace, HairpinKind, HeadKind,
+    MeterSymbol, Page, Recognizer, Staff, StemDirection, chord_places, confidence, harmony, is_german, sounds,
+    to_musicxml, turned, turns,
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -161,7 +162,7 @@ pub fn to_json(page: &Page) -> String {
             let stem = h.stem.map(|s| if s == StemDirection::Up { "up" } else { "down" });
             json!({"sure": percent(c), "manual": h.manual, "staff": h.staff, "measure": h.measure, "x": round(h.x), "y": round(h.y),
                 "s": round(h.size * spacing(h.staff, h.x)), "step": h.step, "filled": h.kind[0].value == HeadKind::Filled,
-                "value": h.value, "dots": h.dots, "beam": h.beam, "cue": h.size < 0.9, "cross": h.cross, "triplet": h.triplet, "stem": stem,
+                "value": h.value, "dots": h.dots, "beam": h.beam, "cue": h.size < 0.9, "cross": h.cross, "grace": h.grace.map(|g| if g == Grace::Slash { "slash" } else { "plain" }), "triplet": h.triplet, "stem": stem,
                 "accidental": h.accidental.map(accidental), "pitch": sound.pitch, "alter": sound.alter,
                 "end": h.stem_end.map(|(x, y)| [round(x), round(y)]), "chord": sound.chord})
         })

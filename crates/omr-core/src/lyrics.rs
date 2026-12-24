@@ -547,7 +547,7 @@ impl Sung {
 fn events(staff: usize, views: &[CleanStaff], heads: &[NoteHead], curves: &[Curve]) -> Vec<Sung> {
     let view = &views[staff];
     let mut own: Vec<(f32, usize)> = (0..heads.len())
-        .filter(|&h| heads[h].staff == staff)
+        .filter(|&h| heads[h].staff == staff && heads[h].grace.is_none())
         .map(|h| (view.geometry.from_page(heads[h].x, heads[h].y).0, h))
         .collect();
     own.sort_by(|a, b| a.0.total_cmp(&b.0));

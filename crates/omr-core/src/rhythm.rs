@@ -145,6 +145,8 @@ pub(crate) struct Event {
     /// Whole rests also stand for a full measure of any length.
     pub full_rest: bool,
     pub cue: bool,
+    /// Grace notes have no duration.
+    pub grace: bool,
     /// Is there a beam to the next note of the same voice?
     joined: bool,
     /// A head of another voice at the same place.
@@ -200,7 +202,8 @@ pub fn check_rhythm(
     for (i, staff) in staves.iter().enumerate() {
         let bars: Vec<&Barline> = barlines.iter().filter(|b| b.staff == i).collect();
         for m in 0..=bars.len() {
-            let all = events(staff, i, m, heads, rests);
+            let mut all = events(staff, i, m, heads, rests);
+            all.retain(|e| !e.grace);
             let events: Vec<Event> = all.iter().filter(|e| e.duration > 0).cloned().collect();
             if events.is_empty() {
                 continue;
@@ -478,7 +481,7 @@ pub(crate) fn events(staff: &Staff, index: usize, measure: usize, heads: &[NoteH
         let cue = |h: &NoteHead| h.size < 0.9;
         let same = |o: &NoteHead| match (o.tip, h.tip) {
             // Notes of a chord have the same size and value.
-            _ if cue(o) != cue(h) || o.value != h.value => false,
+            _ if cue(o) != cue(h) || o.value != h.value || o.grace != h.grace => false,
             // Without a printed stem, which happens if the note was set by hand.
             _ if h.stem.is_some() && (o.tip.is_none() || h.tip.is_none()) => {
                 o.stem == h.stem && (o.x - h.x).abs() < 0.45 * s
@@ -495,9 +498,13 @@ pub(crate) fn events(staff: &Staff, index: usize, measure: usize, heads: &[NoteH
             let event = Event {
                 x: h.x,
                 stem: h.stem,
-                duration: duration(h.value, h.dots) * if h.triplet { 2 } else { 3 } / 3,
+                duration: match h.grace {
+                    Some(_) => 0,
+                    None => duration(h.value, h.dots) * if h.triplet { 2 } else { 3 } / 3,
+                },
                 full_rest: false,
-                cue: cue(h),
+                cue: cue(h) && h.grace.is_none(),
+                grace: h.grace.is_some(),
                 joined: h.beam,
                 unison: None,
                 together: false,
@@ -522,6 +529,7 @@ pub(crate) fn events(staff: &Staff, index: usize, measure: usize, heads: &[NoteH
             },
             full_rest: r.value == 1,
             cue: false,
+            grace: false,
             joined: false,
             unison: None,
             together: false,
@@ -1188,8 +1196,31 @@ fn uneven_split(events: &[Event], length: u32, near: impl Fn(&Event, &Event) -> 
     Some((0..n).map(|i| second(best, i)).collect())
 }
 
+/// Grace notes belong to the voice of the note after them.
+fn voices_with_graces(events: &[Event], length: u32, staff: &Staff) -> Vec<Vec<usize>> {
+    let index: Vec<usize> = (0..events.len()).filter(|&i| !events[i].grace).collect();
+    let others: Vec<Event> = index.iter().map(|&i| events[i].clone()).collect();
+    let mut out = voices(&others, length, staff);
+    out.iter_mut().flatten().for_each(|i| *i = index[*i]);
+    if out.is_empty() {
+        out.push(Vec::new());
+    }
+    // The main note is the first one to the right in any voice.
+    for i in (0..events.len()).filter(|&i| events[i].grace) {
+        let next = |v: &Vec<usize>| v.iter().copied().filter(|&e| e > i && !events[e].grace).min();
+        let place = (0..out.len()).min_by_key(|&v| next(&out[v]).unwrap_or(usize::MAX));
+        let voice = &mut out[place.unwrap_or(0)];
+        let at = voice.iter().position(|&e| e > i).unwrap_or(voice.len());
+        voice.insert(at, i);
+    }
+    out
+}
+
 /// Divides the events of a measure into voices, as indices from left to right.
 pub(crate) fn voices(events: &[Event], length: u32, staff: &Staff) -> Vec<Vec<usize>> {
+    if events.iter().any(|e| e.grace) {
+        return voices_with_graces(events, length, staff);
+    }
     let third = lasting(events, length).or_else(|| held(events, length).filter(|_| !fits(events, length)));
     if let Some(third) = third {
         let mut others = events.to_vec();
@@ -1273,6 +1304,7 @@ mod tests {
             duration: duration(value, dots),
             full_rest: false,
             cue: false,
+            grace: false,
             joined: false,
             unison: None,
             together: false,

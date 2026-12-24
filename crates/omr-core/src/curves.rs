@@ -57,6 +57,8 @@ const EXTEND_FIT: f32 = 4.0;
 const MIN_LENGTH: f32 = 0.7;
 /// Smallest height of the arch over the line between its ends, absolute and relative to the length.
 const MIN_ARCH: (f32, f32) = (0.12, 0.025);
+/// Slurs from a grace note to its main note are short and thus flatter.
+const GRACE_ARCH: (f32, f32) = (0.07, 0.025);
 /// Least share of the points that bend to the same side.
 const MIN_ONE_SIDED: f32 = 0.9;
 /// Largest total distance of both ends from their notes.
@@ -177,6 +179,8 @@ struct Taken {
     boxes: Vec<[f32; 4]>,
     /// Ties that are already known, and how close to them a point belongs to them.
     ties: Vec<Stroke>,
+    /// Heads of the grace notes of this staff.
+    graces: Vec<(f32, f32)>,
     /// The lines of the hairpins
     hairpins: Vec<Stroke>,
     reach: f32,
@@ -232,6 +236,7 @@ impl Taken {
             heads: heads.collect(),
             boxes: signs.chain(rests).chain(marks).chain(flags).collect(),
             ties: Vec::new(),
+            graces: own.iter().filter(|h| h.grace.is_some()).map(|h| h.view).collect(),
             hairpins: hairpins.collect(),
             reach: 0.2 * s,
         }
@@ -579,10 +584,21 @@ fn arcs(view: &CleanStaff, taken: &Taken) -> Vec<Stroke> {
         }
     }
     let mut all = kept;
-    let min_arch = if view.written { WRITTEN_ARCH } else { MIN_ARCH };
+    let at_grace = |a: &Stroke| {
+        let below = |g: &(f32, f32)| {
+            let (dx, dy) = ((a.first().0 - g.0) / s, (a.first().1 - g.1) / s);
+            (-0.4..1.0).contains(&dx) && (0.4..2.0).contains(&dy)
+        };
+        a.arch() > 0.0 && taken.graces.iter().any(below)
+    };
     all.retain(|a| {
         let length = a.last().0 - a.first().0;
         let arch = a.arch().abs();
+        let min_arch = match view.written {
+            true => WRITTEN_ARCH,
+            false if at_grace(a) => GRACE_ARCH,
+            false => MIN_ARCH,
+        };
         length >= MIN_LENGTH * s
             && !ledger_line(view, a)
             && arch >= (min_arch.0 * s).max(min_arch.1 * length)
@@ -604,6 +620,7 @@ struct Chord {
     stem: Option<StemDirection>,
     voice: usize,
     beam: bool,
+    grace: bool,
 }
 
 /// Chords of a staff from left to right.
@@ -623,6 +640,7 @@ fn chords(view: &CleanStaff, staff: usize, heads: &[NoteHead], rests: &[Rest], l
         stem: h.stem,
         voice: 0,
         beam: h.beam,
+        grace: h.grace.is_some(),
     }));
     let last = heads.iter().filter(|h| h.staff == staff).map(|h| h.measure).max();
     for measure in 0..last.map_or(0, |m| m + 1) {
@@ -652,6 +670,7 @@ fn chords(view: &CleanStaff, staff: usize, heads: &[NoteHead], rests: &[Rest], l
                 stem: event.stem,
                 voice: voices.iter().position(|v| v.contains(&e)).unwrap_or(0),
                 beam: event.heads.iter().any(|&h| heads[h].beam),
+                grace: event.grace,
             });
         }
     }
@@ -763,10 +782,10 @@ fn ties(
     heads: &[NoteHead],
 ) -> Vec<(Found, usize, usize)> {
     let mut out = Vec::new();
-    for (i, a) in chords.iter().enumerate() {
+    for (i, a) in chords.iter().enumerate().filter(|c| !c.1.grace) {
         for &h in &a.heads {
             let step = heads[h].step;
-            let own = |c: &&Chord| c.voice == a.voice || c.heads.iter().any(|&o| heads[o].step == step);
+            let own = |c: &&Chord| !c.grace && (c.voice == a.voice || c.heads.iter().any(|&o| heads[o].step == step));
             let Some(j) = (i + 1..chords.len()).find(|&j| own(&&chords[j])) else {
                 continue;
             };
@@ -1112,6 +1131,17 @@ fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke) -> Op
     let mut to = nearest(b, -1.0)?;
     if b.0 > last.x + 0.8 * s && b.0 > edge - 2.0 * s {
         to = (0.3, End::Open);
+    }
+    // A slur from a grace note leads to its main note, even if it ends beside the stem of that note.
+    if let End::Chord(i) = from.1
+        && let Some(main) = chords[i]
+            .grace
+            .then(|| (i..chords.len()).find(|&k| !chords[k].grace))
+            .flatten()
+        && b.0 < chords[main].x + 0.6 * s
+        && b.0 > chords[main].x - 2.6 * s
+    {
+        to = (to.0.min(1.0), End::Chord(main));
     }
     let cost = from.0 + to.0;
     let forward = match (from.1, to.1) {

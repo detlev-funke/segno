@@ -5,8 +5,8 @@ use omr_core::corrections::{
     StaffFrame, SyllableAt,
 };
 use omr_core::{
-    AccidentalKind, BREATH, BarlineKind, ChordSymbol, ClefKind, CurveKind, HairpinKind, NoteHead, Page, Recognizer,
-    Staff, StemDirection, Syllabic, Syllable, chord_places, confidence, sounds, to_musicxml,
+    AccidentalKind, BREATH, BarlineKind, ChordSymbol, ClefKind, CurveKind, Fit, Grace, HairpinKind, NoteHead, Page,
+    Recognizer, Staff, StemDirection, Syllabic, Syllable, chord_places, confidence, sounds, to_musicxml,
 };
 use omr_testkit::score::{chord_symbols, curves, difference, lyrics, notes};
 use omr_testkit::{CASES, Page as Truth, TruthCurveKind, TruthSign, load};
@@ -90,6 +90,7 @@ fn repair(truth: &Truth, page: &Page, by_hand: &mut Corrections) {
                 beam: h.beam,
                 cue: h.size < 0.9,
                 triplet: false,
+                grace: h.grace,
             };
             by_hand.notes.push(Change {
                 at: Some((h.x, h.y)),
@@ -120,6 +121,7 @@ fn repair(truth: &Truth, page: &Page, by_hand: &mut Corrections) {
             beam: false,
             cue: false,
             triplet: false,
+            grace: None,
         };
         by_hand.notes.push(Change {
             at: None,
@@ -479,6 +481,54 @@ fn breath_marks() {
     assert_eq!((count(&again), in_xml(&again)), (count(&first), in_xml(&first)));
 }
 
+/// Corrections neither lose grace notes nor give them time.
+#[test]
+fn grace_notes() {
+    let truth = page("graces", "clean");
+    let mut recognizer = Recognizer::new(&truth.image);
+    let first = recognizer.run(&Corrections::default());
+    let counts = |p: &Page| {
+        let xml = to_musicxml(p);
+        let count = |g: Grace| p.heads.iter().filter(|h| h.grace == Some(g)).count();
+        assert_eq!(xml.matches("<grace").count(), count(Grace::Plain) + count(Grace::Slash));
+        assert_eq!(xml.matches("<grace slash=\"yes\"").count(), count(Grace::Slash));
+        assert!(p.rhythm.measures.iter().all(|m| m.fit != Fit::Wrong));
+        [count(Grace::Plain), count(Grace::Slash)]
+    };
+    let [plain, slash] = counts(&first);
+    assert!(plain > 0 && slash > 0);
+
+    // One moves up a step, one loses its stroke, and one is removed.
+    let graces: Vec<&NoteHead> = first.heads.iter().filter(|h| h.grace == Some(Grace::Slash)).collect();
+    let same = |h: &NoteHead| NoteAt {
+        on: on(&first.staves[h.staff], h.x),
+        step: h.step,
+        value: h.value,
+        dots: h.dots,
+        stem: h.stem,
+        beam: h.beam,
+        cue: true,
+        triplet: false,
+        grace: h.grace,
+    };
+    let moved = NoteAt {
+        step: graces[0].step + 1,
+        ..same(graces[0])
+    };
+    let turned = NoteAt {
+        grace: Some(Grace::Plain),
+        ..same(graces[1])
+    };
+    let mut by_hand = Corrections::default();
+    for (h, new) in graces.iter().zip([Some(moved), Some(turned), None]) {
+        by_hand.notes.push(Change {
+            at: Some((h.x, h.y)),
+            new,
+        });
+    }
+    assert_eq!(counts(&recognizer.run(&by_hand)), [plain + 1, slash - 2]);
+}
+
 #[test]
 fn ties_and_slurs() {
     let truth = page("slurs", "clean");
@@ -726,6 +776,7 @@ fn lyrics_at_other_notes() {
             beam: h.beam,
             cue: false,
             triplet: false,
+            grace: None,
         }),
     });
     let followed = recognizer.run(&by_hand);

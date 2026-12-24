@@ -90,7 +90,12 @@ const KINDS: [AccidentalKind; 3] = [AccidentalKind::Flat, AccidentalKind::Natura
 
 /// Shapes of flat, natural and sharp.
 pub(crate) fn shapes() -> Shapes {
-    Shapes::new(&KINDS.map(|k| {
+    Shapes::new(&symbols(true))
+}
+
+/// `ends`: may nothing go on above and below?
+fn symbols(ends: bool) -> [Symbol; 3] {
+    KINDS.map(|k| {
         let (origin, rows) = match k {
             AccidentalKind::Flat => (glyphs::FLAT.0, &glyphs::FLAT.1[..]),
             AccidentalKind::Natural => (glyphs::NATURAL.0, &glyphs::NATURAL.1[..]),
@@ -101,18 +106,72 @@ pub(crate) fn shapes() -> Shapes {
             origin,
             rows,
             open: true,
-            ends: true,
+            ends,
             min: 0.312,
             bonus: 0.0,
             floats: false,
         }
-    }))
+    })
 }
 
 fn on_staff(staff: &CleanStaff, shapes: &Shapes, index: usize, bars: &[Barline]) -> Vec<Accidental> {
     let reach = (staff.ink.height() as f32 / staff.spacing) as i32 - 2;
     let found = shapes::find(staff, shapes, -reach..=reach, bars);
     found.into_iter().map(|m| Accidental::new(m, staff, index)).collect()
+}
+
+/// Finds the signs of grace notes, which are as small as these. A slur from a grace note can touch the sign of its main
+/// note. Their stems are not the stroke of a flat.
+pub(crate) fn complete_at_graces(staves: &[CleanStaff], signs: &mut Vec<Accidental>, heads: &[NoteHead]) {
+    const SIZES: [f32; 3] = [0.68, 0.75, 0.82];
+    const MIN_SURE: f32 = 0.45;
+    let is_small = |h: &NoteHead| h.size < 0.9 && h.stem.is_some() && !h.manual;
+    if !heads.iter().any(is_small) {
+        return;
+    }
+    let small = Shapes::with_sizes(&symbols(true), 0.75, &SIZES);
+    let usual = Shapes::new(&symbols(false));
+    for (i, staff) in staves.iter().enumerate() {
+        let s = staff.spacing;
+        let mut own: Vec<&NoteHead> = heads.iter().filter(|h| h.staff == i).collect();
+        own.sort_by(|a, b| a.view.0.total_cmp(&b.view.0));
+        let on_stem = |a: &Accidental| {
+            let stem = |h: &&&NoteHead| is_small(h) && a.score < MIN_SURE;
+            own.iter()
+                .filter(stem)
+                .filter_map(|h| h.tip.map(|t| (h, t)))
+                .any(|(h, tip)| {
+                    let (top, bottom) = (tip.1.min(h.view.1), tip.1.max(h.view.1));
+                    let middle = (a.view[1] + a.view[3]) / 2.0;
+                    (a.view[0]..a.view[2]).contains(&tip.0) && (top..bottom).contains(&middle)
+                })
+        };
+        signs.retain(|a| a.staff != i || a.manual || !on_stem(a));
+        for (k, h) in own.iter().enumerate() {
+            let x = h.view.0;
+            let after_small = k > 0 && is_small(own[k - 1]);
+            let (shapes, from, to) = match is_small(h) {
+                true => (&small, x - 1.7 * s, x - 0.8 * s),
+                false if after_small => (&usual, (x - 2.2 * s).max(own[k - 1].view.0 + 0.9 * s), x - 1.1 * s),
+                false => continue,
+            };
+            let near = |a: &Accidental| {
+                a.staff == i && a.step == h.step && (0.7 * s..3.0 * s).contains(&(x - (a.view[0] + a.view[2]) / 2.0))
+            };
+            if to <= from || signs.iter().any(near) {
+                continue;
+            }
+            let columns = from as i32..to as i32;
+            let found = KINDS
+                .iter()
+                .filter_map(|&k| best_sign(staff, shapes, k, h.step, MIN_SURE, columns.clone()));
+            signs.extend(
+                found
+                    .max_by(|a, b| a.score.total_cmp(&b.score))
+                    .map(|a| Accidental { staff: i, ..a }),
+            );
+        }
+    }
 }
 
 /// Best place of a sign that is expected at this step and in these columns.

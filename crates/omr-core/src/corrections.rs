@@ -10,6 +10,7 @@ use crate::breaths::BREATH;
 use crate::chords::{ChordSymbol, typed_chord};
 use crate::curves::{Curve, CurveKind, drawn};
 use crate::dynamics::Dynamic;
+use crate::graces::Grace;
 use crate::hairpins::{Hairpin, HairpinKind};
 use crate::heads::{Candidate, HeadKind, NoteHead, StemDirection};
 use crate::lyrics::{Syllabic, Syllable};
@@ -85,6 +86,7 @@ pub struct NoteAt {
     pub cue: bool,
     /// One of three notes in the time of two.
     pub triplet: bool,
+    pub grace: Option<Grace>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -596,6 +598,7 @@ pub(crate) fn notes(heads: &mut Vec<NoteHead>, changes: &[Change<NoteAt>], views
             beam: new.beam && new.value > 4,
             alternatives: Vec::new(),
             triplet: new.triplet,
+            grace: new.grace,
             bracket: 0,
             small: false,
             view: at,

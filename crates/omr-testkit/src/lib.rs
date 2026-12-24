@@ -7,8 +7,8 @@ use image::{GrayImage, Luma, imageops};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
-pub const FIXTURES: [&str; 8] = [
-    "melody", "lyrics", "chords", "piano", "ledger", "rhythm", "trio", "slurs",
+pub const FIXTURES: [&str; 9] = [
+    "melody", "lyrics", "chords", "piano", "ledger", "rhythm", "trio", "slurs", "graces",
 ];
 
 pub type Distortion = fn(Page) -> Page;
@@ -166,8 +166,18 @@ pub struct TruthHead {
     /// Note value, 4 = quarter, and number of dots.
     pub value: u32,
     pub dots: u32,
+    /// Only for grace notes.
+    #[serde(default)]
+    pub grace: Option<TruthGrace>,
     pub x: f32,
     pub y: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TruthGrace {
+    Plain,
+    Slash,
 }
 
 /// Five lines from top to bottom, each as a dense point sequence from left to right.
@@ -330,6 +340,7 @@ fn load_private(lines: impl Fn(&Path) -> Option<PathBuf>) -> Vec<(String, Page)>
                     kind: h.kind,
                     value: h.value,
                     dots: h.dots,
+                    grace: None,
                     x: h.x,
                     y: h.y,
                 })
