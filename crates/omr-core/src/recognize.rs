@@ -167,7 +167,28 @@ fn is_cut_off(view: &CleanStaff, heads: &[NoteHead]) -> bool {
         (Some(StemDirection::Down), Some((_, y))) => h.step <= -MIN_STEP && y >= height - near,
         _ => false,
     };
-    heads.iter().filter(at_edge).count() >= MIN_STEMS
+    heads.iter().filter(at_edge).count() >= MIN_STEMS || has_many_ledger_lines(view)
+}
+
+/// Five ledger lines above each other: the head is at the edge of the view or beyond it.
+fn has_many_ledger_lines(view: &CleanStaff) -> bool {
+    const LINES: i32 = 5;
+    const MIN_LINE: f32 = 0.6;
+    const MAX_BETWEEN: f32 = 0.1;
+    let (s, cover) = (view.spacing, &view.cover);
+    let (w, h) = (cover.width(), cover.height() as i32);
+    let half = (0.5 * s) as usize;
+    // Darkest row close to this height
+    let row = |x: usize, y: f32, reach: i32| {
+        let mean = |y: i32| (x - half..=x + half).map(|x| cover.at(x, y as usize)).sum::<f32>() / (2 * half + 1) as f32;
+        let rows = (y as i32 - reach..=y as i32 + reach).filter(|y| (0..h).contains(y));
+        rows.map(mean).fold(0.0, f32::max)
+    };
+    let stack = |x: usize, side: i32| {
+        (1..=LINES).all(|k| row(x, view.step_y(side * (4 + 2 * k)), 2) >= MIN_LINE)
+            && (1..LINES).all(|k| row(x, view.step_y(side * (5 + 2 * k)), 2) <= MAX_BETWEEN)
+    };
+    (half..w - half).step_by(3).any(|x| stack(x, 1) || stack(x, -1))
 }
 
 /// Taller views of the staves that are so far from the next one that both views end in the middle of the gap.
