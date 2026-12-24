@@ -6,7 +6,7 @@
 //! are straight, beams are thick, and of everything else that is bent only ties and slurs begin and end at notes.
 
 use crate::accidentals::AccidentalKind;
-use crate::components::{Component, components};
+use crate::components::{Component, all_components, components};
 use crate::document::lines;
 use crate::hairpins::Hairpin;
 use crate::heads::{Known, NoteHead, StemDirection};
@@ -635,6 +635,36 @@ fn split(stroke: Stroke, s: f32) -> Vec<Stroke> {
     vec![a, b]
 }
 
+/// The line through the middle of a short, straight stroke.
+fn dash(c: &Component, s: f32) -> Option<Stroke> {
+    const LENGTH: Range<f32> = 0.35..1.4;
+    const THICK: f32 = 0.45;
+    let pixels = || {
+        let row = |&(y, from, to): &(usize, usize, usize)| (from..to).map(move |x| (x as f32 + 0.5, y as f32 + 0.5));
+        c.rows.iter().flat_map(row)
+    };
+    let n = pixels().count() as f32;
+    let mean = |f: &dyn Fn((f32, f32)) -> f32| pixels().map(f).sum::<f32>() / n;
+    let (x, y) = (mean(&|p| p.0), mean(&|p| p.1));
+    let (xx, yy) = (mean(&|p| (p.0 - x).powi(2)), mean(&|p| (p.1 - y).powi(2)));
+    let xy = mean(&|p| (p.0 - x) * (p.1 - y));
+    let angle = 0.5 * (2.0 * xy).atan2(xx - yy);
+    let (dx, dy) = (angle.cos(), angle.sin());
+    // Extent of an evenly filled bar along and across its axis
+    let along = (12.0 * (xx * dx * dx + 2.0 * xy * dx * dy + yy * dy * dy)).sqrt() / s;
+    let across = (12.0 * (xx * dy * dy - 2.0 * xy * dx * dy + yy * dx * dx).max(0.0)).sqrt() / s;
+    if !LENGTH.contains(&along) || across > THICK || along < 1.6 * across || dx < 0.25 {
+        return None;
+    }
+    let point = |k: i32| {
+        let t = k as f32 / 8.0 * along * s;
+        (x + t * dx, y + t * dy)
+    };
+    Some(Stroke {
+        points: (-4..=4).map(point).collect(),
+    })
+}
+
 /// How far a stroke is from a smooth curve.
 /// Dashed curves: short strokes of their own, one after the other on an arc, and whether there are enough of them. A few
 /// ones can be parts of letters.
@@ -647,8 +677,10 @@ fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, bool)> {
     const MIN_DASHES: usize = 3;
     const NEAR: f32 = 0.45;
     const ROUGH: f32 = 0.09;
+    const HIGH_ROUGH: f32 = 0.06;
     /// Height of the arc, at least and per length
     const MIN_BOW: (f32, f32) = (0.35, 0.08);
+    const FLAT_BOW: f32 = 0.055;
     let s = view.spacing;
     // Letters are connected with other ink above or below their thin parts.
     let alone = |a: &Stroke| {
@@ -661,10 +693,34 @@ fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, bool)> {
         };
         a.points.iter().filter(|p| free(p)).count() as f32 > 0.7 * a.points.len() as f32
     };
+    // A barline or a stem hides the dash that it runs through.
+    let crossed = |a: (f32, f32), b: (f32, f32)| {
+        let half = (0.6 * s) as i32;
+        let y = ((a.1 + b.1) / 2.0) as i32;
+        let dark = |x: i32| view.cover.mean_in(x..x + 1, y - half..y + half) >= 0.8;
+        (a.0 as i32 + 1..b.0 as i32).any(dark)
+    };
     let on_line = |p: (f32, f32)| (0..LINES).any(|l| (view.geometry.line_y(l) - p.1).abs() < 0.6 * s);
     let length = |a: &Stroke| a.last().0 - a.first().0;
     let mut dashes = thin_lines(view, taken);
     dashes.retain(|a| DASH.contains(&(length(a) / s)) && alone(a));
+    // Outside of the staff and in its outer spaces, each dash is a shape of its own, so that steep ones can be seen as
+    // well.
+    let (top, bottom) = (view.geometry.line_y(1), view.geometry.line_y(LINES - 2));
+    let all = all_components(view);
+    let outside = |y0: f32, y1: f32| y1 < top || y0 > bottom;
+    let own: Vec<Stroke> = all
+        .iter()
+        .filter(|c| outside(c.top, c.bottom))
+        .filter_map(|c| dash(c, s))
+        .filter(|d| !taken.contains(d.middle()))
+        .collect();
+    dashes.retain(|a| {
+        let (x, y) = a.middle();
+        let inside = |c: &&Component| (c.left..c.right).contains(&x) && (c.top..c.bottom).contains(&y);
+        !all.iter().filter(|c| outside(c.top, c.bottom)).any(|c| inside(&c))
+    });
+    dashes.extend(own);
     dashes.sort_by(|a, b| a.first().0.total_cmp(&b.first().0));
     let mut used = vec![false; dashes.len()];
     let mut out = Vec::new();
@@ -683,12 +739,19 @@ fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, bool)> {
                 let next = &dashes[j];
                 let (a, m) = (next.first(), next.middle());
                 let gap = (a.0 - end.0) / s;
-                let max = if on_line(a) || on_line(end) { HIDDEN } else { SPACE.end };
+                let max = if on_line(a) || on_line(end) || crossed(end, a) {
+                    HIDDEN
+                } else {
+                    SPACE.end
+                };
                 let expected = end.1 + slope * (m.0 - end.0);
-                !used[j]
-                    && !chain.contains(&j)
-                    && (SPACE.start..max).contains(&gap)
-                    && (m.1 - expected).abs() < NEAR * s * (1.0 + gap)
+                // A steep dash at the beginning says little about the next one, because the curve is bent most there.
+                let off = if chain.len() == 1 && slope.abs() > 0.8 {
+                    (expected.min(end.1) - m.1).max(m.1 - expected.max(end.1))
+                } else {
+                    (m.1 - expected).abs()
+                };
+                !used[j] && !chain.contains(&j) && (SPACE.start..max).contains(&gap) && off < NEAR * s * (1.0 + gap)
             };
             let next = (i + 1..dashes.len()).filter(fits);
             let Some(next) = next.min_by(|&a, &b| dashes[a].first().0.total_cmp(&dashes[b].first().0)) else {
@@ -699,8 +762,12 @@ fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, bool)> {
         while chain.len() >= MIN_DASHES {
             let points = chain.iter().flat_map(|&k| dashes[k].points.iter().copied()).collect();
             let arc = Stroke { points };
-            let bow = MIN_BOW.0.max(MIN_BOW.1 * length(&arc) / s);
-            if smooth(&arc) < ROUGH * s && arc.arch().abs() > bow * s && arc.one_sided() > MIN_ONE_SIDED {
+            // Many dashes in a row are no accident.
+            let flat = if chain.len() > 5 { FLAT_BOW } else { MIN_BOW.1 };
+            let bow = MIN_BOW.0.max(flat * length(&arc) / s);
+            // High arcs are bent more at their ends than a parabola.
+            let rough = (ROUGH * s).max(HIGH_ROUGH * arc.arch().abs());
+            if smooth(&arc) < rough && arc.arch().abs() > bow * s && arc.one_sided() > MIN_ONE_SIDED {
                 chain.iter().for_each(|&k| used[k] = true);
                 // Staff lines cut curves in pieces, too.
                 let clear = |w: &&[usize]| !on_line(dashes[w[0]].last()) && !on_line(dashes[w[1]].first());
@@ -2107,7 +2174,7 @@ fn finish(
             parts,
             score: (1.0 - cost / (2.0 * MAX_COST)).max(0.1),
             manual: false,
-            dashed: a.dashed,
+            dashed: a.dashed || b.as_ref().is_some_and(|b| b.dashed),
         });
     }
     (out, halves)
