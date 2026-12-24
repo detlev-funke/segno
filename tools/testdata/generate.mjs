@@ -38,6 +38,22 @@ const SCORES = [
     parts: [{ name: 'Voice', lyrics: true, staves: [{ ...treble, curves: true }] }],
   },
   {
+    name: 'chords',
+    title: 'Song with chords',
+    seed: 8,
+    measures: 30,
+    beats: 4,
+    beatType: 4,
+    fifths: 2,
+    parts: [
+      {
+        name: 'Voice',
+        symbols: ['D', 'G', 'A', 'A7', 'Bm', 'F♯m', 'Em7', 'Gmaj7', 'D/F♯', 'A/C♯', 'Asus4', 'Gadd9', 'B♭', 'C', 'Cdim', 'E7', 'G6', 'C♯m7', 'E♭', 'F'],
+        staves: [treble],
+      },
+    ],
+  },
+  {
     name: 'piano',
     title: 'Piano piece',
     seed: 3,
@@ -317,11 +333,16 @@ mkdirSync(OUT, { recursive: true });
 for (const score of SCORES) {
   const xml = makeScore(score);
   tk.setOptions({ pageWidth: PAGE.width, pageHeight: PAGE.height, scale: 100, header: 'none', footer: 'none', staffLineWidth: 0.26, xmlIdSeed: score.seed, svgAdditionalAttribute: ['note@dur', 'note@dots', 'chord@dur', 'chord@dots', 'rest@dur', 'rest@dots', 'slur@startid', 'slur@endid', 'tie@startid', 'tie@endid'] });
-  if (!tk.loadData(xml)) throw new Error(`Verovio could not load ${score.name}`);
+  // Verovio prints them although they are hidden.
+  const shown = xml.replace(/<degree print-object="no">.*?<\/degree>/g, '');
+  if (!tk.loadData(shown)) throw new Error(`Verovio could not load ${score.name}`);
   const svg = tk.renderToSVG(1);
   const width = Math.round((PAGE.width / 254) * DPI);
   // resvg does not resolve currentColor from the outer style block in nested SVGs
-  const png = new Resvg(svg.replaceAll('currentColor', 'black'), {
+  // The accidentals of chord symbols are in a font that Resvg does not know.
+  const sign = (all, content) => (/\uea64|\uea66/.test(content) ? `<tspan font-family="DejaVu Sans" font-size="405px">${content.replace('\uea64', '♭').replace('\uea66', '♯')}</tspan>` : all);
+  const drawn = svg.replaceAll('currentColor', 'black').replace(/<tspan font-family="Leipzig"[^>]*>([^<]*)<\/tspan>/g, sign);
+  const png = new Resvg(drawn, {
     fitTo: { mode: 'width', value: width },
     background: 'white',
   }).render();

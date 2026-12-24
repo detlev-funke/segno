@@ -7,7 +7,9 @@ use image::{GrayImage, Luma, imageops};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
-pub const FIXTURES: [&str; 7] = ["melody", "lyrics", "piano", "ledger", "rhythm", "trio", "slurs"];
+pub const FIXTURES: [&str; 8] = [
+    "melody", "lyrics", "chords", "piano", "ledger", "rhythm", "trio", "slurs",
+];
 
 pub type Distortion = fn(Page) -> Page;
 

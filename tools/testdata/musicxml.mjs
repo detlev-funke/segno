@@ -104,9 +104,32 @@ function withCurves(xml, struck, c) {
   });
 }
 
+/** Kinds of the endings of chord symbols in MusicXML, with the notes that are added to them. */
+const KINDS = {
+  '': ['major'],
+  m: ['minor'],
+  7: ['dominant'],
+  m7: ['minor-seventh'],
+  maj7: ['major-seventh'],
+  sus4: ['suspended-fourth'],
+  add9: ['major', 9],
+  dim: ['diminished'],
+  6: ['major-sixth'],
+};
+
+/** Chord symbol such as `F♯m7/E`. */
+function harmonyXml(symbol) {
+  const [, root, ending, bass] = /^([A-G][♯♭]?)([^/]*)(?:\/(.*))?$/.exec(symbol);
+  const [kind, added] = KINDS[ending];
+  const note = (tag, [step, sign]) =>
+    `<${tag}><${tag}-step>${step}</${tag}-step>${sign ? `<${tag}-alter>${sign === '♯' ? 1 : -1}</${tag}-alter>` : ''}</${tag}>`;
+  const degree = added ? `<degree print-object="no"><degree-value>${added}</degree-value><degree-alter>0</degree-alter><degree-type>add</degree-type></degree>` : '';
+  return `<harmony>${note('root', root)}<kind text="${ending}">${kind}</kind>${bass ? note('bass', bass) : ''}${degree}</harmony>`;
+}
+
 /**
- * With `curves`, a staff has ties and slurs. `wedges` are hairpins of one measure each.
- * opts: { title, seed, measures, bars: { measure: 'double' | 'repeat-start' | 'repeat-end' }, dynamics: { measure: 'mf' }, wedges: { measure: 'crescendo' | 'diminuendo' }, beats, beatType, fifths, parts: [{ name, staves: [{ clef, low, high, style, chords, curves, rests: probability, breaths: probability }], lyrics }] }
+ * With `curves`, a staff has ties and slurs, with `symbols`, a part has these chord symbols above it. `wedges` are hairpins of one measure each.
+ * opts: { title, seed, measures, bars: { measure: 'double' | 'repeat-start' | 'repeat-end' }, dynamics: { measure: 'mf' }, wedges: { measure: 'crescendo' | 'diminuendo' }, beats, beatType, fifths, parts: [{ name, staves: [{ clef, low, high, style, chords, curves, rests: probability, breaths: probability }], lyrics, symbols }] }
  * low/high are diatonic steps (octave * 7 + step).
  */
 export function makeScore(opts) {
@@ -116,6 +139,7 @@ export function makeScore(opts) {
   // Separate, so that the notes do not depend on the curves.
   const c = rng(opts.seed + 100);
   const b = rng(opts.seed + 200);
+  const h = rng(opts.seed + 300);
   const measureLen = (opts.beats * 4 * DIVISIONS) / opts.beatType;
   const parts = opts.parts.map((part, pi) => {
     const pos = part.staves.map((s) => Math.round((s.low + s.high) / 2));
@@ -147,9 +171,13 @@ export function makeScore(opts) {
         const altered = new Map();
         const sounding = (d) => altered.get(d) ?? (inKey.includes(STEPS[d % 7]) ? Math.sign(opts.fifths) : 0);
         if (si > 0) xml += `<backup><duration>${measureLen}</duration></backup>`;
+        let time = 0;
         for (const cell of fillMeasure(r, measureLen, s.style)) {
           cell.forEach((note, i) => {
             const [dur, type, dots] = note;
+            // One or two chord symbols in each measure
+            if (part.symbols && si === 0 && (time === 0 || (2 * time === measureLen && h.chance(0.6)))) xml += harmonyXml(h.pick(part.symbols));
+            time += dur;
             const tail =
               `<duration>${dur}</duration><voice>${si + 1}</voice><type>${type}</type>` + '<dot/>'.repeat(dots);
             if (cell.length === 1 && r.chance(s.rests ?? 0.12)) {

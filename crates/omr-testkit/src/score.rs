@@ -239,3 +239,63 @@ pub fn lyrics(musicxml: &str) -> Vec<Lyric> {
     out.sort();
     out
 }
+
+/// Chord symbol with its place in the score.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ChordSymbol {
+    pub measure: usize,
+    pub onset: u32,
+    /// Letter and semitones of root and bass
+    pub root: (String, i32),
+    pub kind: String,
+    /// As printed after the root
+    pub ending: String,
+    pub bass: Option<(String, i32)>,
+}
+
+/// The chord symbols of all parts, sorted by time.
+pub fn chord_symbols(musicxml: &str) -> Vec<ChordSymbol> {
+    let options = ParsingOptions {
+        allow_dtd: true,
+        ..ParsingOptions::default()
+    };
+    let doc = Document::parse_with_options(musicxml, options).expect("valid MusicXML");
+    let mut out = Vec::new();
+    for part in doc.descendants().filter(|n| n.has_tag_name("part")) {
+        let mut divisions = 1;
+        for (measure, node) in part.children().filter(|n| n.has_tag_name("measure")).enumerate() {
+            let mut time = 0;
+            for item in node.children() {
+                divisions = number(item, "divisions").unwrap_or(divisions);
+                let scaled = |name: &str| number(item, name).unwrap_or(0) * 192 / divisions;
+                match item.tag_name().name() {
+                    "backup" => time -= scaled("duration"),
+                    "note" if child(item, "chord").is_some() => {}
+                    "forward" | "note" => time += scaled("duration"),
+                    "harmony" => {
+                        let note = |name: &str| {
+                            let own = item.children().find(|n| n.has_tag_name(name))?;
+                            let step = own
+                                .children()
+                                .find(|n| n.has_tag_name(format!("{name}-step").as_str()))?;
+                            let alter = number(own, &format!("{name}-alter")).unwrap_or(0);
+                            Some((step.text()?.to_string(), alter))
+                        };
+                        let kind = item.children().find(|n| n.has_tag_name("kind")).expect("kind");
+                        out.push(ChordSymbol {
+                            measure,
+                            onset: (time + scaled("offset")).max(0) as u32,
+                            root: note("root").expect("root"),
+                            kind: kind.text().unwrap_or("").to_string(),
+                            ending: kind.attribute("text").unwrap_or("").to_string(),
+                            bass: note("bass"),
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
