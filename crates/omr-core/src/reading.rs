@@ -111,11 +111,9 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
             if round == 0 {
                 c.line.dy = read_level(&c.line, &level).1;
             }
-            let mut own = Fits::new(&c.line, &font, c.line.dy);
+            let own = Fits::new(&c.line, &font, c.line.dy);
             let (gain, hits) = read(&c.line, &font, &own);
             c.set(gain, hits, &font);
-            // Another text can hardly explain more.
-            own.limit((c.score + 0.1).min(1.0));
             fits.push(own);
         }
         let typical = typical(rows);

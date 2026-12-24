@@ -811,29 +811,23 @@ pub fn printed(letters: &[Letter], edge: f32, bold: f32) -> Vec<Letter> {
 /// How well each letter fits at each column of a text line.
 pub struct Fits {
     gains: Vec<Vec<f32>>,
-    /// Ink from each column to the right end that the letters there can explain at most.
+    /// The most that any letters can gain from each column to the right end.
     right: Vec<f32>,
 }
 
 impl Fits {
     /// `dy`: how much lower the letters are than the baseline.
     pub fn new(line: &Line, font: &Font, dy: i32) -> Fits {
-        let mut right = vec![0.0; line.width + 1];
-        for (i, v) in line.ink.iter().enumerate() {
-            right[i % line.width] += v * v;
-        }
+        let gains: Vec<Vec<f32>> = font.letters.iter().map(|l| gains(line, l, dy)).collect();
+        let mut right = vec![0.0f32; line.width + 1];
         for x in (0..line.width).rev() {
-            right[x] += right[x + 1];
+            let best = font.letters.iter().zip(&gains).filter_map(|(l, g)| {
+                let next = (x + l.width.saturating_sub(OVERLAP).max(1)).min(line.width);
+                Some(g.get(x)? + right[next])
+            });
+            right[x] = best.fold(right[x + 1], f32::max);
         }
-        Fits {
-            gains: font.letters.iter().map(|l| gains(line, l, dy)).collect(),
-            right,
-        }
-    }
-
-    /// `share`: how much of the ink any text can explain.
-    pub fn limit(&mut self, share: f32) {
-        self.right.iter_mut().for_each(|r| *r *= share);
+        Fits { gains, right }
     }
 }
 
@@ -916,7 +910,6 @@ pub fn read_as(
         } else {
             least.max(0.0)
         };
-        // Everything to the right would have to be explained.
         let after = font.letters[node.letter].width.saturating_sub(OVERLAP);
         let possible = |(x, t): (usize, &(f32, usize))| t.0 + fits.right[(x + after).min(line.width)];
         let possible = tables[node.depth]
