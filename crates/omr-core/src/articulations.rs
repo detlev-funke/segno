@@ -456,8 +456,10 @@ fn kind(c: &Component, s: f32) -> Option<(ArticulationKind, Option<bool>)> {
 fn arch(c: &Component, s: f32) -> Option<bool> {
     let (w, h) = (c.width() / s, c.height() / s);
     // Song books print large fermatas above small staves. A slur of that width is flatter.
-    let size =
-        (1.6..3.4).contains(&w) && (0.7..2.0).contains(&h) || (3.4..4.4).contains(&w) && h > 0.4 * w && h < 0.7 * w;
+    let wide = (3.4..4.4).contains(&w);
+    // Drawn by hand, one side of them may be lower than the other.
+    let shoulder = if wide { 0.55 } else { 0.45 };
+    let size = (1.6..3.4).contains(&w) && (0.7..2.0).contains(&h) || wide && h > 0.3 * w && h < 0.7 * w;
     if !size || c.filled() > 0.6 {
         return None;
     }
@@ -479,12 +481,12 @@ fn arch(c: &Component, s: f32) -> Option<bool> {
         && middle.1 <= 0.5
         && left.1.min(right.1) >= 0.75
         && left.0.min(right.0) >= 0.3
-        && quarter.iter().all(|q| q.0 <= 0.45);
+        && quarter.iter().all(|q| q.0 <= shoulder);
     let lower = middle.1 >= 0.88
         && middle.0 >= 0.5
         && left.0.max(right.0) <= 0.25
         && left.1.max(right.1) <= 0.7
-        && quarter.iter().all(|q| q.1 >= 0.55);
+        && quarter.iter().all(|q| q.1 >= 1.0 - shoulder);
     (upper || lower).then_some(upper)
 }
 
