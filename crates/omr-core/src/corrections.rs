@@ -22,6 +22,7 @@ use crate::signatures::{Clef, ClefKind, Meter, MeterSymbol};
 use crate::staff::{LINES, Polyline, Staff, snap_staff};
 use crate::symbols::CleanStaff;
 use crate::systems::{System, continued};
+use serde::{Deserialize, Serialize};
 
 /// Point on the page. For symbols on a staff, `y` is the height of its middle line at `x`.
 pub type Point = (f32, f32);
@@ -168,7 +169,7 @@ pub struct ClefAt {
 }
 
 /// Texts that are not read from the image.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Titles {
     pub title: String,
     pub composer: String,

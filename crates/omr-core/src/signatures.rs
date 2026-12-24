@@ -10,15 +10,16 @@ use crate::samples::Sample;
 use crate::shapes::{Match, Shapes, Symbol, find};
 use crate::symbols::CleanStaff;
 use crate::systems::System;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClefKind {
     G,
     F,
     C,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Clef {
     pub staff: usize,
     pub kind: ClefKind,
@@ -55,13 +56,13 @@ impl Clef {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MeterSymbol {
     Common,
     Cut,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Meter {
     pub beats: u32,
     pub beat_type: u32,
@@ -661,7 +662,7 @@ pub fn detect_meter(
 }
 
 /// Another time signature within the piece.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MeterChange {
     pub system: usize,
     /// First measure in the system; after the last barline it holds for the next system.

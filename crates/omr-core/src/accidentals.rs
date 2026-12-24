@@ -8,16 +8,17 @@ use crate::glyphs;
 use crate::heads::NoteHead;
 use crate::shapes::{self, Match, Shapes, Symbol};
 use crate::symbols::CleanStaff;
+use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AccidentalKind {
     Flat,
     Natural,
     Sharp,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Accidental {
     /// Index of the staff.
     pub staff: usize,

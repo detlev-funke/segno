@@ -9,9 +9,10 @@ use crate::corrections::Joint;
 use crate::staff::{LINES, Staff};
 use crate::symbols::CleanStaff;
 use image::GrayImage;
+use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct System {
     /// Indices of the staves from top to bottom.
     pub staves: Range<usize>,

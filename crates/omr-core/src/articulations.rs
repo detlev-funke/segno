@@ -5,8 +5,9 @@ use crate::dynamics::Dynamic;
 use crate::heads::{NoteHead, StemDirection};
 use crate::rests::Rest;
 use crate::symbols::CleanStaff;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ArticulationKind {
     /// Dot
     Staccato,
@@ -19,7 +20,7 @@ pub enum ArticulationKind {
     Fermata,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Articulation {
     pub staff: usize,
     pub kind: ArticulationKind,

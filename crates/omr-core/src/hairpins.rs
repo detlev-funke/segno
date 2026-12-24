@@ -2,15 +2,16 @@
 
 use crate::symbols::CleanStaff;
 use crate::systems::System;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HairpinKind {
     /// Opens to the right.
     Crescendo,
     Diminuendo,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Hairpin {
     pub staff: usize,
     pub kind: HairpinKind,

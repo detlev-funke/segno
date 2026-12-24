@@ -7,8 +7,9 @@ use crate::shapes::Shapes;
 use crate::signatures::{Clef, key_letters, key_step};
 use crate::symbols::CleanStaff;
 use crate::systems::System;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct KeyChange {
     /// Index of the system.
     pub system: usize,

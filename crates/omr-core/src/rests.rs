@@ -8,9 +8,10 @@ use crate::heads::{COARSE, Known, NoteHead};
 use crate::samples::Sample;
 use crate::shapes::{self, Match, Shapes, Symbol};
 use crate::symbols::{CleanStaff, Span};
+use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Rest {
     /// Index of the staff.
     pub staff: usize,

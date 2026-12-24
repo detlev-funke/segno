@@ -11,6 +11,7 @@
 use crate::binarize::BinaryImage;
 use crate::corrections::{StaffFrame, straight};
 use crate::runs::{ColumnRuns, Scale, estimate_scale};
+use serde::{Deserialize, Serialize};
 
 pub const LINES: usize = 5;
 
@@ -18,7 +19,7 @@ pub const LINES: usize = 5;
 const MIN_HITS: usize = 4;
 
 /// Polyline with ascending x values.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Polyline {
     pub points: Vec<(f32, f32)>,
 }
@@ -39,7 +40,7 @@ impl Polyline {
 }
 
 /// A detected staff.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Staff {
     /// Lines from top to bottom.
     pub lines: [Polyline; LINES],

@@ -8,10 +8,11 @@ use crate::components::{Component, components};
 use crate::dewarp::DewarpOptions;
 use crate::glyphs;
 use crate::symbols::{CleanStaff, Cover, Span};
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 /// Dynamic mark, e.g. "mf".
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Dynamic {
     pub mark: String,
     /// Staff in whose view it was found best.

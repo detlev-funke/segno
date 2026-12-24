@@ -8,16 +8,17 @@ use crate::staff::Staff;
 use crate::symbols::CleanStaff;
 use crate::systems::System;
 use crate::words::{Vocabulary, Words, slanted};
+use serde::{Deserialize, Serialize};
 
 /// Where a repetition from the beginning or from the segno ends.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Until {
     End,
     Fine,
     Coda,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JumpKind {
     /// Signs at the beginning of a measure
     Segno,
@@ -69,7 +70,7 @@ impl JumpKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Jump {
     /// The staff below it, or the one above it at the end of a system.
     pub staff: usize,

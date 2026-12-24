@@ -14,9 +14,10 @@ use crate::rhythm::{Event, Rhythm, WHOLE, events, voices};
 use crate::staff::LINES;
 use crate::symbols::CleanStaff;
 use crate::systems::System;
+use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CurveKind {
     /// Joins two notes of the same pitch into one.
     Tie,
@@ -24,7 +25,7 @@ pub enum CurveKind {
     Slur,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Curve {
     /// Staff of the first note.
     pub staff: usize,
@@ -42,7 +43,7 @@ pub struct Curve {
 }
 
 /// Half of a curve at the edge of a page. The other one is on the page before or after it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OpenCurve {
     pub staff: usize,
     pub above: bool,

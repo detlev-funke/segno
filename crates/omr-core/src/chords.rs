@@ -11,9 +11,10 @@ use crate::staff::LINES;
 use crate::symbols::CleanStaff;
 use crate::systems::System;
 use image::GrayImage;
+use serde::{Deserialize, Serialize};
 
 /// Chord symbol with the center and half the size of its box on the page.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChordSymbol {
     /// The staff below it.
     pub staff: usize,

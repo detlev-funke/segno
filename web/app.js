@@ -332,27 +332,61 @@ worker.onmessage = ({ data }) => {
   show();
 };
 
-/** Reads the pages that were not read yet and saves the notes of all of them as one file. */
+/** So many pages are read at the same time; each of them takes a processor core and memory. */
+const READERS = Math.min(4, navigator.hardwareConcurrency || 2, navigator.deviceMemory || 4);
+
+/** Reads the pages that were not read yet, several at once. */
+async function readMissing(own) {
+  const missing = Array.from({ length: own.count }, (_, i) => i).filter((i) => !own.read.has(i));
+  const progress = () => ($('downloadAll').textContent = `Reading page ${own.read.size + 1} of ${own.count}…`);
+  const readPages = async (reader) => {
+    while (missing.length && own === book) {
+      const index = missing.shift();
+      const { gray, width, height } = await own.load(index);
+      if (own !== book) return;
+      const mark = fingerprint(gray, width, height);
+      const edits = [0, 1, 2, 3].map((turns) => read(keyOf(mark, turns), []).flat());
+      const scan = { gray, width, height, turn: read(turnKey(mark), null), index, edits };
+      try {
+        if (reader === worker) {
+          await ask(worker, { ...scan, clear: isNew() });
+        } else {
+          const { saved } = await ask(reader, { ...scan, save: true, clear: true });
+          // In the meantime the page may have been opened and corrected.
+          if (own === book && !own.read.has(index)) await ask(worker, { saved, index, clear: isNew() });
+        }
+      } catch (e) {
+        missing.length = 0;
+        throw new Error(`Page ${index + 1} could not be read (${e.message}).`);
+      }
+      own.read.add(index);
+      if (own === book && own.read.size < own.count) progress();
+    }
+  };
+  if (!missing.length) return;
+  progress();
+  if (Math.min(READERS, missing.length) < 2) return readPages(worker);
+  const readers = Array.from({ length: Math.min(READERS, missing.length) }, () => {
+    const reader = new Worker('worker.js');
+    reader.onmessage = ({ data }) => answered(data);
+    reader.onerror = () => [...asked.keys()].forEach((id) => answered({ id, error: 'the recognition was not loaded' }));
+    return reader;
+  });
+  try {
+    await Promise.all(readers.map(readPages));
+  } finally {
+    readers.forEach((reader) => reader.terminate());
+  }
+}
+
+/** Saves the notes of all pages as one file. */
 async function downloadAll() {
   const own = book;
   const button = $('downloadAll');
   button.disabled = true;
   try {
-    for (;;) {
-      const index = Array.from({ length: own.count }, (_, i) => i).find((i) => !own.read.has(i));
-      if (index === undefined) break;
-      button.textContent = `Reading page ${index + 1} of ${own.count}…`;
-      const { gray, width, height } = await own.load(index);
-      if (own !== book) return;
-      const mark = fingerprint(gray, width, height);
-      const edits = [0, 1, 2, 3].map((turns) => read(keyOf(mark, turns), []).flat());
-      own.read.add(index);
-      await ask(worker, { gray, width, height, turn: read(turnKey(mark), null), index, edits, clear: isNew() }).catch((e) => {
-        own.read.delete(index);
-        throw new Error(`Page ${index + 1} could not be read (${e.message}).`);
-      });
-      if (own !== book) return;
-    }
+    await readMissing(own);
+    if (own !== book) return;
     const { musicxml } = await ask(worker, { count: own.count });
     if (own !== book) return;
     saveFile(musicxml, '');

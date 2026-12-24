@@ -7,9 +7,10 @@ use crate::signatures::Clef;
 use crate::symbols::CleanStaff;
 use crate::systems::System;
 use crate::words::{Vocabulary, Words};
+use serde::{Deserialize, Serialize};
 
 /// Bracket above a line. One that goes on in the next line has a part in each of them.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ending {
     /// The staff below it.
     pub staff: usize,

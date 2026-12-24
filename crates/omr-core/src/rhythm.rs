@@ -9,6 +9,7 @@ use crate::rests::Rest;
 use crate::signatures::MeterChange;
 use crate::staff::Staff;
 use crate::systems::System;
+use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::ops::Range;
 
@@ -24,7 +25,7 @@ const MIN_CLEAR: f32 = 0.2;
 /// If triplets are counted as well.
 const MIN_TRIPLETS: f32 = 0.35;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Fit {
     /// Every voice fills the measure.
     Exact,
@@ -37,7 +38,7 @@ pub enum Fit {
 }
 
 /// Result for one measure of one staff.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct MeasureCheck {
     pub staff: usize,
     pub measure: usize,
@@ -49,7 +50,7 @@ pub struct MeasureCheck {
     pub fit: Fit,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Rhythm {
     /// Length of a measure in 768ths of a whole note; `None` if the measures do not agree.
     pub length: Option<u32>,
@@ -62,14 +63,14 @@ pub struct Rhythm {
 }
 
 /// Staves of a piece and the length of its measures.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Piece {
     staves: Range<usize>,
     length: Option<u32>,
 }
 
 /// Length of the measures after a printed time signature.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct LocalLength {
     system: usize,
     measure: usize,

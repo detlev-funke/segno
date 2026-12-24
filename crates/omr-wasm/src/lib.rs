@@ -20,7 +20,7 @@ thread_local! {
     static ASIDE: RefCell<(usize, Option<Recognizer>)> = const { RefCell::new((0, None)) };
     /// Last result of each page, for the whole document.
     static PAGES: RefCell<Vec<Option<Page>>> = const { RefCell::new(Vec::new()) };
-    static RESULT: RefCell<String> = const { RefCell::new(String::new()) };
+    static RESULT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Makes room for the gray image or the corrections and returns its address.
@@ -72,9 +72,36 @@ pub extern "C" fn document_run(count: usize) -> usize {
     keep(xml)
 }
 
-fn keep(text: String) -> usize {
+/// Several workers read the pages of a document at the same time, and one of them puts them together: writes page `index`
+/// so that [`page_load`] understands it and returns its length, or 0 if it was not read.
+#[unsafe(no_mangle)]
+pub extern "C" fn page_save(index: usize) -> usize {
+    let saved = PAGES.with_borrow(|pages| {
+        let page = pages.get(index)?.as_ref()?;
+        postcard::to_allocvec(page).ok()
+    });
+    keep(saved.unwrap_or_default())
+}
+
+/// Takes over page `index` as another worker has saved it, from [`page_input`]. Returns whether that worked.
+#[unsafe(no_mangle)]
+pub extern "C" fn page_load(index: usize) -> bool {
+    let page = postcard::from_bytes(&INPUT.take()).ok();
+    let read = page.is_some();
+    set_page(index, page);
+    read
+}
+
+fn set_page(index: usize, page: Option<Page>) {
+    PAGES.with_borrow_mut(|pages| {
+        pages.resize_with(pages.len().max(index + 1), || None);
+        pages[index] = page;
+    });
+}
+
+fn keep(result: impl Into<Vec<u8>>) -> usize {
     RESULT.with_borrow_mut(|r| {
-        *r = text;
+        *r = result.into();
         r.len()
     })
 }
@@ -89,10 +116,7 @@ pub extern "C" fn page_run() -> usize {
             let (index, page) = PAGE.with_borrow_mut(|(i, p)| (*i, p.as_mut().map(|p| p.run(&by_hand))));
             let page = page.unwrap_or_default();
             let json = to_json(&page);
-            PAGES.with_borrow_mut(|pages| {
-                pages.resize_with(pages.len().max(index + 1), || None);
-                pages[index] = Some(page);
-            });
+            set_page(index, Some(page));
             json
         }
         Err(e) => json!({"error": format!("corrections: {e}")}).to_string(),
@@ -357,5 +381,37 @@ mod tests {
         let json: Value = serde_json::from_str(&to_json(&page)).unwrap();
         assert_eq!(json["notes"], json!([]));
         assert_eq!(json["staves"], json!([]));
+    }
+
+    /// The pages of a document may be read by different workers.
+    #[test]
+    fn saved_pages_give_the_same_document() {
+        let read = |name: &str| {
+            let path = format!("{}/../../testdata/fixtures/{name}.png", env!("CARGO_MANIFEST_DIR"));
+            omr_core::recognize(&image::open(path).unwrap().into_luma8())
+        };
+        let write = || {
+            let length = document_run(2);
+            RESULT.with_borrow(|r| String::from_utf8(r[..length].to_vec()).unwrap())
+        };
+        ["duet-1", "duet-2"]
+            .iter()
+            .enumerate()
+            .for_each(|(i, name)| set_page(i, Some(read(name))));
+        let original = write();
+        assert!(original.contains("<note"));
+        let saved = [0, 1].map(|i| {
+            assert_ne!(page_save(i), 0);
+            RESULT.take()
+        });
+        document_clear();
+        assert_eq!(document_run(2), 0);
+        for (i, page) in saved.into_iter().enumerate() {
+            INPUT.set(page);
+            assert!(page_load(i));
+        }
+        assert_eq!(write(), original);
+        INPUT.set(vec![1, 2, 3]);
+        assert!(!page_load(0));
     }
 }

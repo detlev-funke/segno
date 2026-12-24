@@ -36,9 +36,10 @@ use crate::staff::Staff;
 use crate::symbols::{CleanStaff, clean_staves};
 use crate::systems::{System, complete_barlines, detect_systems, unify_barlines};
 use image::GrayImage;
+use serde::{Deserialize, Serialize};
 
 /// Everything found on a page. Positions are in pixels of the image.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Page {
     pub staves: Vec<Staff>,
     pub barlines: Vec<Barline>,

@@ -13,6 +13,7 @@ use crate::staff::LINES;
 use crate::symbols::{CleanStaff, coverage};
 use crate::systems::System;
 use image::GrayImage;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Straightened strip of paper below a staff, in the coordinates of its view but starting at the row `top`.
@@ -332,7 +333,7 @@ fn taken(
 }
 
 /// Is the syllable a whole word, or which part of a longer one?
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Syllabic {
     Single,
     Begin,
@@ -341,7 +342,7 @@ pub enum Syllabic {
 }
 
 /// Syllable of the lyrics, with the center and half the size of its box on the page.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Syllable {
     /// The staff that it belongs to, usually the one above it.
     pub staff: usize,

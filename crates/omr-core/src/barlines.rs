@@ -7,8 +7,9 @@ use crate::breaths::commas;
 use crate::components::Component;
 use crate::heads::Template;
 use crate::symbols::{CleanStaff, Span, spans};
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BarlineKind {
     Single,
     Double,
@@ -20,7 +21,7 @@ pub enum BarlineKind {
     RepeatBoth,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Barline {
     /// Index of the staff.
     pub staff: usize,

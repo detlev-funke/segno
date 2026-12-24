@@ -18,16 +18,17 @@ use crate::rhythm::sections;
 use crate::signatures::{Clef, Meter, MeterChange};
 use crate::symbols::{CleanStaff, Span, floor, spans};
 use crate::systems::System;
+use serde::{Deserialize, Serialize};
 
 /// Possible value with its probability; decisions are left to the rhythm solver.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Candidate<T> {
     pub value: T,
     pub p: f32,
 }
 
 /// Another possible note value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Alternative {
     pub value: u32,
     pub dots: u32,
@@ -35,7 +36,7 @@ pub struct Alternative {
     pub cost: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HeadKind {
     /// Quarter and shorter.
     Filled,
@@ -44,7 +45,7 @@ pub enum HeadKind {
     Whole,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StemDirection {
     Up,
     Down,
@@ -59,7 +60,7 @@ impl StemDirection {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NoteHead {
     /// Index of the staff.
     pub staff: usize,

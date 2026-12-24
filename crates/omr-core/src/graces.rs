@@ -3,8 +3,9 @@
 use crate::accidentals::Accidental;
 use crate::heads::{NoteHead, StemDirection};
 use crate::symbols::CleanStaff;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Grace {
     Plain,
     /// With a stroke through the stem.
