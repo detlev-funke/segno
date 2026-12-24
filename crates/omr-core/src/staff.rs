@@ -514,7 +514,11 @@ impl<'a> Detector<'a> {
             (0..model.x.len())
                 .map(|i| match pts.len() {
                     0..3 => 0.0,
-                    _ => local_regression(&pts, model.x[i], 2.0 * REACH * step, 0).clamp(-0.15 * s[i], 0.15 * s[i]),
+                    _ => {
+                        // Far from all measured places, the spacing can come out negative.
+                        let most = 0.15 * s[i].max(0.0);
+                        local_regression(&pts, model.x[i], 2.0 * REACH * step, 0).clamp(-most, most)
+                    }
                 })
                 .collect()
         });
