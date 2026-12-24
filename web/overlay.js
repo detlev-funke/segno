@@ -50,6 +50,7 @@ export const SHAPES = {
   dynamics: centered,
   rests: centered,
   lyrics: centered,
+  chords: centered,
   accidentals: (a) => box(a.x - a.w, a.y - a.above, 2 * a.w, a.above + a.below),
   notes: (n) => el('ellipse', { cx: n.x, cy: n.y, rx: n.s * 0.72, ry: n.s * 0.52, transform: `rotate(-22 ${n.x} ${n.y})` }),
 };
@@ -86,10 +87,11 @@ function syllable(item) {
   return g;
 }
 
-/** The chord symbol that was read, above the printed one. */
+/** The chord symbol that was read, above the printed one, or in its place if there is none. */
 function chord(item) {
-  const g = el('g', {});
-  g.append(centered(item), el('text', { x: item.x, y: item.y - 1.25 * item.h, 'font-size': 2.2 * item.h }, item.text));
+  const g = el('g', item.known ? {} : { class: 'unknown' });
+  const y = item.y + (item.added ? 0.7 : -1.25) * item.h;
+  g.append(centered(item), el('text', { x: item.x, y, 'font-size': 2.2 * item.h }, item.text));
   return g;
 }
 
@@ -116,6 +118,7 @@ const DISTANCE = {
   changes: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   dynamics: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   lyrics: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
+  chords: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   accidentals: (a, x, y) => outside(x, y, a.x - a.w, a.y - a.above, a.x + a.w, a.y + a.below),
   barlines: (b, x, y) => outside(x, y, b.x, b.y - 2.2 * b.s, b.x, b.y + 2.2 * b.s),
   hairpins: (h, x, y) => outside(x, y, h.from[0], h.y - h.opening / 2, h.to[0], h.y + h.opening / 2),
@@ -229,6 +232,7 @@ export function ghost(svg, page, layer, place) {
     rests: () => centered({ x, y, w: 0.5 * s, h: s }),
     accidentals: () => centered({ x, y, w: 0.45 * s, h: 1.3 * s }),
     dynamics: () => centered({ x, y, w: 1.2 * s, h: 0.9 * s }),
+    chords: () => centered({ x, y, w: 1.2 * s, h: 0.9 * s }),
     changes: () => centered({ x, y: centerY(staff, x), w: s, h: 2 * s }),
     barlines: () => SHAPES.barlines({ x, y: centerY(staff, x), s }),
   };

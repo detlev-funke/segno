@@ -33,7 +33,7 @@ main.drag{outline:4px dashed var(--hot);outline-offset:-10px}
 #engraved[data-tool]:not([data-tool=""]),#engraved[data-tool]:not([data-tool=""]) *{cursor:crosshair}
 #engraved .slur,#engraved .tie,#engraved .syl{cursor:pointer}
 #engraved .syl{pointer-events:bounding-box}
-#engraved .dynam,#engraved .breath,#engraved .hairpin,#engraved .barLine,#engraved .clef,#engraved .keySig,#engraved .meterSig{cursor:pointer;pointer-events:bounding-box}
+#engraved .dynam,#engraved .breath,#engraved .hairpin,#engraved .harm,#engraved .dir,#engraved .barLine,#engraved .clef,#engraved .keySig,#engraved .meterSig{cursor:pointer;pointer-events:bounding-box}
 #engraved .on{touch-action:none;cursor:move}
 .sure #overlay [style*="--sure"]{stroke:var(--sure)}
 .sure #layer-notes>*,.sure #layer-rests>*,.sure #layer-signatures>*,.sure #layer-changes>*,.sure #layer-accidentals>*,.sure #layer-dynamics>*,.sure #layer-lyrics>*,.sure #layer-chords>*{fill:var(--sure)}
@@ -68,6 +68,8 @@ aside button.delete{color:light-dark(#b3261e,#ff9d8f)}
 .choice button{flex:1 1 0;padding:0 2px}
 .choice [aria-pressed=true]{background:var(--cover);color:var(--on-cover);border-color:transparent;font-weight:600}
 .what{margin:0 0 10px;color:var(--soft)}
+.warning{margin:0 0 10px;color:light-dark(#b3261e,#ff9d8f)}
+#layer-chords .unknown{fill:#c81e1e;stroke:#c81e1e;stroke-dasharray:5 4}
 .what strong{display:block;color:var(--ink);font-size:18px}
 #info{border-top:1px solid var(--line);padding-top:12px;margin:0 0 4px}
 #original{width:100%;border-radius:6px;margin:0 0 12px;background:#fff}
@@ -85,8 +87,8 @@ aside button.delete{color:light-dark(#b3261e,#ff9d8f)}
 #ghost .label,.preview .label{fill:#10202f;fill-opacity:1;stroke:#fff;stroke-width:6;paint-order:stroke;font-family:system-ui,sans-serif;font-weight:700}
 #engraved g.note,#engraved g.rest,#engraved g.mRest{cursor:pointer;pointer-events:bounding-box}
 #engraved .doubt{fill:#d8432b;color:#d8432b}
-body:not(.sure) #engraved .syl:not(.on){fill:#000}
-#engraved .syl:not(.on){stroke:none!important}
+body:not(.sure) #engraved :is(.syl,.harm,.dir):not(.on){fill:#000}
+#engraved :is(.syl,.harm,.dir):not(.on){stroke:none!important}
 #engraved .on,#engraved .doubt.on{fill:#0b63d6;color:#0b63d6;stroke:#0b63d6;stroke-width:30}
 .sure #engraved .on{fill:#10202f;color:#10202f;stroke:#ffb400;stroke-width:60;paint-order:stroke}
 aside{background:var(--panel);overflow:auto;padding:18px 18px 28px}

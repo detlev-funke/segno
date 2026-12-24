@@ -76,10 +76,10 @@ const triplet = (item, change) => {
   return choice('Triplet', options, item.triplet, (v) => change({ triplet: v }));
 };
 /**
- * Text field of a syllable. Enter saves it and goes on to the next one. `shown` is the text that was not typed by the
+ * Text field of a syllable or a chord symbol. Enter saves it and goes on to the next one. `shown` is the text that was not typed by the
  * user, `save(text, next)` stores the current one.
  */
-function syllableField(text, save) {
+function textField(text, save, name = 'Text') {
   const field = make('input', { type: 'text', id: 'syllable', value: text, autocomplete: 'off', spellcheck: false, enterKeyHint: 'next' });
   field.setAttribute('autocapitalize', 'off');
   Object.assign(field, { shown: text, save });
@@ -94,7 +94,7 @@ function syllableField(text, save) {
       field.blur();
     }
   });
-  return make('label', { className: 'field' }, make('span', { textContent: 'Text' }), field);
+  return make('label', { className: 'field' }, make('span', { textContent: name }), field);
 }
 /** Verses from 1 to the one after the last. */
 const verses = (page, own) => {
@@ -201,7 +201,7 @@ export function inspector(page, selection, act) {
       ];
       return [
         heading('Syllable', `${where}${sure}.${item.written ? '' : ` ${left}`}`),
-        syllableField(item.text, save),
+        textField(item.text, save),
         row(button('Previous syllable', () => act.step(-1)), button('Next syllable', () => act.step(1))),
         !item.manual && item.sure <= 50 && row(button('This is right', () => save(item.text, true), 'main')),
         choice('Word', ends, item.hyphen, (hyphen) => change({ hyphen })),
@@ -210,10 +210,23 @@ export function inspector(page, selection, act) {
         row(button('Delete syllable', remove, 'delete')),
       ];
     },
+    chords: () => {
+      const saveText = (text, next) => act.chordText(text, next, selection);
+      const sure = item.manual ? 'set by hand' : `confidence ${item.sure} %`;
+      const other = 'This is not a chord symbol, such as Am7, B♭, F#sus4 or D/F#. In the score, it is written as plain text.';
+      return [
+        heading('Chord symbol', `Staff ${item.staff + 1}, measure ${item.measure + 1} of the line, ${sure}.`),
+        textField(item.text, saveText, 'Name'),
+        !item.known && make('p', { className: 'warning', textContent: other }),
+        row(button('Previous chord symbol', () => act.step(-1)), button('Next chord symbol', () => act.step(1))),
+        !item.manual && item.sure <= 50 && row(button('This is right', () => saveText(item.text, true), 'main')),
+        row(button('Delete chord symbol', remove, 'delete')),
+      ];
+    },
     /** A new syllable below the selected note. */
     singing: () => [
       heading(`New syllable below ${item.name}`, 'Enter goes on to the next note. A hyphen at the end joins the syllable to the next one.'),
-      syllableField('', save),
+      textField('', save),
       select('Verse', verses(page, selection.syllable), selection.syllable, (verse) => act.sing(selection.index, Number(verse))),
       row(button('Previous note', () => act.step(-1)), button('Next note', () => act.step(1))),
     ],

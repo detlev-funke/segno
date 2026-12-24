@@ -26,6 +26,17 @@ function syllableOf(page, g) {
   return note ? page.lyrics.findIndex((l) => l.written && l.verse === verse && page.notes[l.note].chord === note.chord) : -1;
 }
 
+/** Chord symbol of the page that an engraved one stands for. In a measure, both are in the same order. */
+function chordOf(root, page, g) {
+  const e = g.closest('.measure');
+  const [, system, index] = e.id.split('-').map(Number);
+  const order = (a, b) => a.staff - b.staff || a.time - b.time;
+  const shown = [...e.querySelectorAll('.harm, .dir')].map((g) => ({ g, staff: Number(g.dataset.staff), time: Number(g.dataset.tstamp) }));
+  const own = page.chords.flatMap((c, i) => (page.staves[c.staff].system === system && c.measure === index ? [{ i, staff: c.staff, time: c.onset }] : []));
+  if (shown.length !== own.length) return -1;
+  return own.sort(order)[shown.sort(order).findIndex((o) => o.g === g)].i;
+}
+
 /** Engraved syllable at a point, or null. */
 function syllableAt(root, page, x, y, reach) {
   let best = null;
@@ -184,7 +195,7 @@ export function hitEngraved(root, page, x, y, reach) {
       const r = b.getBoundingClientRect();
       return x > r.left - reach - 2 && x < r.right + reach + 2 && y > r.top && y < r.bottom;
     });
-  const g = near.map((n) => n.closest('[id^="note-"], [id^="rest-"], .barLine, .dynam, .breath, .hairpin, .clef, .keySig, .meterSig')).find(Boolean) ?? bar();
+  const g = near.map((n) => n.closest('[id^="note-"], [id^="rest-"], .barLine, .dynam, .breath, .hairpin, .harm, .dir, .clef, .keySig, .meterSig')).find(Boolean) ?? bar();
   if (!g) return null;
   const box = g.getBoundingClientRect();
   if (g.id.startsWith('note-') || g.id.startsWith('rest-')) {
@@ -201,6 +212,10 @@ export function hitEngraved(root, page, x, y, reach) {
   if (g.matches('.dynam, .breath')) {
     const index = dynamicAt(root, page, g);
     return index < 0 ? null : { layer: 'dynamics', index, box };
+  }
+  if (g.matches('.harm, .dir')) {
+    const index = chordOf(root, page, g);
+    return index < 0 ? null : { layer: 'chords', index, box };
   }
   if (g.matches('.hairpin')) {
     const index = hairpinAt(root, page, g);
@@ -259,6 +274,10 @@ export function* elements(root, page) {
   for (const g of root.querySelectorAll('.syl')) {
     const i = syllableOf(page, g);
     if (i >= 0) yield ['lyrics', i, g];
+  }
+  for (const g of root.querySelectorAll('.harm, .dir')) {
+    const i = chordOf(root, page, g);
+    if (i >= 0) yield ['chords', i, g];
   }
   for (const g of root.querySelectorAll('.dynam, .breath')) {
     const i = dynamicAt(root, page, g);
