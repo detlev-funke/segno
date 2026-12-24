@@ -1,7 +1,8 @@
 //! The whole recognition of a page.
 
-use crate::accidentals::complete_at_graces;
-use crate::accidentals::{Accidental, assign_accidentals, detect_accidentals};
+use crate::accidentals::{
+    Accidental, add_expected, assign_accidentals, complete_at_graces, detect_accidentals, is_dotted_note,
+};
 use crate::barlines::{Barline, detect_barlines};
 use crate::binarize::{Binarization, BinaryImage, fill_dots, level};
 use crate::brackets::mark_brackets;
@@ -93,7 +94,7 @@ struct Cache {
     chords: Memo<Vec<System>, Vec<ChordSymbol>>,
     clefs: Memo<Vec<System>, Vec<Clef>>,
     clef_changes: Memo<(Vec<Barline>, Vec<Clef>), Vec<Clef>>,
-    accidentals: Memo<Vec<Barline>, Vec<Accidental>>,
+    accidentals: Memo<(Vec<Barline>, bool), Vec<Accidental>>,
     rests: Memo<(Vec<Barline>, bool), Vec<Rest>>,
     meter: Memo<MeterInput, Option<Meter>>,
     /// For each staff.
@@ -209,9 +210,14 @@ impl Recognizer {
         let on_clef = |x: f32, y: f32| clef_changes.iter().any(|c| c.contains(x, y));
 
         let accidentals = &mut cache.accidentals;
-        let mut signs = accidentals.get(barlines.clone(), |bars| detect_accidentals(views, bars));
+        let old = clefs.iter().any(|c| c.old);
+        let input = (barlines.clone(), old);
+        let mut signs = accidentals.get(input, |(bars, old)| detect_accidentals(views, bars, *old));
         add_written_signs(views, &mut signs);
-        signs.retain(|a| !on_clef(a.x, a.y) && !on_chord(a.x, a.y));
+        signs.retain(|a| {
+            let taken = on_clef(a.x, a.y) || on_chord(a.x, a.y);
+            !taken && (old || !is_dotted_note(a, &views[a.staff]))
+        });
         corrections::accidentals(&mut signs, &by_hand.accidentals, views);
         let fixed = corrections::keys(&by_hand.keys, views, &systems);
         let (keys, key_signs) = detect_keys(views, &systems, &clefs, &mut signs, &fixed);
@@ -223,7 +229,6 @@ impl Recognizer {
         let mut dynamics = cache.dynamics.get((), |_| detect_dynamics(views));
         dynamics.retain(|d| !on_chord(d.x, d.y));
 
-        let old = clefs.iter().any(|c| c.old);
         let input = (barlines.clone(), old);
         let mut rests = cache.rests.get(input, |(bars, old)| detect_rests(views, bars, *old));
         let on_meter = |r: &Rest| meter.as_ref().is_some_and(|m| m.contains(r.x, r.y));
@@ -278,6 +283,7 @@ impl Recognizer {
         move_to_heads(views, &mut signs, &heads);
         if !old {
             complete_at_graces(views, &mut signs, &heads);
+            add_expected(&heads, views, &mut signs);
         }
         known.accidentals = assign_accidentals(&mut heads, signs, views);
         known.accidentals.extend(key_signs);

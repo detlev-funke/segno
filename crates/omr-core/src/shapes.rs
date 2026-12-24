@@ -72,6 +72,8 @@ pub(crate) struct Shapes {
     symbols: Vec<Symbol>,
     /// First the shape for the coarse search, then all sizes.
     sizes: Vec<(Shape, Vec<Shape>)>,
+    /// A slur close to the end of a stroke does not continue it.
+    pub slurs: bool,
 }
 
 impl Shapes {
@@ -92,6 +94,7 @@ impl Shapes {
         Self {
             symbols: symbols.to_vec(),
             sizes,
+            slurs: false,
         }
     }
 
@@ -117,7 +120,7 @@ impl Shapes {
                 for x in columns.clone().filter(|&x| !blank(x)) {
                     let score = {
                         let bound = best.map_or(min, |b| b.score);
-                        f.score(staff, x, y + dy, min, bound)
+                        f.score(staff, x, y + dy, min, bound, self.slurs)
                     };
                     if score > best.map_or(min, |b| b.score) {
                         best = Some(Match {
@@ -155,12 +158,12 @@ pub(crate) fn find(
         for (symbol, (coarse, fine)) in shapes.sizes.iter().enumerate() {
             let min = symbols[symbol].min;
             let floats = symbols[symbol].floats;
-            let reach = if floats { 3 } else { 2 };
+            let reach: i32 = if floats { 3 } else { 2 };
             let mut scores = vec![0.0f32; columns.len()];
             for dy in [0, -3].into_iter().take(1 + floats as usize) {
                 let blank = coarse.blank(staff, y + dy, MIN_COARSE);
                 for (score, &x) in scores.iter_mut().zip(&columns).filter(|(_, x)| !blank(**x)) {
-                    *score = score.max(coarse.score(staff, x, y + dy, MIN_COARSE, MIN_COARSE));
+                    *score = score.max(coarse.score(staff, x, y + dy, MIN_COARSE, MIN_COARSE, shapes.slurs));
                 }
             }
             for (i, &x) in columns.iter().enumerate() {
@@ -170,9 +173,10 @@ pub(crate) fn find(
                 }
                 let mut best: Option<Match> = None;
                 for f in fine {
-                    for (dy, dx) in (-reach..=reach).flat_map(|dy| (-3..=3).map(move |dx| (dy, dx))) {
+                    for (dy, dx) in (-reach..=reach).flat_map(|dy| (-3i32..=3).map(move |dx| (dy, dx))) {
                         let bound = best.map_or(min, |b| b.score);
-                        let score = f.score(staff, x + dx, y + dy, min, bound) - 0.004 * (dx.abs() + dy.abs()) as f32;
+                        let offset = 0.004 * (dx.abs() + dy.abs()) as f32;
+                        let score = f.score(staff, x + dx, y + dy, min, bound, shapes.slurs) - offset;
                         if score >= best.map_or(min, |b| b.score) {
                             best = Some(Match {
                                 symbol,
@@ -300,6 +304,40 @@ impl Shape {
         }
     }
 
+    /// Does a thin line pass by the ends of the strokes on both sides? Then it is a slur.
+    fn is_crossed(&self, staff: &CleanStaff, x: i32, y: i32, end: &[Span]) -> bool {
+        const MIN_INK: f32 = 0.45;
+        let s = staff.spacing;
+        let (Some(first), Some(last)) = (end.first(), end.last()) else {
+            return false;
+        };
+        let rows = y + first.dy - (0.3 * s) as i32..y + last.dy + (0.3 * s) as i32 + 1;
+        let (near, far) = ((self.half_width + 0.1 * s) as i32, (self.half_width + 0.3 * s) as i32);
+        [x - far..x - near, x + near..x + far].into_iter().all(|side| {
+            // Not a staff line
+            let known = |y: i32| (0..staff.cover.height() as i32).contains(&y) && staff.cover.known(y as usize);
+            let dark = |y: &i32| known(*y) && staff.cover.mean_in(side.clone(), *y..*y + 1) >= MIN_INK;
+            (1..=(0.35 * s) as usize).contains(&rows.clone().filter(dark).count())
+        })
+    }
+
+    /// Do the strokes stop a little later than in the font? Then a whole row is white. Lines can only hide this, so the
+    /// rows at line height count here.
+    fn has_gap(&self, staff: &CleanStaff, x: i32, y: i32, end: &[Span]) -> bool {
+        const MAX_INK: f32 = 0.15;
+        let h = staff.cover.height() as i32;
+        // Farther away it could be the paper behind the head at the end of a stem.
+        let reach = (0.4 * staff.spacing) as i32;
+        let shape = if end.first().is_some_and(|p| p.dy < 0) {
+            -self.above
+        } else {
+            self.below
+        };
+        end.chunk_by(|a, b| a.dy == b.dy)
+            .filter(|row| (row[0].dy - shape as i32).abs() <= reach && (0..h).contains(&(y + row[0].dy)))
+            .any(|row| staff.cover.mean_all(x, y, row) <= MAX_INK)
+    }
+
     /// Tells quickly at which columns there is too little ink around for the shape to reach `min`.
     fn blank<'a>(&'a self, staff: &'a CleanStaff, y: i32, min: f32) -> impl Fn(i32) -> bool + 'a {
         let cover = &staff.cover;
@@ -314,7 +352,7 @@ impl Shape {
 
     /// Half average, half the worst fields; 0 if below `min`.
     /// `bound`: lower results do not matter and can be returned as 0.
-    fn score(&self, staff: &CleanStaff, x: i32, y: i32, min: f32, bound: f32) -> f32 {
+    fn score(&self, staff: &CleanStaff, x: i32, y: i32, min: f32, bound: f32, slurs: bool) -> f32 {
         const SLACK: f32 = 1e-4;
         // Signs of very high and low notes are cut off at the edge of the view.
         let h = staff.cover.height() as i32;
@@ -342,9 +380,13 @@ impl Shape {
                 return 0.0;
             }
         }
-        let continued = self.ends.iter().map(|p| mean(p)).fold(0.0, f32::max);
-        if continued > MAX_CONTINUED {
-            return 0.0;
+        // Something else can touch the strokes, but not at both ends.
+        let excused = |p: &[Span]| self.is_crossed(staff, x, y, p) || self.has_gap(staff, x, y, p);
+        match self.ends.each_ref().map(|p| mean(p) > MAX_CONTINUED) {
+            [false, false] => {}
+            [true, false] if slurs && excused(&self.ends[0]) => {}
+            [false, true] if slurs && excused(&self.ends[1]) => {}
+            _ => return 0.0,
         }
         let extra = self
             .paper

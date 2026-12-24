@@ -46,12 +46,18 @@ impl Accidental {
 }
 
 /// Accidentals of all staves, sorted by staff and from left to right.
-pub fn detect_accidentals(staves: &[CleanStaff], barlines: &[Barline]) -> Vec<Accidental> {
+/// `old`: the page is an old print.
+pub fn detect_accidentals(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> Vec<Accidental> {
     let mut all: Vec<Accidental> = Vec::new();
-    let shapes = shapes();
+    let mut shapes = shapes();
+    shapes.slurs = !old;
     for (i, staff) in staves.iter().enumerate() {
         let bars: Vec<Barline> = barlines.iter().filter(|b| b.staff == i).copied().collect();
-        all.extend(on_staff(staff, &shapes, i, &bars));
+        let mut found = on_staff(staff, &shapes, i, &bars);
+        if !old {
+            found.iter_mut().for_each(|a| tell_natural(a, staff));
+        }
+        all.extend(found);
     }
     // Signs between two staves show up in both views; the closer staff wins.
     all.sort_by_key(|a| a.step.abs());
@@ -86,14 +92,110 @@ pub fn assign_accidentals(heads: &mut [NoteHead], signs: Vec<Accidental>, staves
         .collect()
 }
 
+/// Adds signs where they are expected, just before a note at the same height: flats with a pale stroke, and sharps that
+/// touch something above or below.
+pub(crate) fn add_expected(heads: &[NoteHead], staves: &[CleanStaff], signs: &mut Vec<Accidental>) {
+    const MIN: [(AccidentalKind, f32); 2] = [(AccidentalKind::Flat, 0.2), (AccidentalKind::Sharp, 0.4)];
+    let mut flats = shapes();
+    flats.slurs = true;
+    let sharps = with_ends(false);
+    for h in heads.iter().filter(|h| !h.manual) {
+        let (staff, s) = (&staves[h.staff], staves[h.staff].spacing);
+        let near =
+            |a: &&Accidental| a.staff == h.staff && (0.0..4.0 * staff.staff.spacing_at(h.x)).contains(&(h.x - a.x));
+        if signs.iter().filter(near).any(|a| (a.step - h.step).abs() <= 3) {
+            continue;
+        }
+        let (x, _) = staff.geometry.from_page(h.x, h.y);
+        let columns = (x - 2.0 * s) as i32..(x - 0.9 * s) as i32;
+        let find = |(kind, min)| {
+            let shapes = if kind == AccidentalKind::Flat { &flats } else { &sharps };
+            best_sign(staff, shapes, kind, h.step, min, columns.clone())
+        };
+        let Some(sign) = MIN.into_iter().find_map(find) else {
+            continue;
+        };
+        // The stroke is no stem of another note.
+        let left = sign.view[0];
+        let stem = |o: &NoteHead| {
+            o.staff == h.staff
+                && o.tip
+                    .is_some_and(|(x, _)| (left - 0.3 * s..left + 0.5 * s).contains(&x))
+        };
+        // Nor the gap between the heads of a chord, or between the ends of ties and whole notes.
+        let head = |o: &NoteHead| {
+            o.staff == h.staff
+                && (o.view.0 - (left + sign.view[2]) / 2.0).abs() < 1.0 * s
+                && (o.step - sign.step).abs() <= 3
+        };
+        let pale = sign.kind == AccidentalKind::Flat && h.stem.is_none();
+        if !pale && !heads.iter().any(|o| stem(o) || head(o)) && !is_dotted_note(&sign, staff) {
+            signs.push(Accidental { staff: h.staff, ..sign });
+        }
+    }
+}
+
+/// Brackets around a natural blur its shape until it looks like a sharp. But only its left stroke goes on above the upper
+/// bar and only the right one below the lower bar.
+fn tell_natural(sign: &mut Accidental, view: &CleanStaff) {
+    const BAR: f32 = 0.7;
+    const GOES_ON: f32 = 0.4;
+    const ENDS: f32 = 0.2;
+    let (s, cover) = (view.spacing, &view.cover);
+    let [left, top, right, bottom] = sign.view;
+    let x = ((left + right) / 2.0) as i32;
+    let known = |y: &i32| (0..cover.height() as i32).contains(y) && cover.known(*y as usize);
+    let bar = |y: &i32| known(y) && cover.mean_in(x - (0.2 * s) as i32..x + (0.2 * s) as i32, *y..*y + 1) >= BAR;
+    let rows = top as i32..bottom as i32 + 1;
+    let (Some(first), Some(last)) = (rows.clone().find(bar), rows.rev().find(bar)) else {
+        return;
+    };
+    let (near, far) = ((0.15 * s) as i32, (0.55 * s) as i32);
+    let stroke = |side: i32, rows: Range<i32>| {
+        let columns = (1..(0.35 * s) as i32).map(|k| x + side * k);
+        let ink = columns.map(|x| cover.mean_in(x..x + 1, rows.clone()));
+        rows.clone().any(|y| known(&y)).then(|| ink.fold(0.0, f32::max))
+    };
+    let (above, below) = (first - far..first - near, last + near + 1..last + far + 1);
+    let ends = [(-1, &above), (1, &above), (-1, &below), (1, &below)].map(|(side, rows)| stroke(side, rows.clone()));
+    if let [Some(a), Some(b), Some(c), Some(d)] = ends
+        && sign.kind == AccidentalKind::Sharp
+        && a.min(d) >= GOES_ON
+        && b.max(c) <= ENDS
+    {
+        sign.kind = AccidentalKind::Natural;
+    }
+}
+
+/// Is this flat the stem of a note followed by its dot? Then a head touches the stroke from the left, and the bowl does
+/// not touch it.
+pub(crate) fn is_dotted_note(sign: &Accidental, view: &CleanStaff) -> bool {
+    const MIN_HEAD: f32 = 0.6;
+    const MAX_BOWL: f32 = 0.08;
+    let (s, cover) = (view.spacing, &view.cover);
+    let [left, _, right, bottom] = sign.view;
+    let beside = (left - 0.5 * s) as i32..(left - 0.05 * s) as i32;
+    let head = (0..9).any(|k| {
+        let y = bottom - (1.4 - 0.15 * k as f32) * s;
+        cover.mean_in(beside.clone(), y as i32..(y + 0.5 * s) as i32) >= MIN_HEAD
+    });
+    let bowl = (bottom - 1.3 * s) as i32..bottom as i32;
+    let mut columns = (left + 0.15 * s) as i32..(right - 0.15 * s) as i32;
+    sign.kind == AccidentalKind::Flat && head && columns.any(|x| cover.mean_in(x..x + 1, bowl.clone()) <= MAX_BOWL)
+}
+
 const KINDS: [AccidentalKind; 3] = [AccidentalKind::Flat, AccidentalKind::Natural, AccidentalKind::Sharp];
 
 /// Shapes of flat, natural and sharp.
 pub(crate) fn shapes() -> Shapes {
-    Shapes::new(&symbols(true))
+    with_ends(true)
 }
 
-/// `ends`: may nothing go on above and below?
+/// `ends`: the strokes may not go on above and below.
+fn with_ends(ends: bool) -> Shapes {
+    Shapes::new(&symbols(ends))
+}
+
 fn symbols(ends: bool) -> [Symbol; 3] {
     KINDS.map(|k| {
         let (origin, rows) = match k {

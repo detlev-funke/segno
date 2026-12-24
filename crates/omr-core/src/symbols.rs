@@ -120,6 +120,17 @@ impl Cover {
         self.sum(x, y, spans, |_| true)
     }
 
+    /// Mean coverage of the known rows in a rectangle, ends exclusive; 0 if there are none.
+    pub fn mean_in(&self, x: Range<i32>, y: Range<i32>) -> f32 {
+        let known = |y: &i32| (0..self.height as i32).contains(y) && self.known(*y as usize);
+        let pixels = y.clone().filter(known).count() as i32 * (x.end - x.start);
+        if pixels > 0 {
+            self.total(x, y) / pixels as f32
+        } else {
+            0.0
+        }
+    }
+
     /// Total coverage of the known rows in a rectangle, ends exclusive.
     pub fn total(&self, x: Range<i32>, y: Range<i32>) -> f32 {
         let column = |x: i32| x.clamp(0, self.width as i32) as usize;
