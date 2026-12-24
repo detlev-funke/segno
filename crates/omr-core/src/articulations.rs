@@ -270,9 +270,25 @@ fn marks(view: &CleanStaff, all: &[Component], staff: usize, heads: &[&NoteHead]
         .enumerate()
         .map(|(i, c)| if inside.contains(&i) { None } else { kind(c, s) })
         .collect();
+    // The top of a pale letter can look like a dot in small photos. Below a dot there is nothing or another mark.
+    let is_top_of_letter = |i: usize| {
+        const MIN_INK: f32 = 0.4;
+        let (x, y) = all[i].center();
+        let (left, right) = ((x - 0.5 * s) as i32, (x + 0.5 * s) as i32);
+        let (from, to) = (y + 0.35 * s, y + 0.9 * s);
+        let mark = |(o, k): (&Component, &Option<(ArticulationKind, Option<bool>)>)| {
+            let (u, v) = o.center();
+            let large = k.is_some_and(|k| matches!(k.0, ArticulationKind::Accent | ArticulationKind::Marcato));
+            large && (u - x).abs() < 0.6 * s && v > y + 0.35 * s && v < y + 1.5 * s
+        };
+        view.is_coarse()
+            && y > view.step_y(-5)
+            && view.cover.mean_in(left..right, from as i32..to as i32) > MIN_INK
+            && !all.iter().zip(&kinds).any(mark)
+            && !heads.iter().any(|h| (h.view.0 - x).abs() < s && h.view.1 > y)
+    };
     for (i, c) in all.iter().enumerate() {
-        // In small photos, parts of beams and of letters look like dots and lines.
-        let Some((kind, above)) = kinds[i].filter(|_| !view.is_coarse()) else {
+        let Some((kind, above)) = kinds[i] else {
             continue;
         };
         let is_mark = |c: &Component| {
@@ -295,9 +311,13 @@ fn marks(view: &CleanStaff, all: &[Component], staff: usize, heads: &[&NoteHead]
         let (x, y) = c.center();
         let other = match kind {
             // The dot of a dotted note
-            ArticulationKind::Staccato => heads
-                .iter()
-                .any(|h| h.dots > 0 && (0.7 * s..2.0 * s).contains(&(x - h.view.0)) && (y - h.view.1).abs() < 0.75 * s),
+            ArticulationKind::Staccato => {
+                let dotted = |h: &&NoteHead| {
+                    let beside = (0.7 * s..2.0 * s).contains(&(x - h.view.0));
+                    h.dots > 0 && beside && (y - h.view.1).abs() < 0.75 * s
+                };
+                heads.iter().any(dotted) || is_top_of_letter(i)
+            }
             // A ledger line of a head further outwards, or the lowest part of a slur right below a staff line
             ArticulationKind::Tenuto => {
                 heads.iter().any(|h| {

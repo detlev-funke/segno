@@ -147,9 +147,10 @@ pub(crate) fn add_expected(heads: &[NoteHead], staves: &[CleanStaff], bars: &[Ba
             let sharp = AccidentalKind::Sharp;
             best_sign(staff, &touched, sharp, h.step, MIN_TOUCHED, columns.clone())
         });
-        let Some(sign) = sign else {
+        let Some(mut sign) = sign else {
             continue;
         };
+        tell_natural(&mut sign, staff);
         // The stroke is no stem of another note.
         let left = sign.view[0];
         let stem = |o: &NoteHead| {
@@ -181,6 +182,8 @@ fn tell_natural(sign: &mut Accidental, view: &CleanStaff) -> bool {
     /// The other two ends; the slanted bars reach a little into them.
     const ENDS: f32 = 0.3;
     const MIN_RATIO: f32 = 1.7;
+    const PALE: f32 = 0.12;
+    const NOTHING: f32 = 0.12;
     let (s, cover) = (view.spacing, &view.cover);
     let [left, top, right, bottom] = sign.view;
     let x = ((left + right) / 2.0) as i32;
@@ -201,7 +204,9 @@ fn tell_natural(sign: &mut Accidental, view: &CleanStaff) -> bool {
     let [Some(a), Some(b), Some(c), Some(d)] = ends else {
         return false;
     };
-    let natural = a.min(d) >= GOES_ON && b.max(c) <= ENDS && a >= MIN_RATIO * b && d >= MIN_RATIO * c;
+    // Thin strokes are pale in small photos, but there is nothing at all at the other ends.
+    let least = if b.max(c) <= NOTHING { PALE } else { GOES_ON };
+    let natural = a.min(d) >= least && b.max(c) <= ENDS && a >= MIN_RATIO * b && d >= MIN_RATIO * c;
     if natural && sign.kind != AccidentalKind::Flat {
         sign.kind = AccidentalKind::Natural;
         sign.score = sign.score.max(CERTAIN);
