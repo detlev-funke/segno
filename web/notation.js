@@ -104,7 +104,9 @@ export function notation(page) {
       const up = n.stem === 'up';
       const ys = chord.map((c) => c.y);
       const tip = n.end?.[1] ?? (up ? Math.min(...ys) - 3.5 * s : Math.max(...ys) + 3.5 * s);
-      const x = n.x + (up ? 0.57 : -0.57) * s;
+      // A head on the other side of the stem says nothing about its place.
+      const sides = chord.map((c) => c.x + (up ? 0.57 : -0.57) * s);
+      const x = n.end ? sides.reduce((a, b) => (Math.abs(b - n.end[0]) < Math.abs(a - n.end[0]) ? b : a)) : sides[0];
       const x1 = n.end?.[0] ?? x;
       line('notes', x, up ? Math.max(...ys) : Math.min(...ys), x1, tip, 0.13 * s);
       const flags = Math.max(0, Math.log2(n.value) - 2);
