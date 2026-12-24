@@ -499,7 +499,9 @@ fn octave_lines() {
     };
     let counts = |p: &Page| ["down", "up", "stop"].map(|k| starts(p, k));
     let before = counts(&first);
-    assert!(before[0] > 0 && before[1] > 0);
+    // One of them goes over a line break: two lines on the page, but only one in the music.
+    assert_eq!(before, [3, 3, 6]);
+    assert_eq!(first.octaves.len(), 7);
 
     let old = first.octaves[0];
     let mut by_hand = Corrections::default();

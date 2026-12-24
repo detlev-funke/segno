@@ -11,7 +11,7 @@ use crate::graces::Grace;
 use crate::hairpins::HairpinKind;
 use crate::heads::{NoteHead, StemDirection};
 use crate::lyrics::{Syllabic, Syllable};
-use crate::octaves::{AFTER, BEFORE};
+use crate::octaves::{AFTER, BEFORE, OctaveLine};
 use crate::recognize::Page;
 use crate::repeats::{self, Bracket};
 use crate::rhythm::{Event, WHOLE, events, voices};
@@ -108,6 +108,32 @@ struct Measure {
     /// Barlines at its left (only repeats) and right.
     opens: bool,
     ends: Option<BarlineKind>,
+}
+
+/// Distance of an octave line from the last barline, in staff spacings, if it goes on in the next system.
+const MAX_OPEN: f32 = 0.5;
+
+/// The other half of an octave line that goes on in the next system, or that comes from the one before.
+fn continued<'a>(page: &'a Page, line: &OctaveLine, next: bool) -> Option<&'a OctaveLine> {
+    let index = page.systems.iter().position(|s| s.staves.contains(&line.staff))?;
+    let other = page.systems.get(if next { index + 1 } else { index.checked_sub(1)? })?;
+    let own = &page.systems[index];
+    if own.staves.len() != other.staves.len() {
+        return None;
+    }
+    let staff = line.staff - own.staves.start + other.staves.start;
+    // The first half goes up to the end of the staff, the second one begins before the first note.
+    let joined = |a: &OctaveLine, b: &OctaveLine| {
+        let bars = page.barlines.iter().filter(|x| x.staff == a.staff).map(|x| x.x);
+        let end = bars.fold(f32::MIN, f32::max) - MAX_OPEN * page.staves[a.staff].spacing_at(a.to.0);
+        let mut notes = page.heads.iter().filter(|h| h.staff == b.staff);
+        a.to.0 >= end && notes.all(|h| h.x > b.from.0)
+    };
+    let mut lines = page
+        .octaves
+        .iter()
+        .filter(|o| o.staff == staff && o.above == line.above);
+    lines.find(|o| if next { joined(line, o) } else { joined(o, line) })
 }
 
 /// A hairpin or an octave line, seen from a measure where it starts or stops.
@@ -732,10 +758,16 @@ impl<'a> Writer<'a> {
     /// Hairpins and octave lines that start or stop in a measure.
     fn wedges(&self, staff: usize, measure: usize) -> Vec<Wedge> {
         let page = self.page;
-        let here = |x: f32| measure_index(&page.barlines, staff, x) == measure;
+        let at = |x: f32| measure_index(&page.barlines, staff, x);
+        // Lines can reach beyond the last barline, but they stop in the last measure.
+        let bars = page.barlines.iter().filter(|b| b.staff == staff).count();
+        let notes = page.heads.iter().filter(|h| h.staff == staff).map(|h| h.measure);
+        let last = notes.max().unwrap_or(0).max(bars.saturating_sub(1));
         let own = page.hairpins.iter().filter(|h| h.staff == staff);
         // Those of different staves can overlap.
-        let number = staff + 1;
+        let system = page.systems.iter().find(|s| s.staves.contains(&staff));
+        // Both halves of a line that goes on in the next system need the same number.
+        let number = staff - system.map_or(0, |s| s.staves.start) + 1;
         let hairpins = own.map(|h| {
             let kind = match h.kind {
                 HairpinKind::Crescendo => "crescendo",
@@ -743,25 +775,28 @@ impl<'a> Writer<'a> {
             };
             let tag = |kind: &str| format!("<wedge type=\"{kind}\" number=\"{number}\"/>");
             let above = h.middle().1 < page.staves[staff].center_y(h.middle().0);
-            (h.from.0, h.to.0, above, [tag(kind), tag("stop")])
+            (h.from.0, h.to.0, above, [tag(kind), tag("stop")], [true, true])
         });
         let lines = page.octaves.iter().filter(|o| o.staff == staff).map(|o| {
             // The notes are printed lower than they sound, or higher.
             let kind = if o.above { "down" } else { "up" };
             let tag = |kind: &str| format!("<octave-shift type=\"{kind}\" size=\"8\" number=\"{number}\"/>");
-            (o.from.0, o.to.0, o.above, [tag(kind), tag("stop")])
+            let ends = [continued(page, o, false).is_none(), continued(page, o, true).is_none()];
+            (o.from.0, o.to.0, o.above, [tag(kind), tag("stop")], ends)
         });
-        let all = hairpins.chain(lines).map(|(from, to, above, tags)| Wedge {
-            from,
-            to,
-            tags,
-            spacing: page.staves[staff].spacing_at(from),
-            above,
-            starts: here(from),
-            stops: here(to),
-            start: None,
-            stop: None,
-        });
+        let all = hairpins
+            .chain(lines)
+            .map(|(from, to, above, tags, [starts, stops])| Wedge {
+                from,
+                to,
+                tags,
+                spacing: page.staves[staff].spacing_at(from),
+                above,
+                starts: starts && at(from) == measure,
+                stops: stops && at(to).min(last) == measure,
+                start: None,
+                stop: None,
+            });
         all.filter(|w| w.starts || w.stops).collect()
     }
 
