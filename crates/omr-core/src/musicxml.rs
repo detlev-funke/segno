@@ -287,7 +287,7 @@ impl<'a> Writer<'a> {
                     self.attributes(previous.as_ref(), key, &clefs);
                     previous = Some((key, clefs));
                     if changed {
-                        let (beats, beat_type, _) = common_meter(self.length);
+                        let (beats, beat_type, _) = self.usual_meter();
                         let time = format!("<beats>{beats}</beats><beat-type>{beat_type}</beat-type>");
                         let _ = writeln!(self.out, "<attributes><time>{time}</time></attributes>");
                     }
@@ -390,6 +390,43 @@ impl<'a> Writer<'a> {
         out
     }
 
+    /// The meter of the measures if it is not printed: 3/4 and 6/8 are as long, and only the notes tell which one it is.
+    fn usual_meter(&self) -> (u32, u32, Option<MeterSymbol>) {
+        /// Length of two groups of three eighths or of three groups of two
+        const SIX: u32 = WHOLE * 3 / 4;
+        if self.length != SIX && self.length != 2 * SIX {
+            return common_meter(self.length, false);
+        }
+        let page = self.page;
+        let (mut threes, mut twos) = (0, 0);
+        for system in &page.systems {
+            if page
+                .rhythm
+                .length_at(system.staves.start)
+                .is_some_and(|n| n != self.length)
+            {
+                continue;
+            }
+            for measure in self.measures(&system.staves) {
+                for staff in system.staves.clone() {
+                    let events = self.events(staff, measure.index);
+                    for voice in self.placed(staff, &events) {
+                        for part in 0..self.length / SIX {
+                            // Does a note begin at one of these eighths?
+                            let at = |n: u32| voice.iter().any(|v| v.0 == part * SIX + n * SIX / 6);
+                            match (at(2) || at(4), at(3)) {
+                                (false, true) => threes += 1,
+                                (true, false) => twos += 1,
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        common_meter(self.length, threes > twos)
+    }
+
     fn attributes(&mut self, previous: Option<&(i32, Vec<(ClefKind, i32)>)>, key: i32, clefs: &[(ClefKind, i32)]) {
         let mut xml = String::new();
         if previous.is_none() {
@@ -401,7 +438,7 @@ impl<'a> Writer<'a> {
         if previous.is_none() {
             let (beats, beat_type, symbol) = match &self.page.meter {
                 Some(m) => (m.beats, m.beat_type, m.symbol),
-                None => common_meter(self.length),
+                None => self.usual_meter(),
             };
             let symbol = match symbol {
                 Some(MeterSymbol::Common) => " symbol=\"common\"",
@@ -844,11 +881,12 @@ fn clef_xml(staff: usize, (kind, step): (ClefKind, i32)) -> String {
     format!("<clef number=\"{number}\"><sign>{sign}</sign><line>{line}</line></clef>")
 }
 
-/// Time signature for a page without one.
-fn common_meter(length: u32) -> (u32, u32, Option<MeterSymbol>) {
+/// Time signature for a page without one. `threes`: the eighths are in groups of three.
+fn common_meter(length: u32, threes: bool) -> (u32, u32, Option<MeterSymbol>) {
     let sixteenths = length * 16 / WHOLE;
     match sixteenths {
-        6 | 12 | 18 | 24 if sixteenths != 12 => (sixteenths / 2, 8, None),
+        12 | 24 if threes => (sixteenths / 2, 8, None),
+        6 | 18 => (sixteenths / 2, 8, None),
         n if n % 4 == 0 => (n / 4, 4, None),
         n => (n / 2, 8, None),
     }
@@ -885,10 +923,12 @@ mod tests {
 
     #[test]
     fn meters_for_measure_lengths() {
-        let meter = |sixteenths: u32| {
-            let m = common_meter(sixteenths * WHOLE / 16);
+        let of = |sixteenths: u32, threes: bool| {
+            let m = common_meter(sixteenths * WHOLE / 16, threes);
             (m.0, m.1)
         };
+        let meter = |sixteenths: u32| of(sixteenths, false);
+        assert_eq!([of(12, true), of(24, true), meter(24)], [(6, 8), (12, 8), (6, 4)]);
         assert_eq!(
             [meter(16), meter(12), meter(8), meter(6), meter(18)],
             [(4, 4), (3, 4), (2, 4), (3, 8), (9, 8)]
