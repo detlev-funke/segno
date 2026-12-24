@@ -3,11 +3,14 @@
 //! prints decide together.
 
 use crate::letters::{
-    Fits, Font, Hit, Letter, Line, Shapes, Texts, explained, fonts, known_syllables, printed, read, read_as,
-    read_level, rise, similar, stretched,
+    Fits, Font, HALO, Hit, Letter, Line, Shapes, Texts, X_HEIGHT, explained, fonts, known_syllables, printed, read,
+    read_as, read_level, rise, similar, stretched,
 };
-use crate::lyrics::{Chunk, Row, Strip};
+use crate::lyrics::{Chunk, Piece, Row, Strip, Sung};
 use std::collections::{BTreeSet, HashMap};
+
+/// Paper beside a chunk, in x-heights.
+const MARGIN: f32 = 0.35;
 
 /// Reads all chunks: first finds the font, then learns the shapes of the letters from the page. `x` is the x-height.
 pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[usize]) {
@@ -16,7 +19,7 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
     /// The shapes of the letters are learned from the page between them.
     const ROUNDS: usize = 3;
     let cut = |r: &Row, c: &Chunk, x: f32| {
-        let mut line = strips[r.strip].line(&c.pieces, c.x0 - 0.35 * x, c.x1 + 0.35 * x, r.baseline, x);
+        let mut line = strips[r.strip].line(&c.pieces, c.x0 - MARGIN * x, c.x1 + MARGIN * x, r.baseline, x);
         line.sharpen();
         line
     };
@@ -242,6 +245,89 @@ const ALIKE: [(&str, &str); 16] = [
 
 /// The own print may speak against the text that equal prints have in common by so much.
 const MAX_LOSS: f32 = 4.0;
+
+/// Splits texts like "theway" that stand below two notes, if both parts are known and their gap is the largest one.
+/// `sung`: the notes of each staff.
+pub(crate) fn split_words(strips: &[Strip], rows: &mut [Row], sung: &[Vec<Sung>], s: f32) {
+    let known = Known::new();
+    for row in rows {
+        let strip = &strips[row.strip];
+        let events = &sung[strip.staff];
+        for mut c in std::mem::take(&mut row.chunks) {
+            // Place of the first column of its line, and size of a pixel
+            let zoom = (c.x1 - c.x0) / (c.line.width as f32 - 2.0 * MARGIN * X_HEIGHT).max(1.0);
+            let place = (c.x0 - MARGIN * X_HEIGHT * zoom, zoom);
+            // The rest can have more parts.
+            while let Some(rest) = split(&mut c, strip, events, &known, place, s) {
+                row.chunks.push(std::mem::replace(&mut c, rest));
+            }
+            row.chunks.push(c);
+        }
+    }
+}
+
+/// Removes the first word from a chunk with several ones and returns the others.
+fn split(
+    c: &mut Chunk,
+    strip: &Strip,
+    events: &[Sung],
+    known: &Known,
+    (start, zoom): (f32, f32),
+    s: f32,
+) -> Option<Chunk> {
+    let letters: Vec<char> = c.text.chars().collect();
+    if known.contains(&c.text) || letters.len() != c.hits.len() || letters.len() < 3 {
+        return None;
+    }
+    let place = |h: &Hit| start + (h.x + HALO) as f32 * zoom;
+    let mut pieces: Vec<Piece> = c.pieces.iter().map(|&i| strip.pieces[i as usize - 1]).collect();
+    pieces.sort_by_key(|p| p.x0);
+    // Gaps between the pieces, with their ends
+    let mut end = 0;
+    let mut gaps: Vec<(f32, f32)> = Vec::new();
+    for p in &pieces {
+        if end > 0 && p.x0 > end {
+            gaps.push((end as f32, p.x0 as f32));
+        }
+        end = end.max(p.x1);
+    }
+    let widest = gaps.iter().map(|g| g.1 - g.0).fold(0.0, f32::max);
+    let word = |text: &[char]| {
+        let text: String = text.iter().collect();
+        known.contains(&text) && (text.chars().filter(|c| c.is_alphabetic()).count() > 1 || "aAIoO".contains(&text))
+    };
+    let note = |x0: f32, x1: f32| {
+        let distance = |e: &usize| events[*e].distance(x0, x1, s);
+        (0..events.len()).min_by(|a, b| distance(a).total_cmp(&distance(b)))
+    };
+    // All words have to be known.
+    let mut rest = vec![false; letters.len() + 1];
+    rest[letters.len()] = true;
+    for k in (0..letters.len()).rev() {
+        rest[k] = (k + 1..=letters.len()).any(|n| rest[n] && word(&letters[k..n]));
+    }
+    let good = |&k: &usize| {
+        let x = place(&c.hits[k]);
+        let gap = gaps.iter().find(|g| (g.1 - x).abs() < 3.0 * zoom)?;
+        let apart = note(c.x0, gap.0) != note(gap.1, c.x1.min(gap.1 + s));
+        (rest[k] && word(&letters[..k]) && gap.1 - gap.0 >= 0.7 * widest && apart).then_some((k, *gap))
+    };
+    let (k, gap) = (1..letters.len()).find_map(|k| good(&k))?;
+    let first = |p: &Piece| ((p.x0 + p.x1) as f32) < gap.0 + gap.1;
+    let (before, after): (Vec<Piece>, Vec<Piece>) = pieces.into_iter().partition(first);
+    let ids = |pieces: Vec<Piece>| pieces.iter().map(|p| p.id).collect();
+    let rest = Chunk {
+        x0: gap.1,
+        x1: c.x1,
+        pieces: ids(after),
+        line: c.line.clone(),
+        hits: c.hits.split_off(k),
+        text: letters[k..].iter().collect(),
+        ..*c
+    };
+    (c.x1, c.pieces, c.text, c.hyphen) = (gap.0, ids(before), letters[..k].iter().collect(), false);
+    Some(rest)
+}
 
 /// Possible text of a syllable.
 struct Reading {

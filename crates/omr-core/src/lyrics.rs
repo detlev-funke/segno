@@ -8,7 +8,7 @@ use crate::corrections::{self, Change, SyllableAt};
 use crate::curves::{Curve, CurveKind};
 use crate::heads::{Known, NoteHead, StemDirection};
 use crate::letters::{Font, Hit, Line, X_HEIGHT};
-use crate::reading::{read_rows, typical};
+use crate::reading::{read_rows, split_words, typical};
 use crate::staff::LINES;
 use crate::symbols::{CleanStaff, coverage};
 use crate::systems::System;
@@ -472,6 +472,7 @@ pub(crate) fn read_text(
         .map(|i| systems.iter().position(|y| y.staves.contains(&i)).unwrap_or(usize::MAX))
         .collect();
     read_rows(&strips, &mut rows, x, &system);
+    split_words(&strips, &mut rows, &sung.below, s);
     let typical = typical(&rows);
     let mut verses = vec![0; views.len()];
     // Staves where the verses end, because text that is not sung follows
@@ -512,7 +513,9 @@ pub(crate) fn read_text(
             let own = moved((ends[0].0 + ends[ends.len() - 1].1) / 2.0).1;
             let closer = to.line_y(0) - own < y - from.line_y(LINES - 1);
             let fits = r.is_sung(&near, &sung.above[next], typical);
-            if closer && fits && (!sung_here || apart && count(&near) >= count(&places)) {
+            // The staff above can have rests.
+            let elsewhere = !sung_here && (closer || 2 * count(&places) <= places.len());
+            if fits && (elsewhere || closer && apart && count(&near) >= count(&places)) {
                 let words = words.iter().zip(&ends).map(|(c, e)| Word {
                     x0: e.0,
                     x1: e.1,
@@ -713,7 +716,7 @@ fn find_notes(syllables: &mut [Syllable], views: &[CleanStaff], sung: &Notes) {
 const SAME_TIME: f32 = 0.9;
 
 /// Notes that begin at the same time in a staff.
-struct Sung {
+pub(crate) struct Sung {
     /// Place in the straightened staff.
     x: f32,
     head: usize,
@@ -723,7 +726,7 @@ struct Sung {
 
 impl Sung {
     /// Of a syllable, in staff spacings: it is centered below the note or begins at its left edge.
-    fn distance(&self, x0: f32, x1: f32, s: f32) -> f32 {
+    pub(crate) fn distance(&self, x0: f32, x1: f32, s: f32) -> f32 {
         let centered = ((x0 + x1) / 2.0 - self.x).abs();
         centered.min((x0 - (self.x - 0.6 * s)).abs()) / s
     }
@@ -839,7 +842,9 @@ impl Row {
         let near = places.iter().filter(|p| p.is_some()).count();
         // Some words are torn.
         let most = events.len() + 2 + places.len() / 10;
-        self.is_text(typical) && 4 * near >= 3 * places.len() && places.len() <= most
+        // Of a few clear words, one note may be missing.
+        let few = (3..=4).contains(&places.len()) && near + 1 == places.len() && self.is_text(1.25 * typical);
+        self.is_text(typical) && (4 * near >= 3 * places.len() || few) && places.len() <= most
     }
 
     /// Can it be read about as well as the other lines?
@@ -847,8 +852,9 @@ impl Row {
         const MIN_SCORE: f32 = 0.3;
         let mut scores: Vec<f32> = self.words().map(|c| c.score).collect();
         scores.sort_by(f32::total_cmp);
-        let middle = scores.get(scores.len() / 2);
-        middle.is_some_and(|&m| m > MIN_SCORE.max(0.7 * typical))
+        // The refrain can be printed in another font.
+        let good = scores.get(scores.len() * 2 / 3);
+        good.is_some_and(|&m| m > MIN_SCORE.max(0.7 * typical))
     }
 }
 
@@ -911,7 +917,7 @@ fn x_height(strips: &[Strip], s: f32) -> f32 {
 /// The baselines of the text lines of a strip from top to bottom.
 fn baselines(strip: &Strip, x: f32) -> Vec<f32> {
     /// Letters that stand on the baseline.
-    const MIN_LETTERS: usize = 3;
+    const MIN_LETTERS: f32 = 2.5;
     let small = |p: &&Piece| (0.8 * x..1.2 * x).contains(&p.height()) && p.width() < 6.0 * x;
     let tall = |p: &&Piece| (1.2 * x..2.0 * x).contains(&p.height()) && p.width() < 6.0 * x;
     // How many letters stand on each row of pixels.
@@ -925,7 +931,7 @@ fn baselines(strip: &Strip, x: f32) -> Vec<f32> {
     lines.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut kept: Vec<f32> = Vec::new();
     for (n, b) in lines {
-        if n >= MIN_LETTERS as f32 && kept.iter().all(|k| (k - b).abs() > 1.7 * x) {
+        if n >= MIN_LETTERS && kept.iter().all(|k| (k - b).abs() > 1.7 * x) {
             // The middle of the rows that are equally good.
             let same: Vec<f32> = (0..=(0.3 * x) as usize)
                 .map(|d| b + d as f32)
