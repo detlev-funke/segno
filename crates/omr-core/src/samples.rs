@@ -1,5 +1,7 @@
 //! Symbols of the page itself as templates: every print has its own shapes, and most of them occur several times.
 
+use std::ops::Range;
+
 use crate::barlines::Barline;
 use crate::shapes::Match;
 use crate::symbols::CleanStaff;
@@ -84,6 +86,15 @@ impl Sample {
         near.into_iter().any(alike)
     }
 
+    /// Best place with its center in the given columns, at most `reach` above or below the height of the step.
+    pub fn best(&self, staff: &CleanStaff, step: i32, columns: Range<i32>, reach: i32, min: f32) -> Option<Match> {
+        let y = staff.step_y(step).round() as i32;
+        let places = (y - reach..=y + reach).flat_map(|y| columns.clone().map(move |x| (x, y)));
+        let scored = places.flat_map(|(x, y)| self.sizes.iter().map(move |z| (z, x, y, z.likeness(staff, x, y, 1))));
+        let (size, x, y, score) = scored.max_by(|a, b| a.3.total_cmp(&b.3)).filter(|b| b.3 >= min)?;
+        Some(size.place((x, y), step, score))
+    }
+
     /// Places behind `from` that look like the sample.
     pub fn find(&self, staff: &CleanStaff, step: i32, from: f32, min: f32, bars: &[Barline]) -> Vec<Match> {
         const MIN_COARSE: f32 = 0.45;
@@ -101,18 +112,7 @@ impl Sample {
                     continue;
                 };
                 if score >= min {
-                    hits.push(Match {
-                        symbol: 0,
-                        step,
-                        x: x as f32,
-                        y: y as f32,
-                        half_width: size.half_width,
-                        above: size.above,
-                        below: size.below,
-                        score,
-                        ink: score,
-                        small: false,
-                    });
+                    hits.push(size.place((x, y), step, score));
                 }
             }
         }
@@ -133,6 +133,21 @@ impl Sample {
 }
 
 impl SampleSize {
+    fn place(&self, (x, y): (i32, i32), step: i32, score: f32) -> Match {
+        Match {
+            symbol: 0,
+            step,
+            x: x as f32,
+            y: y as f32,
+            half_width: self.half_width,
+            above: self.above,
+            below: self.below,
+            score,
+            ink: score,
+            small: false,
+        }
+    }
+
     /// Correlation between the sample and the staff, using every `skip`th point.
     fn likeness(&self, staff: &CleanStaff, x: i32, y: i32, skip: usize) -> f32 {
         let cover = &staff.cover;

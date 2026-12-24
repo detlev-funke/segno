@@ -361,7 +361,7 @@ pub(crate) fn best_sign(
 }
 
 impl Accidental {
-    fn new(m: Match, staff: &CleanStaff, index: usize) -> Self {
+    pub(crate) fn new(m: Match, staff: &CleanStaff, index: usize) -> Self {
         let view = [m.x - m.half_width, m.y - m.above, m.x + m.half_width, m.y + m.below];
         let m = m.to_page(staff);
         Accidental {

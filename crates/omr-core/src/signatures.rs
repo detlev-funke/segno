@@ -338,6 +338,8 @@ pub fn detect_keys(
     let alike = |i: usize, key: i32, found: &[Accidental]| -> Vec<Accidental> {
         const MIN_ALIKE: f32 = 0.15;
         const MIN_LINES: usize = 2;
+        const HAND_SIZES: [f32; 4] = [0.8, 0.9, 1.0, 1.1];
+        const MIN_HAND: f32 = 0.6;
         let (flat, s) = (key < 0, staves[i].spacing);
         let kind = if flat {
             AccidentalKind::Flat
@@ -346,19 +348,48 @@ pub fn detect_keys(
         };
         let sign = |n: usize| {
             let step = key_step(&clefs[i], flat, n);
-            if clefs[i].score == 0.0 || found.iter().any(|a| a.step == step) {
+            // Clefs written by hand are often not found, but the lines still begin alike.
+            let sure = |j: usize| clefs[j].score > 0.0;
+            if !(sure(i) || staves[i].written) || found.iter().any(|a| a.step == step) {
                 return None;
             }
             let center = |m: &Accidental| (m.view[0] + m.view[2]) / 2.0;
             let offset = |j: usize| {
-                let m = places(j, key).signs[n].filter(|_| clefs[j].score > 0.0)?;
+                let m = places(j, key).signs[n].filter(|_| sure(j) == sure(i))?;
                 Some((center(&m) - clefs[j].end) / staves[j].spacing)
             };
             let mut offsets: Vec<f32> = (0..staves.len()).filter_map(offset).collect();
             offsets.sort_by(f32::total_cmp);
             let usual = *offsets.get(offsets.len() / 2).filter(|_| offsets.len() >= MIN_LINES)?;
             let columns = |a: f32| (clefs[i].end + (usual + a) * s) as i32;
-            let hit = best_sign(&staves[i], &shapes, kind, step, MIN_ALIKE, columns(-0.5)..columns(0.5))?;
+            let hit = best_sign(&staves[i], &shapes, kind, step, MIN_ALIKE, columns(-0.5)..columns(0.5));
+            // Everybody writes the signs in an own way and not exactly at their height, but alike in all lines.
+            let by_hand = || {
+                let own = (0..staves.len())
+                    .filter(|&j| staves[j].written)
+                    .filter_map(|j| places(j, key).signs[n]);
+                let model = own
+                    .max_by(|a, b| a.score.total_cmp(&b.score))
+                    .filter(|m| m.score >= SURE_SIGN)?;
+                let [u0, v0, u1, v1] = model.view;
+                let y = staves[model.staff].step_y(model.step);
+                let middle = ((u0 + u1) / 2.0, model.step);
+                let sample = Sample::new(
+                    &staves[model.staff],
+                    middle,
+                    (u1 - u0) / 2.0,
+                    y - v0,
+                    v1 - y,
+                    &HAND_SIZES,
+                );
+                let reach = (0.25 * s) as i32;
+                let found = sample.best(&staves[i], step, columns(-0.7)..columns(0.7), reach, MIN_HAND)?;
+                Some(Accidental {
+                    kind,
+                    ..Accidental::new(found, &staves[i], i)
+                })
+            };
+            let hit = hit.or_else(|| staves[i].written.then(by_hand).flatten())?;
             Some(Accidental { staff: i, ..hit })
         };
         (0..key.unsigned_abs() as usize).filter_map(sign).collect()

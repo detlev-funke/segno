@@ -1421,14 +1421,19 @@ fn on_bracket(f: &Found, chords: &[Chord], heads: &[NoteHead], s: f32) -> bool {
 fn on_beam(arc: &Stroke, view: &CleanStaff, beams: &[Beam]) -> bool {
     // The ends of the stems are less exact in small photos.
     let reach = if view.is_coarse() { 0.6 } else { 0.4 };
+    // Stems by hand can be drawn beyond the beam, but only the beam itself is straight.
+    let beyond = if arc.arch().abs() < 0.3 * view.spacing {
+        2.5
+    } else {
+        1.0
+    };
     let close = |p: &&(f32, f32)| {
         let (x, y) = view.geometry.to_page(p.0, p.1);
         let s = view.staff.spacing_at(x);
         beams.iter().any(|Beam { tips: [a, b], up }| {
             let level = a.1 + (x - a.0) / (b.0 - a.0).max(1.0) * (b.1 - a.1);
-            // Stems by hand can be drawn beyond the beam.
             let towards_heads = if *up { y - level } else { level - y };
-            let inside = view.written && (0.0..s).contains(&towards_heads);
+            let inside = view.written && (0.0..beyond * s).contains(&towards_heads);
             (a.0 - 0.3 * s..b.0 + 0.3 * s).contains(&x) && ((y - level).abs() < reach * s || inside)
         })
     };
