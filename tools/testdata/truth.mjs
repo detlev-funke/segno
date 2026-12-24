@@ -59,7 +59,7 @@ export function parseTruth(text) {
       const v = m[2];
       if (m[1] === 'title') score.title = v;
       if (m[1] === 'turn') score.turn = Number(v);
-      if (m[1] === 'key') score.key = Number(v);
+      if (m[1] === 'key') [score.key, score.keyOnce] = [Number(v.split(/\s+/)[0]), v.endsWith(' first')];
       if (m[1] === 'clefs') score.clefs = v.split(/\s+/);
       if (m[1] === 'time') {
         const [frac, symbol] = v.split(/\s+/);
@@ -345,5 +345,5 @@ export function toOnsets(score) {
     });
   }
   const signature = { clefs: score.clefs, fifths: score.key, beats: score.beats, beat_type: score.beatType };
-  return { signature, clefs: score.clefs, key: score.clefs.map((c) => keySigns(score.key, c)), systems };
+  return { signature, clefs: score.clefs, key: score.clefs.map((c) => keySigns(score.key, c)), keyOnce: Boolean(score.keyOnce), systems };
 }

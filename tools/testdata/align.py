@@ -123,7 +123,7 @@ def main(folder, lines, notes, out):
         if len(found) != need:
             warnings.append(f"System {si + 1}: found {len(found)} barlines, expected {need}")
             continue
-        for i, signs in enumerate(truth["key"]):
+        for i, signs in enumerate(truth["key"] if si == 0 or not truth["keyOnce"] else []):
             # Only roughly to the right of the key signature.
             x = found[0] + 9 * group[i].spacing(found[0])
             for sign in signs:

@@ -33,7 +33,7 @@ page in `cargo test`, and its lines stay fixed even if the detection changes. Un
 ## Format of `truth.txt`
 
 ```
-key: -1                 key signature (negative = flats)
+key: -1                 key signature (negative = flats); `key: -1 first` if only the first line shows it
 time: 2/2 cut           time signature, optional symbol
 clefs: G F              clefs from top to bottom
 system 435 715          new system, upper and lower edge in image pixels
