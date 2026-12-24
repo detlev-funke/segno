@@ -49,6 +49,10 @@ const WRITTEN_THICK: f32 = 0.5;
 const SKIP: f32 = 0.3;
 /// Longest gap that is closed between two pieces.
 const GAP: f32 = 2.4;
+/// The same if the top of a printed curve is hidden by a staff line.
+const HIDDEN_GAP: f32 = 9.0;
+/// The same for a flat curve that crosses it.
+const LEVEL_GAP: f32 = 4.5;
 /// Length at both sides of a gap that has to fit the same curve.
 const FIT: f32 = 2.0;
 /// The same for following a stroke beyond its ends.
@@ -456,11 +460,11 @@ fn at_grace(a: &Stroke, taken: &Taken, s: f32) -> bool {
 }
 
 /// Cost of joining two strokes, or `None` if they are not one curve.
-fn joint(view: &CleanStaff, a: &Stroke, b: &Stroke, old: bool) -> Option<f32> {
+fn joint(view: &CleanStaff, a: &Stroke, b: &Stroke, max_gap: f32, old: bool) -> Option<f32> {
     let s = view.spacing;
     let (end, start) = (a.last(), b.first());
     let gap = start.0 - end.0;
-    if !(0.0..=GAP * s).contains(&gap) || (start.1 - end.1).abs() > 0.3 * s + 1.2 * gap {
+    if !(0.0..=max_gap * s).contains(&gap) || (start.1 - end.1).abs() > 0.3 * s + 1.2 * gap {
         return None;
     }
     let near = |p: &&(f32, f32)| p.0 >= end.0 - FIT * s && p.0 <= start.0 + FIT * s;
@@ -469,8 +473,34 @@ fn joint(view: &CleanStaff, a: &Stroke, b: &Stroke, old: bool) -> Option<f32> {
     if rest > 0.07 * s {
         return None;
     }
-    // Paper within the gap contradicts the curve.
     let columns: Vec<usize> = (end.0 as usize + 1..start.0 as usize).collect();
+    if gap > GAP * s {
+        // Only the top of a curve, or a very flat one, can run along a staff line for so long.
+        let slope = |x: f32| (c[1] + 2.0 * c[2] * (x - end.0) / 20.0) / 20.0;
+        let (before, after) = (slope(end.0), slope(start.0));
+        let (steep, flat) = (before.abs().max(after.abs()), before.abs().min(after.abs()));
+        let top = before * after < 0.0 && flat > 0.25 * steep;
+        let level = before * after > 0.0 && steep < 0.2 && gap <= LEVEL_GAP * s;
+        let outside = -c[2].signum() as i32;
+        // Ledger lines are not everywhere.
+        let staff = (view.geometry.line_y(0) - 0.3 * s) as i32..(view.geometry.line_y(LINES - 1) + 0.3 * s) as i32;
+        let known = |y: i32| !staff.contains(&y) || view.cover.known(y as usize);
+        let hidden = |x: &&usize| {
+            let y = value(&c, **x as f32 + 0.5 - end.0) as i32;
+            if (y - 3..=y + 3).any(|y| !known(y)) {
+                return true;
+            }
+            // Real curves are flatter than a parabola, so that this one can be right beyond the line.
+            let line = (1..=(0.8 * s) as i32).map(|d| y - d * outside).find(|&y| !known(y));
+            line.is_some_and(|y| {
+                let y = y + outside;
+                (0..view.cover.height() as i32).contains(&y) && view.cover.at(**x, y as usize) >= INK / 2.0
+            })
+        };
+        let share = columns.iter().filter(hidden).count() as f32 / columns.len().max(1) as f32;
+        return ((top || level) && rest <= 0.05 * s && share >= 0.92).then_some(rest + 0.03 * gap);
+    }
+    // Paper within the gap contradicts the curve.
     let empty = columns.iter().filter(|&&x| {
         let y = value(&c, x as f32 + 0.5 - end.0) as i32;
         let dark = |y: i32| (0..view.cover.height() as i32).contains(&y) && view.cover.at(x, y as usize) >= INK / 2.0;
@@ -600,13 +630,18 @@ fn within(a: &Stroke, b: &Stroke, written: bool, s: f32) -> bool {
 /// Joins the pieces of each curve and drops everything that is straight, too short or bent to both sides.
 fn arcs(view: &CleanStaff, taken: &Taken) -> Vec<Stroke> {
     let s = view.spacing;
+    let max_gap = if taken.old || view.written || view.is_coarse() {
+        GAP
+    } else {
+        HIDDEN_GAP
+    };
     let mut all = strokes(view, taken);
     for _ in 0..3 {
         let mut pairs = Vec::new();
         for i in 0..all.len() {
             for j in 0..all.len() {
                 if i != j
-                    && let Some(cost) = joint(view, &all[i], &all[j], taken.old)
+                    && let Some(cost) = joint(view, &all[i], &all[j], max_gap, taken.old)
                 {
                     pairs.push((cost, i, j));
                 }
