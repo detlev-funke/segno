@@ -431,6 +431,23 @@ pub fn check_rhythm(
         };
         (joined[k], joined[begin]) = (Some(fit), Some(fit));
     }
+    // A measure is only short if it is in all staves of the system: is there one that is full?
+    let full: Vec<(usize, usize)> = measures
+        .iter()
+        .filter(|m| {
+            let fills = |n: u32| fits(&m.events, n) || second_voice_pauses(&m.events, n);
+            let short = |n: u32| both_short(&m.events, n);
+            !rests_only(m) && length_of(&m.check).is_some_and(|n| fills(n) && !short(n))
+        })
+        .map(|m| (m.check.staff, m.check.measure))
+        .collect();
+    let full_elsewhere = |m: &MeasureCheck| {
+        let system = ranges.iter().find(|s| s.contains(&m.staff));
+        system.is_some_and(|s| {
+            full.iter()
+                .any(|(staff, k)| *k == m.measure && *staff != m.staff && s.contains(staff))
+        })
+    };
     let checks = measures.into_iter().zip(joined).map(|(m, joined)| {
         let fit = match length_of(&m.check) {
             _ if joined.is_some() => joined.unwrap_or(Fit::Wrong),
@@ -487,7 +504,7 @@ pub fn check_rhythm(
                 Fit::Corrected
             }
             Some(n)
-                if m.may_be_short && (m.check.sum < n || both_short(&m.events, n))
+                if m.may_be_short && !full_elsewhere(&m.check) && (m.check.sum < n || both_short(&m.events, n))
                     || second_voice_pauses(&m.events, n) =>
             {
                 Fit::Partial
