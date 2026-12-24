@@ -1107,7 +1107,28 @@ fn second_voice_pauses(events: &[Event], length: u32) -> bool {
     if !normal.is_empty() && cue.iter().map(|e| e.duration).sum::<u32>() == length {
         return fill(&normal, length) || main_voice_fills(&normal, length);
     }
-    main_voice_fills(events, length)
+    main_voice_fills(events, length) || small_voice(events, length)
+}
+
+/// Do small notes join two other voices in the middle of the measure and go on until its end?
+fn small_voice(events: &[Event], length: u32) -> bool {
+    let (cue, normal): (Vec<Event>, Vec<Event>) = events.iter().cloned().partition(|e| e.cue);
+    let rests = normal.iter().any(|e| e.stem.is_none());
+    let voices = [StemDirection::Up, StemDirection::Down].map(|d| normal.iter().filter(move |e| e.stem == Some(d)));
+    let sum = |voice: usize| voices[voice].clone().map(|e| e.duration).sum::<u32>();
+    let Some(main) = (0..2).find(|&v| sum(v) == length && (1..=length).contains(&sum(1 - v))) else {
+        return false;
+    };
+    let Some(first) = cue.first().filter(|_| !rests) else {
+        return false;
+    };
+    // They begin together with the nearest note of the main voice.
+    let nearest = voices[main]
+        .clone()
+        .min_by(|a, b| (a.x - first.x).abs().total_cmp(&(b.x - first.x).abs()));
+    let before = voices[main].clone().filter(|e| nearest.is_some_and(|n| e.x < n.x));
+    let begin: u32 = before.map(|e| e.duration).sum();
+    begin > 0 && begin + cue.iter().map(|e| e.duration).sum::<u32>() == length
 }
 
 /// Do the notes of one direction fill the measure, while the others only take part of it?
@@ -1327,6 +1348,15 @@ pub(crate) fn voices(events: &[Event], length: u32, staff: &Staff) -> Vec<Vec<us
         out.push(vec![third]);
         return out;
     }
+    if !fits(events, length) && !main_voice_fills(events, length) && small_voice(events, length) {
+        let of = |cue: bool| -> Vec<usize> { (0..events.len()).filter(|&i| events[i].cue == cue).collect() };
+        let normal = of(false);
+        let others: Vec<Event> = normal.iter().map(|&i| events[i].clone()).collect();
+        let mut out = voices(&others, length, staff);
+        out.iter_mut().flatten().for_each(|i| *i = normal[*i]);
+        out.push(of(true));
+        return out;
+    }
     let near = near(staff);
     // Notes that start later have to be further to the right.
     let contradictions = |second: &Vec<bool>| {
@@ -1415,6 +1445,23 @@ mod tests {
     #[test]
     fn dots_prolong() {
         assert_eq!([duration(4, 0), duration(4, 1), duration(4, 2)], [192, 288, 336]);
+    }
+
+    #[test]
+    fn small_notes_join_two_voices() {
+        let at = |x: f32, cue: bool, e: Event| Event { x, cue, ..e };
+        let (up, down) = (Some(StemDirection::Up), Some(StemDirection::Down));
+        let mut events = vec![
+            at(0.0, false, event(up, 2, 0)),
+            at(50.0, true, event(up, 4, 0)),
+            at(51.0, false, event(down, 4, 0)),
+            at(52.0, false, event(up, 2, 0)),
+            at(80.0, false, event(down, 4, 0)),
+            at(81.0, true, event(up, 4, 0)),
+        ];
+        assert!(second_voice_pauses(&events, WHOLE));
+        events.pop();
+        assert!(!second_voice_pauses(&events, WHOLE));
     }
 
     #[test]
