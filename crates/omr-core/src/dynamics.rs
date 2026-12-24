@@ -48,6 +48,8 @@ const MIN_TOUCHING: f32 = 0.6;
 const CLEF_WIDTH: f32 = 2.6;
 /// Stands for something that only looks like a mark.
 const NO_MARK: &str = "";
+/// No heads look that much like letters.
+const CLEAR: f32 = 0.75;
 
 /// Letter shape in one size, relative to its center.
 struct Letter {
@@ -298,6 +300,19 @@ fn has_stems(staff: &CleanStaff, blob: &Blob) -> bool {
         }
         count
     };
+    // Letters have holes or gaps everywhere.
+    const HEAD: (f32, f32) = (0.8, 0.5);
+    const BLACK: f32 = 0.88;
+    let (w, h) = ((HEAD.0 * s) as i32, (HEAD.1 * s) as i32);
+    let black = |from: f32, to: f32| {
+        let mut places =
+            (blob.y0 as i32..=blob.y1 as i32 - h).flat_map(|y| (from as i32..=to as i32 - w).map(move |x| (x, y)));
+        places.any(|(x, y)| cover.mean_in(x..x + w, y..y + h) >= BLACK)
+    };
+    let middle = (blob.x0 + blob.x1) / 2.0;
+    if !black(blob.x0, middle) || !black(middle, blob.x1) {
+        return false;
+    }
     let (up, down) = (blob.y0 - 0.1 * s, blob.y1 + 0.1 * s);
     stems(up - LENGTH * s, up) >= 2 || stems(down, down + LENGTH * s) >= 2
 }
@@ -327,7 +342,8 @@ fn on_staff(staff: &CleanStaff, ink: &BinaryImage, letters: &[Letter], index: us
             return None;
         }
         // The neighboring view may end right below the heads, so it has to know about them.
-        let (mark, score) = if mark.len() > 1 && !mark.contains('f') && has_stems(staff, blob) {
+        let doubtful = score < CLEAR && mark.len() > 1 && !mark.contains('f');
+        let (mark, score) = if doubtful && has_stems(staff, blob) {
             (NO_MARK.to_string(), f32::MAX)
         } else {
             (mark, score)
