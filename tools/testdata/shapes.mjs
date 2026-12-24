@@ -7,8 +7,8 @@ import createVerovioModule from 'verovio/wasm';
 import { VerovioToolkit } from 'verovio/esm';
 
 const tk = new VerovioToolkit(await createVerovioModule());
-const layer = (content, clef = 'clef.shape="G" clef.line="2"', meter = '') => `<mei xmlns="http://www.music-encoding.org/ns/mei" meiversion="5.0"><music><body><mdiv><score><scoreDef ${meter}><staffGrp>
-<staffDef n="1" lines="5" ${clef}/></staffGrp></scoreDef><section><measure><staff n="1"><layer n="1">${content}</layer></staff></measure></section></score></mdiv></body></music></mei>`;
+const layer = (content, clef = 'clef.shape="G" clef.line="2"', mark = '') => `<mei xmlns="http://www.music-encoding.org/ns/mei" meiversion="5.0"><music><body><mdiv><score><scoreDef><staffGrp>
+<staffDef n="1" lines="5" ${clef}/></staffGrp></scoreDef><section><measure><staff n="1"><layer n="1">${content}</layer></staff>${mark}</measure></section></score></mdiv></body></music></mei>`;
 const note = (more, oct = 4) => layer(`<note oct="${oct}" pname="b" ${more}/>`);
 const SHAPES = {
   whole: ['E0A2', note('dur="1"')],
@@ -27,6 +27,8 @@ const SHAPES = {
   clefG: ['E050', note('dur="4"')],
   clefF: ['E062', layer('<rest dur="4"/>', 'clef.shape="F" clef.line="4"')],
   clefC: ['E05C', layer('<rest dur="4"/>', 'clef.shape="C" clef.line="3"')],
+  segno: ['E047', layer('<rest dur="4"/>', undefined, '<repeatMark staff="1" tstamp="1" func="segno"/>')],
+  coda: ['E048', layer('<rest dur="4"/>', undefined, '<repeatMark staff="1" tstamp="1" func="coda"/>')],
 };
 const out = Object.entries(SHAPES).map(([name, [code, mei]]) => {
   if (!tk.loadData(mei)) throw new Error(`Verovio could not load ${name}`);
