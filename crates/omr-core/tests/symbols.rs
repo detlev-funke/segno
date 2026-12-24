@@ -496,6 +496,11 @@ fn lyrics() {
 }
 
 #[test]
+fn chords() {
+    check("chords");
+}
+
+#[test]
 fn piano() {
     check("piano");
 }
