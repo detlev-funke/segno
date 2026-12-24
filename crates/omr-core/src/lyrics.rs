@@ -157,17 +157,20 @@ impl Strip {
                 }
             }
             self.cut_line(&mut area, &mut p, s);
-            let covered = area.iter().filter(|&&i| hidden[i]).count() as f32 / area.len() as f32;
-            let (width, height) = (p.width() / s, p.height() / s);
-            // Letters can touch each other, but long thin strokes are something else.
-            let letter = covered < 0.3
-                && height < highest
-                && width < 6.0
-                && (width < 1.2 || height > 0.35)
-                && area.len() as f32 > 0.01 * s * s;
-            if letter {
-                area.iter().for_each(|&i| self.owner[i] = p.id);
-                self.pieces.push(p);
+            for area in self.cut_lines_apart(area, &p, highest * s, s) {
+                let p = self.piece(&area);
+                let covered = area.iter().filter(|&&i| hidden[i]).count() as f32 / area.len() as f32;
+                let (width, height) = (p.width() / s, p.height() / s);
+                // Letters can touch each other, but long thin strokes are something else.
+                let letter = covered < 0.3
+                    && height < highest
+                    && width < 6.0
+                    && (width < 1.2 || height > 0.35)
+                    && area.len() as f32 > 0.01 * s * s;
+                if letter {
+                    area.iter().for_each(|&i| self.owner[i] = p.id);
+                    self.pieces.push(p);
+                }
             }
         }
         // The soft edges belong to the letters as well.
@@ -181,6 +184,37 @@ impl Strip {
             around.find(|&j| self.owner[j] > 0).map_or(0, |j| self.owner[j])
         };
         self.owner = (0..w * h).map(near).collect();
+    }
+
+    /// The next piece, with these pixels.
+    fn piece(&self, area: &[usize]) -> Piece {
+        let columns = area.iter().map(|i| i % self.width);
+        let rows = area.iter().map(|i| i / self.width);
+        Piece {
+            x0: columns.clone().min().unwrap_or(0),
+            x1: columns.max().map_or(0, |x| x + 1),
+            y0: rows.clone().min().unwrap_or(0),
+            y1: rows.max().map_or(0, |y| y + 1),
+            id: self.pieces.len() as u32 + 1,
+        }
+    }
+
+    /// A `p` can touch a `k` in the text line below: cuts pieces that are too high at their thinnest row.
+    fn cut_lines_apart(&self, area: Vec<usize>, p: &Piece, highest: f32, s: f32) -> Vec<Vec<usize>> {
+        /// Ink in that row, in staff spacings.
+        const THIN: f32 = 0.5;
+        if !(highest..2.0 * highest).contains(&p.height()) {
+            return vec![area];
+        }
+        let mut rows = vec![0; p.y1 - p.y0];
+        area.iter().for_each(|i| rows[i / self.width - p.y0] += 1);
+        let inside = rows.len() * 3 / 10..rows.len() * 7 / 10;
+        let thinnest = inside.min_by_key(|&y| rows[y]).filter(|&y| rows[y] as f32 <= THIN * s);
+        let Some(row) = thinnest else {
+            return vec![area];
+        };
+        let (above, below): (Vec<usize>, Vec<usize>) = area.into_iter().partition(|i| i / self.width - p.y0 < row);
+        vec![above, below]
     }
 
     /// Removes a line at the end of a piece: the last letter of a word can touch the line that shows how long it is held.
@@ -206,10 +240,7 @@ impl Strip {
         }
         let end = p.x1 - thin;
         area.retain(|i| i % self.width < end);
-        (p.x1, p.y0, p.y1) = (end, usize::MAX, 0);
-        for &i in area.iter() {
-            (p.y0, p.y1) = (p.y0.min(i / self.width), p.y1.max(i / self.width + 1));
-        }
+        *p = self.piece(area);
     }
 
     /// Some pieces of a text line, scaled so that the letters have the usual size.
@@ -460,7 +491,7 @@ pub(crate) fn read_text(
             x0: c.x0,
             x1: c.x1,
             // No syllable begins like that, but a W can look like it.
-            text: c.text.replace("Vv", "W").replace("vv", "w"),
+            text: c.text.replace("Vv", "W").replace("vv", "w").replace("Vh", "Wh"),
             score: c.sure,
             hyphen: c.hyphen,
         };

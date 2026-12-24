@@ -192,8 +192,11 @@ fn possible(text: &str) -> bool {
 fn by_height(line: &Line, font: &Font, hits: &[Hit]) -> Option<String> {
     const SAME_SHAPE: &str = "cosvwxz";
     const DOTS: [(char, char); 3] = [('a', 'ä'), ('o', 'ö'), ('u', 'ü')];
-    // Their arms reach over the next letter.
-    let beside = |i: usize| i > 0 && "TFPVWYfr".contains(font.letters[hits[i - 1].letter].char);
+    // Their arms and serifs reach over the next letter.
+    let beside = |i: usize| {
+        let before = i.checked_sub(1).map(|i| font.letters[hits[i].letter].char);
+        before.is_some_and(|c| c.is_uppercase() || "fr".contains(c))
+    };
     let mut changed = false;
     let mut correct = |(i, h): (usize, &Hit)| {
         let old = font.letters[h.letter].char;
