@@ -1142,12 +1142,16 @@ pub fn explained(line: &Line, font: &Font, hits: &[Hit]) -> f32 {
 /// Verses of old songs and the most frequent words in German, English and Latin, split into syllables.
 const SYLLABLES: [&str; 2] = [include_str!("syllables.txt"), include_str!("words.txt")];
 
-/// All known syllables, without punctuation.
-pub fn known_syllables() -> impl Iterator<Item = &'static str> {
-    let all = SYLLABLES
+/// All known syllables, without punctuation, and whether each of them is a word.
+pub fn known_syllables() -> impl Iterator<Item = (&'static str, bool)> {
+    let words = SYLLABLES
         .iter()
-        .flat_map(|t| t.split(|c: char| !(c.is_alphabetic() || c == '\'')));
-    all.filter(|t| !t.is_empty())
+        .flat_map(|t| t.split(|c: char| !(c.is_alphabetic() || c == '\'' || c == '-')));
+    words.flat_map(|w| {
+        w.split('-')
+            .filter(|t| !t.is_empty())
+            .map(move |t| (t, !w.contains('-')))
+    })
 }
 
 /// Wider or narrower letters.

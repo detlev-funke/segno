@@ -7,7 +7,7 @@ use crate::letters::{
     read_as, read_level, rise, similar, stretched,
 };
 use crate::lyrics::{Chunk, Piece, Row, Strip, Sung, is_vowel};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 /// Paper beside a chunk, in x-heights.
 const MARGIN: f32 = 0.35;
@@ -146,38 +146,38 @@ pub(crate) fn typical(rows: &[Row]) -> f32 {
 }
 
 /// Syllables that occur in many songs are more likely than others.
-struct Known(BTreeSet<String>);
+struct Known(BTreeMap<String, bool>);
 
 const MARKS: &str = ",.!;:?";
 
 impl Known {
     /// They may explain so much less ink.
     const BONUS: f32 = 2.5;
-    /// Periods and commas have hardly more ink than any letter has to explain.
-    const MARK: f32 = 0.3;
+    /// The same for syllables that are only parts of words.
+    const PART: f32 = 1.5;
     /// Price of a syllable that no word has.
     const IMPOSSIBLE: f32 = 3.0;
 
     fn new() -> Known {
-        let mut all = BTreeSet::new();
-        for t in known_syllables() {
+        let mut all: BTreeMap<String, bool> = BTreeMap::new();
+        for (t, word) in known_syllables() {
             let t = t.replace('\'', "’");
             let mut chars = t.chars();
             let Some(first) = chars.next() else { continue };
-            all.insert(first.to_lowercase().chain(chars.clone()).collect());
-            all.insert(first.to_uppercase().chain(chars).collect());
+            *all.entry(first.to_lowercase().chain(chars.clone()).collect())
+                .or_default() |= word;
+            *all.entry(first.to_uppercase().chain(chars).collect()).or_default() |= word;
         }
         Known(all)
     }
 
     fn contains(&self, text: &str) -> bool {
-        self.0.contains(text.trim_end_matches(|c| MARKS.contains(c)))
+        self.0.contains_key(text.trim_end_matches(|c| MARKS.contains(c)))
     }
 
     fn bonus(&self, text: &str) -> f32 {
-        let mark = if text.ends_with(['.', ',']) { Known::MARK } else { 0.0 };
-        mark + if self.contains(text) {
-            Known::BONUS
+        if let Some(word) = self.0.get(text.trim_end_matches(|c| MARKS.contains(c))) {
+            if *word { Known::BONUS } else { Known::PART }
         } else if possible(text) {
             0.0
         } else {
@@ -566,25 +566,15 @@ impl Evidence {
     }
 }
 
-/// Another chunk with (almost) the same print
-#[derive(Clone, Copy)]
-struct Voter {
-    chunk: usize,
-    /// How much it counts
-    weight: f32,
-    /// In the same place of another line of the same system, where the text is the same in most cases
-    aligned: bool,
-}
-
-/// The chunks with (almost) the same print as each one. `system`: the one of each staff.
-fn equal_prints(strips: &[Strip], rows: &[Row], system: &[usize], x: f32) -> Vec<Vec<Voter>> {
+/// The chunks with (almost) the same print as each one, and how much they count. `system`: the one of each staff.
+fn equal_prints(strips: &[Strip], rows: &[Row], system: &[usize], x: f32) -> Vec<Vec<(f32, usize)>> {
     /// So many equal prints have a say.
     const VOTERS: usize = 6;
     let mut chunks: Vec<(usize, usize, &Chunk)> = Vec::new();
     for (k, r) in rows.iter().enumerate() {
         chunks.extend(r.chunks.iter().map(|c| (system[strips[r.strip].staff], k, c)));
     }
-    let mut voters: Vec<Vec<Voter>> = vec![Vec::new(); chunks.len()];
+    let mut voters: Vec<Vec<(f32, usize)>> = vec![Vec::new(); chunks.len()];
     for i in 0..chunks.len() {
         for j in 0..i {
             let ((s, r, a), (t, q, b)) = (&chunks[i], &chunks[j]);
@@ -595,28 +585,28 @@ fn equal_prints(strips: &[Strip], rows: &[Row], system: &[usize], x: f32) -> Vec
             let (low, high) = if aligned { (0.5, 0.75) } else { (0.7, 0.9) };
             let weight = ((likeness(&a.line, &b.line) - low) / (high - low)).clamp(0.0, 1.0);
             if weight > 0.0 {
-                let voter = |chunk: usize| Voter { chunk, weight, aligned };
-                voters[i].push(voter(j));
-                voters[j].push(voter(i));
+                voters[i].push((weight, j));
+                voters[j].push((weight, i));
             }
         }
     }
     for v in &mut voters {
-        v.sort_by(|a, b| b.weight.total_cmp(&a.weight));
+        v.sort_by(|a, b| b.0.total_cmp(&a.0));
         v.truncate(VOTERS);
     }
     voters
 }
 
 /// Chooses the text of each chunk, together with the chunks that look the same. `system`: the one of each staff.
-fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[Vec<Voter>], last_round: bool) {
+/// `equal`: those chunks with their weights.
+fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[Vec<(f32, usize)>], last_round: bool) {
     /// No equal print has a veto.
     const MAX_AGAINST: f32 = 6.0;
     let mut index: HashMap<char, usize> = HashMap::new();
     for (i, l) in font.letters.iter().enumerate() {
         index.entry(l.char).or_insert(i);
     }
-    let texts = Texts::new(known.0.iter().filter_map(|t| spelled(t, &index)).collect());
+    let texts = Texts::new(known.0.keys().filter_map(|t| spelled(t, &index)).collect());
     let chunks: Vec<&mut Chunk> = rows.iter_mut().flat_map(|r| &mut r.chunks).collect();
     let own: Vec<Vec<Reading>> = chunks
         .iter()
@@ -628,11 +618,11 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
         .collect();
     let mut chosen: Vec<(Vec<Hit>, f32, Evidence)> = Vec::new();
     for i in 0..chunks.len() {
-        let equal = equal[i].iter().filter(|v| !own[v.chunk].is_empty());
+        let equal = equal[i].iter().filter(|(_, j)| !own[*j].is_empty());
         // Everything that one of them can be
         let mut all: Vec<&str> = own[i].iter().map(|r| r.text.as_str()).collect();
-        for v in equal.clone() {
-            all.extend(own[v.chunk].iter().take(4).map(|r| r.text.as_str()));
+        for (_, j) in equal.clone() {
+            all.extend(own[*j].iter().take(4).map(|r| r.text.as_str()));
         }
         all.sort();
         all.dedup();
@@ -649,26 +639,22 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
             let found = found.filter(|f| by_height(line, font, &f.1).is_none());
             found.map_or((0.0, Vec::new()), |(_, hits)| (explained(line, font, &hits), hits))
         };
-        let core = |t: &str| t.trim_end_matches(|c| MARKS.contains(c)).to_string();
         // The ink decides for the others, and the bonus counts only once.
         let most = |k: usize| own[k].iter().map(|r| r.gain).fold(0.0, f32::max);
         let best = most(i);
         let mut results: Vec<(f32, f32, &str, Vec<Hit>)> = Vec::new();
         for text in all {
             let (own_gain, hits) = gain(i, text);
-            // Elsewhere, they only have a say in the letters: "la," is not "la" because most others have no comma.
-            let vote = |v: &Voter| {
-                let j = v.chunk;
-                let same = own[j].iter().filter(|r| !v.aligned && core(&r.text) == core(text));
-                same.map(|r| r.gain).fold(gain(j, text).0, f32::max) - most(j)
-            };
-            let votes = equal.clone().map(|v| v.weight * vote(v).max(-MAX_AGAINST));
+            let votes = equal
+                .clone()
+                .map(|&(w, j)| w * (gain(j, text).0 - most(j)).max(-MAX_AGAINST));
             let total = own_gain + known.bonus(text) + votes.sum::<f32>();
             if own_gain > best - MAX_LOSS && !hits.is_empty() {
                 results.push((total, own_gain, text, hits));
             }
         }
         results.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let core = |t: &str| t.trim_end_matches(|c| MARKS.contains(c)).to_string();
         let Some(first) = results.first() else {
             chosen.push((Vec::new(), 0.0, Evidence::default()));
             continue;
