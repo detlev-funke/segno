@@ -51,6 +51,8 @@ impl Rest {
 const VALUES: [u32; 5] = [1, 2, 4, 8, 16];
 /// Rests of a second voice move up or down by whole staff spacings.
 const REACH: i32 = 10;
+/// Small ones stand below the chords of the other voice.
+const SMALL_REACH: i32 = 13;
 
 /// Minimum quality of whole and half rests; the lower one holds where nothing else is printed.
 const MIN_BLOCK: f32 = 0.66;
@@ -75,6 +77,8 @@ fn find_alike(staves: &[CleanStaff], bars: &dyn Fn(usize) -> Vec<Barline>, old: 
     const START: f32 = 2.6;
     /// Small ones reach 0.92, letters 0.88.
     const MIN_SMALL: f32 = 0.9;
+    /// Below that, they count only if the measure needs them.
+    const MIN_DOUBTFUL_SMALL: f32 = 0.81;
     const SMALL: [f32; 6] = [0.55, 0.6, 0.65, 0.7, 0.75, 0.8];
     const MIN_OUTSIDE: i32 = 5;
     let usual = if old { MIN_OLD } else { MIN_LIKENESS };
@@ -122,8 +126,8 @@ fn find_alike(staves: &[CleanStaff], bars: &dyn Fn(usize) -> Vec<Barline>, old: 
             let clean = !old && !staff.written && !staff.is_coarse();
             let odd = (1 - REACH..REACH).step_by(2).filter(|_| clean);
             let odd = odd.flat_map(|step| sample.find(staff, step, from, usual, &bars(i)));
-            let outside = (-REACH..=REACH).filter(|step| clean && step.abs() >= MIN_OUTSIDE);
-            let outside = outside.flat_map(|step| small.find(staff, step, from, MIN_SMALL, &bars(i)));
+            let outside = (-SMALL_REACH..=SMALL_REACH).filter(|step| clean && step.abs() >= MIN_OUTSIDE);
+            let outside = outside.flat_map(|step| small.find(staff, step, from, MIN_DOUBTFUL_SMALL, &bars(i)));
             let mut more: Vec<Match> = odd.chain(outside.map(|m| Match { small: true, ..m })).collect();
             more.sort_by(|a, b| b.score.total_cmp(&a.score));
             for m in more {
@@ -131,7 +135,12 @@ fn find_alike(staves: &[CleanStaff], bars: &dyn Fn(usize) -> Vec<Barline>, old: 
                     let apart = (o.x - m.x).abs() >= 0.8 * (o.half_width + m.half_width);
                     !apart && o.y - o.above < m.y + m.below && o.y + o.below > m.y - m.above
                 };
-                if !found[i].iter().any(|o| clash(o) && o.score >= MIN_SHAPE) {
+                if m.small && m.score < MIN_SMALL {
+                    if !found[i].iter().any(clash) {
+                        let score = (MIN_SHAPE + MIN_DOUBTFUL) / 2.0;
+                        found[i].push(Match { symbol, score, ..m });
+                    }
+                } else if !found[i].iter().any(|o| clash(o) && o.score >= MIN_SHAPE) {
                     found[i].retain(|o| !clash(o));
                     let score = MIN_SHAPE + 2.0 * (m.score - usual).max(0.0);
                     found[i].push(Match { symbol, score, ..m });

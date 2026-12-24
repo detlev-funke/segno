@@ -402,7 +402,9 @@ impl Recognizer {
             for sign in signs {
                 starts[sign.staff] = starts[sign.staff].max(sign.view[2]);
             }
-            let rests: Vec<Rest> = known.rests.iter().chain(&late).cloned().collect();
+            // Doubtful small ones are mostly letters.
+            let own = late.iter().filter(|r| !r.cue);
+            let rests: Vec<Rest> = known.rests.iter().chain(own).cloned().collect();
             late.extend(rests_in_empty_measures(views, &known.barlines, &starts, &heads, &rests));
         }
         late.retain(|r| {
