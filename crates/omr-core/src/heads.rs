@@ -748,7 +748,12 @@ impl<'a> StaffFinder<'a> {
         }
         // The flag of a grace note runs beside its stem like the second stroke of an accidental, and the accidental of
         // the main note can be close to it.
-        let small: Vec<Stem> = strokes.iter().filter(|m| self.is_small_note(m)).copied().collect();
+        let mut small: Vec<Stem> = strokes.iter().filter(|m| self.is_small_note(m)).copied().collect();
+        if !known.old {
+            // So does the flag of the note before it.
+            let long = |m: &&Stem| m.bottom - m.top > 3.2 * self.s && self.is_flagged_note(m, known);
+            small.extend(strokes.iter().filter(long));
+        }
         stems.extend(small.iter().filter(|m| !stems.contains(m)).copied().collect::<Vec<_>>());
         stems.sort_by(|a, b| a.x.total_cmp(&b.x));
         stems.retain(|m| {
@@ -2277,12 +2282,37 @@ impl<'a> StaffFinder<'a> {
         let s = self.s;
         let length = |h: &NoteHead| h.tip.map_or(0.0, |t| (t.1 - h.view.1).abs() / s);
         let hollow = |h: &NoteHead| h.kind[0].value == HeadKind::Hollow;
+        // A letter below a note, whose own stem is only visible where the flags are
+        let all = found.clone();
+        for h in found.iter_mut() {
+            let below = h.tip.is_some_and(|t| t.1 > self.staff.step_y(-7));
+            if hollow(h) || h.stem != Some(StemDirection::Down) || h.step > -5 || !below || length(h) >= SHORT {
+                continue;
+            }
+            let x = h.view.0 + 0.55 * s;
+            let other = |o: &NoteHead| o.tip.is_some_and(|t| (t.0 - x).abs() < 0.4 * s) && o.stem != h.stem;
+            let rows = || (0..(2.4 * s) as usize).map(|i| h.view.1 - 0.8 * s - i as f32);
+            let dark = rows().filter(|&y| self.ink_at(x, y)).count();
+            if dark as f32 > 0.6 * rows().count() as f32 && !all.iter().any(other) {
+                h.stem = Some(StemDirection::Up);
+                h.tip = Some((x, h.view.1 - 3.2 * s));
+            }
+        }
         let all = found.clone();
         found.retain(|h| {
             // There is no text within the staff.
             let inside = self.staff.step_y(5)..self.staff.step_y(-5);
             let outside = h.tip.is_some_and(|t| !inside.contains(&t.1)) && (hollow(h) || h.step.abs() >= 7);
-            let twin = |o: &NoteHead| outside && unison(o, h, s) && length(h) < SHORT && length(o) >= LONG;
+            // Broken stems continue behind a gap.
+            let broken = || {
+                h.tip.is_some_and(|t| {
+                    let side = if t.1 > h.view.1 { 1.0 } else { -1.0 };
+                    let rows = (0..(1.5 * s) as usize).map(|i| t.1 + side * (s + i as f32));
+                    let dark = rows.clone().filter(|&y| self.ink_at(t.0, y)).count();
+                    dark as f32 > 0.8 * rows.count() as f32
+                })
+            };
+            let twin = |o: &NoteHead| outside && unison(o, h, s) && length(h) < SHORT && length(o) >= LONG && !broken();
             let beside = |o: &NoteHead| {
                 let apart = match (h.tip, o.tip) {
                     (Some(a), Some(b)) => (a.0 - b.0).abs() > 0.5 * s,
@@ -2794,6 +2824,14 @@ impl<'a> StaffFinder<'a> {
     }
 
     /// Adds a head unless there already is a better one in the same place.
+    /// Whether there is ink at the height `y` of a stem at `x`
+    fn ink_at(&self, x: f32, y: f32) -> bool {
+        let cover = &self.staff.cover;
+        let inside = y >= 0.0 && (y as usize) < cover.height() && x >= 1.0;
+        let columns = (x as usize).saturating_sub(1)..(x as usize + 3).min(cover.width());
+        inside && columns.into_iter().any(|x| cover.at(x, y as usize) >= 0.5)
+    }
+
     fn merge(&self, found: &mut Vec<NoteHead>, head: NoteHead) {
         let s = self.s;
         let clash = |k: &NoteHead| {
@@ -3417,10 +3455,19 @@ impl<'a> StaffFinder<'a> {
         if heads.iter().all(hollow)
             && let Some(first) = steep.iter().find(first)
         {
-            heads.push(NoteHead {
-                tip: Some(tip),
-                ..self.note(first, &self.steep, Some(direction))
-            });
+            // And its neighbor on the other side of the stem
+            let second = |h: &&Hit| {
+                let beside = (h.step - first.step).abs() == 1 && (h.x - first.x).abs() > 0.8 * s;
+                beside && h.score >= 0.85 && open(h) && heads.iter().all(|o| o.step != h.step)
+            };
+            let new: Vec<NoteHead> = std::iter::once(first)
+                .chain(steep.iter().filter(second))
+                .map(|h| NoteHead {
+                    tip: Some(tip),
+                    ..self.note(h, &self.steep, Some(direction))
+                })
+                .collect();
+            heads.extend(new);
             return;
         }
         let same = steep.len() == heads.len() && steep.iter().all(|h| heads.iter().any(|o| o.step == h.step));
