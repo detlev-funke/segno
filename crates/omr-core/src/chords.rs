@@ -1189,20 +1189,29 @@ fn without_text(groups: &[Group], read: &mut [Option<Reading>], min_score: f32) 
     /// A few words can stand beside them.
     const MIN_WORDS: usize = 4;
     const NEAR_GOOD: f32 = 0.8;
+    /// Words like "hin" look a bit like "hm", so that small letters count only if they fit well.
+    const CLEAR: f32 = 0.65;
+    let small = |r: &Reading| r.text.trim_start_matches('(').starts_with(char::is_lowercase);
     let good: Vec<bool> = read
         .iter()
-        .map(|r| r.as_ref().is_some_and(|r| r.score >= min_score))
+        .map(|r| {
+            r.as_ref()
+                .is_some_and(|r| r.score >= min_score && (r.score >= CLEAR || !small(r)))
+        })
         .collect();
     let keep = |i: usize| {
         let (g, mut own, mut other) = (&groups[i], 0, 0);
         let height = g.root().height();
         for (o, good) in groups.iter().zip(&good) {
             let beside = o.strip == g.strip && (o.root().y1 as f32 - g.root().y1 as f32).abs() < 0.5 * height;
-            if beside && (0.7..1.4).contains(&(o.root().height() / height)) {
+            // Words begin with lower letters, too, and are wider than the figures of fingerings.
+            let size = o.root().height() / height;
+            let wide = (o.x1 - o.x0) as f32 > height;
+            if beside && size < 1.6 && (size >= 0.7 || size >= 0.45 && wide) {
                 *(if *good { &mut own } else { &mut other }) += 1;
             }
         }
-        good[i] && (own >= other || other < MIN_WORDS)
+        good[i] && (own >= 2 * other || other < MIN_WORDS)
     };
     let kept: Vec<bool> = (0..groups.len()).map(keep).collect();
     // Beside a good one, less is enough.
