@@ -152,7 +152,7 @@ pub(crate) fn head_size(staves: &[CleanStaff]) -> (f32, bool) {
             ..StaffFinder::new(staff, 0, Vec::new(), &nothing)
         };
         let edges = SIZES.map(|size| Edge::new(size * staff.spacing));
-        for stem in without_accidentals(&finder.strokes(), staff.spacing) {
+        for stem in without_accidentals(&finder.strokes(), staff.spacing, true) {
             for h in finder.heads_on(&stem) {
                 let sharpness = |e: &Edge| (-2..=2).map(|dy| e.sharpness(staff, h.x, h.y, dy)).fold(-1.0, f32::max);
                 sums.iter_mut().zip(&edges).for_each(|(sum, e)| *sum += sharpness(e));
@@ -679,6 +679,8 @@ const MIN_WHOLE: f32 = 0.74;
 const MIN_OLD_WHOLE: f32 = 0.8;
 /// Cue size is rare and easily confused with parts of other symbols.
 const MIN_CUE: f32 = 0.86;
+/// Longest stem of a note that is small in spite of its blurred head.
+const SMALL_STEM: f32 = 3.2;
 /// Minimum ink coverage of the rim around the hole of half and whole notes.
 const MIN_RIM: f32 = 0.7;
 const MIN_STEEP_RIM: f32 = 0.65;
@@ -730,7 +732,7 @@ impl<'a> StaffFinder<'a> {
         let known = self.known;
         let mut found: Vec<NoteHead> = Vec::new();
         let strokes = self.strokes();
-        let mut stems = without_accidentals(&strokes, self.s);
+        let mut stems = without_accidentals(&strokes, self.s, known.old);
         if known.old {
             // The thick rim of a half note runs beside its stem like the second stroke of an accidental.
             let half = |m: &&Stem| {
@@ -777,6 +779,7 @@ impl<'a> StaffFinder<'a> {
         self.divide_voices(&mut chords);
         let mut wholes = wholes;
         if !known.old {
+            self.without_strokes_of_naturals(&mut chords);
             self.drop_flags_at_heads(&mut chords);
             self.halves_of_other_voice(&mut chords);
             self.halves_below_black(&mut chords);
@@ -972,6 +975,13 @@ impl<'a> StaffFinder<'a> {
                 }
             }
         }
+        if !known.old && !self.coarse {
+            let small = self.small_beside_others(&strokes, &found);
+            for head in small {
+                found.retain(|h| h.tip != head.tip);
+                self.merge(&mut found, head);
+            }
+        }
         if known.old {
             self.move_from_second(&mut found);
             let all = found.clone();
@@ -995,7 +1005,9 @@ impl<'a> StaffFinder<'a> {
             }
         }
         found.retain(|h| !self.on_barline(h.x));
-        found.retain(|h| h.score >= 0.9 || h.kind[0].value != HeadKind::Hollow || !self.inside_sign(h.x, h.y));
+        let hollow = |h: &NoteHead| h.score < 0.9 && h.kind[0].value == HeadKind::Hollow;
+        let small: Vec<(f32, f32)> = found.iter().filter(|h| h.size < 1.0).filter_map(|h| h.tip).collect();
+        found.retain(|h| !hollow(h) || !self.inside_sign(h.x, h.y, &small));
         if !known.old {
             self.divide_mixed_chords(&mut found);
         }
@@ -1217,6 +1229,11 @@ impl<'a> StaffFinder<'a> {
             return self.known.old;
         }
         let up = h.stem == Some(StemDirection::Up);
+        // See `small_instead`
+        let tip = h.tip.map_or(h.y, |t| t.1);
+        if !self.known.old && up && h.y - tip <= SMALL_STEM * self.s && self.ends_at(h.x, h.y, 1.35) {
+            return false;
+        }
         let score = |t: &Template| {
             let all = (-3..=3).map(|d| self.match_step(t, h.step, h.x + d as f32, up).score);
             all.fold(-1.0, f32::max)
@@ -2023,7 +2040,7 @@ impl<'a> StaffFinder<'a> {
             }
             let left = Some(self.match_step(t, step, stem.x - offset, true)).filter(good)?;
             // The stroke of a natural next to it can be that stem.
-            if self.white(&left, t) > MIN_HOLE && self.inside_sign(left.x, left.y) {
+            if self.white(&left, t) > MIN_HOLE && self.inside_sign(left.x, left.y, &[]) {
                 return None;
             }
             let right = Some(self.match_step(t, below, stem.x + offset, false)).filter(good)?;
@@ -2582,6 +2599,8 @@ impl<'a> StaffFinder<'a> {
             return false;
         }
         let kinds = white > MIN_HOLE && note.kind[0].value == HeadKind::Filled;
+        // There is no room for a head of usual size between the flags of a small note.
+        let kinds = kinds && (note.size >= 0.9 || head.size < 0.9);
         let shorter = (own - hy).abs() < (tip - ny).abs();
         let beside = (0.0..1.3 * self.s).contains(&(head.view.0 - x));
         let between = (hy - tip) * (hy - ny) < 0.0 && (hy - ny).abs() > 0.9 * self.s;
@@ -2621,12 +2640,152 @@ impl<'a> StaffFinder<'a> {
             && self.heads_on(stem).iter().any(sure)
     }
 
-    /// Hollow heads keep more distance to an accidental.
-    fn inside_sign(&self, x: f32, y: f32) -> bool {
+    /// The right stroke of a natural close to a black head looks like a stem on the wrong side, but it is short and goes
+    /// on beyond the head.
+    fn without_strokes_of_naturals(&self, chords: &mut [Chord]) {
+        const LONG: f32 = 3.2;
+        const MIN_BEYOND: f32 = 0.6;
+        let s = self.s;
+        let black = |h: &NoteHead| h.size == 1.0 && h.kind[0].value == HeadKind::Filled;
+        let single = |c: &Chord, way: StemDirection| match c.1.as_slice() {
+            [h] if black(h) && h.stem == Some(way) => Some((c.0, h.step, h.y)),
+            _ => None,
+        };
+        let up: Vec<_> = chords.iter().filter_map(|c| single(c, StemDirection::Up)).collect();
+        for c in chords.iter_mut() {
+            let Some((m, step, y)) = single(c, StemDirection::Down) else {
+                continue;
+            };
+            let own = |u: &&(Stem, i32, f32)| {
+                u.1 == step && (1.0 * s..2.0 * s).contains(&(u.0.x - m.x)) && u.0.bottom - u.0.top >= LONG * s
+            };
+            let short = m.bottom - m.top < LONG * s && y - m.top >= MIN_BEYOND * s;
+            if short && up.iter().any(|u| own(&u)) {
+                c.1.clear();
+            }
+        }
+    }
+
+    /// Blurred small heads look like usual ones, but end earlier.
+    fn small_instead(&self, stem: &Stem, heads: &mut [NoteHead]) {
+        let [h] = heads else { return };
+        let filled = h.kind[0].value == HeadKind::Filled;
+        let short = h.tip.is_some_and(|t| h.y - t.1 <= SMALL_STEM * self.s);
+        if h.size < 1.0 || !filled || !short || h.stem != Some(StemDirection::Up) {
+            return;
+        }
+        let x = stem.x - 0.55 * CUE_SIZE * self.s * self.staff.head_size;
+        let small = self.match_step(&self.cue, h.step, x, true);
+        if small.score > h.score && self.ends_at(small.x, small.y, 1.35) {
+            *h = NoteHead {
+                tip: h.tip,
+                ..self.note(&small, &self.cue, h.stem)
+            };
+        }
+    }
+
+    /// Is there white right on the far side of a small head on an upward stem? `reach`: how far, in halves of its width.
+    fn ends_at(&self, x: f32, y: f32, reach: f32) -> bool {
+        const MAX_INK: f32 = 0.4;
+        let size = CUE_SIZE * self.s * self.staff.head_size;
+        let (rx, ry) = (HEAD.0 * size, HEAD.1 * size);
+        let cover = &self.staff.cover;
+        let column = |d: i32| {
+            let rows = -(0.7 * ry) as i32..=(0.7 * ry) as i32;
+            let rows = rows.map(|dy| (y + dy as f32) as usize).filter(|&y| cover.known(y));
+            let ink: Vec<f32> = rows.map(|y| cover.at((x - d as f32).max(0.0) as usize, y)).collect();
+            ink.iter().sum::<f32>() / ink.len().max(1) as f32
+        };
+        ((1.05 * rx) as i32..=(reach * rx) as i32).any(|d| column(d) <= MAX_INK)
+    }
+
+    /// Small heads that the search on their stem missed, because an accidental, another small note or a slur is close to
+    /// them. White on their far side shows that they end there.
+    fn small_beside_others(&self, strokes: &[Stem], found: &[NoteHead]) -> Vec<NoteHead> {
+        const MIN_INSIDE: f32 = 0.92;
+        const MIN_SCORE: f32 = 0.84;
+        const MIN_LENGTH: f32 = 1.6;
+        /// How far a slur makes the stem longer.
+        const BEYOND: f32 = 1.5;
+        /// Distance to the main note. There can be a few other small notes between them.
+        const REACH: std::ops::Range<f32> = 0.9..4.6;
+        let (s, t) = (self.s, &self.cue);
+        let cover = &self.staff.cover;
+        let on = |m: &Stem, h: &NoteHead| h.tip.is_some_and(|tip| (tip.0 - m.x).abs() < 0.3 * s);
+        // A blurred black head can look hollow.
+        let doubtful = |h: &NoteHead| h.kind[0].value == HeadKind::Hollow && h.score < 0.8;
+        let is_free = |m: &Stem, x: f32, y: f32| {
+            let beside = |h: &NoteHead| {
+                let width = if h.size < 1.0 { 0.8 } else { 1.05 };
+                (h.x - x).abs() < width * s && (h.y - y).abs() < s
+            };
+            let main = |h: &NoteHead| REACH.contains(&((h.x - x) / s)) && (h.y - y).abs() < 3.0 * s && h.size == 1.0;
+            !found.iter().any(|h| beside(h) && !(on(m, h) && doubtful(h))) && found.iter().any(main)
+        };
+        let used = |m: &Stem| found.iter().any(|h| on(m, h) && !doubtful(h));
+        // The strokes of a sharp or natural; flags are on the right.
+        let second = |m: &Stem| {
+            strokes.iter().any(|o| {
+                let overlap = o.bottom.min(m.bottom) - o.top.max(m.top);
+                (0.25 * s..0.8 * s).contains(&(m.x - o.x)) && overlap > s
+            })
+        };
+        let offset = 0.55 * t.size * s * self.staff.head_size;
+        let mut out = Vec::new();
+        for m in strokes
+            .iter()
+            .filter(|m| !used(m) && !second(m) && !self.on_barline(m.x))
+        {
+            let x = m.x - offset;
+            let steps = self.steps.clone().filter(|&k| {
+                let y = self.staff.step_y(k);
+                y - m.top >= MIN_LENGTH * s && (-BEYOND * s..0.7 * s).contains(&(y - m.bottom))
+            });
+            let hits = steps.filter_map(|step| {
+                if x < self.first_x {
+                    return None;
+                }
+                let h = self.match_step(t, step, x, true);
+                if h.score < 0.6 {
+                    return None;
+                }
+                let inside = self.staff.cover_solid.mean(h.x, h.y, &t.inside);
+                let corners = cover.mean(h.x, h.y, &t.left_corners);
+                let score = inside - 0.35 * corners;
+                let page = self.staff.geometry.to_page(h.x, h.y);
+                let fits = inside >= MIN_INSIDE && score >= MIN_SCORE && self.ends_at(h.x, h.y, 1.75);
+                let clear = self.white(&h, t) <= MIN_HOLE && self.has_ledgers(&h, t) && !self.known.on_sign(page);
+                (fits && clear && is_free(m, h.x, h.y)).then_some(Hit { score, ..h })
+            });
+            if let Some(h) = hits.max_by(|a, b| a.score.total_cmp(&b.score)) {
+                // The other way round, a pale ledger line can speak against a usual head.
+                let usual = self.match_step(&self.normal, h.step, m.x - offset / t.size, true);
+                let (h, t) = if usual.score > h.score {
+                    (usual, &self.normal)
+                } else {
+                    (h, t)
+                };
+                out.push(NoteHead {
+                    tip: Some((m.x, m.top)),
+                    ..self.note(&h, t, Some(StemDirection::Up))
+                });
+            }
+        }
+        out
+    }
+
+    /// Hollow heads keep more distance to an accidental. The stem of a small note and the rim of the head after it look
+    /// like a flat.
+    fn inside_sign(&self, x: f32, y: f32, small: &[(f32, f32)]) -> bool {
+        const MIN_SURE: f32 = 0.45;
+        let is_stem = |a: &Accidental| {
+            let at = |t: &(f32, f32)| (t.0 - a.view[0]).abs() < 0.35 * self.s && t.1 < a.view[3];
+            a.score < MIN_SURE && a.kind == AccidentalKind::Flat && !a.manual && small.iter().any(at)
+        };
         let (x, y) = self.staff.geometry.to_page(x, y);
         let s = self.staff.staff.spacing_at(x);
         let near = |a: &Accidental| (a.x - x).abs() < 0.8 * s && (a.y - y).abs() < 0.8 * s;
-        !self.staff.written && self.known.accidentals.iter().any(near)
+        !self.staff.written && self.known.accidentals.iter().any(|a| near(a) && !is_stem(a))
     }
 
     fn on_barline(&self, u: f32) -> bool {
@@ -3118,7 +3277,20 @@ impl<'a> StaffFinder<'a> {
                     && more
                     && hits.iter().all(|h| h.score >= SURE)
                     && best.1.iter().all(|b| hits.iter().any(|h| h.step == b.step));
-                if whole || mean > best.0 + if single_cue { 0.1 } else { 0.0 } + if beam { 0.05 } else { 0.0 } {
+                // The white between two beams looks like a half note at the other end of the stem of a small note.
+                let printed = !self.known.old && !self.coarse;
+                let sure = best.0 >= SURE && best.1.iter().all(|h| h.size < 1.0 && h.stem != Some(direction));
+                if printed && sure && filled(HeadKind::Filled) && !best.1.is_empty() && t.size == 1.0 && hollow {
+                    continue;
+                }
+                let small = printed
+                    && t.size < 1.0
+                    && mean >= SURE
+                    && !hollow
+                    && filled(HeadKind::Hollow)
+                    && best.1.iter().all(|h| h.stem != Some(direction));
+                if whole || small || mean > best.0 + if single_cue { 0.1 } else { 0.0 } + if beam { 0.05 } else { 0.0 }
+                {
                     let tip = match direction {
                         StemDirection::Up => stem.top,
                         StemDirection::Down => stem.bottom,
@@ -3142,6 +3314,9 @@ impl<'a> StaffFinder<'a> {
         }
         if !self.known.old {
             self.steep_instead(stem, &mut best);
+            if !self.coarse {
+                self.small_instead(stem, &mut best.1);
+            }
         }
         if self.known.old {
             self.wide_instead(stem, &mut best.1);
@@ -4364,12 +4539,13 @@ impl<'a> StaffFinder<'a> {
 }
 
 /// Drops the strokes of sharps and naturals: two short ones close together.
-fn without_accidentals(strokes: &[Stem], s: f32) -> Vec<Stem> {
+fn without_accidentals(strokes: &[Stem], s: f32, old: bool) -> Vec<Stem> {
     let twins = |a: &Stem, b: &Stem| {
         let overlap = a.bottom.min(b.bottom) - a.top.max(b.top);
-        let short = |m: &Stem| m.bottom - m.top < 3.2 * s;
         // A stem and its flag run side by side too, but are not equally long.
         let shift = (a.top - b.top).abs().max((a.bottom - b.bottom).abs());
+        let longest = if shift < 0.35 * s && !old { 3.6 } else { 3.2 };
+        let short = |m: &Stem| m.bottom - m.top < longest * s;
         (0.3 * s..0.8 * s).contains(&(a.x - b.x).abs()) && overlap > 1.2 * s && shift < 0.8 * s && short(a) && short(b)
     };
     strokes

@@ -135,7 +135,7 @@ fn under_beam(last: &NoteHead, main: &NoteHead, s: f32) -> bool {
 /// Is there a stroke through the stem that rises to the right? A flag falls to the right.
 fn has_slash(view: &CleanStaff, h: &NoteHead) -> bool {
     /// Least share of ink along the stroke.
-    const MIN_INK: f32 = 0.6;
+    const MIN_INK: f32 = 0.57;
     const POINTS: usize = 8;
     let Some((x, tip)) = h.tip else {
         return false;
@@ -173,8 +173,10 @@ fn has_slash(view: &CleanStaff, h: &NoteHead) -> bool {
                     share(-0.36, -0.2, off)
                 }
             };
-            let clear = |off: f32| left(off).0 < 0.3;
-            let begins = left(0.0).1 >= POINTS / 4 && dark(left(0.0)) && clear(-0.33 * s) && clear(0.33 * s);
+            // Noise can be there as well, but is paler than the stroke.
+            let ink = left(0.0);
+            let clear = |off: f32| left(off).0 < (0.5 * ink.0).max(0.3);
+            let begins = ink.1 >= POINTS / 4 && dark(ink) && clear(-0.33 * s) && clear(0.33 * s);
             begins && dark(share(0.12, 0.4, 0.0)) && dark(share(0.4, 0.62, 0.0))
         })
     })

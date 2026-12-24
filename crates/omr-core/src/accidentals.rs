@@ -5,7 +5,7 @@
 
 use crate::barlines::Barline;
 use crate::glyphs;
-use crate::heads::NoteHead;
+use crate::heads::{NoteHead, StemDirection};
 use crate::shapes::{self, Match, Shapes, Symbol};
 use crate::symbols::CleanStaff;
 use serde::{Deserialize, Serialize};
@@ -76,8 +76,26 @@ pub fn detect_accidentals(staves: &[CleanStaff], barlines: &[Barline], old: bool
 /// Sets the accidentals of the heads and returns the signs that belong to a note, without those of the key
 /// signature. The others are letters of the lyrics, dots and the like, unless they were set by hand.
 pub fn assign_accidentals(heads: &mut [NoteHead], signs: Vec<Accidental>, staves: &[CleanStaff]) -> Vec<Accidental> {
+    const MIN_SURE: f32 = 0.45;
+    // The stem of a note with its dot looks like a flat.
+    let stems: Vec<(usize, f32, [f32; 2])> = heads
+        .iter()
+        .filter(|h| h.stem == Some(StemDirection::Up))
+        .filter_map(|h| h.tip.map(|t| (h.staff, t.0, [t.1, h.view.1])))
+        .collect();
+    let on_stem = |a: &Accidental| {
+        let s = staves[a.staff].spacing;
+        let at = |m: &(usize, f32, [f32; 2])| {
+            m.0 == a.staff
+                && (m.1 - a.view[0]).abs() < 0.35 * s
+                && m.2[0] < a.view[1] + s
+                && m.2[1] > a.view[3] - 1.5 * s
+        };
+        a.kind == AccidentalKind::Flat && a.score < MIN_SURE && !a.manual && stems.iter().any(at)
+    };
     signs
         .into_iter()
+        .filter(|a| !on_stem(a))
         .filter(|a| {
             let s = staves[a.staff].staff.spacing_at(a.x);
             // Signs of a chord can be staggered further to the left.
@@ -254,6 +272,8 @@ fn on_staff(staff: &CleanStaff, shapes: &Shapes, index: usize, bars: &[Barline])
 pub(crate) fn complete_at_graces(staves: &[CleanStaff], signs: &mut Vec<Accidental>, heads: &[NoteHead]) {
     const SIZES: [f32; 3] = [0.68, 0.75, 0.82];
     const MIN_SURE: f32 = 0.45;
+    /// A small sharp loses its thin strokes in blurred scans, but nothing else looks like it there.
+    const MIN_SHARP: f32 = 0.28;
     let is_small = |h: &NoteHead| h.size < 0.9 && h.stem.is_some() && !h.manual;
     if !heads.iter().any(is_small) {
         return;
@@ -294,8 +314,15 @@ pub(crate) fn complete_at_graces(staves: &[CleanStaff], signs: &mut Vec<Accident
             let columns = from as i32..to as i32;
             let found = KINDS
                 .iter()
-                .filter_map(|&k| best_sign(staff, shapes, k, h.step, MIN_SURE, columns.clone()));
-            if let Some(best) = found.max_by(|a, b| a.score.total_cmp(&b.score)) {
+                .filter_map(|&k| best_sign(staff, shapes, k, h.step, MIN_SHARP, columns.clone()));
+            let found = found.max_by(|a, b| a.score.total_cmp(&b.score)).filter(|a| {
+                let min = match a.kind {
+                    AccidentalKind::Sharp if is_small(h) => MIN_SHARP,
+                    _ => MIN_SURE,
+                };
+                a.score >= min
+            });
+            if let Some(best) = found.filter(|b| !signs.iter().any(|a| near(a) && a.score >= b.score)) {
                 signs.retain(|a| !near(a));
                 signs.push(Accidental { staff: i, ..best });
             }
