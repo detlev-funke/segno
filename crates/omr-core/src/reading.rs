@@ -305,7 +305,7 @@ fn possible(text: &str) -> bool {
 
 /// The text with those letters corrected that differ only in the ink above the small letters: capitals of the same shape
 /// and vowels with dots.
-fn by_height(line: &Line, font: &Font, hits: &[Hit]) -> Option<String> {
+fn by_height(line: &Line, font: &Font, hits: &[Hit], known: &Known) -> Option<String> {
     const SAME_SHAPE: &str = "cosvwxz";
     const DOTS: [(char, char); 3] = [('a', 'ä'), ('o', 'ö'), ('u', 'ü')];
     // Their arms and serifs reach over the next letter.
@@ -337,8 +337,10 @@ fn by_height(line: &Line, font: &Font, hits: &[Hit]) -> Option<String> {
         changed |= new != old;
         new
     };
-    let text = hits.iter().enumerate().map(&mut correct).collect();
-    changed.then_some(text)
+    let text: String = hits.iter().enumerate().map(&mut correct).collect();
+    // Letters of the line above can look like dots, so that no known word becomes an unknown one.
+    let old: String = hits.iter().map(|h| font.letters[h.letter].char).collect();
+    (changed && (known.contains(&text) || !known.contains(&old))).then_some(text)
 }
 
 /// Letters that look like others together.
@@ -470,6 +472,8 @@ fn split(
     const WIDE: f32 = 0.2;
     /// From words that touch each other to their notes, in staff spacings.
     const AT_NOTE: f32 = 1.0;
+    /// Hardly any syllable is wider, in x-heights.
+    const LONG: f32 = 8.0;
     /// So much farther from the notes may the words be if all of them are known.
     const KNOWN: f32 = 0.8;
     /// The same for each letter of the first word.
@@ -551,10 +555,11 @@ fn split(
         (left < AT_NOTE && right < AT_NOTE).then_some((price, (k, gap)))
     };
     let loose = || {
-        let one = |k: usize| k + 1 < letters.len() || rest[k];
-        let all = (2..letters.len())
-            .filter(|&k| again && first(k) && one(k))
-            .filter_map(begins);
+        // Otherwise it is only one word at two notes, unless it is very long or has a wide gap.
+        let long = c.x1 - c.x0 > LONG * X_HEIGHT * zoom;
+        let wide = |gap: (f32, f32)| gap.1 - gap.0 >= widest.max(WIDE * X_HEIGHT * zoom);
+        let all = (2..letters.len()).filter(|&k| again && first(k)).filter_map(begins);
+        let all = all.filter(|(_, (k, gap))| rest[*k] || k + 1 < letters.len() && (long || wide(*gap)));
         all.min_by(|a, b| a.0.total_cmp(&b.0)).map(|b| b.1)
     };
     let (k, gap) = loose()
@@ -647,7 +652,7 @@ fn readings(
         );
     }
     for hits in &mut found {
-        if let Some(text) = by_height(&c.line, font, hits)
+        if let Some(text) = by_height(&c.line, font, hits, known)
             && let Some(t) = spelled(&text, index)
             && let Some((_, other)) = read_as(&c.line, font, fits, &Texts::one(t), None, 1, 0.0).pop()
         {
@@ -804,7 +809,7 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
             let line = &chunks[k].line;
             let found = read_as(line, font, &fits[k], &Texts::one(spelling), None, 1, 0.0).pop();
             // A small letter where a capital is, or a vowel without its dots
-            let found = found.filter(|f| by_height(line, font, &f.1).is_none());
+            let found = found.filter(|f| by_height(line, font, &f.1, known).is_none());
             found.map_or((0.0, Vec::new()), |(_, hits)| (explained(line, font, &hits), hits))
         };
         let core = |t: &str| t.trim_end_matches(|c| MARKS.contains(c)).to_string();
