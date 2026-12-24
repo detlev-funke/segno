@@ -13,12 +13,17 @@ pub const BREATH: &str = ",";
 /// Searches all staves. The shape is a drop with a tail to the lower left, and nothing else is close to it.
 pub(crate) fn detect_breaths(staves: &[CleanStaff], rests: &[Rest], signs: &[Accidental]) -> Vec<Dynamic> {
     let mut out = Vec::new();
+    let mut pale = Vec::new();
     for (i, staff) in staves.iter().enumerate() {
         let s = staff.spacing;
         let all = areas(staff);
         // Printed ones are clearer, but can be right next to a head.
         let distance = if staff.written { 0.55 } else { 0.2 };
-        for (k, c) in all.iter().enumerate().filter_map(|(k, c)| Some((k, comma(staff, c)?))) {
+        let marks = all.iter().enumerate().filter_map(|(k, c)| match comma(staff, c) {
+            Some(c) => Some((k, c, 0)),
+            None => pale_comma(staff, c).map(|p| (k, c.clone(), p)),
+        });
+        for (k, c, others) in marks {
             let beside = |(n, o): (usize, &Component)| {
                 let gap = (o.left - c.right).max(c.left - o.right);
                 let level = (o.top - c.bottom).max(c.top - o.bottom);
@@ -36,7 +41,7 @@ pub(crate) fn detect_breaths(staves: &[CleanStaff], rests: &[Rest], signs: &[Acc
                 continue;
             }
             let zoom = staff.staff.spacing_at(page.0) / s;
-            out.push(Dynamic {
+            let mark = Dynamic {
                 mark: BREATH.into(),
                 staff: i,
                 x: page.0,
@@ -44,10 +49,78 @@ pub(crate) fn detect_breaths(staves: &[CleanStaff], rests: &[Rest], signs: &[Acc
                 half_width: c.width() / 2.0 * zoom,
                 half_height: c.height() / 2.0 * zoom,
                 score: 0.8,
-            });
+            };
+            match others {
+                0 => out.push(mark),
+                _ => pale.push((mark, others)),
+            }
         }
     }
+    // Singers breathe together, so that several pale ones are above each other.
+    let same = |a: &Dynamic, b: &Dynamic| {
+        let s = staves[a.staff].staff.spacing_at(a.x);
+        a.staff != b.staff && a.staff.abs_diff(b.staff) <= 3 && (a.x - b.x).abs() < 0.5 * s
+    };
+    let all: Vec<Dynamic> = out.iter().chain(pale.iter().map(|p| &p.0)).cloned().collect();
+    pale.retain(|(a, others)| all.iter().filter(|b| same(a, b)).count() >= *others);
+    out.extend(pale.into_iter().map(|p| p.0));
+    out.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
     out
+}
+
+/// In blurred prints, only the drop is dark. Its tail turns to the left below it, and there is white all around.
+/// Returns the number of other staves that need a mark at the same place.
+fn pale_comma(staff: &CleanStaff, c: &Component) -> Option<usize> {
+    const MIN_TAIL: f32 = 0.2;
+    /// Only a trace of it
+    const MIN_TRACE: f32 = 0.07;
+    const MAX_AROUND: f32 = 0.15;
+    let s = staff.spacing;
+    let (w, h) = (c.width() / s, c.height() / s);
+    let step = 2.0 * (staff.step_y(0) - c.center().1) / s;
+    let sized = (0.4..0.65).contains(&w) && (0.35..0.9).contains(&h) && c.filled() >= if h < 0.7 { 0.6 } else { 0.45 };
+    let after_clef = c.left > staff.geometry.from_page(staff.staff.x0, 0.0).0 + 3.0 * s;
+    if staff.written || staff.is_coarse() || !sized || !after_clef || !(5.0..14.0).contains(&step) {
+        return None;
+    }
+    let cover = &staff.cover;
+    // Darkest place of each row that is not at the height of a line, with its column
+    let darkest = |y: i32, x0: f32, x1: f32| -> Option<(f32, f32)> {
+        let known = y >= 0 && (y as usize) < cover.height() && cover.known(y as usize);
+        let columns = x0.max(0.0) as usize..(x1.max(0.0) as usize).min(cover.width());
+        let all = columns.map(|x| (cover.at(x, y as usize), x as f32));
+        known.then(|| all.fold((0.0, x0), |a, b| if b.0 > a.0 { b } else { a }))
+    };
+    // From the lower end of the dark part to the tip
+    let (top, middle) = (c.top, c.center().0);
+    let tail = (top + 0.45 * s) as i32..(top + 1.05 * s) as i32;
+    let tail: Vec<(f32, f32)> = tail
+        .filter_map(|y| darkest(y, c.left - 0.1 * s, c.right + 0.1 * s))
+        .collect();
+    let half = tail.len() / 2;
+    if half < 1 {
+        return None;
+    }
+    let mean =
+        |rows: &[(f32, f32)], f: &dyn Fn(&(f32, f32)) -> f32| rows.iter().map(f).sum::<f32>() / rows.len() as f32;
+    let (upper, lower) = tail.split_at(half);
+    let turns = mean(upper, &|r| r.1) - mean(lower, &|r| r.1) >= 0.05 * s && mean(upper, &|r| r.1) >= middle - 0.05 * s;
+    let dark = mean(upper, &|r| r.0) >= MIN_TAIL && mean(lower, &|r| r.0) >= 0.5 * MIN_TAIL;
+    let around = |x0: f32, x1: f32, y0: f32, y1: f32| {
+        let rows = (y0 as i32..y1 as i32).filter_map(|y| darkest(y, x0, x1));
+        rows.map(|r| r.0).fold(0.0, f32::max)
+    };
+    let (left, right) = (c.left - 0.7 * s, c.right + 0.7 * s);
+    let bottom = top + 1.1 * s;
+    let free = around(left, c.left - 0.25 * s, top, bottom) <= MAX_AROUND
+        && around(c.right + 0.25 * s, right, top, bottom) <= MAX_AROUND
+        && around(left, right, top - 0.5 * s, top - 0.2 * s) <= MAX_AROUND;
+    match (free, turns && dark) {
+        (true, true) => Some(1),
+        // Larger than a staccato dot
+        (true, false) if w >= 0.44 && h >= 0.38 && mean(upper, &|r| r.0) >= MIN_TRACE => Some(2),
+        _ => None,
+    }
 }
 
 fn areas(staff: &CleanStaff) -> Vec<Component> {
@@ -124,7 +197,7 @@ fn is_comma(staff: &CleanStaff, c: &Component) -> bool {
             && drop.0 >= 0.5
             && drop.1 >= 0.45
             && tail.1 <= 0.6 * drop.1
-            && start.2 - tip.2 >= 0.1
+            && start.2 - tip.2 >= 0.08
             && start.2 - drop.2 >= -0.02;
     }
     // Hand-drawn drops are often hooks, but the left edge of a flag is its straight stem.
