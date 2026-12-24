@@ -1048,6 +1048,7 @@ fn settle_pairs(strips: &[Strip], groups: &[Group], read: &mut [Option<Reading>]
     const MIN_CONTRAST: f32 = 0.07;
     const CLEAR: f32 = 0.13;
     const CLEAR_GROUP: f32 = 0.18;
+    const DIGIT_DRIFT: i32 = 6;
     struct Item {
         reading: usize,
         hit: usize,
@@ -1092,7 +1093,9 @@ fn settle_pairs(strips: &[Strip], groups: &[Group], read: &mut [Option<Reading>]
                 };
                 let line = cut(&strips[g.strip], &alone, r.baseline, zoom);
                 let best = |i: usize| {
-                    let places = (0..=2 * MARGIN).flat_map(|x| [-1, 0, 1].map(|dy| (x, dy)));
+                    // Digits are raised by different amounts, also within a print.
+                    let drift = if pair[0].is_ascii_digit() { DIGIT_DRIFT } else { 1 };
+                    let places = (0..=2 * MARGIN).flat_map(|x| (-drift..=drift).map(move |dy| (x, dy)));
                     let shape = &alphabet.shapes[i];
                     let places = places.filter(|p| p.0 + shape.letter.width <= line.width);
                     places
