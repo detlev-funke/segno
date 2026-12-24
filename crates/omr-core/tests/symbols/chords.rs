@@ -1,13 +1,16 @@
 //! Compares the chord symbols in the MusicXML output with the original score.
 
-use omr_core::{recognize, to_musicxml};
+use crate::pages::read;
+use omr_core::to_musicxml;
+use omr_testkit::parallel::parallel;
 use omr_testkit::score::{chord_symbols, difference};
-use omr_testkit::{CASES, FIXTURES, Page, load};
+use omr_testkit::{CASES, FIXTURES, load, println};
 
 /// Number of missing or wrong symbols and of wrong or invented ones.
-fn measure(label: &str, page: &Page) -> (usize, usize) {
+fn measure(name: &str, case: &str) -> (usize, usize) {
+    let (label, (page, result)) = (format!("{name}/{case}"), read(name, case));
     let truth = chord_symbols(&page.musicxml);
-    let found = chord_symbols(&to_musicxml(&recognize(&page.image)));
+    let found = chord_symbols(&to_musicxml(&result));
     let (missing, wrong) = difference(&truth, &found);
     println!(
         "{label:24} {:3} symbols: {} missing, {} wrong",
@@ -26,22 +29,10 @@ fn measure(label: &str, page: &Page) -> (usize, usize) {
     (missing.len(), wrong.len())
 }
 
-fn all(pages: Vec<(String, Page)>) -> Vec<(usize, usize)> {
-    std::thread::scope(|scope| {
-        let run = |(name, page): (String, Page)| scope.spawn(move || measure(&name, &page));
-        let all: Vec<_> = pages.into_iter().map(run).collect();
-        all.into_iter().map(|t| t.join().unwrap()).collect()
-    })
-}
-
 #[test]
 fn printed_chord_symbols() {
-    let page = load("chords");
-    let symbols = chord_symbols(&page.musicxml).len();
-    let errors = all(CASES
-        .iter()
-        .map(|(name, distort)| ((*name).into(), distort(page.clone())))
-        .collect());
+    let symbols = chord_symbols(&load("chords").musicxml).len();
+    let errors = parallel(CASES, |(case, _)| measure("chords", case));
     for (missing, wrong) in &errors {
         assert!(5 * missing <= symbols && 5 * wrong <= symbols);
     }
@@ -53,6 +44,6 @@ fn printed_chord_symbols() {
 #[test]
 fn nothing_is_invented() {
     let others = FIXTURES.iter().filter(|f| **f != "chords");
-    let errors = all(others.map(|f| ((*f).into(), load(f))).collect());
+    let errors = parallel(others, |f| measure(f, "clean"));
     assert!(errors.iter().all(|e| *e == (0, 0)));
 }

@@ -1,7 +1,8 @@
 //! Measures staff detection against the ground truth, on clean and distorted pages.
 
 use omr_core::{Binarization, DewarpOptions, Staff, Verticals, binarize, detect_staves, dewarp};
-use omr_testkit::{CASES, FIXTURES, Page, TruthStaff, load, load_real};
+use omr_testkit::parallel::parallel;
+use omr_testkit::{CASES, FIXTURES, Page, TruthStaff, load, load_real, println};
 
 struct Report {
     /// Mean and 99th percentile error in staff spacings.
@@ -58,14 +59,12 @@ fn compare(label: &str, page: &Page) -> Report {
 
 /// An error of 0.25 staff spacings could move a note to the neighboring step.
 fn check(name: &str) {
-    let mut failures = Vec::new();
-    for (case, distort) in CASES {
+    let failures = parallel(CASES, |(case, distort)| {
         let label = format!("{name}/{case}");
         let r = compare(&label, &distort(load(name)));
-        if r.mean >= 0.05 || r.p99 >= 0.15 || r.ends >= 0.3 {
-            failures.push(label);
-        }
-    }
+        (r.mean >= 0.05 || r.p99 >= 0.15 || r.ends >= 0.3).then_some(label)
+    });
+    let failures: Vec<String> = failures.into_iter().flatten().collect();
     assert!(failures.is_empty(), "not accurate enough: {failures:?}");
 }
 
@@ -93,7 +92,7 @@ fn ledger() {
 /// After straightening, the lines have to be exactly horizontal at their nominal positions.
 #[test]
 fn dewarped_lines_are_straight() {
-    for name in FIXTURES {
+    parallel(FIXTURES, |name| {
         let page = load(name).curl(40.0).rotate(2.0);
         let staves = detect(&page);
         let verticals = Verticals::estimate(&binarize(&page.image, Binarization::Auto), &staves);
@@ -114,7 +113,7 @@ fn dewarped_lines_are_straight() {
             let (x, y) = img.to_page(w as f32 / 2.0, img.line_y(0));
             assert!((staff.lines[0].y_at(x) - y).abs() < 0.1);
         }
-    }
+    });
 }
 
 /// Verified real pages: the same staves, lines shifted only minimally at most.

@@ -1,8 +1,10 @@
 //! Compares the lyrics in the MusicXML output with the original score.
 
+use crate::pages::read;
 use omr_core::{recognize, to_musicxml};
+use omr_testkit::parallel::parallel;
 use omr_testkit::score::{Lyric, lyrics};
-use omr_testkit::{CASES, Page, load, load_drafts, load_real};
+use omr_testkit::{CASES, Page, load_drafts, load_real, println};
 use std::collections::{BTreeMap, BTreeSet};
 
 struct Score {
@@ -30,11 +32,11 @@ fn distance<T: PartialEq>(a: &[T], b: &[T]) -> usize {
     row[b.len()]
 }
 
-fn measure(label: &str, page: &Page) -> Score {
+fn measure(label: &str, page: &Page, result: &omr_core::Page) -> Score {
     let truth = lyrics(&page.musicxml);
     // Not all verses are in every transcription.
     let verses: BTreeSet<&String> = truth.iter().map(|l| &l.verse).collect();
-    let mut found = lyrics(&to_musicxml(&recognize(&page.image)));
+    let mut found = lyrics(&to_musicxml(result));
     found.retain(|l| verses.contains(&l.verse));
     let lines = |all: &[Lyric]| {
         let mut out: BTreeMap<(String, usize), Vec<String>> = BTreeMap::new();
@@ -90,12 +92,9 @@ fn measure(label: &str, page: &Page) -> Score {
 
 #[test]
 fn printed_lyrics() {
-    let page = load("lyrics");
-    let run = |(name, distort): &(&str, omr_testkit::Distortion)| measure(name, &distort(page.clone()));
-    let run = &run;
-    let scores: Vec<Score> = std::thread::scope(|scope| {
-        let all: Vec<_> = CASES.iter().map(|case| scope.spawn(move || run(case))).collect();
-        all.into_iter().map(|t| t.join().unwrap()).collect()
+    let scores = parallel(CASES, |(case, _)| {
+        let (page, result) = read("lyrics", case);
+        measure(&format!("lyrics/{case}"), &page, &result)
     });
     let mean = |of: fn(&Score) -> f32| scores.iter().map(of).sum::<f32>() / scores.len() as f32;
     assert!(mean(|s| s.letters) < 0.1);
@@ -106,17 +105,17 @@ fn printed_lyrics() {
 /// Needs the private pages.
 #[test]
 fn real_lyrics() {
-    for (name, page) in load_real() {
-        let score = measure(&name, &page);
+    parallel(load_real(), |(name, page)| {
+        let score = measure(&name, &page, &recognize(&page.image));
         assert!(score.letters < 0.1 && score.misplaced < 0.1 && score.hyphens < 0.1);
-    }
+    });
 }
 
 /// Pages whose transcription nobody has verified yet.
 #[test]
 #[ignore = "only for development"]
 fn draft_lyrics() {
-    for (name, page) in load_drafts() {
-        measure(&name, &page);
-    }
+    parallel(load_drafts(), |(name, page)| {
+        measure(&name, &page, &recognize(&page.image));
+    });
 }

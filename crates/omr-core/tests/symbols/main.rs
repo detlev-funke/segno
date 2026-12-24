@@ -1,16 +1,21 @@
 //! Measures all symbols except the staves against the ground truth, with a single recognition per page.
 
+mod chords;
+mod lyrics;
+mod pages;
+
 use omr_core::corrections::Change;
 use omr_core::{
     Accidental, AccidentalKind, Articulation, ArticulationKind, Barline, BarlineKind, ClefKind, Corrections, Curve,
-    CurveKind, Dynamic, Fit, Grace, Hairpin, HairpinKind, HeadKind, NoteHead, Recognizer, Rest, Staff, to_musicxml,
+    CurveKind, Dynamic, Fit, Grace, Hairpin, HairpinKind, HeadKind, NoteHead, Recognizer, Rest, Staff, recognize,
+    to_musicxml,
 };
+use omr_testkit::parallel::parallel;
 use omr_testkit::score::{self, difference, notes};
 use omr_testkit::{
     CASES, FIXTURES, Page, TruthBar, TruthBarline, TruthCurve, TruthCurveKind, TruthGrace, TruthHead, TruthKind,
-    TruthSign, load, load_drafts, load_real,
+    TruthSign, load, load_drafts, load_real, println,
 };
-use std::sync::Mutex;
 
 #[derive(Default)]
 struct Score {
@@ -414,10 +419,8 @@ fn curve_errors(label: &str, page: &Page, result: &omr_core::Page) -> (usize, us
 }
 
 /// Photos can show other staves, such as handwritten ones. Like a user, this deletes them.
-fn recognize_staves_of(page: &Page) -> omr_core::Page {
-    let mut recognizer = Recognizer::new(&page.image);
+fn without_other_staves(page: &Page, result: omr_core::Page) -> omr_core::Page {
     let mut by_hand = Corrections::default();
-    let result = recognizer.run(&by_hand);
     let middle = |s: &Staff| ((s.x0 + s.x1) / 2.0, s.center_y((s.x0 + s.x1) / 2.0));
     let known = |s: &Staff| {
         let (x, y) = middle(s);
@@ -438,14 +441,12 @@ fn recognize_staves_of(page: &Page) -> omr_core::Page {
     if by_hand.staves.is_empty() {
         result
     } else {
-        recognizer.run(&by_hand)
+        Recognizer::new(&page.image).run(&by_hand)
     }
 }
 
-fn evaluate(label: &str, page: &Page) -> Score {
-    let start = std::time::Instant::now();
-    let result = recognize_staves_of(page);
-    let time = start.elapsed();
+fn evaluate(label: &str, page: &Page, result: omr_core::Page) -> Score {
+    let result = without_other_staves(page, result);
     let signature_errors = signature_errors(label, page, &result);
     let score_missing = score_missing(label, page, &result);
     let curve_errors = curve_errors(label, page, &result);
@@ -512,7 +513,7 @@ fn evaluate(label: &str, page: &Page) -> Score {
         }
     }
     println!(
-        "{label:32} recall {:.3}  precision {:.3}  kind {:.3}   ({} missing, {} spurious, {} wrong kind, {} wrong value)  {} ms",
+        "{label:32} recall {:.3}  precision {:.3}  kind {:.3}   ({} missing, {} spurious, {} wrong kind, {} wrong value)",
         score.recall(),
         score.precision(),
         score.kinds(),
@@ -520,7 +521,6 @@ fn evaluate(label: &str, page: &Page) -> Score {
         found.len(),
         wrong_kind.len(),
         wrong_values.len(),
-        time.as_millis(),
     );
     if std::env::var_os("OMR_VERBOSE").is_some() {
         missed.iter().for_each(|t| println!("   missing  {t:?}"));
@@ -575,13 +575,12 @@ fn check(name: &str) {
     } else {
         768
     };
-    let mut failures = Vec::new();
-    for (case, distort) in CASES {
+    let failures = parallel(CASES, |(case, _)| {
         let label = format!("{name}/{case}");
-        let page = distort(load(name));
-        let r = evaluate(&label, &page);
+        let (page, result) = pages::read(name, case);
+        let r = evaluate(&label, &page, omr_core::Page::clone(&result));
         let limits = limits(&label);
-        if r.recall() < limits.recall
+        let failed = r.recall() < limits.recall
             || r.precision() < 0.97
             || r.kinds() < 0.99
             || r.values() < limits.values
@@ -596,11 +595,10 @@ fn check(name: &str) {
             || r.curve_errors.0 as f32 > limits.curves * page.curves.len() as f32
             || r.curve_errors.1 > 2
             || r.score_missing > limits.score
-            || !r.rhythm_ok(length)
-        {
-            failures.push(label);
-        }
-    }
+            || !r.rhythm_ok(length);
+        failed.then_some(label)
+    });
+    let failures: Vec<String> = failures.into_iter().flatten().collect();
     assert!(failures.is_empty(), "not accurate enough: {failures:?}");
 }
 
@@ -660,8 +658,8 @@ fn real_pages() {
     if pages.is_empty() {
         println!("testdata/private is missing, skipping real pages");
     }
-    for (name, page) in pages {
-        let r = evaluate(&name, &page);
+    parallel(pages, |(name, page)| {
+        let r = evaluate(&name, &page, recognize(&page.image));
         assert!(
             r.recall() >= 0.99
                 && r.precision() >= 0.99
@@ -679,7 +677,7 @@ fn real_pages() {
                 && r.rhythm_ok(768),
             "{name}: not accurate enough"
         );
-    }
+    });
 }
 
 /// Only prints: `cargo test --test symbols -- --ignored --nocapture drafts`. With `OMR_CASES=clean,photo` also the
@@ -694,16 +692,8 @@ fn drafts() {
             pages.extend(FIXTURES.map(|f| (format!("{f}/{case}"), distort(load(f)))));
         }
     }
-    let pages = Mutex::new(pages);
-    let next = || pages.lock().unwrap().pop();
-    std::thread::scope(|scope| {
-        for _ in 0..4 {
-            scope.spawn(|| {
-                while let Some((name, page)) = next() {
-                    let r = evaluate(&name, &page);
-                    println!("{name}: output {:.1} % missing", 100.0 * r.score_missing);
-                }
-            });
-        }
+    parallel(pages, |(name, page)| {
+        let r = evaluate(&name, &page, recognize(&page.image));
+        println!("{name}: output {:.1} % missing", 100.0 * r.score_missing);
     });
 }

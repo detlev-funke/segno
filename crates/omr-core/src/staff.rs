@@ -433,9 +433,10 @@ impl<'a> Detector<'a> {
             && (x - end).abs() <= MAX_GAP * s
             && (x - known) * dir <= MAX_STEP * s
         {
-            let hits = self.lines_hit(x, |k| model.line(k, x), s);
+            let (lines, _) = model.lines(x);
+            let hits = self.lines_hit(x, |k| lines[k], s);
             // Solid black is a thick final barline at most, otherwise it is the table next to the sheet.
-            solid = if self.is_solid(x, model.line(0, x), model.line(LINES - 1, x)) {
+            solid = if self.is_solid(x, lines[0], lines[LINES - 1]) {
                 solid + 1.0
             } else {
                 0.0
@@ -534,9 +535,8 @@ impl<'a> Detector<'a> {
         for col in from..to {
             let xc = col as f32 + 0.5;
             let runs = self.runs.column(col);
-            let s = model.at(xc).1;
-            for (k, res) in residuals.iter_mut().enumerate() {
-                let want = model.line(k, xc);
+            let (lines, s) = model.lines(xc);
+            for (want, res) in lines.into_iter().zip(&mut residuals) {
                 let reach = 0.3 * s;
                 let first = runs.partition_point(|r| r.center() <= want - reach);
                 let nearest = runs[first..]
@@ -662,8 +662,20 @@ impl Model {
     }
 
     fn line(&self, k: usize, x: f32) -> f32 {
-        let (c, s) = self.at(x);
-        c + (k as f32 - 2.0) * s + self.deviation_at(k, x)
+        self.lines(x).0[k]
+    }
+
+    /// Heights of all lines at `x` and the staff spacing there.
+    fn lines(&self, x: f32) -> ([f32; LINES], f32) {
+        let (i, f) = self.locate(x);
+        let g = f.clamp(0.0, 1.0);
+        let center = self.center[i] + (self.center[i + 1] - self.center[i]) * f;
+        let spacing = self.spacing[i] + (self.spacing[i + 1] - self.spacing[i]) * g;
+        let line = |k: usize| {
+            let d = &self.deviation[k];
+            center + (k as f32 - 2.0) * spacing + (d[i] + (d[i + 1] - d[i]) * g)
+        };
+        (std::array::from_fn(line), spacing)
     }
 
     fn resample(&self, x0: f32, x1: f32, step: f32) -> Self {

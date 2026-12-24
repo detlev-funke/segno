@@ -3643,7 +3643,7 @@ impl<'a> StaffFinder<'a> {
                 let y = self.staff.step_y(k);
                 (y - free).abs() < min_free * s && y > stem.top - 0.3 * s && y < stem.bottom + 0.3 * s
             });
-            let mut at_tip = at_tip.map(|k| at_stem(k));
+            let mut at_tip = at_tip.map(at_stem);
             if at_tip.any(|h| h.score >= SURE && white(&h) > 0.35) {
                 return Vec::new();
             }

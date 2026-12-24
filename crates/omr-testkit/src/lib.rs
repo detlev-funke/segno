@@ -1,6 +1,7 @@
 //! Test pages with a known solution. Distortions apply to the image and the ground truth alike,
 //! so it is enough to check in the undistorted pages.
 
+pub mod parallel;
 pub mod score;
 
 use image::{GrayImage, Luma, imageops};
