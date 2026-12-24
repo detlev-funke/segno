@@ -503,7 +503,8 @@ pub fn check_rhythm(
     }
     // A whole note that fills the measure has no dot, that is the end of a slur.
     for h in heads.iter_mut().filter(|h| h.value == 1 && h.dots > 0 && !h.manual) {
-        if length_at(&pieces, h.staff) == Some(WHOLE) {
+        let length = local(h.staff, h.measure).or_else(|| length_at(&pieces, h.staff));
+        if length == Some(WHOLE) {
             h.dots = 0;
         }
     }

@@ -215,7 +215,7 @@ impl<'a> Writer<'a> {
         let printed = if centered { c.x } else { c.left + HEAD * s } - shift;
         let x = c.on.unwrap_or(printed);
         let measure = measure_index(&page.barlines, c.staff, x);
-        self.length = page.rhythm.length_at(c.staff).unwrap_or(self.length);
+        self.length = page.rhythm.length_in(c.staff, measure).unwrap_or(self.length);
         // Place and time of the notes and rests of all staves
         let mut events: Vec<(f32, u32)> = Vec::new();
         let system = page.systems.iter().find(|y| y.staves.contains(&c.staff));
