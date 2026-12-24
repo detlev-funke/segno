@@ -487,7 +487,7 @@ fn limits(label: &str) -> Limits {
             recall: 0.95,
             values: 0.92,
             curves: 0.47,
-            score: 0.19,
+            score: 0.2,
             accidentals: 5,
         },
         _ => usual,

@@ -59,12 +59,14 @@ pub(crate) fn mark_graces(views: &[CleanStaff], heads: &mut [NoteHead], accident
             // Without its flag, the stroke is still there in old prints.
             let short = |&k: &usize| (heads[k].value >= 8 || old && slash) && heads[k].stem.is_some();
             let short = group.iter().all(short);
-            // A beam never goes on to the main note.
-            let ends = !heads[group[count - 1]].beam;
-            if !short || !ends || count > MAX_NOTES || voices.contains(&first.measure) {
+            if !short || count > MAX_NOTES || voices.contains(&first.measure) {
                 continue;
             }
             let last = &heads[group[count - 1]];
+            // The beam of the notes before and after a grace note can lie right above its stem.
+            let before = own.iter().take_while(|&&k| k != group[0]).last().map(|&k| &heads[k]);
+            let within =
+                before.is_some_and(|b| b.beam && !small(b) && b.stem == first.stem && b.measure == first.measure);
             let sign = |m: &NoteHead| {
                 accidentals
                     .iter()
@@ -72,7 +74,10 @@ pub(crate) fn mark_graces(views: &[CleanStaff], heads: &mut [NoteHead], accident
             };
             let main = after.first().map(|&k| &heads[k]).filter(|m| {
                 let gap = MAX_GAP + if sign(m) { ACCIDENTAL } else { 0.0 };
-                m.measure == last.measure && !small(m) && m.view.0 - last.view.0 < gap * s
+                m.measure == last.measure
+                    && !small(m)
+                    && (slash || within || !under_beam(last, m, s))
+                    && m.view.0 - last.view.0 < gap * s
             });
             if main.is_some() {
                 let grace = if slash { Grace::Slash } else { Grace::Plain };
@@ -118,6 +123,12 @@ fn has_stub(view: &CleanStaff, h: &NoteHead) -> bool {
     let wide = |e: &f32| (usual + 0.2 * s..usual + 0.6 * s).contains(e);
     let above = extents.iter().position(|&e| e <= usual + 0.1 * s);
     above.is_some_and(|k| extents[k..].iter().filter(|e| wide(e)).count() as f32 >= 0.12 * s)
+}
+
+/// A beam never goes on from a grace note to its main note.
+fn under_beam(last: &NoteHead, main: &NoteHead, s: f32) -> bool {
+    let level = last.tip.zip(main.tip).is_some_and(|(a, b)| (a.1 - b.1).abs() < s);
+    last.beam && last.stem == main.stem && level
 }
 
 /// Is there a stroke through the stem that rises to the right? A flag falls to the right.
