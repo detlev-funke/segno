@@ -15,6 +15,7 @@ const EXAMPLES = [
   ['slurs.png', 'Piano with ties and slurs'],
   ['graces.png', 'Piano with grace notes'],
   ['marks.png', 'Piano with articulations'],
+  ['duet-1.png duet-2.png', 'Two pages with repeats'],
 ];
 const TOOLS = [
   ['', 'Select'],
@@ -28,6 +29,9 @@ const TOOLS = [
   ['lyrics', 'Lyrics'],
   ['chords', 'Chord symbol'],
   ['changes', 'Clef change'],
+  ['keychanges', 'Key change'],
+  ['endings', 'Ending 1, 2'],
+  ['jumps', 'Segno, coda, D.C.'],
   ['staves', 'Staff'],
 ];
 const HINTS = {
@@ -41,25 +45,33 @@ const HINTS = {
   lyrics: 'Click a note, then type its syllable.',
   chords: 'Click above the note where the chord begins, then type its name.',
   changes: 'Click where the other clef begins to apply.',
+  keychanges: 'Click into the first measure in the other key.',
+  endings: 'Click above the measure that is only played in some repetitions, then drag its ends.',
+  jumps: 'Click where the sign or the words belong. Choose which one it is in the panel.',
   staves: 'Drag from the left end of the top line to the right end of the bottom line.',
 };
 /** Larger images only take longer. */
 const MAX_SIDE = 3500;
 
 const $ = (id) => document.getElementById(id);
+/** What the browser did not store: it lasts until the page is closed. */
+const unstored = new Map();
 const read = (key, fallback) => {
   try {
-    return JSON.parse(localStorage.getItem(key)) ?? fallback;
+    return JSON.parse(unstored.get(key) ?? localStorage.getItem(key)) ?? fallback;
   } catch {
     return fallback;
   }
 };
 const write = (key, value) => {
+  const text = JSON.stringify(value);
   try {
-    localStorage.setItem(key, JSON.stringify(value));
+    localStorage.setItem(key, text);
+    unstored.delete(key);
     return true;
   } catch {
-    // Private windows may refuse storage; everything then lasts until the page is closed.
+    // Private windows may refuse it.
+    unstored.set(key, text);
     return false;
   }
 };
@@ -99,7 +111,7 @@ let stale = false;
 /** Name of the open file without its extension, for the download. */
 let name = '';
 /** Settings for the next new symbol: those of the last one. */
-const last = { notes: { value: 4, dots: 0 }, rests: { value: 4, dots: 0 }, accidentals: { kind: 'sharp' }, dynamics: { mark: 'mf' }, hairpins: { opens: true }, barlines: { kind: 'single' }, lyrics: { verse: 0 }, chords: { text: 'C' } };
+const last = { notes: { value: 4, dots: 0 }, rests: { value: 4, dots: 0 }, accidentals: { kind: 'sharp' }, dynamics: { mark: 'mf' }, hairpins: { opens: true }, barlines: { kind: 'single' }, lyrics: { verse: 0 }, chords: { text: 'C' }, keychanges: { key: 0 }, jumps: { kind: 'segno' } };
 
 function status(text, working = false) {
   $('status').textContent = text;
@@ -124,28 +136,74 @@ function begin(text) {
   return ++job;
 }
 
-/** Opens an image or the first page of a PDF. */
-async function open(blob) {
+/** Answers of the workers to questions other than for the open page. */
+const asked = new Map();
+let questions = 0;
+function ask(worker, message, transfer = []) {
+  const id = `ask-${++questions}`;
+  worker.postMessage({ ...message, id }, transfer);
+  return new Promise((ok, no) => asked.set(id, { ok, no }));
+}
+function answered(data) {
+  const { ok, no } = asked.get(data.id);
+  asked.delete(data.id);
+  if (data.error) no(new Error(data.error));
+  else ok(data);
+}
+const isPdf = async (blob) => new TextDecoder('latin1').decode(await blob.slice(0, 1024).arrayBuffer()).includes('%PDF-');
+
+/**
+ * Pages that belong together: { count, load: opens one of them, index: the one that is shown, read: those of which the
+ * worker knows the notes with all corrections }.
+ */
+let book = null;
+
+/** Opens images or a PDF and shows the first page. */
+async function open(files) {
   const id = begin('Reading the page…');
-  const start = new Uint8Array(await blob.slice(0, 1024).arrayBuffer());
-  if (id !== job) return;
-  if (new TextDecoder('latin1').decode(start).includes('%PDF-')) {
-    const file = await blob.arrayBuffer();
-    if (id !== job) return;
-    pages(0);
-    pdf ??= Object.assign(new Worker('pdf-worker.js'), { onmessage: ({ data }) => fromPdf(data), onerror: () => status(`${NO_PDF}.`) });
-    pdf.postMessage({ id, file }, [file]);
-    return;
-  }
-  let bitmap;
+  book = null;
+  pages();
   try {
-    bitmap = await createImageBitmap(blob);
-  } catch {
-    if (id === job) status('This file is not an image the browser can open. Try a PNG, JPEG or PDF.');
+    const next = await bookOf(files);
+    if (id !== job) return;
+    book = { ...next, read: new Set() };
+  } catch (e) {
+    if (id === job) status(e.message);
     return;
   }
-  if (id !== job) return;
-  pages(0);
+  pages();
+  openPage(0);
+}
+
+async function bookOf(files) {
+  for (const file of files) {
+    if (await isPdf(file)) return pdfBook(await file.arrayBuffer());
+  }
+  return { count: files.length, load: (index) => imagePage(files[index]) };
+}
+
+async function pdfBook(file) {
+  const failed = (e) => Promise.reject(new Error(`The PDF could not be read (${e.message}).`));
+  pdf ??= Object.assign(new Worker('pdf-worker.js'), {
+    onmessage: ({ data }) => answered(data),
+    onerror: () => [...asked.keys()].forEach((id) => answered({ id, error: 'its reader was not loaded' })),
+  });
+  const { pages: count } = await ask(pdf, { file }, [file]).catch(failed);
+  const load = async (index) => {
+    const { gray, width, height } = await ask(pdf, { index }).catch(failed);
+    const canvas = Object.assign(document.createElement('canvas'), { width, height });
+    const pixels = new ImageData(width, height);
+    for (let i = 0; i < gray.length; i++) pixels.data.set([gray[i], gray[i], gray[i], 255], 4 * i);
+    canvas.getContext('2d').putImageData(pixels, 0, 0);
+    return { canvas, gray, width, height };
+  };
+  return { count, load };
+}
+
+async function imagePage(blob) {
+  const bitmap = await createImageBitmap(blob).catch(() => {
+    throw new Error('This file is not an image the browser can open. Try a PNG, JPEG or PDF.');
+  });
   const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
   const [width, height] = [bitmap.width, bitmap.height].map((v) => Math.max(1, Math.round(v * scale)));
   const canvas = Object.assign(document.createElement('canvas'), { width, height });
@@ -156,40 +214,50 @@ async function open(blob) {
   const { data } = context.getImageData(0, 0, width, height);
   const gray = new Uint8Array(width * height);
   for (let i = 0; i < gray.length; i++) gray[i] = (data[4 * i] * 54 + data[4 * i + 1] * 183 + data[4 * i + 2] * 19) >> 8;
-  prepare({ canvas, blob, gray, width, height });
+  return { canvas, blob, gray, width, height };
 }
 
-const NO_PDF = 'The PDF could not be read';
 /** Shows the selection of pages if there are several. */
-function pages(count) {
-  $('pdfPage').hidden = count < 2;
+function pages() {
+  const count = book?.count ?? 0;
+  $('pdfPage').hidden = $('downloadAll').hidden = count < 2;
   $('pdfPage').replaceChildren(...Array.from({ length: count }, (_, i) => new Option(`Page ${i + 1} of ${count}`, i)));
+  offerAll();
 }
-function openPdfPage(index) {
+function offerAll() {
+  $('downloadAll').textContent = `Download all ${book?.count} pages`;
+  $('downloadAll').disabled = false;
+}
+/** Is this the first message for the worker about these pages? Then it forgets the ones before. */
+function isNew() {
+  const first = !book.known;
+  book.known = true;
+  return first;
+}
+
+async function openPage(index) {
+  const id = begin(book.count > 1 ? `Reading page ${index + 1}…` : 'Reading the page…');
+  book.index = index;
   $('pdfPage').value = index;
-  pdf.postMessage({ id: begin(`Reading page ${index + 1}…`), index });
-}
-function fromPdf(data) {
-  if (data.id !== job) return;
-  if (data.error) return status(`${NO_PDF} (${data.error}).`);
-  if (data.pages) {
-    pages(data.pages);
-    return openPdfPage(0);
+  $('download').textContent = book.count > 1 ? `Download page ${index + 1}` : 'Download MusicXML';
+  try {
+    const next = await book.load(index);
+    if (id === job) prepare(next);
+  } catch (e) {
+    if (id === job) status(e.message);
   }
-  const { gray, width, height } = data;
-  const canvas = Object.assign(document.createElement('canvas'), { width, height });
-  const pixels = new ImageData(width, height);
-  for (let i = 0; i < gray.length; i++) pixels.data.set([gray[i], gray[i], gray[i], 255], 4 * i);
-  canvas.getContext('2d').putImageData(pixels, 0, 0);
-  prepare({ canvas, gray, width, height });
 }
+
+const turnKey = (mark) => `${mark}:turn`;
+/** Corrections belong to the page as it is turned. */
+const keyOf = (mark, turns) => (turns ? `${mark}:${turns}` : mark);
 
 /** Lets the worker open the image, upright. */
 function prepare(next) {
   scan = { ...next, mark: fingerprint(next.gray, next.width, next.height) };
   busy = true;
   const { gray, width, height, mark } = scan;
-  worker.postMessage({ id: job, gray, width, height, turn: read(`${mark}:turn`, null) });
+  worker.postMessage({ id: job, gray, width, height, turn: read(turnKey(mark), null), index: book.index, clear: isNew() });
 }
 
 /** Shows the image, turned by quarters, and starts the recognition. */
@@ -212,8 +280,7 @@ async function present(turns) {
   url = URL.createObjectURL(shown);
   image.src = url;
   svg.setAttribute('viewBox', `0 0 ${size[0]} ${size[1]}`);
-  // Corrections belong to the page as it is turned.
-  key = turns ? `${mark}:${turns}` : mark;
+  key = keyOf(mark, turns);
   steps = read(key, []);
   worker.postMessage({ id, edits: steps.flat() });
 }
@@ -222,13 +289,15 @@ async function present(turns) {
 function turnPage() {
   if (!scan) return;
   const next = scan;
-  write(`${next.mark}:turn`, ((next.turns ?? 0) + 1) % 4);
+  write(turnKey(next.mark), ((next.turns ?? 0) + 1) % 4);
   begin('Turning the page…');
+  book.read.delete(book.index);
   prepare(next);
 }
 
 /** Reads the page again with the current corrections. */
 function recognize() {
+  book.read.delete(book.index);
   if (busy) {
     stale = true;
     return;
@@ -240,6 +309,7 @@ function recognize() {
 
 worker.onerror = () => status('The recognition could not be loaded. Reload the page to try again.');
 worker.onmessage = ({ data }) => {
+  if (asked.has(data.id)) return answered(data);
   if (data.id !== job) return;
   if (data.turns !== undefined) return present(data.turns);
   busy = false;
@@ -256,9 +326,41 @@ worker.onmessage = ({ data }) => {
   if (stale) {
     stale = false;
     recognize();
+  } else {
+    book.read.add(book.index);
   }
   show();
 };
+
+/** Reads the pages that were not read yet and saves the notes of all of them as one file. */
+async function downloadAll() {
+  const own = book;
+  const button = $('downloadAll');
+  button.disabled = true;
+  try {
+    for (;;) {
+      const index = Array.from({ length: own.count }, (_, i) => i).find((i) => !own.read.has(i));
+      if (index === undefined) break;
+      button.textContent = `Reading page ${index + 1} of ${own.count}…`;
+      const { gray, width, height } = await own.load(index);
+      if (own !== book) return;
+      const mark = fingerprint(gray, width, height);
+      const edits = [0, 1, 2, 3].map((turns) => read(keyOf(mark, turns), []).flat());
+      own.read.add(index);
+      await ask(worker, { gray, width, height, turn: read(turnKey(mark), null), index, edits, clear: isNew() }).catch((e) => {
+        own.read.delete(index);
+        throw new Error(`Page ${index + 1} could not be read (${e.message}).`);
+      });
+      if (own !== book) return;
+    }
+    const { musicxml } = await ask(worker, { count: own.count });
+    if (own !== book) return;
+    saveFile(musicxml, '');
+  } catch (e) {
+    if (own === book) status(e.message);
+  }
+  if (own === book) offerAll();
+}
 
 // ---- Corrections ----
 
@@ -317,6 +419,9 @@ const NEW = {
   barlines: (b) => ({ on: on(page, b.staff, b.x), kind: b.kind }),
   changes: (c) => ({ on: on(page, c.staff, c.x), clef: c.clef }),
   hairpins: (h) => ({ on: on(page, h.staff, h.from[0]), opens: h.opens, from: h.from, to: h.to }),
+  endings: (e) => ({ on: on(page, e.staff, (e.from[0] + e.to[0]) / 2), numbers: e.numbers, from: e.from, to: e.to, begins: e.begins, closed: e.closed }),
+  jumps: (j) => ({ on: on(page, j.staff, j.x), y: j.y, kind: j.kind }),
+  keychanges: (k) => ({ on: on(page, k.staff, k.x), key: k.key }),
   // The recognition knows notes by their place.
   curves: (c) => ({ tie: c.tie, above: c.above ?? null, from: center(c.from), to: center(c.to) }),
   lyrics: (l) => {
@@ -410,23 +515,48 @@ function add(layer, place) {
   if (layer === 'changes') item.clef = clefAt(page.staves[item.staff], item.x) === 'G2' ? 'F4' : 'G2';
   item.y ??= centerY(page.staves[item.staff], item.x);
   if (layer === 'hairpins') Object.assign(item, spread(item.staff, item.x, item.y));
+  if (layer === 'endings') Object.assign(item, bracket(item.staff, item.x, item.y));
   typing = layer === 'chords';
   commit([{ layer, at: null, new: NEW[layer](item) }], spot(layer, item));
 }
 
+/** Symbols that reach from one place to another. */
+const hasEnds = (layer) => layer === 'hairpins' || layer === 'endings';
 /** Shape of a new hairpin around a point. */
 function spread(staff, x, y) {
   const s = spacingAt(page.staves[staff], x);
   return { from: [x - 3 * s, y], to: [x + 3 * s, y], opening: 1.2 * s, opens: last.hairpins.opens, s, y };
 }
-/** Hairpin with one of its ends, or both of them, at another place. */
+/** Barlines and the ends of a staff, from left to right. */
+function bounds(staff) {
+  const [x0, x1] = ends(page.staves[staff]);
+  const bars = page.barlines.filter((b) => b.staff === staff).map((b) => b.x);
+  return [x0, ...bars, x1].sort((a, b) => a - b);
+}
+/** A new ending above the measure at a place. Its number follows that of the one before. */
+function bracket(staff, x, y) {
+  const all = bounds(staff);
+  const i = Math.min(Math.max(1, all.findIndex((b) => b > x)), all.length - 1);
+  const [from, to] = [[all[i - 1], y], [all[i], y]];
+  const before = page.endings.filter((e) => page.staves[e.staff].system <= page.staves[staff].system && (e.staff !== staff || e.to[0] < x)).at(-1);
+  const near = before && page.staves[staff].system - page.staves[before.staff].system < 2 && before.numbers.at(-1) === 1;
+  return { from, to, numbers: [near ? 2 : 1], begins: true, closed: true, x: (from[0] + to[0]) / 2, y, s: spacingAt(page.staves[staff], x) };
+}
+/** The ends of an ending are at barlines. */
+function snapped(item) {
+  const all = bounds(item.staff);
+  const [from, to] = [item.from, item.to].map(([x, y]) => [all.toSorted((a, b) => Math.abs(a - x) - Math.abs(b - x))[0], y]);
+  return { ...item, from, to, x: (from[0] + to[0]) / 2 };
+}
+/** Hairpin or ending with one of its ends, or both of them, at another place. */
 function pulled(item, end, dx, dy) {
   const [from, to] = [item.from, item.to].map(([x, y], i) => (end === undefined ? [x + dx, y + dy] : i === end ? [x + dx, y] : [x, y]));
   return { ...item, from, to, x: (from[0] + to[0]) / 2, y: (from[1] + to[1]) / 2 };
 }
-function reshape(item, next) {
+function reshape(layer, item, shape) {
+  const next = layer === 'endings' ? snapped(shape) : shape;
   if (next.to[0] - next.from[0] < next.s) return;
-  commit([replace('hairpins', item, { from: next.from, to: next.to })], spot('hairpins', next));
+  commit([replace(layer, item, { from: next.from, to: next.to })], spot(layer, next));
 }
 
 /** Changes that put the selected symbol at another place. */
@@ -437,8 +567,8 @@ function move({ staff, x, y, step, note, on: begin }) {
     if (page.notes[note]?.chord !== page.notes[item.note]?.chord) change({ note });
     return;
   }
-  if (layer === 'hairpins') {
-    reshape(item, pulled(item, undefined, x - item.x, y - item.y));
+  if (hasEnds(layer)) {
+    reshape(layer, item, pulled(item, undefined, x - item.x, y - item.y));
     return;
   }
   if (layer === 'chords') {
@@ -448,10 +578,10 @@ function move({ staff, x, y, step, note, on: begin }) {
   }
   const s = spacingAt(page.staves[staff], x);
   // Small movements to the side are not meant when a symbol is moved up or down.
-  const still = Math.abs(x - item.x) < 0.6 * s && !['barlines', 'changes'].includes(layer);
+  const still = Math.abs(x - item.x) < 0.6 * s && !['barlines', 'changes', 'keychanges'].includes(layer);
   const changes = { staff, x: still ? item.x : x };
   if (step !== undefined) changes.step = step;
-  if (layer === 'dynamics') changes.y = y;
+  if (layer === 'dynamics' || layer === 'jumps') changes.y = y;
   if (layer === 'notes' && !still) {
     // A note that is dropped on another one with the same value joins its chord.
     const other = page.notes.find((n) => n !== item && n.chord !== item.chord && n.staff === staff && Math.abs(n.x - x) < 0.8 * s);
@@ -889,7 +1019,7 @@ function markEngraved() {
   frame(target, page, selection);
   if (selection) element(target, selection.layer, selection.index)?.classList.add('on');
   if (selection?.layer === 'curves') curveElements(target, page, selection.index).forEach((e) => e.classList.add('on'));
-  if (['dynamics', 'hairpins', 'lyrics', 'chords'].includes(selection?.layer)) {
+  if (['dynamics', 'hairpins', 'lyrics', 'chords', 'endings', 'jumps', 'keychanges'].includes(selection?.layer)) {
     for (const [layer, i, e] of elements(target, page)) if (layer === selection.layer && i === selection.index) e.classList.add('on');
   }
   if (selection?.layer === 'barlines') {
@@ -953,7 +1083,7 @@ function nextProblem() {
 const DOUBTFUL = 50;
 /** Symbols that should be checked, the least certain first. */
 function doubtful() {
-  const layers = ['notes', 'rests', 'accidentals', 'curves', 'dynamics', 'hairpins', 'barlines', 'changes', 'lyrics', 'chords'];
+  const layers = ['notes', 'rests', 'accidentals', 'curves', 'dynamics', 'hairpins', 'barlines', 'changes', 'keychanges', 'endings', 'jumps', 'lyrics', 'chords'];
   const all = layers.flatMap((layer) => page[layer].map((item, index) => ({ layer, index, item })));
   const found = all.filter(({ layer, item }) => item.sure <= DOUBTFUL && !(isEngraved() && ['accidentals', 'changes'].includes(layer)));
   return found.sort((a, b) => a.item.sure - b.item.sure || a.item.staff - b.item.staff || a.item.x - b.item.x);
@@ -996,7 +1126,9 @@ function placeAt(layer, x, y) {
   }
   const s = page.staves[staff];
   const step = stepAt(s, x, y);
-  if (layer === 'barlines' || layer === 'changes') return { staff, x };
+  if (['barlines', 'changes', 'keychanges'].includes(layer)) return { staff, x };
+  if (layer === 'endings') return { staff: below(x, y, staff), x, ...bracket(below(x, y, staff), x, y) };
+  if (layer === 'jumps') return { staff, x, y, label: last.jumps.kind };
   if (layer === 'dynamics') return { staff, x, y, label: last.dynamics.mark };
   if (layer === 'hairpins') return { staff, x, ...spread(staff, x, y) };
   if (layer === 'chords') return { staff: below(x, y, staff), x, y, label: last.chords.text };
@@ -1008,14 +1140,15 @@ function placeAt(layer, x, y) {
 function moved(d, x, y) {
   const { layer, index } = d.target;
   const item = page[layer][index];
-  if (layer === 'hairpins') return pulled(item, d.end, x - d.x, y - d.y);
+  if (hasEnds(layer)) return pulled(item, d.end, x - d.x, y - d.y);
   const [px, py] = [item.x + x - d.x, item.y + y - d.y];
   if (layer === 'lyrics') {
     const note = hit(page, ['notes'], x, y, 14 * pixel())?.index ?? noteNear(item.staff, x);
     return { note, x, y, label: item.text };
   }
   const staff = page.staves[item.staff];
-  if (layer === 'barlines' || layer === 'changes') return { staff: item.staff, x: px };
+  if (['barlines', 'changes', 'keychanges'].includes(layer)) return { staff: item.staff, x: px };
+  if (layer === 'jumps') return { staff: item.staff, x: px, y: py, label: item.kind };
   if (layer === 'dynamics') return { staff: item.staff, x: px, y: py, label: item.mark };
   if (layer === 'chords') return { staff: item.staff, x: px, y: py, on: item.on + x - d.x, label: item.text };
   // Inside the lines of another staff, the symbol changes to that one.
@@ -1064,9 +1197,9 @@ svg.addEventListener('pointerdown', (e) => {
   // This tool only points at notes.
   if (tool === 'lyrics' && d.target?.layer === 'notes') d.movable = false;
   linking(d, e, tips, (i) => center(i));
-  if (d.target?.layer === 'hairpins') {
+  if (hasEnds(d.target?.layer)) {
     // Close to an end, only that end moves.
-    const { from, to } = page.hairpins[d.target.index];
+    const { from, to } = page[d.target.layer][d.target.index];
     const near = [from, to].map((p) => Math.abs(p[0] - x));
     if (Math.min(...near) < Math.min(14 * pixel(), 0.3 * (to[0] - from[0]))) d.end = near[0] < near[1] ? 0 : 1;
   }
@@ -1111,7 +1244,7 @@ svg.addEventListener('pointerup', (e) => {
       if (valid) commit([{ layer: 'staves', at: here(), new: frame }], stay());
     } else {
       select(d.target);
-      if (d.target.layer === 'hairpins') reshape(page.hairpins[d.target.index], moved(d, x, y));
+      if (hasEnds(d.target.layer)) reshape(d.target.layer, page[d.target.layer][d.target.index], moved(d, x, y));
       else move(moved(d, x, y));
     }
     return;
@@ -1198,6 +1331,8 @@ const paper = $('engraved');
 /** The engraving shows the current result, so that its symbols can be found on the page. */
 const current = () => page && paper.xml === page.musicxml;
 
+/** They have no step on the staff. */
+const FREE = ['dynamics', 'hairpins', 'barlines', 'chords', 'endings', 'jumps', 'keychanges'];
 /** Where the dragged symbol, or a new one, would go: on the screen and on the page. */
 function drop(d, x, y) {
   const { layer, index } = d.target;
@@ -1221,12 +1356,12 @@ function drop(d, x, y) {
     place.step = Math.round((-2 * (cy - line.y)) / line.s);
     place.y = centerY(page.staves[item.staff], place.x) + ((cy - line.y) / line.s) * spacingAt(page.staves[item.staff], place.x);
   }
-  const still = Math.abs(x - d.x) < 0.8 * place.line.s && layer !== 'barlines';
+  const still = Math.abs(x - d.x) < 0.8 * place.line.s && !['barlines', 'keychanges'].includes(layer);
   if (still) place.x = item.x;
   const shown = { ...place, x: still ? d.x + d.dx : cx, y: cy };
   if (layer === 'notes') shown.label = labelOf(page, place);
   if (layer === 'rests') place.step = shown.step = place.staff === item.staff ? item.step + 2 * Math.round((d.y - y) / place.line.s) : 0;
-  if (['dynamics', 'hairpins', 'barlines', 'chords'].includes(layer)) {
+  if (FREE.includes(layer)) {
     delete shown.step;
     delete place.step;
   }
@@ -1235,7 +1370,7 @@ function drop(d, x, y) {
     Object.assign(place, { on: still ? item.on : place.x, y: item.y });
     shown.label = item.text;
   }
-  if (['dynamics', 'hairpins'].includes(layer) && still && place.staff === item.staff && Math.abs(y - d.y) < place.line.s) place.y = item.y;
+  if (['dynamics', 'hairpins', 'endings', 'jumps'].includes(layer) && still && place.staff === item.staff && Math.abs(y - d.y) < place.line.s) place.y = item.y;
   return { place, shown };
 }
 
@@ -1257,8 +1392,8 @@ function fresh(layer, x, y) {
     return note === undefined ? null : { place: { note }, shown: { x, y, line: place.line, head: headAt(paper, note) } };
   }
   if (layer === 'rests') place.step = Math.abs(place.step) < 5 ? 0 : 2 * Math.round(place.step / 2);
-  const shown = { ...place, x, y, label: layer === 'notes' ? labelOf(page, place) : layer === 'dynamics' ? last.dynamics.mark : layer === 'chords' ? last.chords.text : '' };
-  if (['dynamics', 'hairpins', 'barlines', 'chords'].includes(layer)) delete shown.step;
+  const shown = { ...place, x, y, label: layer === 'notes' ? labelOf(page, place) : layer === 'dynamics' ? last.dynamics.mark : layer === 'chords' ? last.chords.text : layer === 'jumps' ? last.jumps.kind : '' };
+  if (FREE.includes(layer)) delete shown.step;
   return { place, shown };
 }
 
@@ -1441,24 +1576,29 @@ $('reset').addEventListener('click', () => {
   afterwards();
 });
 $('problem').addEventListener('click', nextProblem);
-$('download').addEventListener('click', () => {
+function saveFile(musicxml, part) {
   const link = document.createElement('a');
-  link.href = URL.createObjectURL(new Blob([page.musicxml], { type: 'application/vnd.recordare.musicxml+xml' }));
-  const part = $('pdfPage').hidden ? '' : `-page-${+$('pdfPage').value + 1}`;
+  link.href = URL.createObjectURL(new Blob([musicxml], { type: 'application/vnd.recordare.musicxml+xml' }));
   link.download = `${name || 'segno'}${part}.musicxml`;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 10000);
-});
+}
+$('download').addEventListener('click', () => saveFile(page.musicxml, book.count > 1 ? `-page-${book.index + 1}` : ''));
+$('downloadAll').addEventListener('click', downloadAll);
 
-async function example(file) {
+/** `files`: names of the pages, separated by spaces. */
+async function example(files) {
   const id = ++job;
-  name = file.replace(/\.\w+$/, '');
+  name = files.replace(/(-1)?\.\w+( .*)?$/, '');
   status('Loading the example…', true);
   try {
-    const response = await fetch(`examples/${file}`);
-    if (!response.ok) throw new Error(response.status);
-    const blob = await response.blob();
-    if (id === job) open(blob);
+    const all = files.split(' ').map(async (file) => {
+      const response = await fetch(`examples/${file}`);
+      if (!response.ok) throw new Error(response.status);
+      return response.blob();
+    });
+    const blobs = await Promise.all(all);
+    if (id === job) open(blobs);
   } catch {
     if (id === job) status('The example could not be loaded. Reload the page or open your own image.');
   }
@@ -1466,18 +1606,23 @@ async function example(file) {
 const own = new Option('Your page', '');
 own.hidden = true;
 $('example').append(own, ...EXAMPLES.map(([file, label]) => new Option(`Example: ${label}`, file)));
-const load = (blob) => {
-  name = (blob.name ?? '').replace(/\.\w+$/, '');
+/** Opens files of the user: several images are the pages of one piece. */
+function load(files) {
+  const all = [...files];
+  if (!all.length) return;
+  all.sort((a, b) => (a.name ?? '').localeCompare(b.name ?? '', undefined, { numeric: true }));
+  name = (all[0].name ?? '').replace(/\.\w+$/, '');
   $('example').value = '';
-  open(blob);
-};
+  open(all);
+}
 $('example').addEventListener('change', () => example($('example').value));
-$('pdfPage').addEventListener('change', () => openPdfPage(+$('pdfPage').value));
+$('pdfPage').addEventListener('change', () => openPage(+$('pdfPage').value));
 $('turn').addEventListener('click', turnPage);
 $('file').addEventListener('change', () => {
-  const [file] = $('file').files;
+  // The list is emptied together with the field.
+  const files = [...$('file').files];
   $('file').value = '';
-  if (file) load(file);
+  load(files);
 });
 addEventListener('dragover', (e) => {
   e.preventDefault();
@@ -1487,12 +1632,10 @@ addEventListener('dragleave', (e) => e.relatedTarget || $('main').classList.remo
 addEventListener('drop', (e) => {
   e.preventDefault();
   $('main').classList.remove('drag');
-  const [file] = e.dataTransfer.files;
-  if (file) load(file);
+  load(e.dataTransfer.files);
 });
 addEventListener('paste', (e) => {
-  const file = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith('image/') || f.type === 'application/pdf');
-  if (file) load(file);
+  load([...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith('image/') || f.type === 'application/pdf'));
 });
 addEventListener('resize', apply);
 image.addEventListener('load', apply);

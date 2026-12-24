@@ -12,11 +12,13 @@ const SIGNS = [
 const BARS = ['single', 'double', 'final', 'repeat start', 'repeat end', 'repeat end and start'];
 const MARKS = ['pppp', 'ppp', 'pp', 'p', 'mp', 'mf', 'f', 'ff', 'fff', 'ffff', 'sf', 'sfz', 'fz', 'fp', BREATH];
 const CLEFS = { G2: 'Treble', F4: 'Bass', C3: 'Alto', C4: 'Tenor', C1: 'Soprano', C2: 'Mezzo-soprano', F3: 'Baritone', G1: 'French violin' };
+const JUMPS = { segno: 'Segno (sign)', coda: 'Coda (sign)', 'To Coda': 'To Coda', Fine: 'Fine', 'D.C.': 'D.C.', 'D.C. al Fine': 'D.C. al Fine', 'D.C. al Coda': 'D.C. al Coda', 'D.S.': 'D.S.', 'D.S. al Fine': 'D.S. al Fine', 'D.S. al Coda': 'D.S. al Coda' };
 const METERS = ['C', 'C|', '2/2', '3/2', '4/2', '2/4', '3/4', '4/4', '5/4', '6/4', '7/4', '3/8', '6/8', '7/8', '9/8', '12/8'];
 const METER_NAMES = { C: 'C (common time)', 'C|': 'C with a stroke (cut time)' };
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 export const keyName = (key) => (key === 0 ? 'No sharps or flats' : plural(Math.abs(key), key > 0 ? 'sharp' : 'flat'));
+const KEYS = Array.from({ length: 15 }, (_, i) => [7 - i, keyName(7 - i)]);
 /** Duration in quarters, given in 768ths of a whole note. */
 const beats = (n) => plural(+(n / 192).toFixed(2), 'quarter');
 
@@ -192,6 +194,34 @@ export function inspector(page, selection, act) {
       ),
       row(button(`Delete ${item.opens ? 'crescendo' : 'diminuendo'}`, remove, 'delete')),
     ],
+    endings: () => {
+      const numbers = (text) => (text.match(/\d+/g) ?? []).map(Number);
+      const lefts = [
+        [true, 'Begins here'],
+        [false, 'Goes on from the line before'],
+      ];
+      const rights = [
+        [true, 'Has a hook'],
+        [false, 'Is open'],
+      ];
+      return [
+        heading('Ending', `${place(item)}. It is only played in these repetitions. Drag an end on the page to move it.`),
+        input('Numbers, such as 1, 2', item.numbers.join(', '), (text) => numbers(text).length && change({ numbers: numbers(text) })),
+        choice('Left end', lefts, item.begins, (begins) => change({ begins })),
+        choice('Right end', rights, item.closed, (closed) => change({ closed })),
+        row(button('Delete ending', remove, 'delete')),
+      ];
+    },
+    jumps: () => [
+      heading(JUMPS[item.kind], place(item)),
+      select('Sign or words', Object.entries(JUMPS), item.kind, (kind) => change({ kind })),
+      row(button('Delete sign', remove, 'delete')),
+    ],
+    keychanges: () => [
+      heading('Key change', `${place(item)}${item.announced ? '. It announces the key of the next line.' : '. For all staves that are played together.'}`),
+      select('Key signature', KEYS, item.key, (key) => change({ key: Number(key) })),
+      row(button('Delete key change', remove, 'delete')),
+    ],
     lyrics: () => {
       const note = page.notes[item.note];
       const where = `Staff ${item.staff + 1}${note ? `, sung to ${note.name}` : ', without a note'}`;
@@ -270,7 +300,6 @@ function staff(page, { index, measure }, act) {
   const item = page.staves[index];
   const problem = page.measures.find((m) => m.staff === index && m.measure === measure);
   const clefs = CLEFS[item.clef] ? CLEFS : { ...CLEFS, [item.clef]: item.clef };
-  const keys = Array.from({ length: 15 }, (_, i) => [7 - i, keyName(7 - i)]);
   const joints = [
     ['separate', 'Not connected'],
     ['system', 'Played together, other instrument'],
@@ -284,7 +313,7 @@ function staff(page, { index, measure }, act) {
       ),
     heading(`Staff ${index + 1}`, 'Drag its corners if the lines are not where they should be.'),
     select('Clef', Object.entries(clefs).map(([v, name]) => [v, `${name} clef`]), item.clef, (clef) => act.clef(clef, false)),
-    select('Key signature', keys, item.key, (key) => act.key(Number(key), false)),
+    select('Key signature', KEYS, item.key, (key) => act.key(Number(key), false)),
     page.staves.length > 1 && row(button('Use clef and key for all lines', () => act.everywhere(item.clef, item.key))),
     index + 1 < page.staves.length && select('Staff below', joints, item.joint, act.joint),
     row(button('Delete staff', act.remove, 'delete')),

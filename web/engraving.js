@@ -31,10 +31,31 @@ function chordOf(root, page, g) {
   const e = g.closest('.measure');
   const [, system, index] = e.id.split('-').map(Number);
   const order = (a, b) => a.staff - b.staff || a.time - b.time;
-  const shown = [...e.querySelectorAll('.harm, .dir')].map((g) => ({ g, staff: Number(g.dataset.staff), time: Number(g.dataset.tstamp) }));
+  const text = [...e.querySelectorAll('.harm, .dir')].filter((g) => jumpOf(page, g) < 0);
+  const shown = text.map((g) => ({ g, staff: Number(g.dataset.staff), time: Number(g.dataset.tstamp) }));
   const own = page.chords.flatMap((c, i) => (page.staves[c.staff].system === system && c.measure === index ? [{ i, staff: c.staff, time: c.onset }] : []));
-  if (shown.length !== own.length) return -1;
-  return own.sort(order)[shown.sort(order).findIndex((o) => o.g === g)].i;
+  const place = shown.sort(order).findIndex((o) => o.g === g);
+  return shown.length === own.length && place >= 0 ? own.sort(order)[place].i : -1;
+}
+
+/** Order of the measures of a page, as [system, index within the line]. */
+const placeOf = (g) => g.closest('.measure').id.split('-').slice(1).map(Number);
+const letters = (text) => text.replace(/\s/g, '');
+
+/** Sign or words that an engraved element stands for, or -1. Words have no id of their own. */
+function jumpOf(page, g) {
+  if (g.id.startsWith('jump-')) return Number(g.id.split('-')[1]);
+  const [system, index] = placeOf(g);
+  const text = letters(g.textContent);
+  return page.jumps.findIndex((j) => page.staves[j.staff].system === system && j.measure === index && letters(j.kind) === text);
+}
+
+/** The ending of the page that an engraved bracket stands for: the one above the same measure. */
+function endingOf(root, page, g) {
+  const [x, y] = middle(g.getBoundingClientRect());
+  const found = closest(root, page, x, y)?.measure;
+  if (!found) return -1;
+  return page.endings.findIndex((e) => page.staves[e.staff].system === found.system && e.measure <= found.index && found.index <= e.last);
 }
 
 /** Engraved syllable at a point, or null. */
@@ -195,15 +216,27 @@ export function hitEngraved(root, page, x, y, reach) {
       const r = b.getBoundingClientRect();
       return x > r.left - reach - 2 && x < r.right + reach + 2 && y > r.top && y < r.bottom;
     });
-  const g = near.map((n) => n.closest('[id^="note-"], [id^="rest-"], .barLine, .dynam, .breath, .hairpin, .harm, .dir, .clef, .keySig, .meterSig')).find(Boolean) ?? bar();
+  const g = near.map((n) => n.closest('[id^="note-"], [id^="rest-"], .barLine, .dynam, .breath, .hairpin, .harm, .dir, .repeatMark, .voltaBracket, .clef, .keySig, .meterSig')).find(Boolean) ?? bar();
   if (!g) return null;
   const box = g.getBoundingClientRect();
   if (g.id.startsWith('note-') || g.id.startsWith('rest-')) {
     return { layer: g.id.startsWith('note') ? 'notes' : 'rests', index: Number(g.id.split('-')[1]), box: core(g) };
   }
+  if (g.matches('.dir, .repeatMark')) {
+    const index = jumpOf(page, g);
+    if (index >= 0) return { layer: 'jumps', index, box };
+  }
+  if (g.matches('.voltaBracket')) {
+    const index = endingOf(root, page, g);
+    return index < 0 ? null : { layer: 'endings', index, box };
+  }
   const found = closest(root, page, x, y);
   if (!found) return null;
   const { measure: m, line } = found;
+  if (g.matches('.keySig')) {
+    const index = keyChangeOf(page, m);
+    if (index >= 0) return { layer: 'keychanges', index, box };
+  }
   if (g.matches('.barLine')) {
     const bars = page.barlines.flatMap((b, index) => (b.staff === line.staff ? [{ x: b.x, index }] : [])).sort((a, b) => a.x - b.x);
     const own = bars[measure(page, g.closest('.measure')).index];
@@ -223,6 +256,9 @@ export function hitEngraved(root, page, x, y, reach) {
   }
   return { layer: 'staves', index: line.staff, measure: m.index, box };
 }
+
+/** The change of the key at the beginning of a measure, or -1. */
+const keyChangeOf = (page, m) => page.keychanges.findIndex((k) => !k.announced && k.measure === m.index && page.staves[k.staff].system === m.system);
 
 /** The hairpin of the page that an engraved one stands for. Over a line break, it has one element in each line. */
 function hairpinAt(root, page, g) {
@@ -279,6 +315,19 @@ export function* elements(root, page) {
     const i = chordOf(root, page, g);
     if (i >= 0) yield ['chords', i, g];
   }
+  for (const g of root.querySelectorAll('.dir, .repeatMark')) {
+    const i = jumpOf(page, g);
+    if (i >= 0) yield ['jumps', i, g];
+  }
+  for (const g of root.querySelectorAll('.voltaBracket')) {
+    const i = endingOf(root, page, g);
+    if (i >= 0) yield ['endings', i, g];
+  }
+  for (const g of root.querySelectorAll('.measure[id^="bar-"] .keySig')) {
+    const [system, index] = placeOf(g);
+    const i = keyChangeOf(page, { system, index });
+    if (i >= 0) yield ['keychanges', i, g];
+  }
   for (const g of root.querySelectorAll('.dynam, .breath')) {
     const i = dynamicAt(root, page, g);
     if (i >= 0) yield ['dynamics', i, g];
@@ -319,7 +368,7 @@ export function preview(layer, root, item) {
       svg.append(el('line', { x1: cx - 1.1 * s, x2: cx + 1.1 * s, y1: ly, y2: ly }));
     }
   } else {
-    const [w, h] = { rests: [0.5 * s, s], hairpins: [3 * s, 0.6 * s] }[layer] ?? [1.2 * s, 0.8 * s];
+    const [w, h] = { rests: [0.5 * s, s], hairpins: [3 * s, 0.6 * s], endings: [5 * s, 0.6 * s], keychanges: [s, 2 * s] }[layer] ?? [1.2 * s, 0.8 * s];
     svg.append(el('rect', { x: cx - w, y: cy - h, width: 2 * w, height: 2 * h, rx: 3 }));
   }
   if (label) svg.append(el('text', { x: cx + 1.4 * s, y: cy - s, 'font-size': Math.max(14, 1.6 * s), class: 'label' }, label));

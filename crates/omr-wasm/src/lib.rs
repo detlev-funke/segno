@@ -5,8 +5,8 @@ mod edits;
 use image::GrayImage;
 use omr_core::{
     AccidentalKind, ArticulationKind, BarlineKind, Clef, ClefKind, Corrections, CurveKind, Fit, Grace, HairpinKind,
-    HeadKind, MeterSymbol, Page, Recognizer, Staff, StemDirection, chord_places, confidence, harmony, is_german,
-    sounds, to_musicxml, turned, turns,
+    HeadKind, MeterSymbol, Page, Recognizer, Staff, StemDirection, chord_places, confidence, document_to_musicxml,
+    harmony, instruments, is_german, sounds, to_musicxml, turned, turns,
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -14,7 +14,12 @@ use std::cell::RefCell;
 // The names of the exports must not collide with functions of the C library such as `open`.
 thread_local! {
     static INPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-    static PAGE: RefCell<Option<Recognizer>> = const { RefCell::new(None) };
+    /// The open page and its number.
+    static PAGE: RefCell<(usize, Option<Recognizer>)> = const { RefCell::new((0, None)) };
+    /// The one that is open while another page is read.
+    static ASIDE: RefCell<(usize, Option<Recognizer>)> = const { RefCell::new((0, None)) };
+    /// Last result of each page, for the whole document.
+    static PAGES: RefCell<Vec<Option<Page>>> = const { RefCell::new(Vec::new()) };
     static RESULT: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
@@ -28,17 +33,50 @@ pub extern "C" fn page_input(len: usize) -> *mut u8 {
     })
 }
 
-/// Opens the image written to [`page_input`], turned by `turn` quarters clockwise or, if that is negative, until the
-/// staves are upright. Returns the number of quarter turns.
+/// Opens the image written to [`page_input`] as page `index` of the document, turned by `turn` quarters clockwise or, if
+/// that is negative, until the staves are upright. Returns the number of quarter turns.
 #[unsafe(no_mangle)]
-pub extern "C" fn page_open(width: u32, height: u32, turn: i32) -> u32 {
+pub extern "C" fn page_open(width: u32, height: u32, turn: i32, index: usize) -> u32 {
     let Some(image) = GrayImage::from_raw(width, height, INPUT.take()) else {
-        PAGE.set(None);
+        PAGE.set((index, None));
         return 0;
     };
     let turn = u32::try_from(turn).unwrap_or_else(|_| turns(&image));
-    PAGE.set(Some(Recognizer::new(&turned(&image, turn))));
+    PAGE.set((index, Some(Recognizer::new(&turned(&image, turn)))));
     turn
+}
+
+/// Puts the open page aside to read another one, or goes back to it.
+#[unsafe(no_mangle)]
+pub extern "C" fn page_aside(back: bool) {
+    if back {
+        PAGE.set(ASIDE.take());
+    } else {
+        ASIDE.set(PAGE.take());
+    }
+}
+
+/// Forgets all pages, because another document was opened.
+#[unsafe(no_mangle)]
+pub extern "C" fn document_clear() {
+    PAGES.take();
+}
+
+/// Writes the first `count` pages as one MusicXML file and returns its length, or 0 if one of them was not read yet.
+#[unsafe(no_mangle)]
+pub extern "C" fn document_run(count: usize) -> usize {
+    let xml = PAGES.with_borrow(|pages| {
+        let all: Option<Vec<&Page>> = (0..count).map(|i| pages.get(i)?.as_ref()).collect();
+        all.map_or(String::new(), |all| document_to_musicxml(&all))
+    });
+    keep(xml)
+}
+
+fn keep(text: String) -> usize {
+    RESULT.with_borrow_mut(|r| {
+        *r = text;
+        r.len()
+    })
 }
 
 /// Recognizes the open image with the corrections written to [`page_input`], a JSON list of [`edits::Edit`], and returns
@@ -48,15 +86,18 @@ pub extern "C" fn page_run() -> usize {
     let json = match serde_json::from_slice(&INPUT.take()) {
         Ok(list) => {
             let by_hand: Corrections = edits::corrections(list);
-            let page = PAGE.with_borrow_mut(|p| p.as_mut().map(|p| p.run(&by_hand)));
-            to_json(&page.unwrap_or_default())
+            let (index, page) = PAGE.with_borrow_mut(|(i, p)| (*i, p.as_mut().map(|p| p.run(&by_hand))));
+            let page = page.unwrap_or_default();
+            let json = to_json(&page);
+            PAGES.with_borrow_mut(|pages| {
+                pages.resize_with(pages.len().max(index + 1), || None);
+                pages[index] = Some(page);
+            });
+            json
         }
         Err(e) => json!({"error": format!("corrections: {e}")}).to_string(),
     };
-    RESULT.with_borrow_mut(|r| {
-        *r = json;
-        r.len()
-    })
+    keep(json)
 }
 
 #[unsafe(no_mangle)]
@@ -204,6 +245,34 @@ pub fn to_json(page: &Page) -> String {
                 "to": [round(h.to.0), round(h.to.1)], "opening": round(h.opening), "opens": h.kind == HairpinKind::Crescendo})
         })
         .collect();
+    let endings: Vec<Value> = page
+        .endings
+        .iter()
+        .zip(&sure.endings)
+        .map(|(e, &c)| {
+            let (x, y) = e.middle();
+            json!({"sure": percent(c), "manual": e.manual, "staff": e.staff, "x": round(x), "y": round(y), "s": round(spacing(e.staff, x)), "from": [round(e.from.0), round(e.from.1)],
+                "to": [round(e.to.0), round(e.to.1)], "numbers": e.numbers, "begins": e.begins, "closed": e.closed, "measure": e.first, "last": e.last})
+        })
+        .collect();
+    let jumps: Vec<Value> = page
+        .jumps
+        .iter()
+        .zip(&sure.jumps)
+        .map(|(j, &c)| {
+            json!({"sure": percent(c), "manual": j.manual, "staff": j.staff, "measure": j.measure, "x": round(j.x), "y": round(j.y), "w": round(j.half_width), "h": round(j.half_height), "kind": j.kind.text()})
+        })
+        .collect();
+    let key_changes: Vec<Value> = page
+        .key_changes
+        .iter()
+        .zip(&sure.key_changes)
+        .map(|(k, &c)| {
+            let staff = page.systems[k.system].staves.start;
+            json!({"sure": percent(c), "manual": k.manual, "staff": staff, "measure": k.measure, "x": round(k.x), "y": round(k.y), "w": round(k.half_width), "h": round(2.2 * spacing(staff, k.x)), "key": k.key,
+                "announced": k.announced})
+        })
+        .collect();
     let measures: Vec<Value> = page
         .rhythm
         .measures
@@ -272,8 +341,8 @@ pub fn to_json(page: &Page) -> String {
             "kind": meaning.as_ref().map(|m| m.kind), "bass": meaning.as_ref().and_then(|m| m.bass).map(note)})
     });
     let chords: Vec<Value> = chords.collect();
-    let parts = page.systems.iter().map(|s| s.parts.len()).max().unwrap_or(0);
-    json!({"musicxml": to_musicxml(page), "hairpins": hairpins, "articulations": articulations, "signatures": signatures, "changes": changes, "keys": page.keys, "parts": parts, "lyrics": lyrics, "chords": chords, "meter": meter, "measures": measures, "length": page.rhythm.length, "staves": staves, "barlines": barlines, "dynamics": dynamics, "accidentals": accidentals, "rests": rests,
+    let parts = instruments(page);
+    json!({"musicxml": to_musicxml(page), "hairpins": hairpins, "articulations": articulations, "endings": endings, "jumps": jumps, "keychanges": key_changes, "signatures": signatures, "changes": changes, "keys": page.keys, "parts": parts, "lyrics": lyrics, "chords": chords, "meter": meter, "measures": measures, "length": page.rhythm.length, "staves": staves, "barlines": barlines, "dynamics": dynamics, "accidentals": accidentals, "rests": rests,
         "notes": notes, "curves": curves})
     .to_string()
 }

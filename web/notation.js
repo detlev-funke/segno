@@ -5,6 +5,8 @@ const UNITS = 250;
 const HEADS = { 1: 'whole', 2: 'half' };
 /** Width of a head in staff spacings. */
 const WIDTH = { whole: 1.62, half: 1.26, black: 1.26 };
+/** Height of the signs for jumps in staff spacings. */
+const SIGNS = { segno: 2.05, coda: 2.6 };
 
 /** The mark of a place to breathe. It is kept with the dynamics. */
 export const BREATH = ',';
@@ -14,6 +16,9 @@ function comma({ x, y, w, h }) {
   const at = (dx, dy) => `${(x + dx * w).toFixed(1)} ${(y + dy * h).toFixed(1)}`;
   return `M${at(-0.9, -0.55)}C${at(-0.9, -1.1)} ${at(1, -1.2)} ${at(1, -0.4)}C${at(1, 0.3)} ${at(0.2, 0.8)} ${at(-0.7, 1)}C${at(0, 0.5)} ${at(0.3, 0.2)} ${at(0.25, -0.05)}C${at(-0.4, 0.15)} ${at(-0.9, -0.1)} ${at(-0.9, -0.55)}Z`;
 }
+
+/** Short text for a key signature. */
+export const keySigns = (key) => (key ? `${Math.abs(key)}${key > 0 ? '♯' : '♭'}` : '♮');
 
 /** Points of a hairpin: end of the upper line, tip, end of the lower line. */
 export function wedge({ from, to, opening, opens }) {
@@ -43,7 +48,7 @@ export function notation(page) {
     const at = (line) => line.reduce((a, b) => (Math.abs(b[0] - x) < Math.abs(a[0] - x) ? b : a))[1];
     return (at(lines[4]) - at(lines[0])) / 4;
   };
-  const groups = { staves: [], barlines: [], signatures: [], rests: [], accidentals: [], notes: [], curves: [], dynamics: [], articulations: [], hairpins: [], chords: [], lyrics: [], measures: [] };
+  const groups = { staves: [], barlines: [], signatures: [], rests: [], accidentals: [], notes: [], curves: [], dynamics: [], articulations: [], hairpins: [], repeats: [], chords: [], lyrics: [], measures: [] };
   const glyph = (layer, name, x, y, s, title) => {
     const k = s / UNITS;
     groups[layer].push(`<path transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${k.toFixed(4)} ${(-k).toFixed(4)})" d="${OUTLINES[name]}"><title>${title}</title></path>`);
@@ -106,6 +111,16 @@ export function notation(page) {
     else text('dynamics', d.x, d.y + 0.5 * d.h, 2 * d.h, d.mark, 'text-anchor="middle" font-style="italic" font-weight="700"');
   }
   for (const a of page.articulations) groups.articulations.push(articulation(a));
+  for (const k of page.keychanges) text('signatures', k.x, k.y - k.h - 0.3 * spacing(k.staff, k.x), 1.6 * spacing(k.staff, k.x), keySigns(k.key), 'text-anchor="middle" font-weight="700"');
+  for (const { s, numbers, begins, closed, from: [x0, y0], to: [x1, y1] } of page.endings) {
+    const points = [begins && [x0, y0 + 1.5 * s], [x0, y0], [x1, y1], closed && [x1, y1 + 1.5 * s]].filter(Boolean);
+    groups.repeats.push(`<polyline points="${points.join(' ')}" stroke-width="${(0.16 * s).toFixed(1)}"/>`);
+    if (numbers.length) text('repeats', x0 + 0.3 * s, y0 - 0.4 * s, 1.5 * s, numbers.join(', '), 'font-weight="700"');
+  }
+  for (const j of page.jumps) {
+    if (SIGNS[j.kind]) glyph('repeats', j.kind, j.x - j.w, j.y + j.h, (2 * j.h) / SIGNS[j.kind], j.kind);
+    else text('repeats', j.x, j.y - 1.4 * j.h, 2.4 * j.h, j.kind, 'text-anchor="middle" font-style="italic" font-weight="700"');
+  }
   for (const h of page.hairpins) groups.hairpins.push(`<polyline points="${wedge(h).join(' ')}" stroke-width="${(0.16 * h.s).toFixed(1)}"/>`);
   for (const c of page.curves) for (const p of c.parts) groups.curves.push(`<polyline points="${p.join(' ')}" stroke-width="${(0.22 * c.s).toFixed(1)}"/>`);
 

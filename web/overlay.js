@@ -1,5 +1,5 @@
 // The recognized symbols on top of the image: drawing them, and finding the one at a point.
-import { wedge } from './notation.js';
+import { keySigns, wedge } from './notation.js';
 import { centerY, ends, lineY, spacingAt, stepY } from './geometry.js';
 
 export const LAYERS = [
@@ -9,10 +9,13 @@ export const LAYERS = [
   ['curves', 'Ties and slurs'],
   ['signatures', 'Clefs and time signature'],
   ['changes', 'Clef changes'],
+  ['keychanges', 'Key changes'],
   ['accidentals', 'Accidentals'],
   ['dynamics', 'Dynamics'],
   ['hairpins', 'Crescendo and diminuendo'],
   ['chords', 'Chord symbols'],
+  ['endings', 'Endings of repeats'],
+  ['jumps', 'Segno, coda, D.C.'],
   ['lyrics', 'Lyrics'],
   ['barlines', 'Barlines'],
   ['measures', 'Measures that do not add up'],
@@ -45,8 +48,15 @@ export const SHAPES = {
     return g;
   },
   hairpins: (h) => el('polyline', { points: wedge(h).join(' '), fill: 'none', 'stroke-width': Math.max(2, h.s * 0.26), 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }),
+  endings: (e) => {
+    const [[x0, y0], [x1, y1]] = [e.from, e.to];
+    const points = [e.begins && [x0, y0 + 1.6 * e.s], [x0, y0], [x1, y1], e.closed && [x1, y1 + 1.6 * e.s]].filter(Boolean);
+    return el('polyline', { points: points.join(' '), fill: 'none', 'stroke-width': Math.max(2, e.s * 0.26), 'stroke-linejoin': 'round' });
+  },
+  jumps: centered,
   signatures: centered,
   changes: centered,
+  keychanges: centered,
   dynamics: centered,
   rests: centered,
   lyrics: centered,
@@ -66,11 +76,11 @@ export function shade(sure) {
 export function draw(svg, page) {
   svg.replaceChildren();
   if (!page) return;
-  for (const name of ['measures', 'staves', 'barlines', 'curves', 'hairpins', 'signatures', 'changes', 'dynamics', 'chords', 'lyrics', 'rests', 'accidentals', 'notes']) {
-    const line = ['staves', 'barlines', 'curves', 'hairpins'].includes(name);
+  for (const name of ['measures', 'staves', 'barlines', 'curves', 'hairpins', 'endings', 'signatures', 'changes', 'keychanges', 'dynamics', 'jumps', 'chords', 'lyrics', 'rests', 'accidentals', 'notes']) {
+    const line = ['staves', 'barlines', 'curves', 'hairpins', 'endings'].includes(name);
     const g = el('g', { id: `layer-${name}`, stroke: `var(--${name})`, fill: line ? 'none' : `var(--${name})`, 'stroke-width': 2 });
     for (const item of page[name]) {
-      const shape = { lyrics: syllable, chords: chord }[name]?.(item) ?? SHAPES[name](item);
+      const shape = { lyrics: syllable, chords: chord, endings: ending, jumps: labeled((j) => j.kind), keychanges: labeled((k) => keySigns(k.key)) }[name]?.(item) ?? SHAPES[name](item);
       if (item.sure !== undefined) shape.style.setProperty('--sure', shade(item.sure));
       g.append(shape);
     }
@@ -95,6 +105,21 @@ function chord(item) {
   return g;
 }
 
+/** The bracket with the numbers that were read. */
+function ending(item) {
+  const g = el('g', {});
+  const { from, s } = item;
+  g.append(SHAPES.endings(item), el('text', { x: from[0] + 0.6 * s, y: from[1] - 0.4 * s, 'font-size': 1.5 * s }, item.numbers.join(', ')));
+  return g;
+}
+
+/** Symbols with a text above them that tells what was read. */
+const labeled = (text) => (item) => {
+  const g = el('g', {});
+  g.append(centered(item), el('text', { x: item.x, y: item.y - item.h - PAD - 2, 'font-size': 1.2 * item.h + 6 }, text(item)));
+  return g;
+};
+
 /** Notes of a chord share one label, on the side without the stem. */
 function values(page) {
   const g = el('g', { id: 'layer-values', fill: 'var(--values)', 'font-weight': 700, 'text-anchor': 'middle', 'font-family': 'system-ui, sans-serif' });
@@ -116,12 +141,15 @@ const DISTANCE = {
   rests: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   signatures: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   changes: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
+  keychanges: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
+  jumps: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   dynamics: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   lyrics: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   chords: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   accidentals: (a, x, y) => outside(x, y, a.x - a.w, a.y - a.above, a.x + a.w, a.y + a.below),
   barlines: (b, x, y) => outside(x, y, b.x, b.y - 2.2 * b.s, b.x, b.y + 2.2 * b.s),
   hairpins: (h, x, y) => outside(x, y, h.from[0], h.y - h.opening / 2, h.to[0], h.y + h.opening / 2),
+  endings: (e, x, y) => Math.min(along([e.from, e.to], x, y), outside(x, y, e.from[0], e.from[1], e.from[0] + 2 * e.s, e.from[1] + 1.6 * e.s)),
   curves: (c, x, y) => Math.max(0, Math.min(...c.parts.map((p) => along(p, x, y))) - 0.15 * c.s),
 };
 /** Distance from a line through several points. */
@@ -184,7 +212,7 @@ export function drawSelection(svg, page, selection, radius) {
   g.append(shape);
   const note = selection.layer === 'lyrics' && page.notes[item.note];
   if (note) g.append(el('line', { x1: item.x, y1: item.y - item.h, x2: note.x, y2: note.y + 0.6 * note.s, class: 'link' }));
-  if (selection.layer === 'curves' || selection.layer === 'hairpins') {
+  if (['curves', 'hairpins', 'endings'].includes(selection.layer)) {
     for (const [cx, cy] of selection.layer === 'curves' ? tips(item) : [item.from, item.to]) g.append(el('circle', { cx, cy, r: radius * 0.6, class: 'handle' }));
   }
   if (selection.layer === 'staves') {
@@ -213,8 +241,8 @@ export function ghost(svg, page, layer, place) {
     g.append(arch(place.from, place.to, place.s));
     return;
   }
-  if (layer === 'hairpins') {
-    g.append(SHAPES.hairpins(place));
+  if (layer === 'hairpins' || layer === 'endings') {
+    g.append(SHAPES[layer](place));
     return;
   }
   if (layer === 'lyrics') {
@@ -233,6 +261,8 @@ export function ghost(svg, page, layer, place) {
     accidentals: () => centered({ x, y, w: 0.45 * s, h: 1.3 * s }),
     dynamics: () => centered({ x, y, w: 1.2 * s, h: 0.9 * s }),
     chords: () => centered({ x, y, w: 1.2 * s, h: 0.9 * s }),
+    jumps: () => centered({ x, y, w: 1.2 * s, h: 0.9 * s }),
+    keychanges: () => centered({ x, y: centerY(staff, x), w: s, h: 2 * s }),
     changes: () => centered({ x, y: centerY(staff, x), w: s, h: 2 * s }),
     barlines: () => SHAPES.barlines({ x, y: centerY(staff, x), s }),
   };

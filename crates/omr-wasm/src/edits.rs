@@ -1,11 +1,11 @@
 //! Corrections as they come from the editor: one list in the order in which they were made.
 
 use omr_core::corrections::{
-    AccidentalAt, Change, ChordAt, ClefAt, Corrections, CurveAt, DynamicAt, HairpinAt, Joint, NoteAt, Point, RestAt,
-    StaffFrame, SyllableAt, Titles,
+    AccidentalAt, Change, ChordAt, ClefAt, Corrections, CurveAt, DynamicAt, EndingAt, HairpinAt, Joint, JumpAt, NoteAt,
+    Point, RestAt, StaffFrame, SyllableAt, Titles,
 };
 use omr_core::{
-    AccidentalKind, BREATH, BarlineKind, ClefKind, CurveKind, Grace, HairpinKind, MeterSymbol, StemDirection,
+    AccidentalKind, BREATH, BarlineKind, ClefKind, CurveKind, Grace, HairpinKind, JumpKind, MeterSymbol, StemDirection,
 };
 use serde::Deserialize;
 
@@ -57,6 +57,19 @@ pub enum Edit {
     Hairpins {
         at: Option<Point>,
         new: Option<Hairpin>,
+    },
+    Endings {
+        at: Option<Point>,
+        new: Option<Ending>,
+    },
+    Jumps {
+        at: Option<Point>,
+        new: Option<Jump>,
+    },
+    /// Another key from a measure on.
+    KeyChanges {
+        at: Option<Point>,
+        new: Option<NewKey>,
     },
     Notes {
         at: Option<Point>,
@@ -147,6 +160,32 @@ pub struct Hairpin {
     opens: bool,
     from: Point,
     to: Point,
+}
+
+/// Bracket with the numbers of the repetitions. `begins` and `closed` are false if it goes on from the line before or in
+/// the next one.
+#[derive(Deserialize)]
+pub struct Ending {
+    on: Point,
+    numbers: Vec<u32>,
+    from: Point,
+    to: Point,
+    begins: bool,
+    closed: bool,
+}
+
+/// `kind` is one of the texts of [`JumpKind`].
+#[derive(Deserialize)]
+pub struct Jump {
+    on: Point,
+    y: f32,
+    kind: String,
+}
+
+#[derive(Deserialize)]
+pub struct NewKey {
+    on: Point,
+    key: i32,
 }
 
 #[derive(Deserialize)]
@@ -278,6 +317,22 @@ pub fn corrections(edits: Vec<Edit>) -> Corrections {
                 from: h.from,
                 to: h.to,
             })),
+            Edit::Endings { at, new } => out.endings.push(change(at, new, |e| EndingAt {
+                on: e.on,
+                numbers: e.numbers,
+                from: e.from,
+                to: e.to,
+                begins: e.begins,
+                closed: e.closed,
+            })),
+            Edit::Jumps { at, new } => {
+                let known = |j: Jump| JumpKind::from_text(&j.kind).map(|kind| JumpAt { on: j.on, y: j.y, kind });
+                out.jumps.push(Change {
+                    at,
+                    new: new.and_then(known),
+                });
+            }
+            Edit::KeyChanges { at, new } => out.key_changes.push(change(at, new, |k| (k.on, k.key))),
             Edit::Notes { at, new } => out.notes.push(change(at, new, |n| NoteAt {
                 on: n.on,
                 step: n.step,
@@ -363,6 +418,7 @@ fn time(text: &str) -> Option<(u32, u32, Option<MeterSymbol>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use omr_core::Until;
 
     #[test]
     fn edits_from_the_browser() {
@@ -371,6 +427,10 @@ mod tests {
             {"layer":"notes","at":null,"new":{"on":[1,2],"step":-3,"value":8,"dots":1,"stem":"up","beam":true,"cue":false}},
             {"layer":"curves","at":null,"new":{"tie":true,"above":null,"from":[1,2],"to":[3,4]}},
             {"layer":"hairpins","at":[5,6],"new":{"on":[1,2],"opens":false,"from":[1,8],"to":[9,8]}},
+            {"layer":"endings","at":null,"new":{"on":[1,2],"numbers":[1,2],"from":[1,8],"to":[9,8],"begins":true,"closed":false}},
+            {"layer":"jumps","at":[5,6],"new":{"on":[1,2],"y":3,"kind":"D.S. al Coda"}},
+            {"layer":"jumps","at":[5,6],"new":{"on":[1,2],"y":3,"kind":"elsewhere"}},
+            {"layer":"keychanges","at":null,"new":{"on":[1,2],"key":-3}},
             {"layer":"lyrics","at":[5,6],"new":{"on":[1,2],"verse":1,"text":"Glo","hyphen":true}},
             {"layer":"chords","at":null,"new":{"on":[1,2],"place":null,"text":"Bb7"}},
             {"layer":"clefs","on":[1,2],"clef":"C4"},
@@ -386,6 +446,10 @@ mod tests {
             Some((CurveKind::Tie, (3.0, 4.0)))
         );
         assert_eq!(c.hairpins[0].new.unwrap().kind, HairpinKind::Diminuendo);
+        assert_eq!(c.endings[0].new.as_ref().map(|e| e.numbers.len()), Some(2));
+        let jumps: Vec<_> = c.jumps.iter().map(|j| j.new.map(|j| j.kind)).collect();
+        assert_eq!(jumps, [Some(JumpKind::DalSegno(Until::Coda)), None]);
+        assert_eq!(c.key_changes[0].new, Some(((1.0, 2.0), -3)));
         let syllable = c.lyrics[0].new.as_ref().unwrap();
         assert_eq!(
             (syllable.text.as_str(), syllable.verse, syllable.hyphen),
