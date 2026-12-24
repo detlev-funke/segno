@@ -702,6 +702,9 @@ const ANGLES: usize = 24;
 const SURE_RING: f32 = 0.83;
 /// Quality of a whole note of which only the sides can be seen.
 const OPEN_WHOLE: f32 = 0.9;
+/// Minimum ink coverage of the rim of one that does not enclose its hole, right outside the staff and on a line.
+const MIN_TORN_RIM: f32 = 0.84;
+const MIN_TORN_RIM_ON_LINE: f32 = 0.7;
 /// Coverage from which a pixel can belong to a stem. Thin strokes are pale in blurred photos.
 const MIN_INK: f32 = 0.3;
 /// Largest width of a stem.
@@ -1790,6 +1793,9 @@ impl<'a> StaffFinder<'a> {
         const MIN_HALF: f32 = 0.9;
         const MIN_STEEP: f32 = 0.81;
         const MAX_BESIDE_STEEP: f32 = 0.8;
+        /// Enough for a steep one with a clean hole, whose rim has gaps
+        const MIN_TORN: f32 = 0.75;
+        const MIN_CLEAN: f32 = 0.9;
         const MIN_WHITE: f32 = 0.6;
         let s = self.s;
         let black = |h: &NoteHead| h.kind[0].value == HeadKind::Filled;
@@ -1817,13 +1823,15 @@ impl<'a> StaffFinder<'a> {
             };
             // Steep ones match less well, but so does what is left of the black head.
             let (normal, steep) = (half(&self.normal), half(&self.steep));
-            let is_steep = normal.score < MIN_HALF && steep.score >= MIN_STEEP && head.score < MAX_BESIDE_STEEP;
+            let torn = !self.known.old && !self.coarse && self.white(&steep, &self.steep) >= MIN_CLEAN;
+            let min_steep = if torn { MIN_TORN } else { MIN_STEEP };
+            let is_steep = normal.score < MIN_HALF && steep.score >= min_steep && head.score < MAX_BESIDE_STEEP;
             let (t, half) = if is_steep {
                 (&self.steep, steep)
             } else {
                 (&self.normal, normal)
             };
-            if half.score >= if is_steep { MIN_STEEP } else { MIN_HALF }
+            if half.score >= if is_steep { min_steep } else { MIN_HALF }
                 && self.white(&half, t) >= MIN_WHITE
                 && self.has_ledgers(&half, t)
             {
@@ -4079,6 +4087,18 @@ impl<'a> StaffFinder<'a> {
             });
             hits.extend(second.max_by(|a, b| a.score.total_cmp(&b.score)));
         }
+        // In a damaged print, the stem of a chord can end in its last head.
+        if !self.known.old && !self.coarse && t.size == 1.0 && !wide && main.len() >= 2 && filled {
+            const MIN_LAST: f32 = 0.9;
+            let within = |k: &i32| (self.staff.step_y(*k) - free).abs() <= 0.6 * s;
+            let near = self.steps.clone().filter(within).map(at_stem);
+            let last = near.max_by(|a, b| a.score.total_cmp(&b.score));
+            let clear = |h: &Hit| {
+                h.score >= MIN_LAST && white(h) <= 0.03 && self.has_ledgers(h, t) && !self.is_short_beam(h, stem)
+            };
+            let whole = main.iter().all(|h| h.score >= SURE);
+            hits.extend(last.filter(|h| whole && clear(h)));
+        }
         let last = hits
             .iter()
             .min_by(|a, b| (a.y - free).abs().total_cmp(&(b.y - free).abs()));
@@ -4580,8 +4600,19 @@ impl<'a> StaffFinder<'a> {
                     let all = [&t.left_corners, &t.right_corners].map(|c| self.staff.cover_solid.mean(x, y, c));
                     all[0].max(all[1])
                 };
-                let below_line = at_line && mean(&t.rim) >= 0.94 && sides() < 0.06 && corners() < 0.05;
-                if open || below_line && self.has_walls(x, y, t) {
+                let clean = || sides() < 0.06 && corners() < 0.05;
+                let below_line = at_line && mean(&t.rim) >= MIN_TORN_RIM && clean() && self.has_walls(x, y, t);
+                // A gap in the rim opens the hole of one on a line, whose sides are still there above and below the line.
+                let torn = || {
+                    let on_line = !self.known.old && !self.coarse && !small && step % 2 == 0 && step.abs() <= 4;
+                    on_line
+                        && inside < min_whole
+                        && mean(&t.rim) >= MIN_TORN_RIM_ON_LINE
+                        && 1.0 - mean(&t.core) >= 0.88
+                        && clean()
+                        && self.has_walls_beside_line(x, y, t)
+                };
+                if open || below_line || torn() {
                     inside = OPEN_WHOLE;
                 }
                 // A line through the middle leaves less of a thin rim.
@@ -4764,6 +4795,16 @@ impl<'a> StaffFinder<'a> {
 
     /// Is there ink on the left and right of the place, but none in the middle?
     fn has_walls(&self, x: f32, y: f32, t: &Template) -> bool {
+        self.has_walls_at(&[-0.15, 0.0, 0.15], x, y, t)
+    }
+
+    /// The same for a hole that is divided by a staff line.
+    fn has_walls_beside_line(&self, x: f32, y: f32, t: &Template) -> bool {
+        self.has_walls_at(&[-0.2, 0.2], x, y, t)
+    }
+
+    /// Is there white at these heights (in staff spaces), with ink to the left and right of it?
+    fn has_walls_at(&self, heights: &[f32], x: f32, y: f32, t: &Template) -> bool {
         const DARK: f32 = 0.5;
         let cover = &self.staff.cover;
         let radius = 0.5 * WIDE_HALF.0 * t.size * self.s * self.staff.head_size;
@@ -4774,7 +4815,7 @@ impl<'a> StaffFinder<'a> {
         let wall = |side: f32, y: f32| {
             (0..=(radius * 1.1) as i32).any(|d| at(x + side * (radius * 0.9 + d as f32), y) >= DARK)
         };
-        [-0.15, 0.0, 0.15].into_iter().all(|d| {
+        heights.iter().all(|d| {
             let y = y + d * self.s;
             wall(-1.0, y) && wall(1.0, y) && at(x, y) < DARK
         })
