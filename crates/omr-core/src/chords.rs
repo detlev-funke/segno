@@ -938,6 +938,7 @@ pub fn detect_chords(level: &GrayImage, views: &[CleanStaff], systems: &[System]
             fits.then(|| read_group(&strips, g, alphabet, print.height)).flatten()
         };
         let mut read: Vec<Option<Reading>> = all.iter().map(one).collect();
+        same_print(&mut read, min_score);
         without_text(&all, &mut read, min_score);
         settle_pairs(&strips, &all, &mut read, alphabet, print.height);
         read
@@ -996,9 +997,58 @@ fn in_frame(strip: &Strip, g: &Group) -> bool {
     left.into_iter().any(is_line) && right.into_iter().any(is_line)
 }
 
+/// How much two lines have in common, 1 = the same picture, and how far the second one has to be moved for that.
+fn likeness(a: &Line, b: &Line) -> (f32, i32, i32) {
+    const REACH: i32 = 4;
+    if a.width.abs_diff(b.width) > 2 + a.width / 20 {
+        return (0.0, 0, 0);
+    }
+    let (w, u, h) = (a.width as i32, b.width as i32, a.height.min(b.height) as i32);
+    let common = |dx: i32, dy: i32| {
+        let row = |y: i32| {
+            let (p, q) = (&a.ink[(y * w) as usize..], &b.ink[((y - dy) * u) as usize..]);
+            let columns = dx.max(0)..(u + dx).min(w);
+            columns.map(|x| p[x as usize] * q[(x - dx) as usize]).sum::<f32>()
+        };
+        (dy.max(0)..(h + dy).min(h)).map(row).sum::<f32>()
+    };
+    let places = (-1..=1).flat_map(|dy| (-REACH..=REACH).map(move |dx| (common(dx, dy), dx, dy)));
+    let best = places.max_by(|p, q| p.0.total_cmp(&q.0)).unwrap_or_default();
+    (best.0 / (a.energy() * b.energy()).sqrt().max(0.01), best.1, best.2)
+}
+
+/// The same symbols come again and again: one that can hardly be read says the same as a well read one that looks alike.
+fn same_print(read: &mut [Option<Reading>], min_score: f32) {
+    const MIN_LIKENESS: f32 = 0.65;
+    let good: Vec<Reading> = read
+        .iter()
+        .flatten()
+        .filter(|r| r.score >= min_score && r.hits.len() > 1)
+        .cloned()
+        .collect();
+    for r in read.iter_mut().flatten().filter(|r| r.score < min_score) {
+        let like = good.iter().map(|g| (likeness(&r.line, &g.line), g));
+        let rank = |l: &((f32, i32, i32), &Reading)| l.0.0 * l.1.score;
+        let Some(((like, dx, dy), g)) = like.max_by(|p, q| rank(p).total_cmp(&rank(q))) else {
+            return;
+        };
+        if like < MIN_LIKENESS {
+            continue;
+        }
+        r.score = (g.score * like).max(min_score);
+        r.text = g.text.clone();
+        let moved = |h: &Hit| Hit {
+            x: (h.x as i32 + dx).max(0) as usize,
+            dy: h.dy + dy,
+            ..*h
+        };
+        r.hits = g.hits.iter().map(moved).collect();
+    }
+}
+
 /// Letters that differ in a detail are told apart on the whole page: the same letters look the same everywhere.
 fn settle_pairs(strips: &[Strip], groups: &[Group], read: &mut [Option<Reading>], alphabet: &Alphabet, height: f32) {
-    const PAIRS: [[char; 2]; 2] = [['C', 'G'], ['E', 'F']];
+    const PAIRS: [[char; 2]; 3] = [['C', 'G'], ['E', 'F'], ['2', '4']];
     /// Two letters are in the print if those of one kind have so much more in common than those of both.
     const MIN_CONTRAST: f32 = 0.07;
     const CLEAR: f32 = 0.13;
@@ -1007,17 +1057,26 @@ fn settle_pairs(strips: &[Strip], groups: &[Group], read: &mut [Option<Reading>]
         reading: usize,
         hit: usize,
         glyph: Letter,
-        /// What each letter of the pair explains
+        shapes: [usize; 2],
+        /// What each letter of the pair explains, as a share of the first one
         gains: [f32; 2],
     }
     let zoom = height / alphabet.capital;
     for pair in PAIRS {
-        let shape = |c: char| (0..alphabet.shapes.len()).find(|&i| alphabet.shapes[i].char == c);
-        let [Some(a), Some(b)] = pair.map(shape) else { continue };
+        let shape = |c: char, style: usize| {
+            let same = |s: &Shape| s.char == c && s.style == style;
+            alphabet.shapes.iter().position(same)
+        };
         let mut items = Vec::new();
         for (i, (g, r)) in groups.iter().zip(&*read).enumerate() {
             let Some(r) = r else { continue };
-            for (k, h) in r.hits.iter().enumerate().filter(|(_, h)| h.shape == a || h.shape == b) {
+            for (k, h) in r.hits.iter().enumerate() {
+                let Shape { char, style, .. } = alphabet.shapes[h.shape];
+                let shapes = pair.map(|c| shape(c, style));
+                let ([Some(a), Some(b)], true) = (shapes, pair.contains(&char)) else {
+                    continue;
+                };
+                let height = height * STYLES[style].0;
                 // The piece of ink that contains the letter
                 let left = g.x0 as f32 - 1.0 + (h.x as f32 + HALO as f32 - MARGIN as f32) * zoom;
                 let right = left + 0.6 * height;
@@ -1048,7 +1107,8 @@ fn settle_pairs(strips: &[Strip], groups: &[Group], read: &mut [Option<Reading>]
                 items.push(Item {
                     reading: i,
                     hit: k,
-                    gains: [best(a), best(b)],
+                    shapes: [a, b],
+                    gains: [a, b].map(|i| best(i) / alphabet.shapes[a].energy),
                     glyph: Letter {
                         char: ' ',
                         top: line.baseline,
@@ -1115,15 +1175,10 @@ fn settle_pairs(strips: &[Strip], groups: &[Group], read: &mut [Option<Reading>]
         } else {
             [1, 0]
         };
-        let energy = alphabet.shapes[a].energy;
         for (k, letter) in letters.into_iter().enumerate() {
             // Two groups can also be the same letter with different ink beside it.
             let own = (sum(&kinds[k], letter) - sum(&kinds[k], 1 - letter)) / kinds[k].len().max(1) as f32;
-            let letter = if own < -CLEAR_GROUP * energy {
-                1 - letter
-            } else {
-                letter
-            };
+            let letter = if own < -CLEAR_GROUP { 1 - letter } else { letter };
             for &i in &kinds[k] {
                 let item = &items[i];
                 // The font can decide by itself if the shapes are clear enough.
@@ -1132,13 +1187,9 @@ fn settle_pairs(strips: &[Strip], groups: &[Group], read: &mut [Option<Reading>]
                     (Some(a), Some(b)) => a - b > MIN_CONTRAST,
                     _ => false,
                 };
-                let letter = if own < -CLEAR * energy && !sure {
-                    1 - letter
-                } else {
-                    letter
-                };
+                let letter = if own < -CLEAR && !sure { 1 - letter } else { letter };
                 let Some(r) = &mut read[item.reading] else { continue };
-                r.hits[item.hit].shape = [a, b][letter];
+                r.hits[item.hit].shape = item.shapes[letter];
                 r.text = r.hits.iter().map(|h| alphabet.shapes[h.shape].char).collect();
             }
         }
@@ -1349,5 +1400,44 @@ mod tests {
         for text in ["", "J7", "Cx", "C/", "C/m", "♯", "Am7/"] {
             assert_eq!(harmony(text, false), None, "{text}");
         }
+    }
+
+    /// A line with a stroke at each of the columns, read as a text with one letter per stroke.
+    fn reading(columns: &[usize], text: &str, score: f32) -> Reading {
+        let (width, height) = (40, 12);
+        let mut ink = vec![0.0; width * height];
+        for y in 2..10 {
+            columns.iter().for_each(|x| ink[y * width + x] = 1.0);
+        }
+        let hits = columns.iter().enumerate().map(|(shape, &x)| Hit { shape, x, dy: 0 });
+        Reading {
+            score,
+            text: text.into(),
+            baseline: 0.0,
+            hits: hits.collect(),
+            line: Line {
+                width,
+                height,
+                baseline: 10,
+                dy: 0,
+                ink,
+            },
+        }
+    }
+
+    #[test]
+    fn unreadable_symbols_say_the_same_as_equal_ones() {
+        let mut read = [
+            Some(reading(&[5, 12, 20], "Dm7", 0.8)),
+            Some(reading(&[7, 14, 22], "Em", 0.2)),
+            Some(reading(&[7, 9, 30], "G7", 0.2)),
+            Some(reading(&[6, 13, 21], "Bm7", 0.9)),
+        ];
+        same_print(&mut read, 0.5);
+        let read = read.map(|r| r.unwrap());
+        assert_eq!(read[1].text, "Bm7", "the best of those that look the same");
+        assert_eq!(read[1].hits.iter().map(|h| h.x).collect::<Vec<_>>(), [7, 14, 22]);
+        assert_eq!((read[2].text.as_str(), read[2].score), ("G7", 0.2), "looks different");
+        assert_eq!(read[0].text, "Dm7", "well read ones stay");
     }
 }
