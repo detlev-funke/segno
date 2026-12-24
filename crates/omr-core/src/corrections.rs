@@ -198,6 +198,12 @@ fn apply<S, T>(
     }
 }
 
+/// Was the symbol at this place removed or replaced by hand? For symbols that are only found in later steps.
+pub(crate) fn is_removed<T>(changes: &[Change<T>], (x, y): Point, reach: f32) -> bool {
+    let mut places = changes.iter().filter_map(|c| c.at);
+    places.any(|p| (x - p.0).hypot(y - p.1) <= reach)
+}
+
 /// Staff whose middle line is closest to the point.
 fn staff_at<'a>(staves: impl Iterator<Item = &'a Staff>, (x, y): Point) -> Option<usize> {
     let distance = |s: &Staff| (s.center_y(x) - y).abs() + (s.x0 - x).max(x - s.x1).max(0.0);

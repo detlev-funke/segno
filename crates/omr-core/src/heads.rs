@@ -416,10 +416,21 @@ pub(crate) fn heads_on_staff(staves: &[CleanStaff], i: usize, known: &Known) -> 
     let twin = |a: &NoteHead| found.iter().any(|b| a.stem != b.stem && unison(a, b, spacing(a.x)));
     let from_sign = |h: &NoteHead| {
         let end = h.stem_end.unwrap_or((h.x, h.y));
+        // On a turned page, the end of the stroke is only inside the sign once the staff is straight.
+        let (left, k) = (0.2 * staves[i].spacing, 0.4 * staves[i].spacing);
+        let straight = |a: &Accidental, (x, y): (f32, f32)| {
+            let v = a.view;
+            a.staff == i && (v[0] - left..v[2]).contains(&x) && (v[1] - k..v[3]).contains(&y)
+        };
+        let on_stroke = || {
+            h.tip
+                .is_some_and(|tip| known.accidentals.iter().any(|a| straight(a, tip)))
+        };
         twin(h)
-            && [0.0, 0.5]
+            && ([0.0, 0.5]
                 .iter()
                 .any(|d| known.on_sign((end.0, end.1 + d * spacing(h.x))))
+                || !known.old && on_stroke())
     };
     let from_sign: Vec<bool> = found.iter().map(from_sign).collect();
     let mut signs = from_sign.into_iter();

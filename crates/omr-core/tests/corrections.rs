@@ -177,42 +177,61 @@ fn repaired_trio() {
     repaired("trio", "scan");
 }
 
+/// How sure the recognition is about each wrong note, and the share of doubtful notes on the page.
+fn wrong_notes(name: &str, cases: &[&str]) -> (Vec<f32>, f32) {
+    let distort = |p, c: &&str| CASES.iter().find(|k| k.0 == *c).expect("known case").1(p);
+    let truth = cases.iter().fold(load(name), distort);
+    let result = Recognizer::new(&truth.image).run(&Corrections::default());
+    let sure = confidence(&result).notes;
+    let right = |h: &NoteHead| {
+        truth.heads.iter().any(|t| {
+            let near = (t.x - h.x).abs() < 0.6 * result.staves[h.staff].spacing_at(h.x);
+            near && (t.staff, t.step, t.value, t.dots) == (h.staff, h.step, h.value, h.dots)
+        })
+    };
+    let doubtful = sure.iter().filter(|&&c| c <= 0.5).count();
+    let notes = result.heads.iter().zip(&sure);
+    let errors: Vec<f32> = notes.filter(|(h, _)| !right(h)).map(|(_, c)| *c).collect();
+    println!(
+        "{name}/{cases:?}: errors {errors:.2?}, {doubtful} of {} notes doubtful",
+        sure.len()
+    );
+    (errors, doubtful as f32 / sure.len() as f32)
+}
+
 /// Wrong notes have to be among the least certain ones.
 #[test]
 fn confidence_points_at_errors() {
-    let mut wrong = 0;
     for (name, case) in [
         ("trio", "scan"),
         ("trio", "photo"),
         ("piano", "photo"),
         ("rhythm", "scan"),
     ] {
-        let truth = page(name, case);
-        let result = Recognizer::new(&truth.image).run(&Corrections::default());
-        let sure = confidence(&result).notes;
-        let right = |h: &NoteHead| {
-            truth.heads.iter().any(|t| {
-                let near = (t.x - h.x).abs() < 0.6 * result.staves[h.staff].spacing_at(h.x);
-                near && (t.staff, t.step, t.value, t.dots) == (h.staff, h.step, h.value, h.dots)
-            })
-        };
-        let doubtful = sure.iter().filter(|&&c| c <= 0.5).count();
-        let errors: Vec<f32> = result
-            .heads
-            .iter()
-            .zip(&sure)
-            .filter(|(h, _)| !right(h))
-            .map(|(_, c)| *c)
-            .collect();
-        println!(
-            "{name}/{case}: errors {errors:.2?}, {doubtful} of {} notes doubtful",
-            sure.len()
-        );
-        wrong += errors.len();
+        let (errors, doubtful) = wrong_notes(name, &[case]);
         assert!(errors.iter().all(|&c| c <= 0.5));
-        assert!((doubtful as f32) < 0.12 * sure.len() as f32);
+        assert!(doubtful < 0.12);
     }
-    assert!(wrong > 0, "these pages no longer test anything");
+}
+
+/// On small, poor images there are enough wrong notes to see whether most of them are doubtful.
+#[test]
+fn confidence_on_poor_images() {
+    let mut errors = Vec::new();
+    for name in ["trio", "piano", "rhythm"] {
+        for case in ["scan", "photo"] {
+            let (wrong, doubtful) = wrong_notes(name, &["150dpi", case]);
+            assert!(doubtful < 0.2);
+            errors.extend(wrong);
+        }
+    }
+    assert!(!errors.is_empty(), "these pages no longer test anything");
+    let found = errors.iter().filter(|&&c| c <= 0.5).count();
+    assert!(
+        3 * found >= 2 * errors.len(),
+        "only {found} of {} wrong notes are doubtful",
+        errors.len()
+    );
 }
 
 #[test]

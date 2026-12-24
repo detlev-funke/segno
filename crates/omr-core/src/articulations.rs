@@ -153,6 +153,10 @@ fn stack(place: &Place, marks: &[Mark], above: bool, s: f32) -> Vec<usize> {
         _ => head,
     };
     let fits = |m: &Mark| {
+        // The dots of small rests are no staccato dots.
+        if place.rest.is_some() && m.kind != ArticulationKind::Fermata {
+            return false;
+        }
         let x = m.center().0;
         let most = if m.kind == ArticulationKind::Staccato {
             BESIDE_DOT

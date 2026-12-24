@@ -94,7 +94,7 @@ pub fn assign_accidentals(heads: &mut [NoteHead], signs: Vec<Accidental>, staves
 
 /// Adds signs where they are expected, just before a note at the same height: flats with a pale stroke, and sharps that
 /// touch something above or below.
-pub(crate) fn add_expected(heads: &[NoteHead], staves: &[CleanStaff], signs: &mut Vec<Accidental>) {
+pub(crate) fn add_expected(heads: &[NoteHead], staves: &[CleanStaff], bars: &[Barline], signs: &mut Vec<Accidental>) {
     const MIN: [(AccidentalKind, f32); 2] = [(AccidentalKind::Flat, 0.2), (AccidentalKind::Sharp, 0.4)];
     let mut flats = shapes();
     flats.slurs = true;
@@ -129,7 +129,10 @@ pub(crate) fn add_expected(heads: &[NoteHead], staves: &[CleanStaff], signs: &mu
                 && (o.step - sign.step).abs() <= 3
         };
         let pale = sign.kind == AccidentalKind::Flat && h.stem.is_none();
-        if !pale && !heads.iter().any(|o| stem(o) || head(o)) && !is_dotted_note(&sign, staff) {
+        // Nor a stroke of a barline.
+        let bar = |b: &Barline| b.staff == h.staff && (b.u0 - 0.3 * s..b.u1 + 0.3 * s).contains(&left);
+        if !pale && !bars.iter().any(bar) && !heads.iter().any(|o| stem(o) || head(o)) && !is_dotted_note(&sign, staff)
+        {
             signs.push(Accidental { staff: h.staff, ..sign });
         }
     }

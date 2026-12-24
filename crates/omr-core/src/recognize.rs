@@ -3,7 +3,7 @@
 use crate::accidentals::{
     Accidental, add_expected, assign_accidentals, complete_at_graces, detect_accidentals, is_dotted_note,
 };
-use crate::articulations::{Articulation, detect_articulations};
+use crate::articulations::{Articulation, ArticulationKind, detect_articulations};
 use crate::barlines::{Barline, detect_barlines};
 use crate::binarize::{Binarization, BinaryImage, fill_dots, level};
 use crate::brackets::mark_brackets;
@@ -314,7 +314,9 @@ impl Recognizer {
         move_to_heads(views, &mut signs, &heads);
         if !old {
             complete_at_graces(views, &mut signs, &heads);
-            add_expected(&heads, views, &mut signs);
+            add_expected(&heads, views, &known.barlines, &mut signs);
+            let reach = |a: &Accidental| 0.45 * staves[a.staff].spacing_at(a.x);
+            signs.retain(|a| a.manual || !corrections::is_removed(&by_hand.accidentals, (a.x, a.y), reach(a)));
         }
         known.accidentals = assign_accidentals(&mut heads, signs, views);
         known.accidentals.extend(key_signs.iter().copied());
@@ -332,7 +334,7 @@ impl Recognizer {
             .map(|c| LocalLength::new(c, printed))
             .collect();
         let doubtful = free_doubtful(doubtful, &heads, &known, views);
-        known.rests.extend(doubtful);
+        let mut late = doubtful;
         if !old {
             // Where the music of each staff begins
             let signs = known
@@ -343,9 +345,14 @@ impl Recognizer {
             for sign in signs {
                 starts[sign.staff] = starts[sign.staff].max(sign.view[2]);
             }
-            let lost = rests_in_empty_measures(views, &known.barlines, &starts, &heads, &known.rests);
-            known.rests.extend(lost);
+            let rests: Vec<Rest> = known.rests.iter().chain(&late).cloned().collect();
+            late.extend(rests_in_empty_measures(views, &known.barlines, &starts, &heads, &rests));
         }
+        late.retain(|r| {
+            let reach = staves[r.staff].spacing_at(r.x);
+            !corrections::is_removed(&by_hand.rests, (r.x, r.y), reach)
+        });
+        known.rests.extend(late);
         let rhythm = check_rhythm(
             staves,
             &systems,
@@ -359,12 +366,20 @@ impl Recognizer {
         known
             .rests
             .sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
-        if !old {
-            known.articulations = detect_articulations(views, &heads, &known.rests, &known.dynamics);
-        }
         let mut hairpins = cache.hairpins.get((), |_| detect_hairpins(all_views()));
         assign_hairpins(&mut hairpins, views, &systems);
         corrections::hairpins(&mut hairpins, &by_hand.hairpins, views);
+        if !old {
+            known.articulations = detect_articulations(views, &heads, &known.rests, &known.dynamics);
+            // Pieces of the lines of hairpins are no tenuto lines.
+            let inside = |a: &Articulation, h: &Hairpin| {
+                let (s, y) = (staves[a.staff].spacing_at(a.x), (h.from.1 + h.to.1) / 2.0);
+                let beside = (a.x - h.from.0).min(h.to.0 - a.x) >= -0.7 * s;
+                beside && (a.y - y).abs() <= h.opening / 2.0 + 0.2 * s
+            };
+            let found = &mut known.articulations;
+            found.retain(|a| a.kind == ArticulationKind::Fermata || !hairpins.iter().any(|h| inside(a, h)));
+        }
         let mut curves = detect_curves(views, &systems, &heads, &known, &hairpins, &rhythm);
         corrections::curves(&mut curves, &by_hand.curves, views, &systems, &heads);
         let text = &*cache
