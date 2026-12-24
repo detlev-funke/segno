@@ -2,6 +2,7 @@
 
 use crate::barlines::Barline;
 use crate::chords::ChordSymbol;
+use crate::da_capo::detect_da_capo;
 use crate::endings::{Ending, choose_brackets, find_brackets};
 use crate::jumps::{Jump, JumpKind, Until, detect_jumps};
 use crate::margin::Margin;
@@ -21,9 +22,12 @@ pub(crate) struct Repeats {
 impl Repeats {
     /// Everything that looks like it. The measures are not known yet, see [`Repeats::assign`].
     pub fn detect(level: &GrayImage, views: &[CleanStaff], systems: &[System], clefs: &[Clef]) -> Self {
-        // Handwriting has no fixed shapes.
+        // Handwriting has no fixed shapes, but one instruction has a typical outline.
         if views.iter().any(|v| v.written) {
-            return Self::default();
+            return Self {
+                endings: Vec::new(),
+                jumps: detect_da_capo(level, views, systems),
+            };
         }
         let above = (0..views.len()).filter_map(|i| Margin::above(level, views, i));
         let above: Vec<Margin> = above.collect();

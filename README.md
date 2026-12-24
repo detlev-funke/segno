@@ -10,7 +10,7 @@ letters in small or worn print. Chord symbols above the staves are read in the s
 notes, and written as harmonies. Grace notes are found with and without a slash. Repeats are read with their first and second
 endings, segno, coda, D.C., D.S. and Fine, and so are new clefs, keys and time signatures in the middle of a line. Several
 pages become one score: the measures and instruments go on, also if some instruments are not printed in every line, and ties,
-slurs and endings may reach over the end of a line or page. Still missing: handwritten lyrics, chord symbols and words.
+slurs and endings may reach over the end of a line or page. Still missing: handwritten lyrics, chord symbols and words except for "da capo".
 
 ## Correcting a page
 
