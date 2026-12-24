@@ -401,9 +401,9 @@ pub(crate) struct Chunk {
 }
 
 impl Chunk {
-    /// Are most of its characters letters?
+    /// Is at least half of it letters, like "la.)"?
     fn has_letters(&self) -> bool {
-        2 * self.text.chars().filter(|c| c.is_alphabetic()).count() > self.text.chars().count()
+        2 * self.text.chars().filter(|c| c.is_alphabetic()).count() >= self.text.chars().count()
     }
 
     /// The word "I", an exclamation mark or no letter at all
@@ -950,7 +950,17 @@ impl Row {
         // Signs that happen to look like one of them make no line.
         const MIN_CLEAR: f32 = 0.4;
         let most_clear = self.words().filter(|c| c.sure >= 0.6).count() as f32 >= MIN_CLEAR * count as f32;
-        clear && (count < 3 || most_clear) && self.is_text(typical) && (4 * near >= 3 * count || few) && count <= most
+        // Fingerings look like single letters.
+        let long = self
+            .words()
+            .filter(|c| c.text.chars().filter(|c| c.is_alphabetic()).count() > 1);
+        let digits = count > 1 && 2 * long.count() < count;
+        clear
+            && !digits
+            && (count < 3 || most_clear)
+            && self.is_text(typical)
+            && (4 * near >= 3 * count || few)
+            && count <= most
     }
 
     /// Can it be read about as well as the other lines?
