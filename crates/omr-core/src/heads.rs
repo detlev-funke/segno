@@ -3581,7 +3581,11 @@ impl<'a> StaffFinder<'a> {
             // Together with its second on the other side of the stem
             let second = |h: &&Hit| {
                 let other = (h.x - stem.x) * (first.x - stem.x) < 0.0;
-                other && (h.step - first.step).abs() == 1 && h.score >= 0.8 && open(h) && heads.iter().all(|o| o.step != h.step)
+                other
+                    && (h.step - first.step).abs() == 1
+                    && h.score >= 0.8
+                    && open(h)
+                    && heads.iter().all(|o| o.step != h.step)
             };
             let new: Vec<&Hit> = std::iter::once(first).chain(steep.iter().find(second)).collect();
             heads.extend(new.into_iter().map(|h| NoteHead {
