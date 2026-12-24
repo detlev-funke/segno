@@ -7,8 +7,8 @@ Turns printed (and, to some extent, handwritten) sheet music into MusicXML with 
 to two voices per staff, ties, slurs and hairpins. The length of the measures is used to check and correct the note values.
 Printed lyrics are read by comparing them with the letters of some free book fonts and assigned to the notes; expect wrong
 letters in small or worn print. Chord symbols above the staves are read in the same way, with English or German names of the
-notes, and written as harmonies. Still missing: handwritten lyrics and chord symbols, grace notes, and changes of key or time in
-the middle of a line.
+notes, and written as harmonies. Grace notes are found with and without a slash.
+Still missing: handwritten lyrics and chord symbols, and changes of key or time in the middle of a line.
 
 ## Correcting a page
 
