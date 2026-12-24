@@ -1,0 +1,436 @@
+//! Articulations and fermatas: small marks of their own above or below a note.
+
+use crate::components::{Component, all_components};
+use crate::dynamics::Dynamic;
+use crate::heads::{NoteHead, StemDirection};
+use crate::rests::Rest;
+use crate::symbols::CleanStaff;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArticulationKind {
+    /// Dot
+    Staccato,
+    /// Short horizontal line
+    Tenuto,
+    /// `>`
+    Accent,
+    /// `^`, or `v` below the note
+    Marcato,
+    Fermata,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Articulation {
+    pub staff: usize,
+    pub kind: ArticulationKind,
+    /// Center on the page.
+    pub x: f32,
+    pub y: f32,
+    pub half_width: f32,
+    pub half_height: f32,
+    /// It stands above the note.
+    pub above: bool,
+    /// Index of a head of the chord it belongs to, or of the rest.
+    pub head: Option<usize>,
+    pub rest: Option<usize>,
+}
+
+impl Articulation {
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        (x - self.x).abs() <= self.half_width && (y - self.y).abs() <= self.half_height
+    }
+}
+
+/// Largest distance between the centers of a mark and its note sideways, in staff spacings.
+const BESIDE: f32 = 0.55;
+/// The same for dots, which stand very close to the head.
+const BESIDE_DOT: f32 = 0.35;
+/// Marks further inwards touch the head.
+const MIN_DISTANCE: f32 = 0.75;
+
+/// A mark in the view of a staff.
+#[derive(Clone, Copy, Debug)]
+struct Mark {
+    kind: ArticulationKind,
+    /// Left, top, right and bottom edge.
+    edges: [f32; 4],
+    /// For marks that are drawn differently above and below notes.
+    above: Option<bool>,
+}
+
+impl Mark {
+    fn center(&self) -> (f32, f32) {
+        let [left, top, right, bottom] = self.edges;
+        ((left + right) / 2.0, (top + bottom) / 2.0)
+    }
+
+    /// Largest distance from the head or from the free end of the stem to the first mark.
+    fn reach(&self) -> f32 {
+        match self.kind {
+            ArticulationKind::Staccato => 1.8,
+            ArticulationKind::Tenuto => 2.1,
+            ArticulationKind::Accent | ArticulationKind::Marcato => 3.4,
+            ArticulationKind::Fermata => f32::MAX,
+        }
+    }
+}
+
+/// Notes on one stem, or a rest, in the view of the staff.
+struct Place {
+    head: Option<usize>,
+    rest: Option<usize>,
+    x: f32,
+    /// Heights of the outermost heads.
+    top: f32,
+    bottom: f32,
+    stem: Option<StemDirection>,
+    tip: Option<(f32, f32)>,
+}
+
+/// Searches all staves. Pages written by hand are left out.
+pub(crate) fn detect_articulations(
+    views: &[CleanStaff],
+    heads: &[NoteHead],
+    rests: &[Rest],
+    dynamics: &[Dynamic],
+) -> Vec<Articulation> {
+    let mut out: Vec<Articulation> = Vec::new();
+    for (i, view) in views.iter().enumerate().filter(|(_, v)| !v.written) {
+        let s = view.spacing;
+        let all = all_components(view);
+        let own: Vec<&NoteHead> = heads.iter().filter(|h| h.staff == i).collect();
+        let marks = marks(view, &all, i, &own, dynamics);
+        let mut used = vec![false; marks.len()];
+        for place in places(view, i, heads, rests) {
+            for above in [true, false] {
+                for k in stack(&place, &marks, above, s) {
+                    if std::mem::replace(&mut used[k], true) {
+                        continue;
+                    }
+                    let [left, top, right, bottom] = marks[k].edges;
+                    let (x, y) = marks[k].center();
+                    let (x, y) = view.geometry.to_page(x, y);
+                    let zoom = view.staff.spacing_at(x) / s;
+                    out.push(Articulation {
+                        staff: i,
+                        kind: marks[k].kind,
+                        x,
+                        y,
+                        half_width: (right - left) / 2.0 * zoom,
+                        half_height: (bottom - top) / 2.0 * zoom,
+                        above,
+                        head: place.head,
+                        rest: place.rest,
+                    });
+                }
+            }
+        }
+    }
+    // Between two staves, the nearer one wins.
+    let far = |a: &Articulation| (a.y - views[a.staff].staff.center_y(a.x)).abs();
+    out.sort_by(|a, b| far(a).total_cmp(&far(b)));
+    let mut kept: Vec<Articulation> = Vec::new();
+    for a in out {
+        if !kept.iter().any(|k| k.contains(a.x, a.y)) {
+            kept.push(a);
+        }
+    }
+    kept.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
+    kept
+}
+
+/// Marks that belong to a note, from the inside to the outside.
+fn stack(place: &Place, marks: &[Mark], above: bool, s: f32) -> Vec<usize> {
+    let side = if above { -1.0 } else { 1.0 };
+    let toward_stem = match place.stem {
+        Some(StemDirection::Up) => above,
+        Some(StemDirection::Down) => !above,
+        None => false,
+    };
+    let head = if above { place.top } else { place.bottom };
+    let mut from = match place.tip {
+        Some(tip) if toward_stem => tip.1,
+        _ => head,
+    };
+    let fits = |m: &Mark| {
+        let x = m.center().0;
+        let most = if m.kind == ArticulationKind::Staccato {
+            BESIDE_DOT
+        } else {
+            BESIDE
+        };
+        let stem = place.tip.filter(|_| toward_stem).map(|t| t.0);
+        let near = |to: f32| (x - to).abs() <= most * s;
+        m.above.is_none_or(|a| a == above) && (near(place.x) || stem.is_some_and(near))
+    };
+    let mut order: Vec<usize> = (0..marks.len())
+        .filter(|&k| fits(&marks[k]) && side * (marks[k].center().1 - head) >= MIN_DISTANCE * s)
+        .collect();
+    order.sort_by(|&a, &b| (side * marks[a].center().1).total_cmp(&(side * marks[b].center().1)));
+    let mut out = Vec::new();
+    for k in order {
+        let distance = side * (marks[k].center().1 - from) / s;
+        if distance < 0.2 {
+            continue;
+        }
+        let reach = match marks[k].kind {
+            // Dots stand closer to a stem than to the center of a head.
+            ArticulationKind::Staccato if toward_stem && out.is_empty() => 1.2,
+            _ => marks[k].reach(),
+        };
+        if distance > reach {
+            continue;
+        }
+        from = marks[k].center().1;
+        out.push(k);
+    }
+    out
+}
+
+fn places(view: &CleanStaff, staff: usize, heads: &[NoteHead], rests: &[Rest]) -> Vec<Place> {
+    let s = view.spacing;
+    let mut out: Vec<Place> = Vec::new();
+    for (i, h) in heads.iter().enumerate().filter(|(_, h)| h.staff == staff) {
+        let (x, y) = h.view;
+        let same = |p: &&mut Place| {
+            let stem = match (p.tip, h.tip) {
+                (Some(a), Some(b)) => (a.0 - b.0).abs() < 0.2 * s && (a.1 - b.1).abs() < 0.5 * s,
+                (None, None) => (p.x - x).abs() < 0.5 * s,
+                _ => false,
+            };
+            p.stem == h.stem && stem
+        };
+        match out.iter_mut().find(same) {
+            Some(p) => {
+                p.top = p.top.min(y);
+                p.bottom = p.bottom.max(y);
+            }
+            None => out.push(Place {
+                head: Some(i),
+                rest: None,
+                x,
+                top: y,
+                bottom: y,
+                stem: h.stem,
+                tip: h.tip,
+            }),
+        }
+    }
+    let own = rests.iter().enumerate().filter(|(_, r)| r.staff == staff);
+    out.extend(own.map(|(i, r)| {
+        let (x, y) = view.geometry.from_page(r.x, r.y);
+        Place {
+            head: None,
+            rest: Some(i),
+            x,
+            top: y,
+            bottom: y,
+            stem: None,
+            tip: None,
+        }
+    }));
+    out
+}
+
+/// Everything that has the shape of a mark and stands alone.
+fn marks(view: &CleanStaff, all: &[Component], staff: usize, heads: &[&NoteHead], dynamics: &[Dynamic]) -> Vec<Mark> {
+    let s = view.spacing;
+    let edges = |c: &Component| [c.left, c.top, c.right, c.bottom];
+    let mut out: Vec<Mark> = Vec::new();
+    let mut inside: Vec<usize> = Vec::new();
+    for c in all {
+        let Some(above) = arch(c, s) else {
+            continue;
+        };
+        let dot = all.iter().position(|d| {
+            let ((x, y), (cx, cy)) = (d.center(), c.center());
+            let depth = if above { y - cy } else { cy - y };
+            is_dot(d, s) && (x - cx).abs() < 0.3 * s && (-0.15 * s..0.8 * s).contains(&depth)
+        });
+        if let Some(d) = dot {
+            inside.push(d);
+            out.push(Mark {
+                kind: ArticulationKind::Fermata,
+                edges: edges(c),
+                above: Some(above),
+            });
+        }
+    }
+    let kinds: Vec<Option<(ArticulationKind, Option<bool>)>> = all
+        .iter()
+        .enumerate()
+        .map(|(i, c)| if inside.contains(&i) { None } else { kind(c, s) })
+        .collect();
+    for (i, c) in all.iter().enumerate() {
+        // In small photos, parts of beams and of letters look like dots and lines.
+        let Some((kind, above)) = kinds[i].filter(|_| !view.is_coarse()) else {
+            continue;
+        };
+        let is_mark = |c: &Component| {
+            let (x, y) = view.geometry.to_page(c.center().0, c.center().1);
+            dynamics
+                .iter()
+                .any(|d| d.staff.abs_diff(staff) <= 1 && d.contains(x, y))
+        };
+        // Parts of letters at the edge of the view
+        let cut = c.top < 0.2 * s || c.bottom > view.cover.height() as f32 - 0.2 * s;
+        let text = |(j, o): (usize, &Component)| j != i && is_text(c, o, kind, heads, s) && !is_mark(o);
+        if cut && kind != ArticulationKind::Accent || is_mark(c) || all.iter().enumerate().any(text) {
+            continue;
+        }
+        let (x, y) = c.center();
+        let other = match kind {
+            // The dot of a dotted note
+            ArticulationKind::Staccato => heads
+                .iter()
+                .any(|h| h.dots > 0 && (0.7 * s..2.0 * s).contains(&(x - h.view.0)) && (y - h.view.1).abs() < 0.75 * s),
+            // A ledger line of a head further outwards
+            ArticulationKind::Tenuto => heads.iter().any(|h| {
+                let near = (x - h.view.0).abs() < 0.9 * s;
+                let above = y < view.step_y(5) && h.view.1 < y + 0.2 * s;
+                near && (above || y > view.step_y(-5) && h.view.1 > y - 0.2 * s)
+            }),
+            _ => false,
+        };
+        if other {
+            continue;
+        }
+        out.push(Mark {
+            kind,
+            edges: edges(c),
+            above,
+        });
+    }
+    out
+}
+
+/// Do both belong to a word?
+fn is_text(c: &Component, o: &Component, kind: ArticulationKind, heads: &[&NoteHead], s: f32) -> bool {
+    let gap = (o.left - c.right).max(c.left - o.right);
+    let level = (o.top - c.bottom).max(c.top - o.bottom);
+    if o.height() < 0.35 * s {
+        let same_height = (o.center().1 - c.center().1).abs() < 0.15 * s;
+        return match kind {
+            // The dots of an umlaut
+            ArticulationKind::Staccato => is_dot(o, s) && same_height && gap < 0.45 * s,
+            // A hyphen
+            ArticulationKind::Accent | ArticulationKind::Marcato => {
+                level < 0.0 && gap < 1.2 * s && (0.3..1.0).contains(&(o.width() / s))
+            }
+            _ => false,
+        };
+    }
+    let head = |h: &&NoteHead| {
+        let near = |a: f32, from: f32, to: f32| (from - 0.2 * s..to + 0.2 * s).contains(&a);
+        near(h.view.0, o.left, o.right) && near(h.view.1, o.top, o.bottom)
+    };
+    // The dot of an i, in a word whose letters can touch
+    let below = kind == ArticulationKind::Staccato && gap < 0.0 && (0.0..0.6 * s).contains(&(o.top - c.bottom));
+    let widest = if below { 5.0 } else { 2.6 };
+    if o.height() > 2.6 * s || !(0.12 * s..widest * s).contains(&o.width()) || heads.iter().any(head) {
+        return false;
+    }
+    let same = self::kind(o, s).is_some_and(|k| k.0 == kind);
+    below || !same && gap < 0.7 * s && gap > -0.2 * s && level < 0.1 * s
+}
+
+fn is_dot(c: &Component, s: f32) -> bool {
+    let (w, h) = (c.width() / s, c.height() / s);
+    (0.24..0.62).contains(&w) && (0.24..0.62).contains(&h) && (0.65..1.55).contains(&(w / h)) && c.filled() >= 0.65
+}
+
+/// Kind, and whether it can only stand above (or below) a note.
+fn kind(c: &Component, s: f32) -> Option<(ArticulationKind, Option<bool>)> {
+    let (w, h) = (c.width() / s, c.height() / s);
+    if is_dot(c, s) {
+        return Some((ArticulationKind::Staccato, None));
+    }
+    if (0.85..1.8).contains(&w) && h < 0.4 && w >= 3.5 * h && c.filled() >= 0.6 {
+        return Some((ArticulationKind::Tenuto, None));
+    }
+    // Extent of the ink in a part of the columns or rows, 0..1 of the box
+    let across = |from: f32, to: f32| {
+        let range = c.left + from * c.width()..c.left + to * c.width();
+        let own = c
+            .rows
+            .iter()
+            .filter(|r| (r.1 as f32) < range.end && r.2 as f32 > range.start);
+        let ends = own.fold((f32::MAX, f32::MIN), |a, r| {
+            (a.0.min(r.0 as f32), a.1.max(r.0 as f32 + 1.0))
+        });
+        ((ends.0 - c.top) / c.height(), (ends.1 - c.top) / c.height())
+    };
+    let along = |from: f32, to: f32| {
+        let rows = (c.top + from * c.height()) as usize..(c.top + to * c.height()) as usize + 1;
+        let own = rows.filter_map(|y| c.extent(y));
+        let ends = own.fold((f32::MAX, f32::MIN), |a, r| (a.0.min(r.0 as f32), a.1.max(r.1 as f32)));
+        ((ends.0 - c.left) / c.width(), (ends.1 - c.left) / c.width())
+    };
+    let wedge = |open: (f32, f32), middle: (f32, f32), tip: (f32, f32)| {
+        let size = |r: (f32, f32)| r.1 - r.0;
+        let center = (tip.0 + tip.1) / 2.0;
+        size(open) >= 0.85
+            && size(tip) <= 0.55
+            && (0.28..0.72).contains(&center)
+            && (0.35..0.85).contains(&size(middle))
+    };
+    // Is there white between the two strokes?
+    let hollow = |x: f32, y: f32| {
+        let (x, y) = (c.left + x * c.width(), c.top + y * c.height());
+        let rows = c.rows.iter().filter(|r| (r.0 as f32 + 0.5 - y).abs() <= 0.04 * s);
+        rows.clone().all(|r| x < r.1 as f32 || x >= r.2 as f32)
+    };
+    if c.filled() <= 0.62 {
+        if (1.0..2.5).contains(&w)
+            && (0.55..1.35).contains(&h)
+            && w >= 1.1 * h
+            && hollow(0.1, 0.5)
+            && hollow(0.3, 0.5)
+            && wedge(across(0.0, 0.2), across(0.45, 0.55), across(0.88, 1.0))
+        {
+            return Some((ArticulationKind::Accent, None));
+        }
+        if (0.6..1.5).contains(&w) && (0.75..1.7).contains(&h) {
+            if hollow(0.5, 0.65) && hollow(0.5, 0.9) && wedge(along(0.8, 0.99), along(0.45, 0.55), along(0.0, 0.1)) {
+                return Some((ArticulationKind::Marcato, Some(true)));
+            }
+            if hollow(0.5, 0.35) && hollow(0.5, 0.1) && wedge(along(0.0, 0.2), along(0.45, 0.55), along(0.9, 0.99)) {
+                return Some((ArticulationKind::Marcato, Some(false)));
+            }
+        }
+    }
+    None
+}
+
+/// The arch of a fermata, and whether it is open below.
+fn arch(c: &Component, s: f32) -> Option<bool> {
+    let (w, h) = (c.width() / s, c.height() / s);
+    if !(1.6..3.4).contains(&w) || !(0.7..2.0).contains(&h) || c.filled() > 0.6 {
+        return None;
+    }
+    // Upper and lower edge of the ink around a column, 0..1
+    let edge = |at: f32| {
+        let x = c.left + at * c.width();
+        let own = c
+            .rows
+            .iter()
+            .filter(|r| (r.1 as f32) < x + 0.05 * s && r.2 as f32 > x - 0.05 * s);
+        let ends = own.fold((f32::MAX, f32::MIN), |a, r| {
+            (a.0.min(r.0 as f32), a.1.max(r.0 as f32 + 1.0))
+        });
+        ((ends.0 - c.top) / c.height(), (ends.1 - c.top) / c.height())
+    };
+    let (left, middle, right) = (edge(0.05), edge(0.5), edge(0.95));
+    let quarter = [edge(0.25), edge(0.75)];
+    let upper = middle.0 <= 0.12
+        && middle.1 <= 0.5
+        && left.1.min(right.1) >= 0.75
+        && left.0.min(right.0) >= 0.3
+        && quarter.iter().all(|q| q.0 <= 0.45);
+    let lower = middle.1 >= 0.88
+        && middle.0 >= 0.5
+        && left.0.max(right.0) <= 0.25
+        && left.1.max(right.1) <= 0.7
+        && quarter.iter().all(|q| q.1 >= 0.55);
+    (upper || lower).then_some(upper)
+}

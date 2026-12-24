@@ -3,6 +3,7 @@
 use crate::accidentals::{
     Accidental, add_expected, assign_accidentals, complete_at_graces, detect_accidentals, is_dotted_note,
 };
+use crate::articulations::{Articulation, detect_articulations};
 use crate::barlines::{Barline, detect_barlines};
 use crate::binarize::{Binarization, BinaryImage, fill_dots, level};
 use crate::brackets::mark_brackets;
@@ -44,6 +45,7 @@ pub struct Page {
     /// Ties and slurs.
     pub curves: Vec<Curve>,
     pub hairpins: Vec<Hairpin>,
+    pub articulations: Vec<Articulation>,
     pub rhythm: Rhythm,
     pub systems: Vec<System>,
     /// One clef for each staff, one key for each system (number of sharps, negative for flats).
@@ -276,6 +278,7 @@ impl Recognizer {
             clefs: clefs.clone(),
             clef_changes,
             old,
+            articulations: Vec::new(),
         };
         cache.heads.resize_with(views.len(), Memo::default);
         let found = cache.heads.iter_mut().enumerate();
@@ -356,6 +359,9 @@ impl Recognizer {
         known
             .rests
             .sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
+        if !old {
+            known.articulations = detect_articulations(views, &heads, &known.rests, &known.dynamics);
+        }
         let mut hairpins = cache.hairpins.get((), |_| detect_hairpins(all_views()));
         assign_hairpins(&mut hairpins, views, &systems);
         corrections::hairpins(&mut hairpins, &by_hand.hairpins, views);
@@ -370,6 +376,7 @@ impl Recognizer {
             rhythm,
             curves,
             hairpins,
+            articulations: known.articulations,
             staves: staves.clone(),
             barlines: known.barlines,
             dynamics: known.dynamics,

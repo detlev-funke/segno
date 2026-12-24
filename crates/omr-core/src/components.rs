@@ -106,17 +106,27 @@ pub(crate) fn with_hidden_rows(staff: &CleanStaff, mut c: Component) -> Componen
 
 /// All areas that lie completely between the two rows.
 pub(crate) fn components(staff: &CleanStaff, between: Range<f32>) -> Vec<Component> {
-    find(staff, between, false)
+    find(staff, between, false, false)
 }
 
 /// The same, but across a staff line, a thin tip is not connected to something wide below it.
 pub(crate) fn separate_components(staff: &CleanStaff, between: Range<f32>) -> Vec<Component> {
-    find(staff, between, true)
+    find(staff, between, true, false)
 }
 
-fn find(staff: &CleanStaff, between: Range<f32>, separate: bool) -> Vec<Component> {
+/// All areas of the view. Outside the staff, the rows at the height of ledger lines count as well.
+pub(crate) fn all_components(staff: &CleanStaff) -> Vec<Component> {
+    find(staff, 0.0..staff.cover.height() as f32, false, true)
+}
+
+fn find(staff: &CleanStaff, between: Range<f32>, separate: bool, outside: bool) -> Vec<Component> {
     let cover = &staff.cover;
-    let known: Vec<usize> = (0..cover.height()).filter(|&y| cover.known(y)).collect();
+    let known: Vec<usize> = (0..cover.height())
+        .filter(|&y| {
+            let lines = staff.step_y(5)..staff.step_y(-5);
+            cover.known(y) || outside && !lines.contains(&(y as f32))
+        })
+        .collect();
     // Stretches of all rows, and for each the area it belongs to.
     let mut stretches: Vec<(usize, usize, usize)> = Vec::new();
     let mut parent: Vec<usize> = Vec::new();

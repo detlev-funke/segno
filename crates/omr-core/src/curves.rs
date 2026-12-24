@@ -251,6 +251,9 @@ impl Taken {
         let rests = rests.map(|r| around(r.staff, r.x, r.y, r.half_width, r.half_height, r.half_height));
         let marks = known.dynamics.iter().filter(|d| near(d.staff));
         let marks = marks.map(|d| around(d.staff, d.x, d.y, d.half_width, d.half_height, d.half_height));
+        let articulations = known.articulations.iter().filter(|a| near(a.staff));
+        let articulations =
+            articulations.map(|a| around(a.staff, a.x, a.y, a.half_width, a.half_height, a.half_height));
         let hairpins = hairpins.iter().filter(|h| near(h.staff)).flat_map(|h| h.lines());
         let hairpins = hairpins.map(|[a, b]| {
             let (a, b) = (place(a.0, a.1), place(b.0, b.1));
@@ -265,7 +268,12 @@ impl Taken {
         });
         Self {
             heads: heads.collect(),
-            boxes: signs.chain(rests).chain(marks).chain(flags).collect(),
+            boxes: signs
+                .chain(rests)
+                .chain(marks)
+                .chain(articulations)
+                .chain(flags)
+                .collect(),
             ties: Vec::new(),
             graces: own.iter().filter(|h| h.grace.is_some()).map(|h| h.view).collect(),
             hairpins: hairpins.collect(),
@@ -723,7 +731,9 @@ fn arcs(view: &CleanStaff, taken: &Taken) -> Vec<Stroke> {
         };
         length >= MIN_LENGTH * s
             && !ledger_line(view, a)
-            && arch >= (if cut(a) { HALF_ARCH.min(min_arch.0) } else { min_arch.0 } * s).max((min_arch.1 * length).min(FLAT * s))
+            && arch
+                >= (if cut(a) { HALF_ARCH.min(min_arch.0) } else { min_arch.0 } * s)
+                    .max((min_arch.1 * length).min(FLAT * s))
             && a.one_sided() > MIN_ONE_SIDED
             && smooth(a) < 0.2 * s
     });

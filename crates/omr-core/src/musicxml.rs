@@ -1,6 +1,7 @@
 //! Writes the recognized page as MusicXML.
 
 use crate::accidentals::AccidentalKind;
+use crate::articulations::{Articulation, ArticulationKind};
 use crate::barlines::{Barline, BarlineKind, measure_index};
 use crate::breaths::{BREATH, before_breaths};
 use crate::chords::{ChordSymbol, Harmony, harmony, is_german};
@@ -700,9 +701,9 @@ impl<'a> Writer<'a> {
                 }
             }
         }
-        if chord.iter().any(|h| self.breaths.contains(h)) {
-            out.push_str("<articulations><breath-mark>comma</breath-mark></articulations>");
-        }
+        let marks = self.page.articulations.iter();
+        let marks: Vec<&Articulation> = marks.filter(|a| a.head.is_some_and(|h| chord.contains(&h))).collect();
+        out.push_str(&articulations(&marks, chord.iter().any(|h| self.breaths.contains(h))));
         if !out.is_empty() || !tuplet.is_empty() {
             out = format!("<notations>{out}{tuplet}</notations>");
         }
@@ -740,8 +741,13 @@ impl<'a> Writer<'a> {
                 let triplet = if rest.triplet { TRIPLET } else { "" };
                 ("<rest/>", kind(rest.value, rest.dots, false) + triplet)
             };
-            let notations = match at.tuplet {
-                "" => String::new(),
+            let marks = page
+                .articulations
+                .iter()
+                .filter(|a| a.rest == Some(r))
+                .collect::<Vec<_>>();
+            let notations = match articulations(&marks, false) + at.tuplet {
+                t if t.is_empty() => t,
                 t => format!("<notations>{t}</notations>"),
             };
             let _ = writeln!(
@@ -810,6 +816,38 @@ impl<'a> Writer<'a> {
             );
         }
     }
+}
+
+/// Articulations, breath mark and fermatas of a chord or a rest.
+fn articulations(marks: &[&Articulation], breath: bool) -> String {
+    let place = |a: &Articulation| if a.above { "above" } else { "below" };
+    let mut inner = String::new();
+    let mut fermatas = String::new();
+    for a in marks {
+        let tag = match a.kind {
+            ArticulationKind::Staccato => "staccato",
+            ArticulationKind::Tenuto => "tenuto",
+            ArticulationKind::Accent => "accent",
+            ArticulationKind::Marcato => {
+                let turned = if a.above { "up" } else { "down" };
+                let _ = write!(inner, "<strong-accent type=\"{turned}\" placement=\"{}\"/>", place(a));
+                continue;
+            }
+            ArticulationKind::Fermata => {
+                let kind = if a.above { "upright" } else { "inverted" };
+                let _ = write!(fermatas, "<fermata type=\"{kind}\"/>");
+                continue;
+            }
+        };
+        let _ = write!(inner, "<{tag} placement=\"{}\"/>", place(a));
+    }
+    if breath {
+        inner.push_str("<breath-mark>comma</breath-mark>");
+    }
+    if !inner.is_empty() {
+        inner = format!("<articulations>{inner}</articulations>");
+    }
+    inner + &fermatas
 }
 
 /// The smallest numbers with which slurs that overlap or meet at a note differ.

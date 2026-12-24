@@ -4,9 +4,9 @@ mod edits;
 
 use image::GrayImage;
 use omr_core::{
-    AccidentalKind, BarlineKind, Clef, ClefKind, Corrections, CurveKind, Fit, Grace, HairpinKind, HeadKind,
-    MeterSymbol, Page, Recognizer, Staff, StemDirection, chord_places, confidence, harmony, is_german, sounds,
-    to_musicxml, turned, turns,
+    AccidentalKind, ArticulationKind, BarlineKind, Clef, ClefKind, Corrections, CurveKind, Fit, Grace, HairpinKind,
+    HeadKind, MeterSymbol, Page, Recognizer, Staff, StemDirection, chord_places, confidence, harmony, is_german,
+    sounds, to_musicxml, turned, turns,
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -179,6 +179,21 @@ pub fn to_json(page: &Page) -> String {
                 "tie": c.kind == CurveKind::Tie, "above": c.above, "from": c.from, "to": c.to, "parts": parts})
         })
         .collect();
+    let articulations: Vec<Value> = page
+        .articulations
+        .iter()
+        .map(|a| {
+            let kind = match a.kind {
+                ArticulationKind::Staccato => "staccato",
+                ArticulationKind::Tenuto => "tenuto",
+                ArticulationKind::Accent => "accent",
+                ArticulationKind::Marcato => "marcato",
+                ArticulationKind::Fermata => "fermata",
+            };
+            json!({"staff": a.staff, "kind": kind, "x": round(a.x), "y": round(a.y),
+                "w": round(2.0 * a.half_width), "h": round(2.0 * a.half_height), "above": a.above, "note": a.head, "rest": a.rest})
+        })
+        .collect();
     let hairpins: Vec<Value> = page
         .hairpins
         .iter()
@@ -258,7 +273,7 @@ pub fn to_json(page: &Page) -> String {
     });
     let chords: Vec<Value> = chords.collect();
     let parts = page.systems.iter().map(|s| s.parts.len()).max().unwrap_or(0);
-    json!({"musicxml": to_musicxml(page), "hairpins": hairpins, "signatures": signatures, "changes": changes, "keys": page.keys, "parts": parts, "lyrics": lyrics, "chords": chords, "meter": meter, "measures": measures, "length": page.rhythm.length, "staves": staves, "barlines": barlines, "dynamics": dynamics, "accidentals": accidentals, "rests": rests,
+    json!({"musicxml": to_musicxml(page), "hairpins": hairpins, "articulations": articulations, "signatures": signatures, "changes": changes, "keys": page.keys, "parts": parts, "lyrics": lyrics, "chords": chords, "meter": meter, "measures": measures, "length": page.rhythm.length, "staves": staves, "barlines": barlines, "dynamics": dynamics, "accidentals": accidentals, "rests": rests,
         "notes": notes, "curves": curves})
     .to_string()
 }

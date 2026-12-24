@@ -5,6 +5,7 @@
 //! The overall concept is in `docs/OMR-DESIGN.md`.
 
 pub mod accidentals;
+pub mod articulations;
 pub mod barlines;
 pub mod binarize;
 mod brackets;
@@ -40,6 +41,7 @@ pub mod systems;
 pub mod verticals;
 
 pub use accidentals::{Accidental, AccidentalKind, assign_accidentals, detect_accidentals};
+pub use articulations::{Articulation, ArticulationKind};
 pub use barlines::{Barline, BarlineKind, detect_barlines, measure_index};
 pub use binarize::{Binarization, BinaryImage, binarize, level};
 pub use breaths::BREATH;

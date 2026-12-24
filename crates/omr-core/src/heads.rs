@@ -8,6 +8,7 @@
 mod handwriting;
 
 use crate::accidentals::{Accidental, AccidentalKind, CERTAIN};
+use crate::articulations::Articulation;
 use crate::barlines::{Barline, measure_index};
 use crate::dewarp::DewarpOptions;
 use crate::dynamics::Dynamic;
@@ -220,6 +221,8 @@ pub struct Known {
     pub clefs: Vec<Clef>,
     /// Other clefs within the lines.
     pub clef_changes: Vec<Clef>,
+    /// Found when the heads are known.
+    pub articulations: Vec<Articulation>,
     /// Old print, with other clefs and rests and often with broken stems.
     pub(crate) old: bool,
 }
@@ -237,6 +240,7 @@ impl Known {
             meter_changes: self.meter_changes.clone(),
             clefs: self.clefs.iter().filter(|c| c.staff == staff).copied().collect(),
             clef_changes: self.clef_changes.iter().filter(|c| near(c.staff)).copied().collect(),
+            articulations: Vec::new(),
             old: self.old,
         }
     }
