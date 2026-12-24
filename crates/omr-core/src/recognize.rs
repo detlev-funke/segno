@@ -419,6 +419,9 @@ impl Recognizer {
         let marks = &mut known.articulations;
         corrections::articulations(marks, &by_hand.articulations, views, &heads, &known.rests);
         let (mut curves, open_curves) = detect_curves(views, &systems, &heads, &known, &hairpins, &rhythm);
+        if !old {
+            without_arcs(&mut known, &curves, staves);
+        }
         corrections::curves(&mut curves, &by_hand.curves, views, &systems, &heads);
         let text = &*cache
             .text
@@ -514,6 +517,28 @@ fn add_written_meters(page: &mut Page, views: &[CleanStaff], keys: &[Accidental]
         }
     }
     page.meter_changes.sort_by_key(|c| (c.system, c.measure));
+}
+
+/// Drops whole and half rests outside the staff that are the middle of a tie or slur.
+fn without_arcs(known: &mut Known, curves: &[Curve], staves: &[Staff]) {
+    let on_curve = |r: &Rest| {
+        let s = staves[r.staff].spacing_at(r.x);
+        let passes = |part: &Vec<(f32, f32)>| {
+            let longer = part.iter().any(|p| p.0 < r.x - 0.5 * s) && part.iter().any(|p| p.0 > r.x + 0.5 * s);
+            // The rest hid this part of the curve, so that there can be no points in between.
+            let around = |w: &&[(f32, f32)]| (w[0].0..=w[1].0).contains(&r.x);
+            let near = |w: &[(f32, f32)]| ((w[0].1 + w[1].1) / 2.0 - r.y).abs() < 0.35 * s;
+            longer && part.windows(2).find(around).is_some_and(near)
+        };
+        r.value <= 2 && r.step.abs() > 4 && !r.manual && curves.iter().flat_map(|c| &c.parts).any(passes)
+    };
+    while let Some(k) = known.rests.iter().position(on_curve) {
+        known.rests.remove(k);
+        known.articulations.retain(|a| a.rest != Some(k));
+        for a in &mut known.articulations {
+            a.rest = a.rest.map(|i| if i > k { i - 1 } else { i });
+        }
+    }
 }
 
 /// Text written into an empty staff can look like whole notes. Such a staff has no clef, no barline and no stem.
