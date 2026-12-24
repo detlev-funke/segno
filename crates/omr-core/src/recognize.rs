@@ -23,8 +23,10 @@ use crate::heads::{
 use crate::lyrics::{Syllable, Text, assign_lyrics, read_text};
 use crate::musicxml::sounds;
 use crate::rests::{Rest, detect_rests, free_doubtful, rests_in_empty_measures, without_dashes};
-use crate::rhythm::{Printed, Rhythm, check_rhythm};
-use crate::signatures::{Clef, Meter, detect_clef_changes, detect_clefs, detect_keys, detect_meter};
+use crate::rhythm::{LocalLength, Printed, Rhythm, check_rhythm};
+use crate::signatures::{
+    Clef, Meter, MeterChange, detect_clef_changes, detect_clefs, detect_keys, detect_meter, detect_meter_changes,
+};
 use crate::staff::Staff;
 use crate::symbols::{CleanStaff, clean_staves};
 use crate::systems::{System, complete_barlines, detect_systems, unify_barlines};
@@ -50,6 +52,8 @@ pub struct Page {
     pub clef_changes: Vec<Clef>,
     pub keys: Vec<i32>,
     pub meter: Option<Meter>,
+    /// Other time signatures within the piece, in reading order.
+    pub meter_changes: Vec<MeterChange>,
     pub titles: Titles,
     pub lyrics: Vec<Syllable>,
     pub chords: Vec<ChordSymbol>,
@@ -96,7 +100,7 @@ struct Cache {
     clef_changes: Memo<(Vec<Barline>, Vec<Clef>), Vec<Clef>>,
     accidentals: Memo<(Vec<Barline>, bool), Vec<Accidental>>,
     rests: Memo<(Vec<Barline>, bool), Vec<Rest>>,
-    meter: Memo<MeterInput, Option<Meter>>,
+    meter: Memo<MeterInput, (Option<Meter>, Vec<MeterChange>)>,
     /// For each staff.
     heads: Vec<Memo<Known, Vec<NoteHead>>>,
     /// As it was read before any symbol was corrected.
@@ -222,8 +226,13 @@ impl Recognizer {
         let fixed = corrections::keys(&by_hand.keys, views, &systems);
         let (keys, key_signs) = detect_keys(views, &systems, &clefs, &mut signs, &fixed);
         let input = (systems.clone(), clefs.clone(), key_signs.clone(), barlines.clone());
-        let meter = cache.meter.get(input, |(systems, clefs, keys, bars)| {
-            detect_meter(views, systems, clefs, keys, bars)
+        let (meter, meter_changes) = cache.meter.get(input, |(systems, clefs, keys, bars)| {
+            let main = detect_meter(views, systems, clefs, keys, bars);
+            let changes = match &main {
+                Some(main) if !old => detect_meter_changes(views, systems, clefs, keys, bars, main),
+                _ => Vec::new(),
+            };
+            (main, changes)
         });
 
         let mut dynamics = cache.dynamics.get((), |_| detect_dynamics(views));
@@ -231,7 +240,8 @@ impl Recognizer {
 
         let input = (barlines.clone(), old);
         let mut rests = cache.rests.get(input, |(bars, old)| detect_rests(views, bars, *old));
-        let on_meter = |r: &Rest| meter.as_ref().is_some_and(|m| m.contains(r.x, r.y));
+        let meters = || meter.iter().chain(meter_changes.iter().map(|c| &c.meter));
+        let on_meter = |r: &Rest| meters().any(|m| m.contains(r.x, r.y));
         rests.retain(|r| !on_clef(r.x, r.y) && !on_meter(r) && !on_chord(r.x, r.y));
         let doubtful: Vec<Rest> = rests.extract_if(.., |r| r.doubtful).collect();
         corrections::rests(&mut rests, &by_hand.rests, views, &barlines);
@@ -243,6 +253,7 @@ impl Recognizer {
             dynamics,
             rests,
             meter: corrections::meter(meter, by_hand.meter),
+            meter_changes,
             accidentals: signs.iter().chain(&key_signs).copied().collect(),
             barlines,
             clefs: clefs.clone(),
@@ -295,6 +306,11 @@ impl Recognizer {
             length: m.length(),
             certain: by_hand.meter.is_some(),
         });
+        let lengths: Vec<LocalLength> = known
+            .meter_changes
+            .iter()
+            .map(|c| LocalLength::new(c, printed))
+            .collect();
         let doubtful = free_doubtful(doubtful, &heads, &known, views);
         known.rests.extend(doubtful);
         if !old {
@@ -310,7 +326,15 @@ impl Recognizer {
             let lost = rests_in_empty_measures(views, &known.barlines, &starts, &heads, &known.rests);
             known.rests.extend(lost);
         }
-        let rhythm = check_rhythm(staves, &systems, &known.barlines, &mut heads, &mut known.rests, printed);
+        let rhythm = check_rhythm(
+            staves,
+            &systems,
+            &known.barlines,
+            &mut heads,
+            &mut known.rests,
+            printed,
+            lengths,
+        );
         known.rests.retain(|r| !r.doubtful);
         known
             .rests
@@ -340,6 +364,7 @@ impl Recognizer {
             clef_changes: known.clef_changes,
             keys,
             meter: known.meter,
+            meter_changes: known.meter_changes,
             titles: by_hand.titles.clone(),
             lyrics,
             chords,

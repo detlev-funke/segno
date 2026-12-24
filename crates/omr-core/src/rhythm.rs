@@ -6,6 +6,7 @@
 use crate::barlines::{Barline, BarlineKind};
 use crate::heads::{Alternative, HeadKind, NoteHead, StemDirection};
 use crate::rests::Rest;
+use crate::signatures::MeterChange;
 use crate::staff::Staff;
 use crate::systems::System;
 use std::cmp::Ordering;
@@ -55,6 +56,9 @@ pub struct Rhythm {
     pub measures: Vec<MeasureCheck>,
     /// Several pieces on one page can have different time signatures.
     pub(crate) pieces: Vec<Piece>,
+    /// Within a piece as well.
+    pub(crate) changes: Vec<LocalLength>,
+    pub(crate) systems: Vec<Range<usize>>,
 }
 
 /// Staves of a piece and the length of its measures.
@@ -64,7 +68,38 @@ pub(crate) struct Piece {
     length: Option<u32>,
 }
 
+/// Length of the measures after a printed time signature.
+#[derive(Clone, Copy, Debug)]
+pub struct LocalLength {
+    system: usize,
+    measure: usize,
+    /// `None` for the usual length of the piece.
+    length: Option<u32>,
+}
+
+impl LocalLength {
+    pub(crate) fn new(change: &MeterChange, usual: Option<Printed>) -> Self {
+        let length = change.meter.length();
+        Self {
+            system: change.system,
+            measure: change.measure,
+            length: Some(length).filter(|&n| usual.is_none_or(|p| p.length != n)),
+        }
+    }
+}
+
+/// Length in a measure if another time signature is valid there.
+fn local_length(changes: &[LocalLength], systems: &[Range<usize>], staff: usize, measure: usize) -> Option<u32> {
+    let system = systems.iter().position(|s| s.contains(&staff))?;
+    let valid = |c: &&LocalLength| (c.system, c.measure) <= (system, measure);
+    changes.iter().rfind(valid)?.length
+}
+
 impl Rhythm {
+    pub fn length_in(&self, staff: usize, measure: usize) -> Option<u32> {
+        local_length(&self.changes, &self.systems, staff, measure).or_else(|| self.length_at(staff))
+    }
+
     pub fn length_at(&self, staff: usize) -> Option<u32> {
         length_at(&self.pieces, staff)
     }
@@ -188,7 +223,10 @@ pub fn check_rhythm(
     heads: &mut [NoteHead],
     rests: &mut [Rest],
     printed: Option<Printed>,
+    changes: Vec<LocalLength>,
 ) -> Rhythm {
+    let ranges: Vec<Range<usize>> = systems.iter().map(|s| s.staves.clone()).collect();
+    let local = |staff: usize, measure: usize| local_length(&changes, &ranges, staff, measure);
     struct Measure {
         check: MeasureCheck,
         events: Vec<Event>,
@@ -289,7 +327,8 @@ pub fn check_rhythm(
     };
     let telling = |staves: &Range<usize>| -> Vec<&Measure> {
         let within = |m: &&Measure| staves.contains(&m.check.staff) && !rests_only(m) && !wholes_only(m);
-        measures.iter().filter(within).collect()
+        let usual = |m: &&Measure| local(m.check.staff, m.check.measure).is_none();
+        measures.iter().filter(within).filter(usual).collect()
     };
     let pieces: Vec<Piece> = {
         let sections = sections(staves.len(), systems, barlines, heads);
@@ -313,7 +352,7 @@ pub fn check_rhythm(
         };
         sections.iter().map(own).collect()
     };
-    let length_at = |staff: usize| length_at(&pieces, staff);
+    let length_of = |m: &MeasureCheck| local(m.staff, m.measure).or_else(|| length_at(&pieces, m.staff));
     // A line can end within a measure, which then goes on in the next system.
     let continued = |m: &Measure| {
         let system = systems.iter().position(|s| s.staves.contains(&m.check.staff))?;
@@ -328,7 +367,7 @@ pub fn check_rhythm(
     let known: Vec<Reference> = measures
         .iter()
         .filter_map(|m| {
-            let n = length_at(m.check.staff)?;
+            let n = length_of(&m.check)?;
             let events = if fits(&m.events, n) {
                 m.events.clone()
             } else {
@@ -366,7 +405,7 @@ pub fn check_rhythm(
     };
     let mut joined: Vec<Option<Fit>> = vec![None; measures.len()];
     for (k, m) in measures.iter().enumerate() {
-        let (Some(n), Some(begin)) = (length_at(m.check.staff), continued(m)) else {
+        let (Some(n), Some(begin)) = (length_of(&m.check), continued(m)) else {
             continue;
         };
         let b = &measures[begin];
@@ -393,7 +432,7 @@ pub fn check_rhythm(
         (joined[k], joined[begin]) = (Some(fit), Some(fit));
     }
     let checks = measures.into_iter().zip(joined).map(|(m, joined)| {
-        let fit = match length_at(m.check.staff) {
+        let fit = match length_of(&m.check) {
             _ if joined.is_some() => joined.unwrap_or(Fit::Wrong),
             // By chance, triplets can add up as normal notes, but then they do not stand below the other staves.
             Some(n) if fits(&m.events, n) && contradictions(&m, &m.events, n) > 0 => {
@@ -467,8 +506,10 @@ pub fn check_rhythm(
     let largest = pieces.iter().max_by_key(|p| p.staves.len());
     Rhythm {
         length: largest.and_then(|p| p.length),
-        measures: checks.into_iter().filter(|m| length_at(m.staff).is_some()).collect(),
+        measures: checks.into_iter().filter(|m| length_of(m).is_some()).collect(),
         pieces,
+        systems: ranges.clone(),
+        changes: changes.clone(),
     }
 }
 
@@ -1456,7 +1497,7 @@ mod tests {
         }
         let staves = vec![staff; pages.len()];
         let systems: Vec<System> = (0..pages.len()).map(system).collect();
-        let rhythm = check_rhythm(&staves, &systems, &barlines, &mut [], &mut rests, None);
+        let rhythm = check_rhythm(&staves, &systems, &barlines, &mut [], &mut rests, None, Vec::new());
         (0..pages.len()).map(|i| rhythm.length_at(i)).collect()
     }
 

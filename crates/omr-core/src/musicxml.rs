@@ -11,7 +11,7 @@ use crate::heads::{NoteHead, StemDirection};
 use crate::lyrics::{Syllabic, Syllable};
 use crate::recognize::Page;
 use crate::rhythm::{Event, WHOLE, events, voices};
-use crate::signatures::{Clef, ClefKind, MeterSymbol, key_letters};
+use crate::signatures::{Clef, ClefKind, Meter, MeterChange, MeterSymbol, key_letters};
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::ops::Range;
@@ -269,10 +269,11 @@ impl<'a> Writer<'a> {
             let Some(staves) = system.parts.get(part).cloned() else {
                 continue;
             };
-            let length = page.rhythm.length_at(system.staves.start);
-            let changed = previous.is_some() && length.is_some_and(|n| n != self.length);
-            self.length = length.unwrap_or(self.length);
             for (i, measure) in self.measures(&system.staves).into_iter().enumerate() {
+                let length = page.rhythm.length_in(system.staves.start, measure.index);
+                let changed = length.is_some_and(|n| n != self.length);
+                self.length = length.unwrap_or(self.length);
+                let later = previous.is_some();
                 let duration = self.duration(&system.staves, measure.index);
                 let short = duration < self.length;
                 // Pickups and the second half of a measure divided by a repeat are not counted.
@@ -304,13 +305,14 @@ impl<'a> Writer<'a> {
                         .clone()
                         .map(|s| (page.clefs[s].kind, page.clefs[s].step))
                         .collect();
-                    self.attributes(previous.as_ref(), key, &clefs);
+                    let time = self.time_at(index, measure.index);
+                    self.attributes(previous.as_ref(), key, time, &clefs);
                     previous = Some((key, clefs));
-                    if changed {
-                        let (beats, beat_type, _) = self.usual_meter();
-                        let time = format!("<beats>{beats}</beats><beat-type>{beat_type}</beat-type>");
-                        let _ = writeln!(self.out, "<attributes><time>{time}</time></attributes>");
-                    }
+                }
+                let here = |c: &MeterChange| (c.system, c.measure) == (index, measure.index);
+                if later && (changed || page.meter_changes.iter().any(here)) {
+                    let time = time_xml(self.time_at(index, measure.index));
+                    let _ = writeln!(self.out, "<attributes>{time}</attributes>");
                 }
                 self.notes(&staves, measure.index, duration);
                 if let Some((_, clefs)) = &mut previous {
@@ -458,7 +460,26 @@ impl<'a> Writer<'a> {
         common_meter(self.length, threes > twos)
     }
 
-    fn attributes(&mut self, previous: Option<&(i32, Vec<(ClefKind, i32)>)>, key: i32, clefs: &[(ClefKind, i32)]) {
+    /// Time signature in this measure.
+    fn time_at(&self, system: usize, measure: usize) -> Time {
+        let changes = &self.page.meter_changes;
+        let valid = changes.iter().rfind(|c| (c.system, c.measure) <= (system, measure));
+        let printed = |m: &Meter| (m.beats, m.beat_type, m.symbol);
+        let fits = |m: &&Meter| m.length() == self.length;
+        // Other lengths come from another piece on the page.
+        let main = self.page.meter.as_ref();
+        let first = main.filter(|m| fits(m) || (system, measure) == (0, 0));
+        let found = valid.map(|c| &c.meter).filter(fits).or(first);
+        found.map_or_else(|| self.usual_meter(), printed)
+    }
+
+    fn attributes(
+        &mut self,
+        previous: Option<&(i32, Vec<(ClefKind, i32)>)>,
+        key: i32,
+        time: Time,
+        clefs: &[(ClefKind, i32)],
+    ) {
         let mut xml = String::new();
         if previous.is_none() {
             let _ = write!(xml, "<divisions>{DIVISIONS}</divisions>");
@@ -467,20 +488,8 @@ impl<'a> Writer<'a> {
             let _ = write!(xml, "<key><fifths>{key}</fifths></key>");
         }
         if previous.is_none() {
-            let (beats, beat_type, symbol) = match &self.page.meter {
-                Some(m) => (m.beats, m.beat_type, m.symbol),
-                None => self.usual_meter(),
-            };
-            let symbol = match symbol {
-                Some(MeterSymbol::Common) => " symbol=\"common\"",
-                Some(MeterSymbol::Cut) => " symbol=\"cut\"",
-                None => "",
-            };
             // On later pages the time signature is not printed again.
-            let _ = write!(
-                xml,
-                "<time{symbol}><beats>{beats}</beats><beat-type>{beat_type}</beat-type></time>"
-            );
+            xml.push_str(&time_xml(time));
             if clefs.len() > 1 {
                 let _ = write!(xml, "<staves>{}</staves>", clefs.len());
             }
@@ -957,6 +966,17 @@ fn clef_xml(staff: usize, (kind, step): (ClefKind, i32)) -> String {
     let (sign, line) = (["G", "F", "C"][kind as usize], 3 + step / 2);
     let number = staff + 1;
     format!("<clef number=\"{number}\"><sign>{sign}</sign><line>{line}</line></clef>")
+}
+
+type Time = (u32, u32, Option<MeterSymbol>);
+
+fn time_xml((beats, beat_type, symbol): Time) -> String {
+    let symbol = match symbol {
+        Some(MeterSymbol::Common) => " symbol=\"common\"",
+        Some(MeterSymbol::Cut) => " symbol=\"cut\"",
+        None => "",
+    };
+    format!("<time{symbol}><beats>{beats}</beats><beat-type>{beat_type}</beat-type></time>")
 }
 
 /// Time signature for a page without one. `threes`: the eighths are in groups of three.

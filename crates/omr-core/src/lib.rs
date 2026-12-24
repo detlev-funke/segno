@@ -58,7 +58,7 @@ pub use lyrics::{Syllabic, Syllable};
 pub use musicxml::{ChordPlace, Sound, chord_places, sounds, to_musicxml};
 pub use recognize::{Page, Recognizer, recognize};
 pub use rests::{Rest, detect_rests};
-pub use rhythm::{Fit, MeasureCheck, Printed, Rhythm, check_rhythm};
+pub use rhythm::{Fit, LocalLength, MeasureCheck, Printed, Rhythm, check_rhythm};
 pub use signatures::{Clef, ClefKind, Meter, MeterSymbol, detect_clefs, detect_keys, detect_meter};
 pub use staff::{Polyline, Staff, detect_staves};
 pub use symbols::clean_staves;

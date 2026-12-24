@@ -14,7 +14,7 @@ use crate::dynamics::Dynamic;
 use crate::graces::Grace;
 use crate::rests::Rest;
 use crate::rhythm::sections;
-use crate::signatures::{Clef, Meter};
+use crate::signatures::{Clef, Meter, MeterChange};
 use crate::symbols::{CleanStaff, Span, spans};
 use crate::systems::System;
 
@@ -215,6 +215,7 @@ pub struct Known {
     pub accidentals: Vec<Accidental>,
     pub rests: Vec<Rest>,
     pub meter: Option<Meter>,
+    pub meter_changes: Vec<MeterChange>,
     pub clefs: Vec<Clef>,
     /// Other clefs within the lines.
     pub clef_changes: Vec<Clef>,
@@ -232,6 +233,7 @@ impl Known {
             accidentals: self.accidentals.iter().filter(|a| near(a.staff)).copied().collect(),
             rests: self.rests.iter().filter(|r| near(r.staff)).copied().collect(),
             meter: self.meter.clone(),
+            meter_changes: self.meter_changes.clone(),
             clefs: self.clefs.iter().filter(|c| c.staff == staff).copied().collect(),
             clef_changes: self.clef_changes.iter().filter(|c| near(c.staff)).copied().collect(),
             old: self.old,
@@ -243,6 +245,7 @@ impl Known {
         self.accidentals.iter().any(|a| a.contains(x, y))
             || self.rests.iter().any(|r| r.contains(x, y))
             || self.meter.iter().any(|m| m.contains(x, y))
+            || self.meter_changes.iter().any(|m| m.meter.contains(x, y))
             || self.clef_changes.iter().any(|c| c.contains(x, y))
     }
 }

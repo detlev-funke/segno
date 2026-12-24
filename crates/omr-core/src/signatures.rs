@@ -571,14 +571,8 @@ fn agreement(chain: &[Accidental], places: &KeyPlaces, clef: &Clef, key: i32) ->
     signs - chain.iter().filter(|a| !known(a)).count() as f32
 }
 
-/// Time signature of the page. All staves of a system have to agree on it.
-pub fn detect_meter(
-    staves: &[CleanStaff],
-    systems: &[System],
-    clefs: &[Clef],
-    keys: &[Accidental],
-    barlines: &[Barline],
-) -> Option<Meter> {
+/// The digits from 0 to 9, C and C|.
+fn meter_shapes() -> Shapes {
     let symbol = |(origin, rows): (f32, &'static [&'static str])| Symbol {
         origin,
         rows,
@@ -589,7 +583,7 @@ pub fn detect_meter(
         bonus: 0.0,
         floats: false,
     };
-    let shapes = Shapes::new(&[
+    Shapes::new(&[
         symbol((glyphs::DIGIT_0.0, &glyphs::DIGIT_0.1)),
         symbol((glyphs::DIGIT_1.0, &glyphs::DIGIT_1.1)),
         symbol((glyphs::DIGIT_2.0, &glyphs::DIGIT_2.1)),
@@ -602,7 +596,18 @@ pub fn detect_meter(
         symbol((glyphs::DIGIT_9.0, &glyphs::DIGIT_9.1)),
         symbol((glyphs::COMMON.0, &glyphs::COMMON.1)),
         symbol((glyphs::CUT.0, &glyphs::CUT.1)),
-    ]);
+    ])
+}
+
+/// Time signature of the page. All staves of a system have to agree on it.
+pub fn detect_meter(
+    staves: &[CleanStaff],
+    systems: &[System],
+    clefs: &[Clef],
+    keys: &[Accidental],
+    barlines: &[Barline],
+) -> Option<Meter> {
+    let shapes = meter_shapes();
     // Index in the order of `meter` and score.
     let mut best: Option<(usize, f32)> = None;
     let mut all: Vec<Vec<Vec<Reading>>> = Vec::new();
@@ -653,6 +658,102 @@ pub fn detect_meter(
         places,
         score,
     })
+}
+
+/// Another time signature within the piece.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeterChange {
+    pub system: usize,
+    /// First measure in the system; after the last barline it holds for the next system.
+    pub measure: usize,
+    pub meter: Meter,
+}
+
+/// Time signatures after barlines, and other ones at the beginning of a line. All staves have to agree on them.
+pub(crate) fn detect_meter_changes(
+    staves: &[CleanStaff],
+    systems: &[System],
+    clefs: &[Clef],
+    keys: &[Accidental],
+    barlines: &[Barline],
+    main: &Meter,
+) -> Vec<MeterChange> {
+    /// Notes can look a little like digits, but not in all staves.
+    const MIN_CHANGE: f32 = 0.35;
+    const MIN_SINGLE: f32 = 0.55;
+    const MIN_EACH: f32 = 0.2;
+    let shapes = meter_shapes();
+    let mut out = Vec::new();
+    for (index, system) in systems.iter().enumerate() {
+        let own: Vec<Vec<&Barline>> = system
+            .staves
+            .clone()
+            .map(|i| barlines.iter().filter(|b| b.staff == i).collect())
+            .collect();
+        let count = own.iter().map(Vec::len).min().unwrap_or(0);
+        for measure in 0..=count {
+            let mut readings: Vec<Vec<Reading>> = Vec::new();
+            for (i, bars) in system.staves.clone().zip(&own) {
+                let s = staves[i].spacing;
+                let from = match measure {
+                    0 => {
+                        let signs = keys.iter().filter(|a| a.staff == i).map(|a| a.view[2]);
+                        signs.fold(clefs[i].end, f32::max) + 0.3 * s
+                    }
+                    m => bars[m - 1].u1 + 0.2 * s,
+                };
+                let to = bars.get(measure).map_or(f32::MAX, |b| b.u0).min(from + 3.5 * s);
+                let to = to.min(staves[i].cover.width() as f32 - 1.0);
+                if to - from < 1.5 * s {
+                    break;
+                }
+                let found = read(&staves[i], &shapes, from as i32..to as i32);
+                // No other staff can make up for this one.
+                if found.iter().all(|r| r.score < MIN_EACH) {
+                    break;
+                }
+                readings.push(found);
+            }
+            if readings.len() < system.staves.len() {
+                continue;
+            }
+            let mean = |k: usize| {
+                let all = readings.iter().map(|r| r[k].score);
+                if all.clone().any(|v| v < MIN_EACH) {
+                    return 0.0;
+                }
+                all.sum::<f32>() / readings.len() as f32
+            };
+            let Some(k) = (0..=METERS.len() + 1).max_by(|&a, &b| mean(a).total_cmp(&mean(b))) else {
+                continue;
+            };
+            let score = mean(k);
+            let (beats, beat_type, symbol) = meter(k);
+            let same = (beats, beat_type, symbol) == (main.beats, main.beat_type, main.symbol);
+            let min = if readings.len() > 1 { MIN_CHANGE } else { MIN_SINGLE };
+            if score < min || measure == 0 && same {
+                continue;
+            }
+            let places = system.staves.clone().zip(&readings).map(|(i, r)| {
+                let staff = &staves[i];
+                let (x, y) = staff.geometry.to_page(r[k].x, staff.step_y(0));
+                let zoom = staff.staff.spacing_at(x);
+                (i, [x, y, r[k].half_width / staff.spacing * zoom, 2.1 * zoom])
+            });
+            out.push(MeterChange {
+                system: index,
+                measure,
+                meter: Meter {
+                    beats,
+                    beat_type,
+                    symbol,
+                    places: places.collect(),
+                    score,
+                },
+            });
+        }
+    }
+    out
 }
 
 fn meter(k: usize) -> (u32, u32, Option<MeterSymbol>) {

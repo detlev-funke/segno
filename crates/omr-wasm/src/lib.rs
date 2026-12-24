@@ -225,7 +225,8 @@ pub fn to_json(page: &Page) -> String {
             json!({"sure": percent(clef), "staff": c.staff, "x": round(c.x), "y": round(y), "w": round(c.half_width),
             "h": round(2.2 * spacing(c.staff, c.x)), "text": kind})
         });
-    let meters = page.meter.iter().flat_map(|m| {
+    let all_meters = page.meter.iter().chain(page.meter_changes.iter().map(|c| &c.meter));
+    let meters = all_meters.flat_map(|m| {
         m.places.iter().map(|&(staff, [x, y, w, h])| {
             json!({"sure": percent(sure.meter), "staff": staff, "x": round(x), "y": round(y), "w": round(w), "h": round(h),
                 "text": format!("Time signature {}/{}", m.beats, m.beat_type)})
