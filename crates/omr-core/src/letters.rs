@@ -179,6 +179,13 @@ fn sharpened(ink: &[f32], width: usize) -> Vec<f32> {
 pub(crate) const HALO: usize = 2;
 
 impl Line {
+    /// Removes the ink of these columns.
+    pub(crate) fn clear(&mut self, columns: std::ops::Range<usize>) {
+        for row in self.ink.chunks_mut(self.width) {
+            row[columns.start.min(self.width)..columns.end.min(self.width)].fill(0.0);
+        }
+    }
+
     pub fn sharpen(&mut self) {
         self.ink = sharpened(&self.ink, self.width);
     }

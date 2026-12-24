@@ -493,8 +493,8 @@ pub(crate) fn read_text(
     let system: Vec<usize> = (0..views.len())
         .map(|i| systems.iter().position(|y| y.staves.contains(&i)).unwrap_or(usize::MAX))
         .collect();
-    read_rows(&strips, &mut rows, x, &system);
-    split_words(&strips, &mut rows, &sung.below, s);
+    read_rows(&strips, &mut rows, x, &system, (&sung.below, s));
+    split_words(&strips, &mut rows, (&sung.below, s), false);
     name_strokes(&strips, &mut rows, &sung.below, 0.7 * x, s);
     for r in &mut rows {
         for c in &mut r.chunks {

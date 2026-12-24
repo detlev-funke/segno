@@ -12,14 +12,25 @@ use std::collections::{BTreeMap, HashMap};
 /// Paper beside a chunk, in x-heights.
 const MARGIN: f32 = 0.35;
 
-/// Reads all chunks: first finds the font, then learns the shapes of the letters from the page. `x` is the x-height.
-pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[usize]) {
+/// Reads all chunks: first finds the font, then learns the shapes of the letters from the page. `x` is the x-height,
+/// `sung` the notes of each staff with the staff spacing.
+pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[usize], sung: (&[Vec<Sung>], f32)) {
     /// Chunks that decide on the font.
     const SAMPLES: usize = 14;
     /// The shapes of the letters are learned from the page between them.
     const ROUNDS: usize = 3;
     let cut = |r: &Row, c: &Chunk, x: f32| {
-        let mut line = strips[r.strip].line(&c.pieces, c.x0 - MARGIN * x, c.x1 + MARGIN * x, r.baseline, x);
+        let strip = &strips[r.strip];
+        let mut line = strip.line(&c.pieces, c.x0 - MARGIN * x, c.x1 + MARGIN * x, r.baseline, x);
+        // Of a piece that belongs to two words, only the own part
+        let pieces = || c.pieces.iter().map(|&i| strip.pieces[i as usize - 1]);
+        let column = |px: f32| ((px - c.x0) / x + MARGIN) * X_HEIGHT;
+        if pieces().any(|p| (p.x0 as f32) < c.x0 - 1.0) {
+            line.clear(0..column(c.x0) as usize);
+        }
+        if pieces().any(|p| p.x1 as f32 > c.x1 + 1.0) {
+            line.clear(column(c.x1).ceil() as usize..line.width);
+        }
         line.sharpen();
         line
     };
@@ -114,6 +125,19 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
     let known = Known::new();
     let mut equal = None;
     for round in 0..ROUNDS {
+        // Words that run together are read again, each for itself.
+        if round == 1 && split_words(strips, rows, sung, true) {
+            for r in rows.iter_mut() {
+                for i in 0..r.chunks.len() {
+                    if r.chunks[i].hits.is_empty() {
+                        let mut line = cut(r, &r.chunks[i], x);
+                        line.dy = read_level(&line, &level).1;
+                        r.chunks[i].line = line;
+                    }
+                }
+            }
+            equal = None;
+        }
         let mut fits: Vec<Fits> = Vec::new();
         for c in rows.iter_mut().flat_map(|r| &mut r.chunks) {
             if round == 0 {
@@ -259,8 +283,12 @@ const MAX_LOSS: f32 = 4.0;
 
 /// Splits texts like "theway" that stand below two notes, if both parts are known and their gap is the largest one.
 /// `sung`: the notes of each staff.
-pub(crate) fn split_words(strips: &[Strip], rows: &mut [Row], sung: &[Vec<Sung>], s: f32) {
+/// Splits chunks with several words, which can stand close together. `sung`: the notes of each staff and the staff
+/// spacing. `again`: the parts will be read again and lose their hits, so that only the first word has to be known.
+/// Returns whether there are any.
+pub(crate) fn split_words(strips: &[Strip], rows: &mut [Row], (sung, s): (&[Vec<Sung>], f32), again: bool) -> bool {
     let known = Known::new();
+    let mut any = false;
     for row in rows {
         let strip = &strips[row.strip];
         let events = &sung[strip.staff];
@@ -269,12 +297,18 @@ pub(crate) fn split_words(strips: &[Strip], rows: &mut [Row], sung: &[Vec<Sung>]
             let zoom = (c.x1 - c.x0) / (c.line.width as f32 - 2.0 * MARGIN * X_HEIGHT).max(1.0);
             let place = (c.x0 - MARGIN * X_HEIGHT * zoom, zoom);
             // The rest can have more parts.
-            while let Some(rest) = split(&mut c, strip, events, &known, place, s) {
+            let first = row.chunks.len();
+            while let Some(rest) = split(&mut c, strip, events, &known, place, (s, again)) {
                 row.chunks.push(std::mem::replace(&mut c, rest));
             }
             row.chunks.push(c);
+            if again && row.chunks.len() > first + 1 {
+                row.chunks[first..].iter_mut().for_each(|c| c.hits.clear());
+                any = true;
+            }
         }
     }
+    any
 }
 
 /// A lone stroke is the word "I" if it has a note of its own. Otherwise it is an exclamation mark, because old prints
@@ -346,13 +380,17 @@ fn split(
     events: &[Sung],
     known: &Known,
     (start, zoom): (f32, f32),
-    s: f32,
+    (s, again): (f32, bool),
 ) -> Option<Chunk> {
     /// Compared with the other gaps, and in x-heights.
     const CLEAR: f32 = 1.6;
     const WIDE: f32 = 0.2;
     /// From words that touch each other to their notes, in staff spacings.
     const AT_NOTE: f32 = 1.0;
+    /// So much farther from the notes may the words be if all of them are known.
+    const KNOWN: f32 = 0.8;
+    /// The same for each letter of the first word.
+    const LETTER: f32 = 0.25;
     let letters: Vec<char> = c.text.chars().collect();
     if known.contains(&c.text) || letters.len() != c.hits.len() || letters.len() < 3 {
         return None;
@@ -372,7 +410,8 @@ fn split(
     let widest = gaps.iter().map(|g| g.1 - g.0).fold(0.0, f32::max);
     let word = |text: &[char]| {
         let text: String = text.iter().collect();
-        known.contains(&text) && (text.chars().filter(|c| c.is_alphabetic()).count() > 1 || "aAIoO".contains(&text))
+        let text = text.trim_end_matches(|c| c == '’' || MARKS.contains(c));
+        known.contains(text) && (text.chars().filter(|c| c.is_alphabetic()).count() > 1 || "aAIoO".contains(text))
     };
     let note = |x0: f32, x1: f32| nearest(events, x0, x1, s);
     // One gap is much wider than those between the letters.
@@ -406,12 +445,48 @@ fn split(
         let (a, b) = (at(c.x0, x)?, at(x, end)?);
         (word(&letters[..k]) && a != b && k > 1 && last > k + 1).then_some((k, (x, x)))
     };
-    let (k, gap) = (1..letters.len())
-        .find_map(|k| good(&k, false))
+    // An exclamation mark looks like an "l".
+    let first = |k: usize| word(&letters[..k]) || k > 2 && letters[k - 1] == 'l' && word(&letters[..k - 1]);
+    // If the parts are read again, the others need not be known, but both stand at their notes.
+    let begins = |k: usize| {
+        let x = place(&c.hits[k]);
+        let gap = gaps
+            .iter()
+            .find(|g| (g.1 - x).abs() < 3.0 * zoom)
+            .copied()
+            .unwrap_or((x, x));
+        let a = note(c.x0, gap.0)?;
+        let left = events[a].distance(c.x0, gap.0, s);
+        let ends = [gap.1 + s, c.x1];
+        let right = (0..events.len())
+            .filter(|&e| e > a)
+            .flat_map(|e| ends.map(|end| events[e].distance(gap.1, end, s)))
+            .fold(f32::MAX, f32::min);
+        // Known words, a real gap and a long first word speak for this place.
+        let known = if rest[k] { KNOWN } else { 0.0 } + LETTER * k as f32;
+        let price = left + right - known - (gap.1 - gap.0) / (X_HEIGHT * zoom);
+        (left < AT_NOTE && right < AT_NOTE).then_some((price, (k, gap)))
+    };
+    let loose = || {
+        let one = |k: usize| k + 1 < letters.len() || rest[k];
+        let all = (2..letters.len())
+            .filter(|&k| again && first(k) && one(k))
+            .filter_map(begins);
+        all.min_by(|a, b| a.0.total_cmp(&b.0)).map(|b| b.1)
+    };
+    let (k, gap) = loose()
+        .or_else(|| (1..letters.len()).find_map(|k| good(&k, false)))
         .or_else(|| (1..letters.len()).find_map(|k| touching(&k)))
         .or_else(|| (2..letters.len() - 1).find_map(|k| good(&k, true)))?;
-    let first = |p: &Piece| ((p.x0 + p.x1) as f32) < gap.0 + gap.1;
-    let (before, after): (Vec<Piece>, Vec<Piece>) = pieces.into_iter().partition(first);
+    // Letters of both words can touch each other.
+    let side = |after: bool| -> Vec<Piece> {
+        let own = |p: &&Piece| {
+            let shared = p.x0 as f32 + 0.15 * s < gap.0 && p.x1 as f32 > gap.1 + 0.15 * s;
+            shared || (((p.x0 + p.x1) as f32) >= gap.0 + gap.1) == after
+        };
+        pieces.iter().filter(own).copied().collect()
+    };
+    let (before, after) = (side(false), side(true));
     let ids = |pieces: Vec<Piece>| pieces.iter().map(|p| p.id).collect();
     let rest = Chunk {
         x0: gap.1,
