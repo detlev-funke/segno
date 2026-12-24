@@ -4,6 +4,7 @@ use crate::letters::{Fits, Font, HALO, Letter, Line, Texts, X_HEIGHT, printed, r
 use crate::margin::{Blob, Margin};
 
 /// Letters beside each other.
+#[derive(Clone)]
 pub(crate) struct Words {
     pub all: Blob,
     pub letters: Vec<Blob>,

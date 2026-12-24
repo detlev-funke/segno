@@ -262,7 +262,8 @@ fn without_stems(ink: &BinaryImage, s: f32) -> BinaryImage {
 
 fn on_staff(staff: &CleanStaff, ink: &BinaryImage, letters: &[Letter], index: usize) -> Vec<Dynamic> {
     let s = staff.spacing;
-    clusters(blobs(staff, ink), s)
+    let all = blobs(staff, ink);
+    clusters(all.clone(), s)
         .iter()
         .filter_map(|blob| {
             let (w, h) = ((blob.x1 - blob.x0) / s, (blob.y1 - blob.y0) / s);
@@ -277,6 +278,9 @@ fn on_staff(staff: &CleanStaff, ink: &BinaryImage, letters: &[Letter], index: us
             }
             let hits: Vec<Hit> = letters.iter().flat_map(|l| find(&staff.cover, blob, l, s)).collect();
             let (mark, score) = best_mark(&hits, blob, s)?;
+            if mark == "p" && is_abbreviation(blob, &all, s) {
+                return None;
+            }
             let (x, y) = staff
                 .geometry
                 .to_page((blob.x0 + blob.x1) / 2.0, (blob.y0 + blob.y1) / 2.0);
@@ -421,6 +425,24 @@ fn find(cover: &Cover, blob: &Blob, l: &Letter, s: f32) -> Vec<Hit> {
         }
     }
     out
+}
+
+/// The letter of a page number, as in "p. 12": a period on the line of the text, and more text after it.
+fn is_abbreviation(p: &Blob, all: &[Blob], s: f32) -> bool {
+    let height = p.y1 - p.y0;
+    // The p goes below the line of the text.
+    let line = p.y0 + 0.5 * height..p.y0 + 0.95 * height;
+    let is_period = |b: &&Blob| {
+        let sizes = [b.x1 - b.x0, b.y1 - b.y0];
+        let small = sizes.iter().all(|a| (0.15 * s..0.55 * s).contains(a));
+        small && line.contains(&b.y0) && line.contains(&b.y1) && (-0.2 * s..0.9 * s).contains(&(b.x0 - p.x1))
+    };
+    all.iter().filter(is_period).any(|period| {
+        all.iter().any(|b| {
+            let on_line = (b.y1 - period.y1).abs() < 0.45 * s && b.y1 - b.y0 > 0.9 * s;
+            on_line && (0.2 * s..2.5 * s).contains(&(b.x0 - period.x1))
+        })
+    })
 }
 
 /// Words like "rit." and "play" and measure numbers resemble marks as a whole, but not in every letter.

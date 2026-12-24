@@ -154,7 +154,7 @@ mod tests {
             for c in text.chars() {
                 let l = font.iter().find(|l| l.char == c && l.dots == 0)?;
                 for (i, v) in l.ink.iter().enumerate() {
-                    let (u, w) = (x + i % l.width, line as i32 - l.top + (i / l.width) as i32);
+                    let (u, w) = (x + i % l.width, line - l.top + (i / l.width) as i32);
                     ink[w as usize * SIZE + u] = f32::max(ink[w as usize * SIZE + u], *v);
                 }
                 x += l.width + 2;

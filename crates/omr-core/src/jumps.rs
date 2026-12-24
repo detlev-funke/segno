@@ -114,11 +114,12 @@ impl Jump {
 }
 
 /// Different spellings. Spaces do not matter.
-const WORDS: [(&str, JumpKind); 22] = [
+const WORDS: [(&str, JumpKind); 23] = [
     ("Coda", JumpKind::Coda),
     ("CODA", JumpKind::Coda),
     ("ToCoda", JumpKind::ToCoda),
     ("toCoda", JumpKind::ToCoda),
+    ("toCODA", JumpKind::ToCoda),
     ("TOCODA", JumpKind::ToCoda),
     ("Fine", JumpKind::Fine),
     ("FINE", JumpKind::Fine),
@@ -174,19 +175,33 @@ pub(crate) fn detect_jumps(above: &[Margin], below: &[Margin], views: &[CleanSta
             let signs = blobs.iter().filter(|_| is_outside).filter_map(|b| sign(m, b, &signs));
             let mut own: Vec<(JumpKind, Blob, f32)> = signs.collect();
             // Words on the paper around the signs
-            for group in words(m, &blobs) {
+            let (short, long) = words(m, &blobs);
+            for group in &short {
                 if own.iter().any(|(kind, b, _)| kind.begins() && overlap(b, &group.all)) {
                     continue;
                 }
                 // Such an instruction can also be a part of a longer one.
                 let parts = group.abbreviations();
-                let texts = is_outside.then_some(group).into_iter().chain(parts);
+                let texts = is_outside.then_some(Words::clone(group)).into_iter().chain(parts);
                 let read = |t: Words| {
                     vocabulary
                         .read(m, &t)
                         .and_then(|(kind, score)| Some((kind?, t.all, score)))
                 };
                 own.extend({ texts }.find_map(read));
+            }
+            for pair in long
+                .iter()
+                .chain(&short)
+                .filter(|_| is_outside)
+                .flat_map(|w| pairs(w, m.spacing))
+            {
+                if own.iter().any(|(_, b, _)| overlap(b, &pair.all)) {
+                    continue;
+                }
+                if let Some((Some(JumpKind::ToCoda), score)) = vocabulary.read(m, &pair) {
+                    own.push((JumpKind::ToCoda, pair.all, score));
+                }
             }
             for (kind, b, score) in joined(own, m.spacing) {
                 let (x0, y0) = m.to_page(views, b.x0 as f32, b.y0 as f32);
@@ -266,8 +281,25 @@ fn sign(m: &Margin, b: &Blob, signs: &[(JumpKind, Picture)]) -> Option<(JumpKind
     (score >= MIN_LIKENESS).then_some((kind, *b, score))
 }
 
-/// Letters beside each other at the same height, as wide as one of the texts.
-fn words(m: &Margin, blobs: &[Blob]) -> Vec<Words> {
+/// Two words in a row that could be "to Coda", in a sentence like "2nd time to Coda"
+fn pairs(sentence: &Words, s: f32) -> Vec<Words> {
+    /// Smallest space between two words, in staff spacings
+    const SPACE: f32 = 0.5;
+    let mut letters = sentence.letters.clone();
+    letters.sort_by_key(|b| b.x0);
+    let words: Vec<&[Blob]> = letters
+        .chunk_by(|a, b| (b.x0 as f32 - a.x1 as f32) < SPACE * s)
+        .collect();
+    let of_length = |w: &&[&[Blob]]| words.len() > 2 && (1..=2).contains(&w[0].len()) && (2..=4).contains(&w[1].len());
+    words
+        .windows(2)
+        .filter(of_length)
+        .filter_map(|w| Words::new(&w.concat()))
+        .collect()
+}
+
+/// Letters beside each other at the same height: those as wide as one of the texts, and longer sentences.
+fn words(m: &Margin, blobs: &[Blob]) -> (Vec<Words>, Vec<Words>) {
     /// Sizes in staff spacings
     const HIGHEST: f32 = 3.0;
     const GAP: f32 = 1.3;
@@ -295,6 +327,42 @@ fn words(m: &Margin, blobs: &[Blob]) -> Vec<Words> {
             }),
         }
     }
-    open.retain(|o| HEIGHT.contains(&(o.height() / s)) && WIDTH.contains(&(o.all.width() / s)));
-    open
+    open.retain(|o| HEIGHT.contains(&(o.height() / s)) && o.all.width() >= WIDTH.start * s);
+    open.into_iter().partition(|o| o.all.width() < WIDTH.end * s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pairs_within_a_sentence() {
+        // Letters 10 wide, 2 apart, words 14 apart, at a staff spacing of 20
+        let sentence = |lengths: &[usize]| {
+            let (mut x, mut letters) = (0, Vec::new());
+            for &n in lengths {
+                for _ in 0..n {
+                    letters.push(Blob {
+                        x0: x,
+                        x1: x + 10,
+                        y0: 0,
+                        y1: 20,
+                    });
+                    x += 12;
+                }
+                x += 12;
+            }
+            Words::new(&letters).unwrap()
+        };
+        let count = |lengths: &[usize]| {
+            pairs(&sentence(lengths), 20.0)
+                .iter()
+                .map(|w| w.letters.len())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(count(&[3, 5, 3, 2, 4, 2, 3]), [6, 5]);
+        // On its own it is read as a whole.
+        assert_eq!(count(&[2, 4]), [0; 0]);
+        assert_eq!(count(&[6, 7, 5]), [0; 0]);
+    }
 }

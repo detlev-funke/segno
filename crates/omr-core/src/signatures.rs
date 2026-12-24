@@ -766,6 +766,9 @@ pub(crate) enum WrittenMeter {
     Symbol(MeterSymbol),
 }
 
+/// Staff, and center, half width and half height on the page
+type MeterPlace = (usize, [f32; 4]);
+
 /// A time signature written by hand between the key signature and the first note of a system, and its places. All staves
 /// have to agree. `taken`: places of notes and rests.
 pub(crate) fn written_meter(
@@ -774,7 +777,7 @@ pub(crate) fn written_meter(
     clefs: &[Clef],
     keys: &[Accidental],
     taken: &[(usize, f32)],
-) -> Option<(WrittenMeter, Vec<(usize, [f32; 4])>)> {
+) -> Option<(WrittenMeter, Vec<MeterPlace>)> {
     /// Largest distance from the key signature, in staff spacings
     const REACH: f32 = 5.0;
     /// Smallest height of a digit and that of a C with a stroke, in steps

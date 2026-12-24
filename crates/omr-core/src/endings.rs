@@ -342,7 +342,7 @@ impl Line {
         for b in m.blobs_in(window) {
             // Dots and commas are smaller than the number before them.
             let height = label.map_or(HEIGHT.0 * s, |l| 0.6 * l.height());
-            let rest = b.x0 == window.x0 && b.width() < 0.35 * s;
+            let rest = b.x0 == window.x0 && b.width() < 0.35 * s || b.y0 == window.y0 && b.height() < 0.35 * s;
             if rest || b.x0 as f32 > end + GAP * s || b.height() > HEIGHT.1 * s {
                 continue;
             }
@@ -373,11 +373,29 @@ impl Line {
             if let Some((numbers, score)) = shapes.texts.read_thoroughly(m, &words) {
                 return Some((numbers, score, all));
             }
+            if let Some((numbers, score)) = in_a_row(m, &words.letters, shapes, MIN_LIKENESS) {
+                return Some((numbers, score, all));
+            }
         }
         // Not all of it could be read.
         let score = if complete { score } else { 0.5 * score };
         label.map(|label| (out, score, label))
     }
+}
+
+/// Numbers that follow each other, with exactly one sign that is no number between two of them: "3./4./5." where the
+/// period touches the stroke
+fn in_a_row(m: &Margin, letters: &[Blob], shapes: &Shapes, min: f32) -> Option<(Vec<u32>, f32)> {
+    let high = letters.iter().map(Blob::height).fold(0.0, f32::max);
+    let large: Vec<&Blob> = letters.iter().filter(|b| b.height() > 0.6 * high).collect();
+    if large.len() < 3 || large.len().is_multiple_of(2) {
+        return None;
+    }
+    let numbers: Option<Vec<(u32, f32)>> = large.iter().step_by(2).map(|b| read(m, b, &shapes.digits)).collect();
+    let numbers = numbers?;
+    let follow = numbers.windows(2).all(|w| w[1].0 == w[0].0 + 1);
+    let score = numbers.iter().map(|n| n.1).fold(1.0, f32::min);
+    (follow && score >= min).then(|| (numbers.iter().map(|n| n.0).collect(), score))
 }
 
 fn read(m: &Margin, b: &Blob, digits: &[(u32, Picture)]) -> Option<(u32, f32)> {
