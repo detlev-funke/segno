@@ -427,7 +427,7 @@ impl Recognizer {
         assign_hairpins(&mut hairpins, views, &systems);
         corrections::hairpins(&mut hairpins, &by_hand.hairpins, views);
         if !old {
-            known.articulations = detect_articulations(views, &heads, &known.rests, &known.dynamics);
+            known.articulations = detect_articulations(views, &heads, &known);
             // Pieces of the lines of hairpins are no tenuto lines.
             let inside = |a: &Articulation, h: &Hairpin| {
                 let (s, y) = (staves[a.staff].spacing_at(a.x), (h.from.1 + h.to.1) / 2.0);

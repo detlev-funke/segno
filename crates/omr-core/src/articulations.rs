@@ -1,8 +1,8 @@
 //! Articulations and fermatas: small marks of their own above or below a note.
 
+use crate::accidentals::Accidental;
 use crate::components::{Component, all_components};
-use crate::dynamics::Dynamic;
-use crate::heads::{NoteHead, StemDirection};
+use crate::heads::{Known, NoteHead, StemDirection};
 use crate::rests::Rest;
 use crate::symbols::CleanStaff;
 use serde::{Deserialize, Serialize};
@@ -93,20 +93,15 @@ struct Place {
 }
 
 /// Searches all staves. Pages written by hand are left out.
-pub(crate) fn detect_articulations(
-    views: &[CleanStaff],
-    heads: &[NoteHead],
-    rests: &[Rest],
-    dynamics: &[Dynamic],
-) -> Vec<Articulation> {
+pub(crate) fn detect_articulations(views: &[CleanStaff], heads: &[NoteHead], known: &Known) -> Vec<Articulation> {
     let mut out: Vec<Articulation> = Vec::new();
     for (i, view) in views.iter().enumerate().filter(|(_, v)| !v.written) {
         let s = view.spacing;
         let all = all_components(view);
         let own: Vec<&NoteHead> = heads.iter().filter(|h| h.staff == i).collect();
-        let marks = marks(view, &all, i, &own, dynamics);
+        let marks = marks(view, &all, i, &own, known);
         let mut used = vec![false; marks.len()];
-        for place in places(view, i, heads, rests) {
+        for place in places(view, i, heads, &known.rests) {
             for above in [true, false] {
                 for k in stack(&place, &marks, above, s) {
                     if std::mem::replace(&mut used[k], true) {
@@ -246,7 +241,7 @@ fn places(view: &CleanStaff, staff: usize, heads: &[NoteHead], rests: &[Rest]) -
 }
 
 /// Everything that has the shape of a mark and stands alone.
-fn marks(view: &CleanStaff, all: &[Component], staff: usize, heads: &[&NoteHead], dynamics: &[Dynamic]) -> Vec<Mark> {
+fn marks(view: &CleanStaff, all: &[Component], staff: usize, heads: &[&NoteHead], known: &Known) -> Vec<Mark> {
     let s = view.spacing;
     let edges = |c: &Component| [c.left, c.top, c.right, c.bottom];
     let mut out: Vec<Mark> = Vec::new();
@@ -282,13 +277,18 @@ fn marks(view: &CleanStaff, all: &[Component], staff: usize, heads: &[&NoteHead]
         };
         let is_mark = |c: &Component| {
             let (x, y) = view.geometry.to_page(c.center().0, c.center().1);
-            dynamics
-                .iter()
-                .any(|d| d.staff.abs_diff(staff) <= 1 && d.contains(x, y))
+            let near = |other: usize| other.abs_diff(staff) <= 1;
+            known.dynamics.iter().any(|d| near(d.staff) && d.contains(x, y))
+        };
+        // Accidentals are no letters. A staff line can cut them into pieces.
+        let is_sign = |c: &Component| {
+            let (x, y) = view.geometry.to_page(c.center().0, c.center().1);
+            let near = |a: &&Accidental| a.staff.abs_diff(staff) <= 1;
+            known.accidentals.iter().filter(near).any(|a| a.contains(x, y))
         };
         // Parts of letters at the edge of the view
         let cut = c.top < 0.2 * s || c.bottom > view.cover.height() as f32 - 0.2 * s;
-        let text = |(j, o): (usize, &Component)| j != i && is_text(c, o, kind, heads, s) && !is_mark(o);
+        let text = |(j, o): (usize, &Component)| j != i && is_text(c, o, kind, heads, s) && !is_mark(o) && !is_sign(o);
         if cut && kind != ArticulationKind::Accent || is_mark(c) || all.iter().enumerate().any(text) {
             continue;
         }

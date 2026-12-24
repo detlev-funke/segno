@@ -74,6 +74,8 @@ const FIT: f32 = 2.0;
 /// The same for following a stroke beyond its ends.
 const EXTEND_GAP: f32 = 3.0;
 const EXTEND_FIT: f32 = 4.0;
+/// Largest mean thickness of an end behind some paper.
+const MAX_END: f32 = 0.27;
 const MIN_LENGTH: f32 = 0.7;
 /// Smallest height of the arch over the line between its ends, absolute and relative to the length.
 const MIN_ARCH: (f32, f32) = (0.12, 0.025);
@@ -269,8 +271,18 @@ impl Taken {
             let wide = if h.value == 1 { 1.0 } else { 0.78 };
             [u, v, wide * h.size * s, 0.62 * h.size * s]
         });
+        // The last note under a beam
+        let ends_beam = |h: &NoteHead| {
+            let before = own.iter().filter(|o| o.stem == h.stem && o.x < h.x);
+            let far = |o: &&&NoteHead| o.tip.zip(h.tip).is_some_and(|(a, b)| b.0 - a.0 > 0.3 * s);
+            before
+                .filter(far)
+                .max_by(|a, b| a.x.total_cmp(&b.x))
+                .is_some_and(|o| o.beam)
+        };
         // Flags: beside the stem, from its free end towards the head.
-        let flags = own.iter().filter(|h| h.value >= 8 && !h.beam).filter_map(|h| {
+        let flagged = |h: &&&NoteHead| h.value >= 8 && !h.beam && !ends_beam(h);
+        let flags = own.iter().filter(flagged).filter_map(|h| {
             let (tip, head) = (h.tip?, h.view);
             let long = (3.3 * s).min((head.1 - tip.1).abs() - 0.5 * s);
             let (top, bottom) = if tip.1 < head.1 {
@@ -747,7 +759,8 @@ fn extend(view: &CleanStaff, taken: &Taken, stroke: &mut Stroke) {
         }
         points.truncate(sound);
         let mut accepted = points.len();
-        let (mut x, mut hidden, mut missed, mut run) = (points[sound - 1].0, 0.0, 0.0, 0);
+        let (mut x, mut hidden, mut missed) = (points[sound - 1].0, 0.0, 0.0);
+        let (mut run, mut thickness, mut apart_from_rest) = (0, 0.0, false);
         loop {
             x += side;
             if x < 1.0 || x >= w - 1.0 || hidden > EXTEND_GAP * s || missed > SKIP * s {
@@ -781,17 +794,23 @@ fn extend(view: &CleanStaff, taken: &Taken, stroke: &mut Stroke) {
             if ink(x, center) >= 0.6 * INK && clear && !taken.contains((x, center)) {
                 points.push((x, center));
                 run += 1;
+                apart_from_rest |= missed > 0.1 * s;
                 missed = 0.0;
+                let reach = (0.45 * s) as i32;
+                thickness += (-reach..=reach).map(|d| ink(x, center + d as f32)).sum::<f32>();
                 // A single speck proves nothing.
                 let fresh = &points[points.len() - run..];
                 let rise = (fresh[run - 1].1 - fresh[0].1) / (fresh[run - 1].0 - fresh[0].0 + side * 0.01);
-                if run >= 7 && (rise - slope).abs() < 0.3 {
+                // Thick and short, it is the dot of a note.
+                let thick = thickness / run as f32 > MAX_END * s && (run as f32) < 0.65 * s;
+                let dot = apart_from_rest && !view.written && !taken.old && thick;
+                if run >= 7 && (rise - slope).abs() < 0.3 && !dot {
                     accepted = points.len();
-                    hidden = 0.0;
+                    (hidden, apart_from_rest) = (0.0, false);
                 }
             } else {
                 missed += 1.0;
-                run = 0;
+                (run, thickness) = (0, 0.0);
             }
         }
         if accepted > sound {
@@ -807,13 +826,13 @@ fn within(a: &Stroke, b: &Stroke, written: bool, s: f32) -> bool {
     let on = a.points.iter().filter(|p| {
         let i = b.points.partition_point(|q| q.0 < p.0);
         let Some(&q) = b.points.get(i) else { return false };
-        if written && i > 0 {
-            // Thick strokes by hand have less exact centers, and staff lines leave gaps in them.
-            let o = b.points[i - 1];
-            let level = o.1 + (p.0 - o.0) / (q.0 - o.0).max(0.01) * (q.1 - o.1);
-            return (level - p.1).abs() < 0.3 * s;
+        if i == 0 {
+            return (q.0 - p.0).abs() < 2.0 && (q.1 - p.1).abs() < 2.0;
         }
-        (q.0 - p.0).abs() < 2.0 && (q.1 - p.1).abs() < 2.0
+        // Staff lines leave gaps in the strokes, and thick ones by hand have less exact centers.
+        let o = b.points[i - 1];
+        let level = o.1 + (p.0 - o.0) / (q.0 - o.0).max(0.01) * (q.1 - o.1);
+        (level - p.1).abs() < if written { 0.3 } else { 0.15 } * s
     });
     on.count() as f32 > 0.5 * a.points.len() as f32
 }
