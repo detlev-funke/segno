@@ -404,7 +404,10 @@ pub fn check_rhythm(
             let same = |b: &&(f32, u32)| b.1 != a.1 && (a.0 - b.0).abs() < 0.3 * spacing;
             own.iter().any(|b| same(&b))
         };
+        // Notes of two voices at the same time are closer to each other than those of two staves.
+        let apart = |a: &(f32, u32)| own.iter().any(|b| b.1 == a.1 && (a.0 - b.0).abs() > 2.0 * spacing);
         others.filter(|k| disagree(&own, &k.onsets, spacing)).count()
+            + own.iter().any(apart) as usize
             + if own.iter().any(twice) { IMPOSSIBLE } else { 0 }
     };
     // Triplets that add up, but with notes at the same place at two times.
