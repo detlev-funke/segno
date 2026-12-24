@@ -258,7 +258,8 @@ fn marks(view: &CleanStaff, all: &[Component], staff: usize, heads: &[&NoteHead]
         let dot = all.iter().position(|d| {
             let ((x, y), (cx, cy)) = (d.center(), c.center());
             let depth = if above { y - cy } else { cy - y };
-            is_dot(d, s) && (x - cx).abs() < 0.3 * s && (-0.15 * s..0.8 * s).contains(&depth)
+            let (size, off) = (c.width() / 2.4, (x - cx).abs());
+            is_dot_of(d, c) && off < 0.3 * size && (-0.15 * size..0.8 * size).contains(&depth)
         });
         if let Some(d) = dot {
             inside.push(d);
@@ -357,6 +358,12 @@ fn is_dot(c: &Component, s: f32) -> bool {
 }
 
 /// Kind, and whether it can only stand above (or below) a note.
+/// Is this the dot in the arch of a fermata? Small photos blur it, and it grows with the arch.
+fn is_dot_of(c: &Component, arch: &Component) -> bool {
+    let (w, h) = (c.width() / arch.width(), c.height() / arch.width());
+    (0.1..0.3).contains(&w) && (0.1..0.3).contains(&h) && (0.55..1.8).contains(&(w / h)) && c.filled() >= 0.55
+}
+
 fn kind(c: &Component, s: f32) -> Option<(ArticulationKind, Option<bool>)> {
     let (w, h) = (c.width() / s, c.height() / s);
     if is_dot(c, s) {
@@ -425,7 +432,10 @@ fn kind(c: &Component, s: f32) -> Option<(ArticulationKind, Option<bool>)> {
 /// The arch of a fermata, and whether it is open below.
 fn arch(c: &Component, s: f32) -> Option<bool> {
     let (w, h) = (c.width() / s, c.height() / s);
-    if !(1.6..3.4).contains(&w) || !(0.7..2.0).contains(&h) || c.filled() > 0.6 {
+    // Song books print large fermatas above small staves. A slur of that width is flatter.
+    let size =
+        (1.6..3.4).contains(&w) && (0.7..2.0).contains(&h) || (3.4..4.4).contains(&w) && h > 0.4 * w && h < 0.7 * w;
+    if !size || c.filled() > 0.6 {
         return None;
     }
     // Upper and lower edge of the ink around a column, 0..1
@@ -453,4 +463,64 @@ fn arch(c: &Component, s: f32) -> Option<bool> {
         && left.1.max(right.1) <= 0.7
         && quarter.iter().all(|q| q.1 >= 0.55);
     (upper || lower).then_some(upper)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lower or upper half of a ring, as in a fermata or a slur
+    fn half_ring(width: f32, height: f32, line: f32, above: bool) -> Component {
+        let (a, w, h) = (width / 2.0, width as usize, height as usize);
+        let rows = (0..h).flat_map(|y| {
+            let up = if above { height - y as f32 - 0.5 } else { y as f32 + 0.5 };
+            let is_ink = move |x: usize| {
+                let x = x as f32 + 0.5 - a;
+                let inner = (a - 0.6 * line, height - line);
+                (x / a).hypot(up / height) <= 1.0 && (x / inner.0).hypot(up / inner.1) > 1.0
+            };
+            let edges: Vec<usize> = (0..=w)
+                .filter(|&x| (x < w && is_ink(x)) != (x > 0 && is_ink(x - 1)))
+                .collect();
+            edges.chunks(2).map(|e| (y, e[0], e[1])).collect::<Vec<_>>()
+        });
+        component(rows.collect())
+    }
+
+    fn component(rows: Vec<(usize, usize, usize)>) -> Component {
+        let area = rows.iter().map(|r| (r.2 - r.1) as f32).sum();
+        Component {
+            left: rows.iter().map(|r| r.1).min().unwrap() as f32,
+            right: rows.iter().map(|r| r.2).max().unwrap() as f32,
+            top: rows[0].0 as f32,
+            bottom: rows[rows.len() - 1].0 as f32 + 1.0,
+            area,
+            rows,
+        }
+    }
+
+    #[test]
+    fn arches_of_all_sizes() {
+        let s = 20.0;
+        for width in [1.8, 2.4, 3.3, 4.0] {
+            for above in [true, false] {
+                let c = half_ring(width * s, 0.55 * width * s, 0.12 * width * s, above);
+                assert_eq!(arch(&c, s), Some(above), "{width} spacings");
+            }
+        }
+        for (width, height) in [(4.0, 1.0), (3.6, 0.8), (6.0, 3.0), (1.0, 0.6)] {
+            let c = half_ring(width * s, height * s, 0.25 * s, true);
+            assert_eq!(arch(&c, s), None, "{width} x {height} spacings");
+        }
+    }
+
+    #[test]
+    fn dots_grow_with_the_arch() {
+        let block = |w: usize, h: usize| component((0..h).map(|y| (y, 0, w)).collect());
+        let arch = half_ring(80.0, 44.0, 8.0, true);
+        assert!(is_dot_of(&block(16, 14), &arch));
+        assert!(!is_dot_of(&block(5, 5), &arch));
+        assert!(!is_dot_of(&block(30, 30), &arch));
+        assert!(!is_dot_of(&block(20, 9), &arch));
+    }
 }
