@@ -451,7 +451,10 @@ pub fn check_rhythm(
         };
         MeasureCheck { fit, ..m.check }
     });
-    let checks: Vec<MeasureCheck> = checks.collect();
+    let mut checks: Vec<MeasureCheck> = checks.collect();
+    for system in systems {
+        aligned_triplets(staves, system, &mut checks, &length_at, heads, rests);
+    }
     // A whole note that fills the measure has no dot, that is the end of a slur.
     for h in heads.iter_mut().filter(|h| h.value == 1 && h.dots > 0 && !h.manual) {
         if length_at(h.staff) == Some(WHOLE) {
@@ -818,7 +821,13 @@ fn triplets(events: &[Event], length: u32, heads: &mut [NoteHead], rests: &mut [
     let Some(chosen) = choose_triplets(events, length) else {
         return false;
     };
-    for (i, normal) in chosen {
+    mark_triplets(events, &chosen, heads, rests);
+    true
+}
+
+/// `chosen`: indices of the events and their durations as normal notes
+fn mark_triplets(events: &[Event], chosen: &[(usize, u32)], heads: &mut [NoteHead], rests: &mut [Rest]) {
+    for &(i, normal) in chosen {
         let misread = !events[i].triplet && events[i].duration != normal;
         for &h in &events[i].heads {
             heads[h].triplet = true;
@@ -831,7 +840,88 @@ fn triplets(events: &[Event], length: u32, heads: &mut [NoteHead], rests: &mut [
             rests[r].triplet = true;
         }
     }
-    true
+}
+
+/// Groups of three without a printed 3 in measures where a voice is not complete: the notes in the other staves of the
+/// system show how long such a group lasts.
+fn aligned_triplets(
+    staves: &[Staff],
+    system: &System,
+    checks: &mut [MeasureCheck],
+    length_at: &impl Fn(usize) -> Option<u32>,
+    heads: &mut [NoteHead],
+    rests: &mut [Rest],
+) {
+    const NEAR: f32 = 0.5;
+    let plain = |i: usize, m: usize, heads: &[NoteHead], rests: &[Rest]| -> Vec<Event> {
+        let all = events(&staves[i], i, m, heads, rests);
+        all.into_iter().filter(|e| e.duration > 0).collect()
+    };
+    let explained = |e: &[Event], n: u32, staff: &Staff| {
+        fits(e, n) || held(e, n).is_some() || second_voice_pauses(e, n) || uneven_split(e, n, near(staff)).is_some()
+    };
+    // The triplets of one staff can show those of the next one.
+    for _ in 0..2 {
+        for k in 0..checks.len() {
+            let own = &checks[k];
+            let (i, m) = (own.staff, own.measure);
+            let Some(n) = length_at(i).filter(|_| system.staves.contains(&i) && own.fit == Fit::Partial) else {
+                continue;
+            };
+            let e = plain(i, m, heads, rests);
+            let groups: Vec<(Vec<usize>, u32)> = triplet_groups(&e)
+                .into_iter()
+                .filter(|(g, _)| g.len() == 3 && !e[g[0]].triplet)
+                .collect();
+            if groups.is_empty() {
+                continue;
+            }
+            // Only voices that are complete tell the time.
+            let mut times: Vec<(f32, u32)> = Vec::new();
+            for o in checks.iter().filter(|o| o.measure == m && o.staff != i) {
+                if system.staves.contains(&o.staff) && matches!(o.fit, Fit::Exact | Fit::Corrected | Fit::Partial) {
+                    let other = plain(o.staff, m, heads, rests);
+                    // How the notes are divided between two uneven voices is only a guess if triplets are missing.
+                    let clear = o.fit != Fit::Partial || held(&other, n).is_some() || other.iter().any(|e| e.triplet);
+                    if clear {
+                        times.extend(onsets(&other, n, &staves[o.staff]));
+                    }
+                }
+            }
+            let s = staves[i].spacing_at(own.x0);
+            let time = |x: f32| {
+                let near = times.iter().filter(|t| (t.0 - x).abs() < NEAR * s);
+                near.min_by(|a, b| (a.0 - x).abs().total_cmp(&(b.0 - x).abs()))
+                    .map(|t| t.1)
+            };
+            let span = |g: &[usize]| {
+                let stem = g.iter().find_map(|&i| e[i].stem);
+                let last = *g.last()?;
+                let next = e[last + 1..].iter().find(|o| o.stem == stem);
+                next.map_or(Some(n), |o| time(o.x))?.checked_sub(time(e[g[0]].x)?)
+            };
+            let spans: Vec<Option<u32>> = groups.iter().map(|(g, _)| span(g)).collect();
+            let shown = |k: usize| spans[k] == Some(2 * groups[k].1);
+            let Some(first) = (0..groups.len()).find(|&k| shown(k)) else {
+                continue;
+            };
+            // Equal groups whose length is not known are triplets as well.
+            let alike = |k: usize| spans[k].is_none() && groups[k].1 == groups[first].1;
+            let chosen = (0..groups.len()).filter(|&k| shown(k) || alike(k));
+            let chosen: Vec<(usize, u32)> = chosen
+                .flat_map(|k| groups[k].0.iter().map(move |&i| (i, k)))
+                .map(|(i, k)| (i, groups[k].1))
+                .collect();
+            let changed = with_triplets(&e, &chosen);
+            if !explained(&changed, n, &staves[i]) {
+                continue;
+            }
+            mark_triplets(&e, &chosen, heads, rests);
+            if fits(&changed, n) {
+                checks[k].fit = Fit::Corrected;
+            }
+        }
+    }
 }
 
 /// The same if one other note value is wrong as well, or if all whole notes are half notes with broken stems.
