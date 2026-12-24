@@ -61,6 +61,8 @@ const EXTEND_FIT: f32 = 4.0;
 const MIN_LENGTH: f32 = 0.7;
 /// Smallest height of the arch over the line between its ends, absolute and relative to the length.
 const MIN_ARCH: (f32, f32) = (0.12, 0.025);
+/// The same if one end is hidden.
+const HALF_ARCH: f32 = 0.09;
 /// Long curves are straight in their middle. They do not have to be higher than this.
 const FLAT: f32 = 0.5;
 /// Ties of old prints, and their slurs from the first to the last note under a beam: they are often hidden by a staff line
@@ -202,6 +204,20 @@ struct Taken {
 }
 
 impl Taken {
+    /// Does the way between two points lead through a head?
+    fn head_between(&self, a: (f32, f32), b: (f32, f32), s: f32) -> bool {
+        let steps = ((b.0 - a.0) / 2.0).max(1.0) as i32;
+        let point = |i: i32| {
+            let t = i as f32 / steps as f32;
+            (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1))
+        };
+        let within = |p: (f32, f32)| {
+            let inside = |h: &[f32; 4]| ((p.0 - h[0]) / h[2]).powi(2) + ((p.1 - h[1]) / h[3]).powi(2) < 1.0;
+            self.heads.iter().any(inside)
+        };
+        (0..=steps).filter(|&i| within(point(i))).count() as f32 * 2.0 > 0.6 * s
+    }
+
     fn new(views: &[CleanStaff], staff: usize, heads: &[NoteHead], known: &Known, hairpins: &[Hairpin]) -> Self {
         let view = &views[staff];
         let s = view.spacing;
@@ -636,12 +652,13 @@ fn arcs(view: &CleanStaff, taken: &Taken) -> Vec<Stroke> {
         HIDDEN_GAP
     };
     let mut all = strokes(view, taken);
-    for _ in 0..3 {
+    for _ in 0..if max_gap > GAP { 6 } else { 3 } {
         let mut pairs = Vec::new();
         for i in 0..all.len() {
             for j in 0..all.len() {
                 if i != j
                     && let Some(cost) = joint(view, &all[i], &all[j], max_gap, taken.old)
+                    && !(max_gap > GAP && taken.head_between(all[i].last(), all[j].first(), s))
                 {
                     pairs.push((cost, i, j));
                 }
@@ -693,6 +710,8 @@ fn arcs(view: &CleanStaff, taken: &Taken) -> Vec<Stroke> {
         };
         all.retain(|a| a.arch().abs() > 0.6 * s || taken.over_beam(a, s) || at_grace(a, taken, s) || !line(a));
     }
+    // A staff line can hide one end, so that the rest is flatter.
+    let cut = |a: &Stroke| max_gap > GAP && [-1.0, 1.0].iter().any(|&side| hidden_ends(view, a, side).len() > 1);
     all.retain(|a| {
         let length = a.last().0 - a.first().0;
         let arch = a.arch().abs();
@@ -704,7 +723,7 @@ fn arcs(view: &CleanStaff, taken: &Taken) -> Vec<Stroke> {
         };
         length >= MIN_LENGTH * s
             && !ledger_line(view, a)
-            && arch >= (min_arch.0 * s).max((min_arch.1 * length).min(FLAT * s))
+            && arch >= (if cut(a) { HALF_ARCH.min(min_arch.0) } else { min_arch.0 } * s).max((min_arch.1 * length).min(FLAT * s))
             && a.one_sided() > MIN_ONE_SIDED
             && smooth(a) < 0.2 * s
     });
@@ -1270,6 +1289,32 @@ fn is_tie_pair(a: &Found, b: &Found, s: f32) -> bool {
     (y(a) - y(b)).abs() > 0.6 * s
 }
 
+/// Points at which the curve can end if a staff line hides its last part, beginning with the last visible one.
+fn hidden_ends(view: &CleanStaff, arc: &Stroke, side: f32) -> Vec<(f32, f32)> {
+    let s = view.spacing;
+    let end = if side < 0.0 { arc.first() } else { arc.last() };
+    let mut out = vec![end];
+    if view.written || view.is_coarse() {
+        return out;
+    }
+    let near: Vec<(f32, f32)> = arc
+        .points
+        .iter()
+        .filter(|p| (p.0 - end.0).abs() <= FIT * s)
+        .copied()
+        .collect();
+    let (c, _) = parabola(&near, end.0);
+    for d in 1..=(1.2 * s) as i32 {
+        let x = end.0 + side * d as f32;
+        let y = value(&c, x - end.0);
+        if !(0..LINES).any(|k| (view.geometry.line_y(k) - y).abs() <= 0.35 * s) {
+            break;
+        }
+        out.push((x, y));
+    }
+    out
+}
+
 /// Notes at both ends of an arc.
 fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke, old: bool) -> Option<Found> {
     let s = view.spacing;
@@ -1282,10 +1327,16 @@ fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke, old: 
         }
     };
     let nearest = |p: (f32, f32), side: f32| {
+        let ends = if old { vec![p] } else { hidden_ends(view, &arc, -side) };
+        let cost = |c: &Chord| {
+            let hidden = |q: (f32, f32)| 0.3 * (q.0 - p.0).abs() / s;
+            let all = ends.iter().map(|&q| distance(c, q, above, side, s) + hidden(q));
+            all.min_by(f32::total_cmp).unwrap_or(f32::MAX)
+        };
         let all = chords
             .iter()
             .enumerate()
-            .map(|(i, c)| (distance(c, p, above, side, s) + other(i), End::Chord(i)));
+            .map(|(i, c)| (cost(c) + other(i), End::Chord(i)));
         all.min_by(|a, b| a.0.total_cmp(&b.0))
     };
     let (first, last) = (chords.first()?, chords.last()?);
