@@ -995,6 +995,9 @@ pub fn detect_curves(
                 !on_bracket(f, &all[staff], heads, view.spacing) && !among_stems(f, &all[staff], view.spacing)
             });
         }
+        if !view.written && !known.old {
+            own.retain(|f| !is_text(&f.arc, view.spacing));
+        }
         found.extend(own);
     }
     // Between two staves, a curve is visible in both views: it belongs to the closer notes.
@@ -1320,6 +1323,21 @@ fn on_page(view: &CleanStaff, arc: &Stroke) -> Vec<(f32, f32)> {
 }
 
 /// Joins the parts before and after a line break and decides between tie and slur.
+/// Flat and wavy: the upper or lower edges of the letters of a word.
+fn is_text(arc: &Stroke, s: f32) -> bool {
+    const MAX_BOW: f32 = 0.3;
+    /// Changes of the direction per staff space
+    const MIN_WAVES: f32 = 2.0;
+    let (Some(&a), Some(&b)) = (arc.points.first(), arc.points.last()) else {
+        return false;
+    };
+    let length = (b.0 - a.0).hypot(b.1 - a.1);
+    let bow = |p: &(f32, f32)| ((p.0 - a.0) * (b.1 - a.1) - (p.1 - a.1) * (b.0 - a.0)).abs() / length.max(1.0);
+    let flat = arc.points.iter().map(bow).fold(0.0, f32::max) < MAX_BOW * s;
+    let turns = |w: &&[(f32, f32)]| (w[1].1 - w[0].1) * (w[2].1 - w[1].1) < 0.0;
+    flat && arc.points.windows(3).filter(turns).count() as f32 >= MIN_WAVES * length / s
+}
+
 fn finish(
     views: &[CleanStaff],
     systems: &[System],

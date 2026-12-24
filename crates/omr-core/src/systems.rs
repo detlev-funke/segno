@@ -159,7 +159,15 @@ pub fn unify_barlines(systems: &[System], staves: &[Staff], barlines: &mut [Barl
                 |o: &&Barline| system.is_some_and(|s| s.staves.contains(&o.staff)) && (o.x - b.x).abs() < reach;
             let votes: Vec<_> = barlines.iter().filter(beside).map(|o| o.kind).collect();
             let major = |k: &&BarlineKind| 2 * votes.iter().filter(|v| v == k).count() > size;
-            votes.iter().find(major).copied().unwrap_or(b.kind)
+            let single = votes.contains(&BarlineKind::Single);
+            let last = !barlines.iter().any(|o| o.staff == b.staff && o.x > b.x);
+            match votes.iter().find(major) {
+                Some(&kind) => kind,
+                // One staff sees a second line or dots easily, but a single line that is thick is mostly smeared.
+                None if b.kind == BarlineKind::Final && single && !last => BarlineKind::Single,
+                None if single && last && votes.contains(&BarlineKind::Final) => BarlineKind::Final,
+                None => b.kind,
+            }
         })
         .collect();
     barlines.iter_mut().zip(kinds).for_each(|(b, kind)| b.kind = kind);
