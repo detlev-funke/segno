@@ -5,6 +5,7 @@
 //! from them, so the pieces on both sides are joined if one smooth curve fits both. Hairpins and ledger lines
 //! are straight, beams are thick, and of everything else that is bent only ties and slurs begin and end at notes.
 
+use crate::accidentals::AccidentalKind;
 use crate::components::{Component, components};
 use crate::document::lines;
 use crate::hairpins::Hairpin;
@@ -218,6 +219,26 @@ struct Taken {
     beams: Vec<[(f32, f32); 2]>,
 }
 
+/// The part of a box from its center to the first row without ink, upwards and downwards
+fn within_ink(view: &CleanStaff, [left, top, right, bottom]: [f32; 4]) -> [f32; 4] {
+    let cover = &view.cover;
+    let columns = left.max(0.0) as usize..(right.max(0.0) as usize + 1).min(cover.width());
+    let empty = |y: f32| {
+        let y = y as usize;
+        y >= cover.height() || cover.known(y) && !columns.clone().any(|x| cover.at(x, y) >= 0.5)
+    };
+    let center = ((top + bottom) / 2.0).max(0.0) as usize;
+    let rows = |from: f32, to: f32| from.max(0.0) as usize..to.max(0.0) as usize;
+    let up = rows(top, center as f32).rev().find(|&y| empty(y as f32));
+    let down = rows(center as f32, bottom).find(|&y| empty(y as f32));
+    [
+        left,
+        up.map_or(top, |y| y as f32),
+        right,
+        down.map_or(bottom, |y| y as f32),
+    ]
+}
+
 impl Taken {
     /// Does the way between two points lead through a head?
     fn head_between(&self, a: (f32, f32), b: (f32, f32), s: f32) -> bool {
@@ -261,7 +282,15 @@ impl Taken {
         });
         let flags: Vec<[f32; 4]> = flags.collect();
         let signs = known.accidentals.iter().filter(|a| near(a.staff));
-        let signs = signs.map(|a| around(a.staff, a.x, a.y, a.half_width, a.above, a.below));
+        let signs = signs.map(|a| {
+            let whole = around(a.staff, a.x, a.y, a.half_width, a.above, a.below);
+            // By hand, naturals end much earlier than in print, and a slur can follow right behind them.
+            if view.written && a.kind == AccidentalKind::Natural {
+                within_ink(view, whole)
+            } else {
+                whole
+            }
+        });
         let rests = known.rests.iter().filter(|r| near(r.staff));
         let rests = rests.map(|r| around(r.staff, r.x, r.y, r.half_width, r.half_height, r.half_height));
         let marks = known.dynamics.iter().filter(|d| near(d.staff));
