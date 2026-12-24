@@ -656,6 +656,7 @@ struct StaffFinder<'a> {
     wide: Template,
     steep: Template,
     whole: Template,
+    small_whole: Template,
     steps: std::ops::RangeInclusive<i32>,
     first_x: f32,
     /// Small photo, in which thin lines are often broken.
@@ -710,6 +711,7 @@ impl<'a> StaffFinder<'a> {
             wide: Template::new(WIDE_HALF, 1.0, 14.0, s * staff.head_size),
             steep: Template::new(STEEP_HALF, 1.0, STEEP_TILT, s * staff.head_size),
             whole: Template::new(WHOLE, 1.0, 0.0, s * staff.head_size),
+            small_whole: Template::new(WHOLE, CUE_SIZE, 0.0, s * staff.head_size),
             steps: -reach..=reach,
             staff,
             bars,
@@ -822,9 +824,12 @@ impl<'a> StaffFinder<'a> {
             self.without_letters(&mut chords);
         }
         if !known.old {
+            self.small_on_beam(&mut chords);
             self.without_double_bars(&mut chords, &strokes);
         }
-        let unused: Vec<Stem> = chords.iter().filter(|c| c.1.is_empty()).map(|c| c.0).collect();
+        // Letters above a pale half note look like a cross at the other end of its stem.
+        let empty = |c: &&Chord| c.1.iter().all(|h| h.cross);
+        let unused: Vec<Stem> = chords.iter().filter(empty).map(|c| c.0).collect();
         for head in chords.into_iter().flat_map(|(_, heads)| heads) {
             self.merge(&mut found, head);
         }
@@ -987,7 +992,8 @@ impl<'a> StaffFinder<'a> {
             };
             for head in unused.iter().filter_map(lost) {
                 let beside = |h: &NoteHead| (h.x - head.x).abs() < 2.0 * self.s && (h.y - head.y).abs() < 5.0 * self.s;
-                if !found.iter().any(beside) {
+                if !found.iter().any(|h| beside(h) && !h.cross) {
+                    found.retain(|h| !(beside(h) && h.cross));
                     self.merge(&mut found, head);
                 }
             }
@@ -1008,7 +1014,9 @@ impl<'a> StaffFinder<'a> {
             let measure = |x: f32| self.bars.iter().filter(|b| b.u0 < x).count();
             let lost: Vec<NoteHead> = stems.iter().filter_map(|m| self.palest_half(m)).collect();
             for head in lost {
-                if !found.iter().any(|h| measure(h.x) == measure(head.x)) {
+                let near = |h: &NoteHead| h.cross && (h.x - head.x).abs() < 2.0 * self.s;
+                if !found.iter().any(|h| measure(h.x) == measure(head.x) && !near(h)) {
+                    found.retain(|h| !near(h));
                     self.merge(&mut found, head);
                 }
             }
@@ -1238,7 +1246,51 @@ impl<'a> StaffFinder<'a> {
         }
     }
 
-    /// Prolongs a broken stem by the stroke that goes on in its direction.
+    /// Small notes stand so close that signs touch their heads. A stem below the beam of other small notes has one, too.
+    fn small_on_beam(&self, chords: &mut [Chord]) {
+        const MIN_SCORE: f32 = 0.68;
+        const MIN_BEAM: f32 = 0.85;
+        let s = self.s;
+        let cover = &self.staff.cover;
+        let t = &self.cue;
+        let small =
+            |c: &Chord| !c.1.is_empty() && c.1.iter().all(|h| h.size < 0.9 && h.stem == Some(StemDirection::Up));
+        let tips: Vec<Stem> = chords.iter().filter(|c| small(c)).map(|c| c.0).collect();
+        // The beam between the two tips, without the rows of staff lines
+        let joined = |a: &Stem, b: &Stem| {
+            let (from, to) = (a.x.min(b.x) + 0.2 * s, a.x.max(b.x) - 0.2 * s);
+            let on_beam = |x: usize| {
+                let y = a.top + (b.top - a.top) * (x as f32 - a.x) / (b.x - a.x);
+                let rows = ((y - 0.2 * s).max(0.0) as usize..(y + 0.5 * s) as usize).filter(|&y| cover.known(y));
+                rows.filter(|&y| cover.at(x, y) >= 0.7).count() >= 3
+            };
+            let all = from as usize..(to as usize).min(cover.width());
+            let n = all.len();
+            n > 0 && all.filter(|&x| on_beam(x)).count() as f32 >= MIN_BEAM * n as f32
+        };
+        for (stem, heads) in chords.iter_mut().filter(|c| c.1.is_empty()) {
+            let near =
+                |m: &&Stem| (0.6 * s..3.0 * s).contains(&(m.x - stem.x).abs()) && (m.top - stem.top).abs() < 0.8 * s;
+            if !tips.iter().filter(near).any(|m| joined(stem, m)) {
+                continue;
+            }
+            let x = stem.x - 0.55 * t.width * t.size * s * self.staff.head_size;
+            let hits = self.steps.clone().map(|k| self.match_step(t, k, x, true));
+            let fits = |h: &Hit| {
+                h.score >= MIN_SCORE
+                    && (h.y - stem.bottom).abs() < 0.8 * s
+                    && self.white(h, t) <= 0.05
+                    && self.has_ledgers(h, t)
+            };
+            if let Some(h) = hits.filter(fits).max_by(|a, b| a.score.total_cmp(&b.score)) {
+                heads.push(NoteHead {
+                    tip: Some((stem.x, stem.top)),
+                    ..self.note(&h, t, Some(StemDirection::Up))
+                });
+            }
+        }
+    }
+
     /// Heads that fit the usual shape nearly as well as the small one are only printed a little smaller.
     fn is_usual_size(&self, h: &NoteHead) -> bool {
         let max_loss = if self.known.old { 0.13 } else { 0.09 };
@@ -4139,7 +4191,9 @@ impl<'a> StaffFinder<'a> {
         (6..=h.step.abs()).step_by(2).all(|k| {
             let y = self.staff.step_y(k * sign);
             let on_head = k == h.step.abs();
-            let min_share = if sure && on_head { 0.45 } else { MIN_SHARE };
+            // The hole of a whole note of normal size below a small one leaves a gap.
+            let behind = !self.known.old && t.size < 1.0 && t.width == 1.0 && k + 3 < h.step.abs();
+            let min_share = if sure && on_head || behind { 0.45 } else { MIN_SHARE };
             let covered = (-half..=half)
                 // If the head is on the line, only the protruding ends count.
                 .filter(|dx| !on_head || dx.abs() as f32 > 0.62 * size * self.s)
@@ -4337,6 +4391,21 @@ impl<'a> StaffFinder<'a> {
             }
         }
         self.select_wholes(&self.whole_hits(&self.whole, strokes), &self.whole, &mut out);
+        if !self.known.old && !self.coarse {
+            // Of small notes, only those between ledger lines are not confused with letters.
+            let mut small = Vec::new();
+            self.select_wholes(
+                &self.whole_hits(&self.small_whole, strokes),
+                &self.small_whole,
+                &mut small,
+            );
+            let beside = |h: &NoteHead| {
+                out.iter()
+                    .any(|o| (o.x - h.x).abs() < 1.2 * s && (o.y - h.y).abs() < 0.8 * s)
+            };
+            small.retain(|h| !beside(h));
+            out.extend(small);
+        }
         if self.known.old {
             for head in self.broken_wholes(strokes) {
                 let beside = |h: &NoteHead| h.step == head.step && (h.x - head.x).abs() < 1.2 * s;
@@ -4357,7 +4426,8 @@ impl<'a> StaffFinder<'a> {
         let beyond = if self.known.old { 0.1 * s } else { 0.5 * s };
         let middle = spans((0.4 * s) as i32, |x, y| (x / 0.35).hypot(y / 0.25) <= s);
         let mut hits: Vec<(Hit, f32)> = Vec::new();
-        for step in self.steps.clone() {
+        let small = t.size < 1.0;
+        for step in self.steps.clone().filter(|step| !small || step.abs() >= 7) {
             let y = self.staff.step_y(step);
             if y < s || y > self.staff.ink.height() as f32 - s {
                 continue;
@@ -4384,7 +4454,15 @@ impl<'a> StaffFinder<'a> {
                     (true, false) => (0.98, 0.8),
                     (false, _) => (0.8, MIN_WHOLE_RIM),
                 };
-                if open {
+                // Right outside the staff, the line itself closes the hole.
+                let at_line = !self.known.old && !self.coarse && step.abs() == 5 && inside < min_whole;
+                let sides = || mean(&t.left).max(mean(&t.right));
+                let corners = || {
+                    let all = [&t.left_corners, &t.right_corners].map(|c| self.staff.cover_solid.mean(x, y, c));
+                    all[0].max(all[1])
+                };
+                let below_line = at_line && mean(&t.rim) >= 0.94 && sides() < 0.06 && corners() < 0.05;
+                if open || below_line && self.has_walls(x, y, t) {
                     inside = OPEN_WHOLE;
                 }
                 // A line through the middle leaves less of a thin rim.
@@ -4398,7 +4476,9 @@ impl<'a> StaffFinder<'a> {
                 if pale && crowded <= 0.15 && corners[0].max(corners[1]) <= 0.15 {
                     inside = inside.max(OPEN_WHOLE);
                 }
-                if inside < min_whole {
+                if inside < min_whole
+                    || small && (inside < 0.85 || corners[0].max(corners[1]) > 0.08 || !self.has_walls(x, y, t))
+                {
                     continue;
                 }
                 // A tie can begin right at an open one.
@@ -4581,11 +4661,32 @@ impl<'a> StaffFinder<'a> {
         })
     }
 
+    /// Does the ledger line next to a whole note reach beyond it on both sides? Letters have none.
+    fn has_ledger_ends(&self, h: &Hit, t: &Template) -> bool {
+        const MIN_COVER: f32 = 0.35;
+        if h.step.abs() < 6 || self.known.old || self.coarse {
+            return true;
+        }
+        let cover = &self.staff.cover;
+        let y = self.staff.step_y(h.step / 2 * 2) as i32;
+        let half = WHOLE.0 * t.size * self.s;
+        let darkest = |x: f32| {
+            let rows = (y - 4).max(0) as usize..((y + 5).max(0) as usize).min(cover.height());
+            let x = (x.max(0.0) as usize).min(cover.width() - 1);
+            rows.map(|y| cover.at(x, y)).fold(0.0, f32::max)
+        };
+        let end = |side: f32| {
+            let all = (2..=6).map(|d| darkest(h.x + side * (half + 0.05 * self.s * d as f32)));
+            all.sum::<f32>() / 5.0
+        };
+        end(-1.0) >= MIN_COVER && end(1.0) >= MIN_COVER
+    }
+
     fn select_wholes(&self, hits: &[(Hit, f32)], t: &Template, out: &mut Vec<NoteHead>) {
         let s = self.s;
         let min_whole = if self.known.old { MIN_OLD_WHOLE } else { MIN_WHOLE };
         let reach = if self.known.old { 2..=3 } else { 2..=2 };
-        for (h, alone) in hits {
+        for (h, alone) in hits.iter().filter(|(h, _)| self.has_ledger_ends(h, t)) {
             let stacked = |o: &(Hit, f32)| reach.contains(&(o.0.step - h.step).abs()) && (o.0.x - h.x).abs() < 0.15 * s;
             if h.score >= min_whole {
                 self.merge(out, self.note(h, t, None));
