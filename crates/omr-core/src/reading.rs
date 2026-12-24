@@ -38,7 +38,7 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
     let mut lines: (f32, Vec<Line>) = (0.0, Vec::new());
     // How far the samples are above or below their baselines is the same for all fonts.
     let mut heights: Vec<Option<i32>> = vec![None; sample.len()];
-    let mut explained = |font: &Font, x: f32| {
+    let mut explained = |font: &Font, x: f32, step: usize| {
         if lines.0 != x {
             lines = (x, sample.iter().map(|(r, c)| cut(r, c, x)).collect());
         }
@@ -53,7 +53,7 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
             };
             gain / line.energy().max(1.0)
         };
-        lines.1.iter().zip(&mut heights).map(one).sum::<f32>()
+        lines.1.iter().zip(&mut heights).step_by(step).map(one).sum::<f32>()
     };
     // The width matters more than the font.
     let make = |f: usize, width: f32, edge: f32, bold: f32| printed(&stretched(&all[f], width), edge, bold);
@@ -63,21 +63,26 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
         letters.retain(|l| l.char.is_ascii_lowercase() || ".,!".contains(l.char));
         letters
     };
+    // The edges are soft, so that pieces are a bit higher than the letters.
+    let x = 0.95 * x;
+    // Every second sample is enough for a first choice.
+    for f in 0..all.len() {
+        for width in [0.72, 0.82, 0.92, 1.03] {
+            let score = explained(&Font::new(small(make(f, width, 0.4, 1.25))), x, 2);
+            if score > best.0 {
+                best = (score, (f, width, 0.4, 1.25, x));
+            }
+        }
+    }
+    let mut now = best.1;
+    best.0 = explained(&Font::new(small(make(now.0, now.1, now.2, now.3))), x, 1);
     let mut attempt = |f: usize, width: f32, edge: f32, bold: f32, x: f32| {
-        let score = explained(&Font::new(small(make(f, width, edge, bold))), x);
+        let score = explained(&Font::new(small(make(f, width, edge, bold))), x, 1);
         if score > best.0 {
             best = (score, (f, width, edge, bold, x));
         }
         best.1
     };
-    // The edges are soft, so that pieces are a bit higher than the letters.
-    let x = 0.95 * x;
-    let mut now = (0, 1.0, 0.4, 1.25, x);
-    for f in 0..all.len() {
-        for width in [0.72, 0.82, 0.92, 1.03] {
-            now = attempt(f, width, 0.4, 1.25, x);
-        }
-    }
     // Letters that touch each other can be taken for higher ones.
     for height in [0.74, 0.83, 0.93, 1.07, 1.16] {
         now = attempt(now.0, now.1, now.2, now.3, height * x);
