@@ -640,7 +640,13 @@ struct StaffFinder<'a> {
     coarse: bool,
     /// Width of the dark horizontal run at each pixel, 0 on paper.
     runs: Vec<u16>,
+    /// See [`Self::oval_parts`]: for each radius in twentieths and each angle.
+    oval: Vec<[f32; 4]>,
 }
+
+/// Radii that are searched for the rim of an oval, in twentieths of the usual one.
+const FIRST_RADIUS: usize = 15;
+const LAST_RADIUS: usize = 24;
 
 /// Minimum quality of a head on a stem and of a whole note.
 const MIN_SCORE: f32 = 0.72;
@@ -688,6 +694,9 @@ impl<'a> StaffFinder<'a> {
             first_x,
             coarse: staff.staff.spacing_at((staff.staff.x0 + staff.staff.x1) / 2.0) < COARSE,
             runs: run_widths(staff, &known.dynamics),
+            oval: (FIRST_RADIUS..=LAST_RADIUS)
+                .flat_map(|r| (0..ANGLES).map(move |k| Self::oval_parts(staff, k, 0.05 * r as f32)))
+                .collect(),
             known,
         }
     }
@@ -2406,24 +2415,33 @@ impl<'a> StaffFinder<'a> {
             if within { cover.at(x as usize, y as usize) } else { 0.0 }
         };
         // Staff lines close the gap between any two spots.
-        let on_paper = |k: &usize| cover.known(self.on_oval(x, y, *k, 1.0).1.max(0.0) as usize);
+        let on_oval = |k: usize, r: usize| {
+            let [a_cos, b_sin, a_sin, b_cos] = self.oval[(r - FIRST_RADIUS) * ANGLES + k];
+            (x + a_cos + b_sin, y - a_sin + b_cos)
+        };
+        let on_paper = |k: &usize| cover.known(on_oval(*k, 20).1.max(0.0) as usize);
         let angles: Vec<usize> = (0..ANGLES).filter(on_paper).collect();
-        let dark = |k: &&usize| (15..=24).any(|r| at(self.on_oval(x, y, **k, 0.05 * r as f32)) >= DARK);
+        let dark = |k: &&usize| (FIRST_RADIUS..=LAST_RADIUS).any(|r| at(on_oval(**k, r)) >= DARK);
         let closed = angles.iter().filter(dark).count() as f32 / angles.len().max(1) as f32;
         (closed, cover.mean(x, y, &self.wide.wide_rim), angles.len())
     }
 
     /// Point of a wide, slightly tilted oval at an angle, `r` times as large.
     fn on_oval(&self, x: f32, y: f32, angle: usize, r: f32) -> (f32, f32) {
+        let [a_cos, b_sin, a_sin, b_cos] = Self::oval_parts(self.staff, angle, r);
+        (x + a_cos + b_sin, y - a_sin + b_cos)
+    }
+
+    fn oval_parts(staff: &CleanStaff, angle: usize, r: f32) -> [f32; 4] {
         const TILT: f32 = 14.0;
         let (rx, ry) = (
-            WIDE_HALF.0 * self.s * self.staff.head_size,
-            WIDE_HALF.1 * self.s * self.staff.head_size,
+            WIDE_HALF.0 * staff.spacing * staff.head_size,
+            WIDE_HALF.1 * staff.spacing * staff.head_size,
         );
         let (sin, cos) = TILT.to_radians().sin_cos();
         let (b, a) = (angle as f32 / ANGLES as f32 * std::f32::consts::TAU).sin_cos();
         let (a, b) = (r * rx * a, r * ry * b);
-        (x + a * cos + b * sin, y - a * sin + b * cos)
+        [a * cos, b * sin, a * sin, b * cos]
     }
 
     /// Adds clear heads that are still missing in a chord: half notes further down on the stem, and seconds on its
@@ -3470,7 +3488,11 @@ impl<'a> StaffFinder<'a> {
                     } else {
                         min_score
                     };
-                    let hit = if (x, far_left) == (main_x, up) { at_stem(k) } else { self.match_step(t, k, x, far_left) };
+                    let hit = if (x, far_left) == (main_x, up) {
+                        at_stem(k)
+                    } else {
+                        self.match_step(t, k, x, far_left)
+                    };
                     let h = Some(hit).filter(|h| self.has_ledgers(h, t))?;
                     (h.score >= min_score - if t.size < 1.0 && !self.known.old { 0.05 } else { 0.0 })
                         .then_some((h, h.score >= min_score))

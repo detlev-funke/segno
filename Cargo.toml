@@ -16,3 +16,9 @@ image = { version = "0.25", default-features = false }
 # Unoptimized image processing is too slow for the tests.
 [profile.dev]
 opt-level = 3
+
+# The page downloads this program and waits for it.
+[profile.web]
+inherits = "release"
+lto = true
+codegen-units = 1

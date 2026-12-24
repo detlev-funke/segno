@@ -53,6 +53,22 @@ pub struct Span {
 
 impl Cover {
     fn new(width: usize, height: usize, known: Vec<bool>, value: impl Fn(usize, usize) -> f32) -> Self {
+        let mut cover = Self::without_area(width, height, known, value);
+        let sums = &cover.sums;
+        let mut area = vec![0.0f64; (width + 1) * (height + 1)];
+        for (y, &known) in cover.known.iter().enumerate() {
+            let row = y * (width + 1);
+            let (above, below) = area[row..].split_at_mut(width + 1);
+            for ((below, above), &sum) in below.iter_mut().zip(above).zip(&sums[row..]) {
+                *below = *above + if known { sum as f64 } else { 0.0 };
+            }
+        }
+        cover.area = area;
+        cover
+    }
+
+    /// Not for [`Self::total`].
+    fn without_area(width: usize, height: usize, known: Vec<bool>, value: impl Fn(usize, usize) -> f32) -> Self {
         let mut sums = Vec::with_capacity((width + 1) * height);
         for y in 0..height {
             let mut sum = 0.0;
@@ -62,19 +78,11 @@ impl Cover {
                 sums.push(sum);
             }
         }
-        let mut area = vec![0.0f64; (width + 1) * (height + 1)];
-        for (y, &known) in known.iter().enumerate() {
-            let row = y * (width + 1);
-            for x in 0..=width {
-                let own = if known { sums[row + x] as f64 } else { 0.0 };
-                area[row + width + 1 + x] = area[row + x] + own;
-            }
-        }
         Self {
             width,
             height,
             sums,
-            area,
+            area: Vec::new(),
             known,
         }
     }
@@ -381,7 +389,7 @@ fn sharpen(staff: &mut StaffImage) {
     const MAX_AMOUNT: f32 = 2.0;
     let (w, h) = (staff.image.width() as usize, staff.image.height() as usize);
     let gray = coverage(&staff.image, staff.spacing);
-    let cover = Cover::new(w, h, vec![true; h], |x, y| gray[y * w + x]);
+    let cover = Cover::without_area(w, h, vec![true; h], |x, y| gray[y * w + x]);
     let width = line_width(&cover, |k| staff.line_y(k), 0.45) / staff.spacing;
     let amount = (STRENGTH * (width - SHARP)).clamp(0.0, MAX_AMOUNT);
     if amount == 0.0 {

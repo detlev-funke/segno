@@ -7,7 +7,9 @@ use crate::barlines::Barline;
 use crate::dewarp::DewarpOptions;
 use crate::glyphs;
 use crate::symbols::{CleanStaff, Span, spans};
+use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 const SIZES: [f32; 4] = [0.88, 0.96, 1.05, 1.15];
 /// Minimum quality, first for the coarse search with a single size, then for the best position and size.
@@ -71,7 +73,7 @@ impl Match {
 pub(crate) struct Shapes {
     symbols: Vec<Symbol>,
     /// First the shape for the coarse search, then all sizes.
-    sizes: Vec<(Shape, Vec<Shape>)>,
+    sizes: Vec<(Arc<Shape>, Vec<Arc<Shape>>)>,
     /// A slur close to the end of a stroke does not continue it.
     pub slurs: bool,
 }
@@ -87,8 +89,8 @@ impl Shapes {
         let sizes = symbols
             .iter()
             .map(|k| {
-                let fine = sizes.iter().map(|&size| Shape::new(k, size, s)).collect();
-                (Shape::new(k, coarse, s), fine)
+                let fine = sizes.iter().map(|&size| Shape::shared(k, size, s)).collect();
+                (Shape::shared(k, coarse, s), fine)
             })
             .collect();
         Self {
@@ -275,7 +277,28 @@ impl Fields {
     }
 }
 
+/// What a shape is made of: address and length of the rows, origin, open, ends, size and spacing.
+type ShapeKey = (usize, usize, u32, bool, bool, u32, u32);
+
 impl Shape {
+    /// The same shapes are needed on every page.
+    fn shared(symbol: &Symbol, size: f32, spacing: f32) -> Arc<Self> {
+        static ALL: LazyLock<Mutex<HashMap<ShapeKey, Arc<Shape>>>> = LazyLock::new(Mutex::default);
+        let key = (
+            symbol.rows.as_ptr() as usize,
+            symbol.rows.len(),
+            symbol.origin.to_bits(),
+            symbol.open,
+            symbol.ends,
+            size.to_bits(),
+            spacing.to_bits(),
+        );
+        let mut all = ALL.lock().unwrap_or_else(PoisonError::into_inner);
+        all.entry(key)
+            .or_insert_with(|| Arc::new(Self::new(symbol, size, spacing)))
+            .clone()
+    }
+
     fn new(symbol: &Symbol, size: f32, spacing: f32) -> Self {
         let Symbol { origin, rows, open, .. } = *symbol;
         let k = glyphs::PER_SPACE_FINE / (size * spacing);

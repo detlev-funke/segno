@@ -2,11 +2,11 @@
 # Builds the web page into dist/: static files, the recognition as WASM and the synthetic pages as examples.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cargo build --release -p omr-wasm -p omr-pdf --target wasm32-unknown-unknown
+cargo build --profile web -p omr-wasm -p omr-pdf --target wasm32-unknown-unknown
 rm -rf dist
 mkdir -p dist/examples
 cp web/* dist/
-cp target/wasm32-unknown-unknown/release/omr_{wasm,pdf}.wasm dist/
+cp target/wasm32-unknown-unknown/web/omr_{wasm,pdf}.wasm dist/
 # Verovio engraves the result in the browser.
 [ -d tools/testdata/node_modules/verovio ] || (cd tools/testdata && npm ci)
 mkdir dist/verovio
