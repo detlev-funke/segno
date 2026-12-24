@@ -284,7 +284,7 @@ impl<'a> Finder<'a> {
         let room = |other: Option<&Stroke>| {
             other.is_none_or(|o| {
                 (o.u0 - u1).max(u0 - o.u1) > narrow || {
-                    !self.is_thick(o) && !self.is_thick(stroke) && !self.at_end(stroke.u0.min(o.u0))
+                    !self.is_thick(o) && !self.is_thick(stroke) && !(self.small && self.at_end(stroke.u0.min(o.u0)))
                 }
             })
         };
