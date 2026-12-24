@@ -68,9 +68,12 @@ export function notation(page) {
   };
 
   // The syllables that were read, below the printed ones.
+  // Between the verses there is only space for small letters.
+  const crowded = new Set(page.lyrics.filter((l) => l.verse > 0).map((l) => l.staff));
   for (const l of page.lyrics) {
     const content = `${l.text}${l.hyphen ? '-' : ''}`.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
-    text('lyrics', l.x, l.y + 2.2 * l.h, 1.35 * l.h, content, `text-anchor="middle"${l.written ? '' : ' class="doubtful"'}`);
+    const [down, size] = crowded.has(l.staff) ? [1.35, 0.9] : [2.2, 1.35];
+    text('lyrics', l.x, l.y + down * l.h, size * l.h, content, `text-anchor="middle"${l.written ? '' : ' class="doubtful"'}`);
   }
   // The chord symbols, above the printed ones.
   for (const c of page.chords) text('chords', c.x, c.y - 1.25 * c.h, 2.4 * c.h, c.text, 'text-anchor="middle" font-weight="700"');
