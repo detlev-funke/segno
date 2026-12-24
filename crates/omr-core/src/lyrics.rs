@@ -64,8 +64,8 @@ impl Strip {
             above.into_iter().fold(f32::MAX, f32::min) - 0.3 * s
         });
         let end = next.unwrap_or(f32::MAX).min(bottom + MAX_HEIGHT * s);
-        // Letters are at most so high, in staff spacings.
-        const MAX_LETTER: f32 = 2.3;
+        // Letters are at most so high, in staff spacings, also if a `g` touches an `h`.
+        const MAX_LETTER: f32 = 3.0;
         Strip::between(level, view, staff, (top, end), taken, MAX_LETTER)
     }
 
@@ -156,6 +156,7 @@ impl Strip {
                     }
                 }
             }
+            self.cut_line(&mut area, &mut p, s);
             let covered = area.iter().filter(|&&i| hidden[i]).count() as f32 / area.len() as f32;
             let (width, height) = (p.width() / s, p.height() / s);
             // Letters can touch each other, but long thin strokes are something else.
@@ -180,6 +181,35 @@ impl Strip {
             around.find(|&j| self.owner[j] > 0).map_or(0, |j| self.owner[j])
         };
         self.owner = (0..w * h).map(near).collect();
+    }
+
+    /// Removes a line at the end of a piece: the last letter of a word can touch the line that shows how long it is held.
+    fn cut_line(&self, area: &mut Vec<usize>, p: &mut Piece, s: f32) {
+        /// Largest height and smallest length, in staff spacings.
+        const THIN: f32 = 0.4;
+        const LONG: f32 = 1.2;
+        let long = (LONG * s) as usize;
+        if p.width() < LONG * s || p.height() <= THIN * s {
+            return;
+        }
+        let mut rows = vec![(usize::MAX, 0); p.x1 - p.x0];
+        for &i in area.iter() {
+            let (row, y) = (&mut rows[i % self.width - p.x0], i / self.width);
+            *row = (row.0.min(y), row.1.max(y + 1));
+        }
+        // From the right end, how many columns are thin and as low as the end?
+        let last = rows[rows.len() - 1];
+        let level = |r: &&(usize, usize)| (r.1 - r.0) as f32 <= THIN * s && r.0.abs_diff(last.0) as f32 <= 0.15 * s;
+        let thin = rows.iter().rev().take_while(level).count();
+        if thin < long || thin == rows.len() {
+            return;
+        }
+        let end = p.x1 - thin;
+        area.retain(|i| i % self.width < end);
+        (p.x1, p.y0, p.y1) = (end, usize::MAX, 0);
+        for &i in area.iter() {
+            (p.y0, p.y1) = (p.y0.min(i / self.width), p.y1.max(i / self.width + 1));
+        }
     }
 
     /// Some pieces of a text line, scaled so that the letters have the usual size.
