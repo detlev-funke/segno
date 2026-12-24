@@ -28,15 +28,15 @@ export function wedge({ from, to, opening, opens }) {
 
 /** Articulation or fermata that fills its box. */
 function articulation({ kind, x, y, w, h, above }) {
-  const [l, t, r, b] = [x - w / 2, y - h / 2, x + w / 2, y + h / 2].map((v) => Number(v.toFixed(1)));
+  const [l, t, r, b] = [x - w, y - h, x + w, y + h].map((v) => Number(v.toFixed(1)));
   const [tip, open] = above ? [t, b] : [b, t];
   const width = (k) => `fill="none" stroke-width="${Math.max(1, k).toFixed(1)}"`;
   const shape = {
-    staccato: () => `<circle cx="${x}" cy="${y}" r="${(w / 2).toFixed(1)}">`,
-    tenuto: () => `<path d="M${l} ${y}H${r}" ${width(h)}>`,
-    accent: () => `<path d="M${l} ${t}L${r} ${y}L${l} ${b}" ${width(0.12 * w)}>`,
-    marcato: () => `<path d="M${l} ${open}L${x} ${tip}L${r} ${open}" ${width(0.18 * w)}>`,
-    fermata: () => `<path d="M${l} ${open}C${l} ${2 * tip - open + (open - tip) * 0.66} ${r} ${2 * tip - open + (open - tip) * 0.66} ${r} ${open}M${x - 0.07 * w} ${open - (open - tip) * 0.15}h${(0.14 * w).toFixed(1)}" ${width(0.12 * w)}>`,
+    staccato: () => `<circle cx="${x}" cy="${y}" r="${w.toFixed(1)}">`,
+    tenuto: () => `<path d="M${l} ${y}H${r}" ${width(2 * h)}>`,
+    accent: () => `<path d="M${l} ${t}L${r} ${y}L${l} ${b}" ${width(0.24 * w)}>`,
+    marcato: () => `<path d="M${l} ${open}L${x} ${tip}L${r} ${open}" ${width(0.36 * w)}>`,
+    fermata: () => `<path d="M${l} ${open}C${l} ${2 * tip - open + (open - tip) * 0.66} ${r} ${2 * tip - open + (open - tip) * 0.66} ${r} ${open}M${x - 0.14 * w} ${open - (open - tip) * 0.15}h${(0.28 * w).toFixed(1)}" ${width(0.24 * w)}>`,
   }[kind]();
   return `${shape}<title>${kind[0].toUpperCase()}${kind.slice(1)}</title></${shape.startsWith('<circle') ? 'circle' : 'path'}>`;
 }

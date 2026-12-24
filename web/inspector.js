@@ -11,6 +11,7 @@ const SIGNS = [
 ];
 const BARS = ['single', 'double', 'final', 'repeat start', 'repeat end', 'repeat end and start'];
 const MARKS = ['pppp', 'ppp', 'pp', 'p', 'mp', 'mf', 'f', 'ff', 'fff', 'ffff', 'sf', 'sfz', 'fz', 'fp', BREATH];
+export const ARTICULATIONS = { staccato: 'Staccato', tenuto: 'Tenuto', accent: 'Accent', marcato: 'Marcato', fermata: 'Fermata' };
 const CLEFS = { G2: 'Treble', F4: 'Bass', C3: 'Alto', C4: 'Tenor', C1: 'Soprano', C2: 'Mezzo-soprano', F3: 'Baritone', G1: 'French violin' };
 const JUMPS = { segno: 'Segno (sign)', coda: 'Coda (sign)', 'To Coda': 'To Coda', Fine: 'Fine', 'D.C.': 'D.C.', 'D.C. al Fine': 'D.C. al Fine', 'D.C. al Coda': 'D.C. al Coda', 'D.S.': 'D.S.', 'D.S. al Fine': 'D.S. al Fine', 'D.S. al Coda': 'D.S. al Coda' };
 const METERS = ['C', 'C|', '2/2', '3/2', '4/2', '2/4', '3/4', '4/4', '5/4', '6/4', '7/4', '3/8', '6/8', '7/8', '9/8', '12/8'];
@@ -181,6 +182,15 @@ export function inspector(page, selection, act) {
       select('Mark', (MARKS.includes(item.mark) ? MARKS : [item.mark, ...MARKS]).map((m) => [m, m === BREATH ? 'Breath mark' : m]), item.mark, (mark) => change({ mark })),
       row(button('Delete mark', remove, 'delete')),
     ],
+    articulations: () => {
+      const note = page.notes[item.note];
+      const at = note ? ` ${item.above ? 'above' : 'below'} ${note.name}` : ' at a rest';
+      return [
+        heading(`${ARTICULATIONS[item.kind]}${at}`, `${place(item)}. Drag it to another note to move it.`),
+        select('Kind', Object.entries(ARTICULATIONS), item.kind, (kind) => change({ kind })),
+        row(button(`Delete ${item.kind}`, remove, 'delete')),
+      ];
+    },
     hairpins: () => [
       heading(item.opens ? 'Crescendo' : 'Diminuendo', `${place(item)}. Drag an end on the page to move it.`),
       choice(

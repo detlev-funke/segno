@@ -4,6 +4,7 @@
 //! it belongs to, so the later steps build on it, and it stays valid when an earlier step is corrected as well.
 
 use crate::accidentals::{Accidental, AccidentalKind};
+use crate::articulations::{Articulation, ArticulationKind};
 use crate::barlines::{Barline, BarlineKind, measure_index};
 use crate::binarize::BinaryImage;
 use crate::breaths::BREATH;
@@ -75,6 +76,16 @@ pub struct DynamicAt {
     /// Height of the mark itself.
     pub y: f32,
     pub mark: String,
+}
+
+/// Articulation or fermata of the closest note or rest.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArticulationAt {
+    /// Place of the note on the middle line of its staff.
+    pub on: Point,
+    /// Height of the mark itself, which tells whether it stands above or below the note.
+    pub y: f32,
+    pub kind: ArticulationKind,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -195,6 +206,7 @@ pub struct Corrections {
     pub accidentals: Vec<Change<AccidentalAt>>,
     pub rests: Vec<Change<RestAt>>,
     pub dynamics: Vec<Change<DynamicAt>>,
+    pub articulations: Vec<Change<ArticulationAt>>,
     /// `at` is the middle, see [`Hairpin::middle`].
     pub hairpins: Vec<Change<HairpinAt>>,
     pub endings: Vec<Change<EndingAt>>,
@@ -594,6 +606,62 @@ pub(crate) fn dynamics(marks: &mut Vec<Dynamic>, changes: &[Change<DynamicAt>], 
         })
     };
     let same = |a: &Dynamic, b: &Dynamic| a.contains(b.x, b.y) || b.contains(a.x, a.y);
+    apply(marks, changes, distance, make, same);
+    marks.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
+}
+
+pub(crate) fn articulations(
+    marks: &mut Vec<Articulation>,
+    changes: &[Change<ArticulationAt>],
+    views: &[CleanStaff],
+    heads: &[NoteHead],
+    rests: &[Rest],
+) {
+    /// Largest distance from the note sideways, in staff spacings.
+    const REACH: f32 = 1.5;
+    /// Notes this close to each other are played together.
+    const TOGETHER: f32 = 0.5;
+    let distance = |a: &Articulation, p: Point| (a.x - p.0).hypot(a.y - p.1) / (0.7 * spacing(views, a.staff, a.x));
+    let make = |old: Option<&Articulation>, new: &ArticulationAt, _: &[Articulation]| {
+        let staff = on_view(views, new.on)?;
+        let s = spacing(views, staff, new.on.0);
+        // Center, head and rest of all that a mark can stand at
+        let notes = heads.iter().enumerate().filter(|(_, h)| h.staff == staff);
+        let notes = notes.map(|(i, h)| ((h.x, h.y), Some(i), None));
+        let pauses = rests.iter().enumerate().filter(|(_, r)| r.staff == staff);
+        let all: Vec<_> = notes.chain(pauses.map(|(i, r)| ((r.x, r.y), None, Some(i)))).collect();
+        let beside = |p: Point| (p.0 - new.on.0).abs() / s;
+        let least = all.iter().map(|a| beside(a.0)).fold(f32::MAX, f32::min);
+        let near = all.iter().filter(|a| least < REACH && beside(a.0) < least + TOGETHER);
+        // Of two voices, that at its side
+        let &(place, head, rest) = near.min_by(|a, b| (a.0.1 - new.y).abs().total_cmp(&(b.0.1 - new.y).abs()))?;
+        let usual = match new.kind {
+            ArticulationKind::Staccato => (0.2, 0.2),
+            ArticulationKind::Tenuto => (0.6, 0.1),
+            ArticulationKind::Accent => (0.8, 0.45),
+            ArticulationKind::Marcato => (0.5, 0.55),
+            ArticulationKind::Fermata => (1.2, 0.7),
+        };
+        let kept = old.filter(|o| o.kind == new.kind);
+        Some(Articulation {
+            staff,
+            kind: new.kind,
+            x: new.on.0,
+            y: new.y,
+            half_width: kept.map_or(usual.0 * s, |o| o.half_width),
+            half_height: kept.map_or(usual.1 * s, |o| o.half_height),
+            above: new.y < place.1,
+            head,
+            rest,
+            score: 1.0,
+            manual: true,
+        })
+    };
+    let same = |a: &Articulation, b: &Articulation| {
+        let s = spacing(views, a.staff, a.x);
+        let twice = a.kind == b.kind && a.above == b.above && (a.x - b.x).abs() < TOGETHER * s;
+        a.staff == b.staff && twice && (a.y - b.y).abs() < 3.0 * s
+    };
     apply(marks, changes, distance, make, same);
     marks.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
 }

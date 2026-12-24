@@ -247,7 +247,8 @@ pub fn to_json(page: &Page) -> String {
     let articulations: Vec<Value> = page
         .articulations
         .iter()
-        .map(|a| {
+        .zip(&sure.articulations)
+        .map(|(a, &c)| {
             let kind = match a.kind {
                 ArticulationKind::Staccato => "staccato",
                 ArticulationKind::Tenuto => "tenuto",
@@ -255,8 +256,8 @@ pub fn to_json(page: &Page) -> String {
                 ArticulationKind::Marcato => "marcato",
                 ArticulationKind::Fermata => "fermata",
             };
-            json!({"staff": a.staff, "kind": kind, "x": round(a.x), "y": round(a.y),
-                "w": round(2.0 * a.half_width), "h": round(2.0 * a.half_height), "above": a.above, "note": a.head, "rest": a.rest})
+            json!({"sure": percent(c), "manual": a.manual, "staff": a.staff, "kind": kind, "x": round(a.x), "y": round(a.y),
+                "w": round(a.half_width), "h": round(a.half_height), "above": a.above, "note": a.head, "rest": a.rest})
         })
         .collect();
     let hairpins: Vec<Value> = page

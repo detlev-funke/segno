@@ -15,13 +15,12 @@ slurs and endings may reach over the end of a line or page. Still missing: handw
 ## Correcting a page
 
 On the test page, every step of the recognition can be corrected by hand: staves, barlines, clefs, key and time
-signatures, accidentals, rests, dynamics, breath marks, notes, ties, slurs, hairpins, lyrics, chord symbols,
-clef and key changes, endings, and the signs and words for repeats. Symbols
-are moved by drag and drop, on the page as well as in the new engraving of the result. Colors can show how sure the recognition is about every symbol, see
-`crates/omr-core/src/confidence.rs`: what the shape says, and above all whether the measure adds up. A correction
-refers to a place on the page and is applied right after the step it belongs to, so the later steps build on it and
-earlier corrections stay valid, see `crates/omr-core/src/corrections.rs`. They are kept in the browser. Articulations and
-fermatas cannot be corrected yet.
+signatures, accidentals, rests, dynamics, breath marks, notes, articulations, fermatas, ties, slurs, hairpins, lyrics,
+chord symbols, clef and key changes, endings, and the signs and words for repeats. Symbols are moved by drag and drop,
+on the page as well as in the new engraving of the result. Colors can show how sure the recognition is about every
+symbol, see `crates/omr-core/src/confidence.rs`: what the shape says, and above all whether the measure adds up. A
+correction refers to a place on the page and is applied right after the step it belongs to, so the later steps build on
+it and earlier corrections stay valid, see `crates/omr-core/src/corrections.rs`. They are kept in the browser.
 
 ## Layout
 

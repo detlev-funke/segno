@@ -1,12 +1,13 @@
 //! Corrects pages by hand, the way the editor does it, and compares the result with the original score.
 
 use omr_core::corrections::{
-    AccidentalAt, Change, ChordAt, ClefAt, Corrections, CurveAt, DynamicAt, HairpinAt, Joint, NoteAt, RestAt,
-    StaffFrame, SyllableAt,
+    AccidentalAt, ArticulationAt, Change, ChordAt, ClefAt, Corrections, CurveAt, DynamicAt, HairpinAt, Joint, NoteAt,
+    RestAt, StaffFrame, SyllableAt,
 };
 use omr_core::{
-    AccidentalKind, BREATH, BarlineKind, ChordSymbol, ClefKind, CurveKind, Fit, Grace, HairpinKind, NoteHead, Page,
-    Recognizer, Staff, StemDirection, Syllabic, Syllable, chord_places, confidence, sounds, to_musicxml,
+    AccidentalKind, ArticulationKind, BREATH, BarlineKind, ChordSymbol, ClefKind, CurveKind, Fit, Grace, HairpinKind,
+    NoteHead, Page, Recognizer, Staff, StemDirection, Syllabic, Syllable, chord_places, confidence, sounds,
+    to_musicxml,
 };
 use omr_testkit::score::{chord_symbols, curves, difference, lyrics, notes};
 use omr_testkit::{CASES, Page as Truth, TruthCurveKind, TruthSign, load};
@@ -486,6 +487,80 @@ fn hairpins() {
     let without = recognizer.run(&by_hand);
     assert_eq!(counts(&without), [2, 2, 4]);
     assert_eq!(without.curves.len(), first.curves.len());
+}
+
+#[test]
+fn articulations() {
+    let (_, mut recognizer) = start("marks", "clean");
+    let first = recognizer.run(&Corrections::default());
+    let count = |p: &Page, kind| p.articulations.iter().filter(|a| a.kind == kind).count();
+    let in_xml = |p: &Page, tag: &str| to_musicxml(p).matches(&format!("<{tag}")).count();
+    use ArticulationKind::{Accent, Fermata, Staccato};
+    let (accents, dots, fermatas) = (count(&first, Accent), count(&first, Staccato), count(&first, Fermata));
+    assert!(accents > 0 && dots > 0);
+    let old = first.articulations.iter().find(|a| a.kind == Accent).unwrap();
+    let staff = &first.staves[old.staff];
+    let at = |x: f32, y: f32, kind| ArticulationAt {
+        on: on(staff, x),
+        y,
+        kind,
+    };
+
+    // Another kind, still at its note
+    let mut by_hand = Corrections::default();
+    by_hand.articulations.push(Change {
+        at: Some((old.x, old.y)),
+        new: Some(at(old.x, old.y, Staccato)),
+    });
+    let changed = recognizer.run(&by_hand);
+    assert_eq!(
+        (count(&changed, Accent), count(&changed, Staccato)),
+        (accents - 1, dots + 1)
+    );
+    let new = changed.articulations.iter().find(|a| a.manual).unwrap();
+    assert_eq!((new.head, new.rest, new.above), (old.head, old.rest, old.above));
+
+    // A fermata a little beside a note without marks belongs to that note
+    let bare = |h: &&NoteHead| {
+        h.staff == old.staff
+            && !first
+                .articulations
+                .iter()
+                .any(|a| a.staff == h.staff && (a.x - h.x).abs() < 30.0)
+    };
+    let note = first.heads.iter().find(bare).unwrap();
+    let s = staff.spacing_at(note.x);
+    let fermata = Change {
+        at: None,
+        new: Some(at(note.x + 0.4 * s, note.y - 5.0 * s, Fermata)),
+    };
+    by_hand.articulations.push(fermata);
+    let held = recognizer.run(&by_hand);
+    assert_eq!(count(&held, Fermata), fermatas + 1);
+    assert_eq!(
+        in_xml(&held, "fermata type=\"upright\""),
+        in_xml(&first, "fermata type=\"upright\"") + 1
+    );
+    let new = held
+        .articulations
+        .iter()
+        .find(|a| a.manual && a.kind == Fermata)
+        .unwrap();
+    let head = &held.heads[new.head.unwrap()];
+    assert!(new.above && (head.x - note.x).abs() < 0.5 * s, "{new:?}");
+
+    // The same mark twice at a note is one
+    by_hand.articulations.push(fermata);
+    assert_eq!(count(&recognizer.run(&by_hand), Fermata), fermatas + 1);
+
+    by_hand.articulations = vec![Change {
+        at: Some((old.x, old.y)),
+        new: None,
+    }];
+    let without = recognizer.run(&by_hand);
+    assert_eq!(count(&without, Accent), accents - 1);
+    assert_eq!(in_xml(&without, "accent"), in_xml(&first, "accent") - 1);
+    assert_eq!(without.heads.len(), first.heads.len());
 }
 
 #[test]

@@ -1,11 +1,12 @@
 //! Corrections as they come from the editor: one list in the order in which they were made.
 
 use omr_core::corrections::{
-    AccidentalAt, Change, ChordAt, ClefAt, Corrections, CurveAt, DynamicAt, EndingAt, HairpinAt, Joint, JumpAt, NoteAt,
-    Point, RestAt, StaffFrame, SyllableAt, Titles,
+    AccidentalAt, ArticulationAt, Change, ChordAt, ClefAt, Corrections, CurveAt, DynamicAt, EndingAt, HairpinAt, Joint,
+    JumpAt, NoteAt, Point, RestAt, StaffFrame, SyllableAt, Titles,
 };
 use omr_core::{
-    AccidentalKind, BREATH, BarlineKind, ClefKind, CurveKind, Grace, HairpinKind, JumpKind, MeterSymbol, StemDirection,
+    AccidentalKind, ArticulationKind, BREATH, BarlineKind, ClefKind, CurveKind, Grace, HairpinKind, JumpKind,
+    MeterSymbol, StemDirection,
 };
 use serde::Deserialize;
 
@@ -53,6 +54,10 @@ pub enum Edit {
     Dynamics {
         at: Option<Point>,
         new: Option<Mark>,
+    },
+    Articulations {
+        at: Option<Point>,
+        new: Option<Articulation>,
     },
     Hairpins {
         at: Option<Point>,
@@ -151,6 +156,23 @@ pub struct Mark {
     on: Point,
     y: f32,
     mark: String,
+}
+
+#[derive(Deserialize)]
+pub struct Articulation {
+    on: Point,
+    y: f32,
+    kind: ArticulationName,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ArticulationName {
+    Staccato,
+    Tenuto,
+    Accent,
+    Marcato,
+    Fermata,
 }
 
 /// Crescendo if it opens to the right.
@@ -307,6 +329,17 @@ pub fn corrections(edits: Vec<Edit>) -> Corrections {
                     mark: m.mark,
                 }));
             }
+            Edit::Articulations { at, new } => out.articulations.push(change(at, new, |a| ArticulationAt {
+                on: a.on,
+                y: a.y,
+                kind: match a.kind {
+                    ArticulationName::Staccato => ArticulationKind::Staccato,
+                    ArticulationName::Tenuto => ArticulationKind::Tenuto,
+                    ArticulationName::Accent => ArticulationKind::Accent,
+                    ArticulationName::Marcato => ArticulationKind::Marcato,
+                    ArticulationName::Fermata => ArticulationKind::Fermata,
+                },
+            })),
             Edit::Hairpins { at, new } => out.hairpins.push(change(at, new, |h| HairpinAt {
                 on: h.on,
                 kind: if h.opens {
@@ -427,6 +460,7 @@ mod tests {
             {"layer":"notes","at":null,"new":{"on":[1,2],"step":-3,"value":8,"dots":1,"stem":"up","beam":true,"cue":false}},
             {"layer":"curves","at":null,"new":{"tie":true,"above":null,"from":[1,2],"to":[3,4]}},
             {"layer":"hairpins","at":[5,6],"new":{"on":[1,2],"opens":false,"from":[1,8],"to":[9,8]}},
+            {"layer":"articulations","at":[5,6],"new":{"on":[1,2],"y":3,"kind":"fermata"}},
             {"layer":"endings","at":null,"new":{"on":[1,2],"numbers":[1,2],"from":[1,8],"to":[9,8],"begins":true,"closed":false}},
             {"layer":"jumps","at":[5,6],"new":{"on":[1,2],"y":3,"kind":"D.S. al Coda"}},
             {"layer":"jumps","at":[5,6],"new":{"on":[1,2],"y":3,"kind":"elsewhere"}},
@@ -446,6 +480,7 @@ mod tests {
             Some((CurveKind::Tie, (3.0, 4.0)))
         );
         assert_eq!(c.hairpins[0].new.unwrap().kind, HairpinKind::Diminuendo);
+        assert_eq!(c.articulations[0].new.map(|a| a.kind), Some(ArticulationKind::Fermata));
         assert_eq!(c.endings[0].new.as_ref().map(|e| e.numbers.len()), Some(2));
         let jumps: Vec<_> = c.jumps.iter().map(|j| j.new.map(|j| j.kind)).collect();
         assert_eq!(jumps, [Some(JumpKind::DalSegno(Until::Coda)), None]);

@@ -205,6 +205,12 @@ export function hitEngraved(root, page, x, y, reach) {
     const c = Math.hypot(middle(box)[0] - x, middle(box)[1] - y);
     if (d <= reach && (!best || c < best.c)) best = { layer: g.id.startsWith('note') ? 'notes' : 'rests', index: Number(g.id.split('-')[1]), box, c };
   }
+  // Marks are small and close to their note, sometimes inside of its box.
+  const mark = near.map((n) => n.closest('.artic, .fermata')).find(Boolean);
+  if (mark && !(best && best.c < 4)) {
+    const index = articulationOf(page, mark);
+    if (index >= 0) return { layer: 'articulations', index, box: mark.getBoundingClientRect() };
+  }
   const text = syllableAt(root, page, x, y, best ? 0 : reach);
   if (text) return text;
   if (best) return best;
@@ -259,6 +265,26 @@ export function hitEngraved(root, page, x, y, reach) {
 
 /** The change of the key at the beginning of a measure, or -1. */
 const keyChangeOf = (page, m) => page.keychanges.findIndex((k) => !k.announced && k.measure === m.index && page.staves[k.staff].system === m.system);
+
+/** The articulation or fermata of the page that an engraved one stands for: the same kind at the same note or rest. */
+const ARTICULATIONS = { stacc: 'staccato', ten: 'tenuto', acc: 'accent', marc: 'marcato' };
+function articulationOf(page, g) {
+  // Its start is a note, a rest or a whole chord.
+  const start = g.dataset.startid ? g.closest('svg').querySelector(g.dataset.startid) : g.closest('.note, .chord, .rest');
+  const id = (start?.matches('.chord') ? start.querySelector('[id^="note-"]') : start)?.id;
+  const [layer, index] = id?.split('-') ?? [];
+  const kind = g.matches('.fermata') ? 'fermata' : ARTICULATIONS[g.dataset.artic];
+  const chord = layer === 'note' && page.notes[index]?.chord;
+  const own = page.articulations.flatMap((a, i) => {
+    const here = layer === 'rest' ? a.rest === Number(index) : page.notes[a.note]?.chord === chord;
+    return here && a.kind === kind ? [i] : [];
+  });
+  if (own.length < 2) return own[0] ?? -1;
+  // The same mark above and below, such as two fermatas
+  const note = element(g.closest('svg'), layer === 'rest' ? 'rests' : 'notes', index);
+  const above = middle(g.getBoundingClientRect())[1] < middle(core(note))[1];
+  return own.find((i) => page.articulations[i].above === above) ?? own[0];
+}
 
 /** The hairpin of the page that an engraved one stands for. Over a line break, it has one element in each line. */
 function hairpinAt(root, page, g) {
@@ -332,6 +358,10 @@ export function* elements(root, page) {
     const i = dynamicAt(root, page, g);
     if (i >= 0) yield ['dynamics', i, g];
   }
+  for (const g of root.querySelectorAll('.artic, .fermata')) {
+    const i = articulationOf(page, g);
+    if (i >= 0) yield ['articulations', i, g];
+  }
   for (const g of root.querySelectorAll('.hairpin')) {
     const i = hairpinAt(root, page, g);
     if (i >= 0) yield ['hairpins', i, g];
@@ -368,7 +398,7 @@ export function preview(layer, root, item) {
       svg.append(el('line', { x1: cx - 1.1 * s, x2: cx + 1.1 * s, y1: ly, y2: ly }));
     }
   } else {
-    const [w, h] = { rests: [0.5 * s, s], hairpins: [3 * s, 0.6 * s], endings: [5 * s, 0.6 * s], keychanges: [s, 2 * s] }[layer] ?? [1.2 * s, 0.8 * s];
+    const [w, h] = { rests: [0.5 * s, s], hairpins: [3 * s, 0.6 * s], endings: [5 * s, 0.6 * s], keychanges: [s, 2 * s], articulations: [0.8 * s, 0.5 * s] }[layer] ?? [1.2 * s, 0.8 * s];
     svg.append(el('rect', { x: cx - w, y: cy - h, width: 2 * w, height: 2 * h, rx: 3 }));
   }
   if (label) svg.append(el('text', { x: cx + 1.4 * s, y: cy - s, 'font-size': Math.max(14, 1.6 * s), class: 'label' }, label));

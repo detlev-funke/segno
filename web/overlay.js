@@ -12,6 +12,7 @@ export const LAYERS = [
   ['keychanges', 'Key changes'],
   ['accidentals', 'Accidentals'],
   ['dynamics', 'Dynamics'],
+  ['articulations', 'Articulations, fermatas'],
   ['hairpins', 'Crescendo and diminuendo'],
   ['chords', 'Chord symbols'],
   ['endings', 'Endings of repeats'],
@@ -58,6 +59,7 @@ export const SHAPES = {
   changes: centered,
   keychanges: centered,
   dynamics: centered,
+  articulations: centered,
   rests: centered,
   lyrics: centered,
   chords: centered,
@@ -76,7 +78,7 @@ export function shade(sure) {
 export function draw(svg, page) {
   svg.replaceChildren();
   if (!page) return;
-  for (const name of ['measures', 'staves', 'barlines', 'curves', 'hairpins', 'endings', 'signatures', 'changes', 'keychanges', 'dynamics', 'jumps', 'chords', 'lyrics', 'rests', 'accidentals', 'notes']) {
+  for (const name of ['measures', 'staves', 'barlines', 'curves', 'hairpins', 'endings', 'signatures', 'changes', 'keychanges', 'dynamics', 'articulations', 'jumps', 'chords', 'lyrics', 'rests', 'accidentals', 'notes']) {
     const line = ['staves', 'barlines', 'curves', 'hairpins', 'endings'].includes(name);
     const g = el('g', { id: `layer-${name}`, stroke: `var(--${name})`, fill: line ? 'none' : `var(--${name})`, 'stroke-width': 2 });
     for (const item of page[name]) {
@@ -143,6 +145,7 @@ const DISTANCE = {
   changes: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   keychanges: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   jumps: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
+  articulations: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   dynamics: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   lyrics: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   chords: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
@@ -259,6 +262,7 @@ export function ghost(svg, page, layer, place) {
     notes: () => SHAPES.notes({ x, y, s }),
     rests: () => centered({ x, y, w: 0.5 * s, h: s }),
     accidentals: () => centered({ x, y, w: 0.45 * s, h: 1.3 * s }),
+    articulations: () => centered({ x, y, w: 0.8 * s, h: 0.5 * s }),
     dynamics: () => centered({ x, y, w: 1.2 * s, h: 0.9 * s }),
     chords: () => centered({ x, y, w: 1.2 * s, h: 0.9 * s }),
     jumps: () => centered({ x, y, w: 1.2 * s, h: 0.9 * s }),

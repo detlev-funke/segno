@@ -1,5 +1,5 @@
 import { centerY, clefAt, ends, on, pitchAt, pitchName, spacingAt, staffAt, stepAt } from './geometry.js';
-import { inspector, keyName, piece } from './inspector.js';
+import { ARTICULATIONS, inspector, keyName, piece } from './inspector.js';
 import { curveElements, element, elements, frame, headAt, hitEngraved, labelOf, lineAt, placeOn, preview, staffUnder } from './engraving.js';
 import { CORNERS, LAYERS, corner, draw, drawSelection, ghost, hit, shade, tips } from './overlay.js';
 
@@ -25,6 +25,7 @@ const TOOLS = [
   ['curves', 'Tie or slur'],
   ['barlines', 'Barline'],
   ['dynamics', 'Dynamics, breath'],
+  ['articulations', 'Accent, staccato, fermata'],
   ['hairpins', 'Crescendo'],
   ['lyrics', 'Lyrics'],
   ['chords', 'Chord symbol'],
@@ -41,6 +42,7 @@ const HINTS = {
   curves: 'Click the first note, then the last one.',
   barlines: 'Click where the measure ends.',
   dynamics: 'Click where the mark belongs. Choose which one it is in the panel.',
+  articulations: 'Click above or below the note. Choose which mark it is in the panel.',
   hairpins: 'Click where the middle of the crescendo or diminuendo belongs, then drag its ends.',
   lyrics: 'Click a note, then type its syllable.',
   chords: 'Click above the note where the chord begins, then type its name.',
@@ -111,7 +113,7 @@ let stale = false;
 /** Name of the open file without its extension, for the download. */
 let name = '';
 /** Settings for the next new symbol: those of the last one. */
-const last = { notes: { value: 4, dots: 0 }, rests: { value: 4, dots: 0 }, accidentals: { kind: 'sharp' }, dynamics: { mark: 'mf' }, hairpins: { opens: true }, barlines: { kind: 'single' }, lyrics: { verse: 0 }, chords: { text: 'C' }, keychanges: { key: 0 }, jumps: { kind: 'segno' } };
+const last = { notes: { value: 4, dots: 0 }, rests: { value: 4, dots: 0 }, accidentals: { kind: 'sharp' }, dynamics: { mark: 'mf' }, articulations: { kind: 'accent' }, hairpins: { opens: true }, barlines: { kind: 'single' }, lyrics: { verse: 0 }, chords: { text: 'C' }, keychanges: { key: 0 }, jumps: { kind: 'segno' } };
 
 function status(text, working = false) {
   $('status').textContent = text;
@@ -450,6 +452,7 @@ const NEW = {
   rests: (r) => ({ on: on(page, r.staff, r.x), step: r.step, value: r.value, dots: r.dots, triplet: r.triplet ?? false }),
   accidentals: (a) => ({ on: on(page, a.staff, a.x), step: a.step, kind: a.kind }),
   dynamics: (d) => ({ on: on(page, d.staff, d.x), y: d.y, mark: d.mark }),
+  articulations: (a) => ({ on: on(page, a.staff, a.x), y: a.y, kind: a.kind }),
   barlines: (b) => ({ on: on(page, b.staff, b.x), kind: b.kind }),
   changes: (c) => ({ on: on(page, c.staff, c.x), clef: c.clef }),
   hairpins: (h) => ({ on: on(page, h.staff, h.from[0]), opens: h.opens, from: h.from, to: h.to }),
@@ -525,7 +528,9 @@ function remove() {
     commit([{ layer, at: on(page, index, x), new: null }]);
   } else {
     const sign = layer === 'notes' && signOf(item);
-    commit([removal(layer, item), ...(sign ? [removal('accidentals', sign)] : [])]);
+    // Marks that were set by hand would go to the note beside it.
+    const alone = layer === 'notes' ? page.articulations.filter((a) => a.manual && a.note === index && only(item)) : [];
+    commit([removal(layer, item), ...alone.map((a) => removal('articulations', a)), ...(sign ? [removal('accidentals', sign)] : [])]);
   }
   select(null);
 }
@@ -552,6 +557,25 @@ function add(layer, place) {
   if (layer === 'endings') Object.assign(item, bracket(item.staff, item.x, item.y));
   typing = layer === 'chords';
   commit([{ layer, at: null, new: NEW[layer](item) }], spot(layer, item));
+}
+
+/** Whether no other note belongs to the chord. */
+const only = (note) => !page.notes.some((n) => n !== note && n.chord === note.chord);
+/** Place of an articulation: at the closest note or rest, and beyond the marks that it already has on this side. */
+function beside(place, own) {
+  const { staff, x } = place;
+  const s = spacingAt(page.staves[staff], x);
+  const all = [...page.notes, ...page.rests].filter((n) => n.staff === staff);
+  if (!all.length) return null;
+  const least = Math.min(...all.map((n) => Math.abs(n.x - x)));
+  // Of two voices, that at its side.
+  const near = all.filter((n) => Math.abs(n.x - x) < least + 0.5 * s).toSorted((a, b) => Math.abs(a.y - place.y) - Math.abs(b.y - place.y))[0];
+  const marks = page.articulations.filter((a) => a !== own && a.staff === staff && Math.abs(a.x - near.x) < 0.8 * s);
+  const outwards = place.y < near.y ? -1 : 1;
+  let { y } = place;
+  if (Math.abs(y - near.y) < s) y = near.y + 1.2 * outwards * s;
+  while (marks.some((a) => Math.abs(a.y - y) < 0.9 * s)) y += 0.3 * outwards * s;
+  return { ...place, x: near.x, y };
 }
 
 /** Symbols that reach from one place to another. */
@@ -615,7 +639,7 @@ function move({ staff, x, y, step, note, on: begin }) {
   const still = Math.abs(x - item.x) < 0.6 * s && !['barlines', 'changes', 'keychanges'].includes(layer);
   const changes = { staff, x: still ? item.x : x };
   if (step !== undefined) changes.step = step;
-  if (layer === 'dynamics' || layer === 'jumps') changes.y = y;
+  if (['dynamics', 'jumps', 'articulations'].includes(layer)) changes.y = y;
   if (layer === 'notes' && !still) {
     // A note that is dropped on another one with the same value joins its chord.
     const other = page.notes.find((n) => n !== item && n.chord !== item.chord && n.staff === staff && Math.abs(n.x - x) < 0.8 * s);
@@ -644,7 +668,7 @@ function carried(item, next) {
   const index = page.notes.indexOf(item);
   const own = page.curves.filter((c) => (c.from === index || c.to === index) && (c.manual || far));
   // Syllables that were set by hand stay at their note as well, unless others of the chord keep them.
-  const alone = !page.notes.some((n) => n !== item && n.chord === item.chord);
+  const alone = only(item);
   const sung = page.lyrics.filter((l) => alone && l.manual && l.note === index);
   const lyrics = sung.map((l) => ({ ...replace('lyrics', l, {}), new: { ...NEW.lyrics(l), on: on(page, next.staff, next.x) } }));
   const curves = own.map((c) => {
@@ -652,7 +676,9 @@ function carried(item, next) {
     edit.new[c.from === index ? 'from' : 'to'] = [x, y];
     return edit;
   });
-  return [...curves, ...lyrics];
+  const marked = page.articulations.filter((a) => alone && (a.manual || far) && a.note === index);
+  const marks = marked.map((a) => replace('articulations', a, { staff: next.staff, x, y: a.y + y - item.y }));
+  return [...curves, ...lyrics, ...marks];
 }
 
 /** Position of a note in reading order within its voice: line, then from left to right. */
@@ -1053,7 +1079,7 @@ function markEngraved() {
   frame(target, page, selection);
   if (selection) element(target, selection.layer, selection.index)?.classList.add('on');
   if (selection?.layer === 'curves') curveElements(target, page, selection.index).forEach((e) => e.classList.add('on'));
-  if (['dynamics', 'hairpins', 'lyrics', 'chords', 'endings', 'jumps', 'keychanges'].includes(selection?.layer)) {
+  if (['dynamics', 'articulations', 'hairpins', 'lyrics', 'chords', 'endings', 'jumps', 'keychanges'].includes(selection?.layer)) {
     for (const [layer, i, e] of elements(target, page)) if (layer === selection.layer && i === selection.index) e.classList.add('on');
   }
   if (selection?.layer === 'barlines') {
@@ -1117,7 +1143,7 @@ function nextProblem() {
 const DOUBTFUL = 50;
 /** Symbols that should be checked, the least certain first. */
 function doubtful() {
-  const layers = ['notes', 'rests', 'accidentals', 'curves', 'dynamics', 'hairpins', 'barlines', 'changes', 'keychanges', 'endings', 'jumps', 'lyrics', 'chords'];
+  const layers = ['notes', 'rests', 'accidentals', 'curves', 'dynamics', 'articulations', 'hairpins', 'barlines', 'changes', 'keychanges', 'endings', 'jumps', 'lyrics', 'chords'];
   const all = layers.flatMap((layer) => page[layer].map((item, index) => ({ layer, index, item })));
   const found = all.filter(({ layer, item }) => item.sure <= DOUBTFUL && !(isEngraved() && ['accidentals', 'changes'].includes(layer)));
   return found.sort((a, b) => a.item.sure - b.item.sure || a.item.staff - b.item.staff || a.item.x - b.item.x);
@@ -1164,6 +1190,7 @@ function placeAt(layer, x, y) {
   if (layer === 'endings') return { staff: below(x, y, staff), x, ...bracket(below(x, y, staff), x, y) };
   if (layer === 'jumps') return { staff, x, y, label: last.jumps.kind };
   if (layer === 'dynamics') return { staff, x, y, label: last.dynamics.mark };
+  if (layer === 'articulations') return beside({ staff, x, y, label: ARTICULATIONS[last.articulations.kind] });
   if (layer === 'hairpins') return { staff, x, ...spread(staff, x, y) };
   if (layer === 'chords') return { staff: below(x, y, staff), x, y, label: last.chords.text };
   if (layer === 'rests') return { staff, x, step: Math.abs(step) < 5 ? 0 : 2 * Math.round(step / 2) };
@@ -1184,6 +1211,7 @@ function moved(d, x, y) {
   if (['barlines', 'changes', 'keychanges'].includes(layer)) return { staff: item.staff, x: px };
   if (layer === 'jumps') return { staff: item.staff, x: px, y: py, label: item.kind };
   if (layer === 'dynamics') return { staff: item.staff, x: px, y: py, label: item.mark };
+  if (layer === 'articulations') return beside({ staff: item.staff, x: px, y: py, label: ARTICULATIONS[item.kind] }, item);
   if (layer === 'chords') return { staff: item.staff, x: px, y: py, on: item.on + x - d.x, label: item.text };
   // Inside the lines of another staff, the symbol changes to that one.
   const other = staffAt(page, x, y, 2.6);
@@ -1366,7 +1394,7 @@ const paper = $('engraved');
 const current = () => page && paper.xml === page.musicxml;
 
 /** They have no step on the staff. */
-const FREE = ['dynamics', 'hairpins', 'barlines', 'chords', 'endings', 'jumps', 'keychanges'];
+const FREE = ['dynamics', 'articulations', 'hairpins', 'barlines', 'chords', 'endings', 'jumps', 'keychanges'];
 /** Where the dragged symbol, or a new one, would go: on the screen and on the page. */
 function drop(d, x, y) {
   const { layer, index } = d.target;
@@ -1404,7 +1432,11 @@ function drop(d, x, y) {
     Object.assign(place, { on: still ? item.on : place.x, y: item.y });
     shown.label = item.text;
   }
-  if (['dynamics', 'hairpins', 'endings', 'jumps'].includes(layer) && still && place.staff === item.staff && Math.abs(y - d.y) < place.line.s) place.y = item.y;
+  if (['dynamics', 'articulations', 'hairpins', 'endings', 'jumps'].includes(layer) && still && place.staff === item.staff && Math.abs(y - d.y) < place.line.s) place.y = item.y;
+  if (layer === 'articulations') {
+    Object.assign(place, beside(place, item));
+    shown.label = ARTICULATIONS[item.kind];
+  }
   return { place, shown };
 }
 
@@ -1428,6 +1460,12 @@ function fresh(layer, x, y) {
   if (layer === 'rests') place.step = Math.abs(place.step) < 5 ? 0 : 2 * Math.round(place.step / 2);
   const shown = { ...place, x, y, label: layer === 'notes' ? labelOf(page, place) : layer === 'dynamics' ? last.dynamics.mark : layer === 'chords' ? last.chords.text : layer === 'jumps' ? last.jumps.kind : '' };
   if (FREE.includes(layer)) delete shown.step;
+  if (layer === 'articulations') {
+    const found = beside(place);
+    if (!found) return null;
+    Object.assign(place, found);
+    shown.label = ARTICULATIONS[last.articulations.kind];
+  }
   return { place, shown };
 }
 

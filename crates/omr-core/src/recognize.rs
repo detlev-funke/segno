@@ -415,6 +415,8 @@ impl Recognizer {
             let found = &mut known.articulations;
             found.retain(|a| a.kind == ArticulationKind::Fermata || !hairpins.iter().any(|h| inside(a, h)));
         }
+        let marks = &mut known.articulations;
+        corrections::articulations(marks, &by_hand.articulations, views, &heads, &known.rests);
         let (mut curves, open_curves) = detect_curves(views, &systems, &heads, &known, &hairpins, &rhythm);
         corrections::curves(&mut curves, &by_hand.curves, views, &systems, &heads);
         let text = &*cache

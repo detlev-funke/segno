@@ -34,6 +34,10 @@ pub struct Articulation {
     /// Index of a head of the chord it belongs to, or of the rest.
     pub head: Option<usize>,
     pub rest: Option<usize>,
+    /// How well it is centered at its note, 0..1. Dirt and parts of letters can be anywhere.
+    pub score: f32,
+    /// Set by hand.
+    pub manual: bool,
 }
 
 impl Articulation {
@@ -112,6 +116,8 @@ pub(crate) fn detect_articulations(
                     let (x, y) = marks[k].center();
                     let (x, y) = view.geometry.to_page(x, y);
                     let zoom = view.staff.spacing_at(x) / s;
+                    let middles = [Some(place.x), place.tip.map(|t| t.0)].into_iter().flatten();
+                    let off = middles.map(|m| (marks[k].center().0 - m).abs() / (BESIDE * s));
                     out.push(Articulation {
                         staff: i,
                         kind: marks[k].kind,
@@ -122,6 +128,8 @@ pub(crate) fn detect_articulations(
                         above,
                         head: place.head,
                         rest: place.rest,
+                        score: 1.0 - off.fold(1.0, f32::min),
+                        manual: false,
                     });
                 }
             }
