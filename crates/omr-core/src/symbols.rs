@@ -363,9 +363,12 @@ pub(crate) fn coverage(img: &GrayImage, spacing: f32) -> Vec<f32> {
         ));
     }
     let mut out = vec![0.0; w * h];
-    for (i, o) in out.iter_mut().enumerate() {
-        let (paper, ink) = levels[(i % w) / block];
-        *o = ((paper - raw[i] as f32) / (paper - ink)).clamp(0.0, 1.0);
+    for (out, raw) in out.chunks_exact_mut(w.max(1)).zip(raw.chunks_exact(w.max(1))) {
+        for ((out, raw), &(paper, ink)) in out.chunks_mut(block).zip(raw.chunks(block)).zip(&levels) {
+            for (o, &v) in out.iter_mut().zip(raw) {
+                *o = ((paper - v as f32) / (paper - ink)).clamp(0.0, 1.0);
+            }
+        }
     }
     out
 }
@@ -480,40 +483,44 @@ fn fill_holes(img: &BinaryImage, spacing: f32) -> BinaryImage {
     };
     let (w, h) = (img.width(), img.height());
     let mut out = img.clone();
-    let mut seen = vec![false; w * h];
+    // With a border of ink, so that the edges need no checks.
+    let stride = w + 2;
+    let mut free = vec![false; stride * (h + 2)];
+    for y in 0..h {
+        for (free, x) in free[(y + 1) * stride + 1..].iter_mut().zip(0..w) {
+            *free = !img.get(x, y);
+        }
+    }
+    // More pixels than in the box of any hole
+    let too_large = (1.25 * spacing * spacing) as usize + 1;
     let mut stack = Vec::new();
     let mut area = Vec::new();
-    for start in 0..w * h {
-        if seen[start] || img.get(start % w, start / w) {
+    for start in 0..free.len() {
+        if !free[start] {
             continue;
         }
         area.clear();
         stack.push(start);
-        seen[start] = true;
-        let (mut x0, mut x1, mut y0, mut y1) = (w, 0, h, 0);
+        free[start] = false;
         while let Some(i) = stack.pop() {
-            let (x, y) = (i % w, i / w);
-            area.push(i);
-            (x0, x1, y0, y1) = (x0.min(x), x1.max(x), y0.min(y), y1.max(y));
-            let mut visit = |x: usize, y: usize| {
-                let j = y * w + x;
-                if !seen[j] && !img.get(x, y) {
-                    seen[j] = true;
+            if area.len() <= too_large {
+                area.push(i);
+            }
+            for j in [i - 1, i + 1, i - stride, i + stride] {
+                if free[j] {
+                    free[j] = false;
                     stack.push(j);
                 }
-            };
-            if x > 0 {
-                visit(x - 1, y);
             }
-            if x + 1 < w {
-                visit(x + 1, y);
-            }
-            if y > 0 {
-                visit(x, y - 1);
-            }
-            if y + 1 < h {
-                visit(x, y + 1);
-            }
+        }
+        if area.len() > too_large {
+            continue;
+        }
+        let (mut x0, mut x1, mut y0, mut y1) = (w, 0, h, 0);
+        for i in &mut area {
+            let (x, y) = (*i % stride - 1, *i / stride - 1);
+            (x0, x1, y0, y1) = (x0.min(x), x1.max(x), y0.min(y), y1.max(y));
+            *i = y * w + x;
         }
         let inside = x0 > 0 && y0 > 0 && x1 + 1 < w && y1 + 1 < h;
         let (hole_w, hole_h) = (x1.saturating_sub(x0) + 1, y1.saturating_sub(y0) + 1);

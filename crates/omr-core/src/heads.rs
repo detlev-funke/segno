@@ -3441,9 +3441,20 @@ impl<'a> StaffFinder<'a> {
             y > stem.top - reach && y < stem.bottom + reach && (y - free).abs() >= min_free * s
         };
         let mut steps: Vec<i32> = self.steps.clone().filter(|&k| usable(k, reach)).collect();
+        // Several rules look at the same places.
+        let first = *self.steps.start() - 5;
+        let tried = std::cell::RefCell::new(vec![None; (self.steps.end() + 6 - first) as usize]);
+        let at_stem = |step: i32| -> Hit {
+            let known = tried.borrow()[(step - first) as usize];
+            known.unwrap_or_else(|| {
+                let hit = self.match_step(t, step, main_x, up);
+                tried.borrow_mut()[(step - first) as usize] = Some(hit);
+                hit
+            })
+        };
         // A pale stem can end a little earlier.
         let fits = |&k: &i32| {
-            let h = self.match_step(t, k, main_x, up);
+            let h = at_stem(k);
             h.score >= SURE && self.has_ledgers(&h, t)
         };
         if reach < END_TOLERANCE && !self.known.old && !steps.iter().any(fits) {
@@ -3459,7 +3470,8 @@ impl<'a> StaffFinder<'a> {
                     } else {
                         min_score
                     };
-                    let h = Some(self.match_step(t, k, x, far_left)).filter(|h| self.has_ledgers(h, t))?;
+                    let hit = if (x, far_left) == (main_x, up) { at_stem(k) } else { self.match_step(t, k, x, far_left) };
+                    let h = Some(hit).filter(|h| self.has_ledgers(h, t))?;
                     (h.score >= min_score - if t.size < 1.0 && !self.known.old { 0.05 } else { 0.0 })
                         .then_some((h, h.score >= min_score))
                 })
@@ -3477,7 +3489,7 @@ impl<'a> StaffFinder<'a> {
         let clear = |h: &Hit| self.known.old && wide && h.score >= 0.9 && self.white(h, t) >= 0.6;
         if candidates.iter().flatten().any(clear) {
             for (hit, &step) in candidates.iter_mut().zip(&steps).filter(|(h, _)| h.is_none()) {
-                let h = self.match_step(t, step, main_x, up);
+                let h = at_stem(step);
                 let at_end = (h.y - end).abs() <= 0.5 * s && h.score >= MIN_DAMAGED && self.white(&h, t) >= 0.6;
                 *hit = Some(h).filter(|h| at_end && self.has_ledgers(h, t));
             }
@@ -3504,7 +3516,7 @@ impl<'a> StaffFinder<'a> {
         let flag = |h: &Hit| {
             let beyond = if up { 1 } else { -1 };
             (3..=5)
-                .map(|k| self.match_step(t, h.step + beyond * k, main_x, up))
+                .map(|k| at_stem(h.step + beyond * k))
                 .any(|o| o.score >= 0.6 && self.white(&o, t) >= 0.55)
         };
         // Nothing white at all, and the white area starts right below it.
@@ -3588,7 +3600,7 @@ impl<'a> StaffFinder<'a> {
                 let y = self.staff.step_y(k);
                 (y - free).abs() < min_free * s && y > stem.top - 0.3 * s && y < stem.bottom + 0.3 * s
             });
-            let mut at_tip = at_tip.map(|k| self.match_step(t, k, main_x, up));
+            let mut at_tip = at_tip.map(|k| at_stem(k));
             if at_tip.any(|h| h.score >= SURE && white(&h) > 0.35) {
                 return Vec::new();
             }
