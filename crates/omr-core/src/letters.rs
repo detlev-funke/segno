@@ -427,7 +427,9 @@ fn misread(medians: &[Option<Letter>], built_in: &[Letter]) -> Vec<bool> {
             let print = medians[b].as_ref().unwrap_or(l);
             l.char != built_in[a].char
                 && difference(m, l) < own - 0.02
-                && difference(m, print) < own.min(0.5 * difference(&built_in[a], l))
+                // The beginning of a W is a V with more ink.
+                && (difference(m, print) < own.min(0.5 * difference(&built_in[a], l))
+                    || "Vv".contains(built_in[a].char) && "Ww".contains(l.char))
         };
         built_in.iter().enumerate().any(other)
     };
@@ -540,6 +542,25 @@ pub struct Shapes {
 const LOWER: usize = 4;
 const WIDER: usize = 3;
 
+fn crossed(v: &Letter) -> Letter {
+    let shift = v.width.div_ceil(2);
+    let width = v.width + shift;
+    let mut ink = vec![0.0f32; width * v.height];
+    for (i, &value) in v.ink.iter().enumerate() {
+        for x in [i % v.width, i % v.width + shift] {
+            let pixel = &mut ink[i / v.width * width + x];
+            *pixel = pixel.max(value);
+        }
+    }
+    Letter {
+        char: 'W',
+        width,
+        ink,
+        initial: true,
+        ..v.clone()
+    }
+}
+
 impl Shapes {
     /// `print` turns the letters of a font into those of the page.
     pub fn new(fonts: &[Vec<Letter>], font: usize, print: impl Fn(&[Letter]) -> Vec<Letter>) -> Shapes {
@@ -577,6 +598,9 @@ impl Shapes {
             let rare: Vec<Letter> = other.iter().filter(rare).cloned().collect();
             letters.extend(print(&rare).into_iter().map(|l| Letter { initial: true, ..l }));
         }
+        // Some fonts have a W of two crossed V.
+        let crossed: Vec<Letter> = fonts.iter().flatten().filter(|l| l.char == 'V').map(crossed).collect();
+        letters.extend(print(&crossed));
         Shapes { letters }
     }
 

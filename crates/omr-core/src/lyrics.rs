@@ -6,7 +6,7 @@
 use crate::chords::ChordSymbol;
 use crate::corrections::{self, Change, SyllableAt};
 use crate::curves::{Curve, CurveKind};
-use crate::heads::{Known, NoteHead};
+use crate::heads::{Known, NoteHead, StemDirection};
 use crate::letters::{Font, Hit, Line, X_HEIGHT};
 use crate::reading::{read_rows, typical};
 use crate::staff::LINES;
@@ -343,7 +343,7 @@ pub enum Syllabic {
 /// Syllable of the lyrics, with the center and half the size of its box on the page.
 #[derive(Clone, Debug)]
 pub struct Syllable {
-    /// The staff above it.
+    /// The staff that it belongs to, usually the one above it.
     pub staff: usize,
     /// From 0
     pub verse: usize,
@@ -454,7 +454,7 @@ pub(crate) fn read_text(
     let s = views[0].spacing;
     darken(&mut strips);
     let x = x_height(&strips, s);
-    let sung: Vec<Vec<Sung>> = (0..views.len()).map(|i| events(i, views, heads, curves)).collect();
+    let sung = Notes::new(views, heads, curves);
     let lines: Vec<(usize, f32)> = (0..strips.len())
         .flat_map(|i| baselines(&strips[i], x).into_iter().map(move |b| (i, b)))
         .collect();
@@ -462,7 +462,7 @@ pub(crate) fn read_text(
     let row = |&(strip, baseline): &(usize, f32)| Row {
         strip,
         baseline,
-        chunks: chunks(&strips[strip], baseline, x, gap, &sung[strips[strip].staff], s),
+        chunks: chunks(&strips[strip], baseline, x, gap, &sung.below[strips[strip].staff], s),
     };
     let mut rows: Vec<Row> = lines.iter().map(row).collect();
     if rows.is_empty() {
@@ -477,12 +477,57 @@ pub(crate) fn read_text(
     // Staves where the verses end, because text that is not sung follows
     let mut ended: HashSet<usize> = HashSet::new();
     let mut lines = Vec::new();
+    let word = |c: &&Chunk| Word {
+        x0: c.x0,
+        x1: c.x1,
+        // No syllable begins like that, but a W can look like it.
+        text: c.text.replace("Vv", "W").replace("vv", "w").replace("Vh", "Wh"),
+        score: c.sure,
+        hyphen: c.hyphen,
+    };
+    // Those above the upper voice of a staff
+    let mut upper: Vec<TextLine> = Vec::new();
+    let pitch = line_pitch(&rows, x);
+    let mut last: Option<(usize, f32)> = None;
     for r in &rows {
         let staff = strips[r.strip].staff;
         let words: Vec<&Chunk> = r.words().collect();
         let ends: Vec<(f32, f32)> = words.iter().map(|c| (c.x0, c.x1)).collect();
-        let places = assign(&ends, &sung[staff].iter().collect::<Vec<_>>(), s);
-        if !r.is_sung(&places, &sung[staff], typical) {
+        let places = assign(&ends, &sung.below[staff].iter().collect::<Vec<_>>(), s);
+        let y = strips[r.strip].top + r.baseline - 0.6 * x;
+        let next = staff + 1;
+        if next < views.len() && !words.is_empty() {
+            // The same line in the view of the next staff
+            let (from, to) = (&views[staff].geometry, &views[next].geometry);
+            let moved = |x: f32| {
+                let (px, py) = from.to_page(x, y);
+                to.from_page(px, py)
+            };
+            let ends: Vec<(f32, f32)> = ends.iter().map(|e| (moved(e.0).0, moved(e.1).0)).collect();
+            let near = assign(&ends, &sung.above[next].iter().collect::<Vec<_>>(), s);
+            let count = |places: &[Option<usize>]| places.iter().flatten().count();
+            let sung_here = !ended.contains(&staff) && r.is_sung(&places, &sung.below[staff], typical);
+            // Verses of the same staff stand close together.
+            let apart = last.is_some_and(|(s, above)| s == staff && y - above > 1.6 * pitch);
+            let own = moved((ends[0].0 + ends[ends.len() - 1].1) / 2.0).1;
+            let closer = to.line_y(0) - own < y - from.line_y(LINES - 1);
+            let fits = r.is_sung(&near, &sung.above[next], typical);
+            if closer && fits && (!sung_here || apart && count(&near) >= count(&places)) {
+                let words = words.iter().zip(&ends).map(|(c, e)| Word {
+                    x0: e.0,
+                    x1: e.1,
+                    ..word(c)
+                });
+                upper.push(TextLine {
+                    staff: next,
+                    verse: 0,
+                    y: own,
+                    words: joined(words.collect(), 0.7 * x),
+                });
+                continue;
+            }
+        }
+        if !r.is_sung(&places, &sung.below[staff], typical) {
             if words.len() >= Row::TEXT && r.is_text(typical) {
                 ended.insert(staff);
             }
@@ -495,26 +540,37 @@ pub(crate) fn read_text(
         let first = &words[0].text;
         let label = first.ends_with(')') || first.chars().count() <= 3;
         let number = usize::from(places[0].is_none() && label);
-        let word = |c: &&Chunk| Word {
-            x0: c.x0,
-            x1: c.x1,
-            // No syllable begins like that, but a W can look like it.
-            text: c.text.replace("Vv", "W").replace("vv", "w").replace("Vh", "Wh"),
-            score: c.sure,
-            hyphen: c.hyphen,
-        };
         let words = joined(words[number..].iter().map(word).collect(), 0.7 * x);
         if !words.is_empty() {
             lines.push(TextLine {
                 staff,
                 verse: verses[staff],
-                y: strips[r.strip].top + r.baseline - 0.6 * x,
+                y,
                 words,
             });
             verses[staff] += 1;
+            last = Some((staff, y));
         }
     }
+    // The syllables below a staff come first.
+    for mut l in upper.into_iter().filter(|l| !l.words.is_empty()) {
+        l.verse = verses[l.staff];
+        verses[l.staff] += 1;
+        lines.push(l);
+    }
     Text { x_height: x, lines }
+}
+
+/// Usual distance between the lines of two verses.
+fn line_pitch(rows: &[Row], x: f32) -> f32 {
+    let mut all: Vec<f32> = rows
+        .windows(2)
+        .filter(|p| p[0].strip == p[1].strip)
+        .map(|p| p[1].baseline - p[0].baseline)
+        .filter(|d| *d < 3.5 * x)
+        .collect();
+    all.sort_by(f32::total_cmp);
+    all.get(all.len() / 2).copied().unwrap_or(2.7 * x)
 }
 
 /// Adds single consonants to the syllable that they were torn from, and removes them if there is none.
@@ -596,13 +652,13 @@ pub(crate) fn assign_lyrics(
     if text.lines.is_empty() && changes.is_empty() {
         return Vec::new();
     }
-    let sung: Vec<Vec<Sung>> = (0..views.len()).map(|i| events(i, views, heads, curves)).collect();
+    let sung = Notes::new(views, heads, curves);
     let mut out = text.syllables(views);
     find_notes(&mut out, views, &sung);
     if !changes.is_empty() {
         let note_at = |staff: usize, x: f32| {
             let u = views[staff].geometry.from_page(x, views[staff].staff.center_y(x)).0;
-            let all = sung[staff].iter().map(|e| ((e.x - u).abs(), e.head));
+            let all = sung.below[staff].iter().map(|e| ((e.x - u).abs(), e.head));
             let near = all.filter(|e| e.0 < SAME_TIME * views[staff].spacing);
             near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|e| e.1)
         };
@@ -617,7 +673,7 @@ pub(crate) fn assign_lyrics(
 }
 
 /// Assigns the syllables of each verse to the notes that are not taken by those set by hand.
-fn find_notes(syllables: &mut [Syllable], views: &[CleanStaff], sung: &[Vec<Sung>]) {
+fn find_notes(syllables: &mut [Syllable], views: &[CleanStaff], sung: &Notes) {
     let mut verses: BTreeMap<_, Vec<_>> = BTreeMap::new();
     let mut fixed: HashSet<(usize, usize)> = HashSet::new();
     for (i, s) in syllables.iter().enumerate() {
@@ -634,6 +690,16 @@ fn find_notes(syllables: &mut [Syllable], views: &[CleanStaff], sung: &[Vec<Sung
     for ((staff, verse), mut own) in verses {
         own.sort_by(|a, b| (a.0 + a.1).total_cmp(&(b.0 + b.1)));
         let free = |e: &&Sung| !fixed.contains(&(verse, e.head));
+        // Above the middle of the staff?
+        let above = own
+            .iter()
+            .filter(|w| syllables[w.2].y < views[staff].staff.center_y(syllables[w.2].x))
+            .count();
+        let sung = if 2 * above > own.len() {
+            &sung.above
+        } else {
+            &sung.below
+        };
         let events: Vec<&Sung> = sung[staff].iter().filter(free).collect();
         let ends: Vec<(f32, f32)> = own.iter().map(|w| (w.0, w.1)).collect();
         let places = assign(&ends, &events, views[staff].spacing);
@@ -663,13 +729,34 @@ impl Sung {
     }
 }
 
-fn events(staff: usize, views: &[CleanStaff], heads: &[NoteHead], curves: &[Curve]) -> Vec<Sung> {
+/// The notes of each staff that syllables below it and above it can belong to.
+struct Notes {
+    below: Vec<Vec<Sung>>,
+    above: Vec<Vec<Sung>>,
+}
+
+impl Notes {
+    fn new(views: &[CleanStaff], heads: &[NoteHead], curves: &[Curve]) -> Notes {
+        let all = |above: bool| {
+            (0..views.len())
+                .map(|i| events(i, views, heads, curves, above))
+                .collect()
+        };
+        Notes {
+            below: all(false),
+            above: all(true),
+        }
+    }
+}
+
+fn events(staff: usize, views: &[CleanStaff], heads: &[NoteHead], curves: &[Curve], above: bool) -> Vec<Sung> {
     let view = &views[staff];
     let mut own: Vec<(f32, usize)> = (0..heads.len())
         .filter(|&h| heads[h].staff == staff && heads[h].grace.is_none())
         .map(|h| (view.geometry.from_page(heads[h].x, heads[h].y).0, h))
         .collect();
     own.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let upper = |h: usize| heads[h].stem != Some(StemDirection::Down);
     let mut out: Vec<Sung> = Vec::new();
     for (x, head) in own {
         let h = &heads[head];
@@ -684,8 +771,19 @@ fn events(staff: usize, views: &[CleanStaff], heads: &[NoteHead], curves: &[Curv
             }
         });
         match out.last_mut() {
-            Some(last) if x - last.x < SAME_TIME * view.spacing => last.held &= held,
-            _ => out.push(Sung { x, head, held }),
+            Some(last) if x - last.x < SAME_TIME * view.spacing => {
+                if above && upper(head) && !upper(last.head) {
+                    *last = Sung { x, head, held };
+                } else if !above || upper(head) {
+                    last.held &= held;
+                }
+            }
+            // The lower voice has other lyrics.
+            _ => out.push(Sung {
+                x,
+                head,
+                held: held || above && !upper(head),
+            }),
         }
     }
     out
