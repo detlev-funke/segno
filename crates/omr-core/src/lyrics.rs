@@ -404,6 +404,21 @@ impl Chunk {
         self.text = hits.iter().map(|h| font.letters[h.letter].char).collect();
         self.hits = hits;
     }
+
+    /// Does a small high piece stand alone behind the letters? Its ink is too little to be worth a letter.
+    fn ends_with_apostrophe(&self, strip: &Strip, baseline: f32, x: f32) -> bool {
+        let pieces = || self.pieces.iter().map(|&i| &strip.pieces[i as usize - 1]);
+        let Some(last) = pieces().max_by_key(|p| p.x1) else {
+            return false;
+        };
+        let alone = pieces().all(|p| p.id == last.id || p.x1 <= last.x0 + 1);
+        let (top, bottom) = (baseline - last.y0 as f32, baseline - last.y1 as f32);
+        alone
+            && (1.1 * x..1.8 * x).contains(&top)
+            && bottom > 0.6 * x
+            && last.height() > 0.35 * x
+            && last.width() < 0.6 * x
+    }
 }
 
 /// Text below the staves, not assigned to any notes yet.
@@ -473,6 +488,13 @@ pub(crate) fn read_text(
         .collect();
     read_rows(&strips, &mut rows, x, &system);
     split_words(&strips, &mut rows, &sung.below, s);
+    for r in &mut rows {
+        for c in &mut r.chunks {
+            if c.text.ends_with(char::is_alphabetic) && c.ends_with_apostrophe(&strips[r.strip], r.baseline, x) {
+                c.text.push('’');
+            }
+        }
+    }
     let typical = typical(&rows);
     let mut verses = vec![0; views.len()];
     // Staves where the verses end, because text that is not sung follows
@@ -844,7 +866,9 @@ impl Row {
         let most = events.len() + 2 + places.len() / 10;
         // Of a few clear words, one note may be missing.
         let few = (3..=4).contains(&places.len()) && near + 1 == places.len() && self.is_text(1.25 * typical);
-        self.is_text(typical) && (4 * near >= 3 * places.len() || few) && places.len() <= most
+        // Figures and stray signs look a bit like letters, but none of them clearly.
+        let clear = self.words().any(|c| c.sure >= 0.7);
+        clear && self.is_text(typical) && (4 * near >= 3 * places.len() || few) && places.len() <= most
     }
 
     /// Can it be read about as well as the other lines?
