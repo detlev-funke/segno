@@ -1,14 +1,14 @@
 //! Corrects pages by hand, the way the editor does it, and compares the result with the original score.
 
 use omr_core::corrections::{
-    AccidentalAt, Change, ClefAt, Corrections, CurveAt, DynamicAt, HairpinAt, Joint, NoteAt, RestAt, StaffFrame,
-    SyllableAt,
+    AccidentalAt, Change, ChordAt, ClefAt, Corrections, CurveAt, DynamicAt, HairpinAt, Joint, NoteAt, RestAt,
+    StaffFrame, SyllableAt,
 };
 use omr_core::{
-    AccidentalKind, BREATH, BarlineKind, ClefKind, CurveKind, HairpinKind, NoteHead, Page, Recognizer, Staff,
-    StemDirection, Syllabic, Syllable, confidence, sounds, to_musicxml,
+    AccidentalKind, BREATH, BarlineKind, ChordSymbol, ClefKind, CurveKind, HairpinKind, NoteHead, Page, Recognizer,
+    Staff, StemDirection, Syllabic, Syllable, chord_places, confidence, sounds, to_musicxml,
 };
-use omr_testkit::score::{curves, difference, lyrics, notes};
+use omr_testkit::score::{chord_symbols, curves, difference, lyrics, notes};
 use omr_testkit::{CASES, Page as Truth, TruthCurveKind, TruthSign, load};
 
 fn page(name: &str, case: &str) -> Truth {
@@ -775,4 +775,122 @@ fn lyrics_on_a_page_without_text() {
     assert_eq!(kinds, [Syllabic::Begin, Syllabic::Middle, Syllabic::End]);
     assert_eq!(lyrics(&to_musicxml(&sung)).len(), 3);
     assert_eq!(errors(&truth, &sung), errors(&truth, &first));
+}
+
+fn chord(old: Option<&ChordSymbol>, on: (f32, f32), text: &str) -> Change<ChordAt> {
+    Change {
+        at: old.map(|c| (c.x, c.y)),
+        new: Some(ChordAt {
+            on,
+            place: old.filter(|c| !c.added).map(|c| (c.x, c.y)),
+            text: text.into(),
+        }),
+    }
+}
+
+#[test]
+fn chord_symbols_by_hand() {
+    let truth = page("chords", "clean");
+    let mut recognizer = Recognizer::new(&truth.image);
+    let first = recognizer.run(&Corrections::default());
+    let xml = to_musicxml(&first);
+    let before = chord_symbols(&xml);
+    assert_eq!(before.len(), first.chords.len());
+    let place = |k: usize| on(&first.staves[first.chords[k].staff], chord_places(&first)[k].x);
+
+    // Another text stays at the same time, and signs can be typed with letters.
+    let mut by_hand = Corrections::default();
+    by_hand.chords.push(chord(Some(&first.chords[2]), place(2), "Bbm7/F#"));
+    let changed = recognizer.run(&by_hand);
+    let new = &changed.chords[2];
+    assert_eq!(new.text, "B♭m7/F♯");
+    assert_eq!((new.x, new.y, new.added), (first.chords[2].x, first.chords[2].y, false));
+    let after = chord_symbols(&to_musicxml(&changed));
+    assert_eq!(
+        (&after[2].root, &after[2].bass),
+        (&("B".into(), -1), &Some(("F".into(), 1)))
+    );
+    assert_eq!((after[2].measure, after[2].onset), (before[2].measure, before[2].onset));
+    let (missing, extra) = difference(&before, &after);
+    assert_eq!((missing.len(), extra.len()), (1, 1));
+
+    // Text that is no chord symbol is kept, but not as a harmony.
+    by_hand.chords.push(chord(Some(new), place(2), "N.C. <1>"));
+    let other = recognizer.run(&by_hand);
+    assert_eq!(other.chords[2].text, "N.C. <1>");
+    assert_eq!(confidence(&other).chords[2], 0.0);
+    let written = to_musicxml(&other);
+    assert!(written.contains("<words>N.C. &lt;1&gt;</words>"));
+    assert_eq!(chord_symbols(&written).len(), before.len() - 1);
+
+    // Removed, and added again at the same place
+    by_hand.chords.push(Change {
+        at: Some((new.x, new.y)),
+        new: None,
+    });
+    let removed = recognizer.run(&by_hand);
+    assert_eq!(removed.chords.len(), first.chords.len() - 1);
+    assert_eq!(errors(&truth, &removed), errors(&truth, &first));
+    by_hand.chords.push(chord(None, place(2), &first.chords[2].text));
+    let again = recognizer.run(&by_hand);
+    assert!(again.chords[2].added);
+    assert_eq!(difference(&before, &chord_symbols(&to_musicxml(&again))).0.len(), 0);
+
+    // An added one can be changed like the others.
+    by_hand.chords.push(chord(Some(&again.chords[2]), place(2), "Gsus4"));
+    let longer = recognizer.run(&by_hand);
+    assert_eq!(
+        (longer.chords.len(), longer.chords[2].text.as_str()),
+        (first.chords.len(), "Gsus4")
+    );
+    assert_eq!(chord_places(&longer)[2].onset, chord_places(&first)[2].onset);
+    assert_eq!(to_musicxml(&recognizer.run(&Corrections::default())), xml);
+}
+
+/// Moved to another note, and typed on a page without any.
+#[test]
+fn chord_symbols_at_other_notes() {
+    let truth = page("chords", "clean");
+    let mut recognizer = Recognizer::new(&truth.image);
+    let first = recognizer.run(&Corrections::default());
+    let places = chord_places(&first);
+    let c = &first.chords[0];
+    let mut own = first.heads.iter().filter(|h| h.staff == c.staff).collect::<Vec<_>>();
+    own.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let next = own
+        .iter()
+        .find(|h| h.x > places[0].x + 2.0 * first.staves[0].spacing_at(h.x))
+        .unwrap();
+    let mut change = chord(Some(c), on(&first.staves[c.staff], next.x), &c.text);
+    change.new.as_mut().unwrap().place = Some((c.x + next.x - places[0].x, c.y));
+    let mut by_hand = Corrections::default();
+    by_hand.chords.push(change);
+    let moved = recognizer.run(&by_hand);
+    assert_eq!(moved.chords.len(), first.chords.len());
+    let new = moved.chords.iter().position(|c| c.on.is_some()).unwrap();
+    assert!(chord_places(&moved)[new].onset > places[0].onset);
+    // The notes below it are still there.
+    assert_eq!(errors(&truth, &moved), errors(&truth, &first));
+
+    let truth = page("piano", "clean");
+    let mut recognizer = Recognizer::new(&truth.image);
+    let first = recognizer.run(&Corrections::default());
+    assert!(first.chords.is_empty());
+    let mut by_hand = Corrections::default();
+    for (h, text) in first
+        .heads
+        .iter()
+        .filter(|h| h.staff == 0)
+        .step_by(3)
+        .zip(["Hm", "a7", "B"])
+    {
+        by_hand.chords.push(chord(None, on(&first.staves[0], h.x), text));
+    }
+    let typed = recognizer.run(&by_hand);
+    assert_eq!(typed.chords.len(), 3);
+    let roots: Vec<_> = chord_symbols(&to_musicxml(&typed))
+        .iter()
+        .map(|c| c.root.clone())
+        .collect();
+    assert_eq!(roots, [("B".into(), 0), ("A".into(), 0), ("B".into(), -1)]);
 }

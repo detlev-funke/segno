@@ -108,17 +108,30 @@ pub fn sounds(page: &Page) -> Vec<Sound> {
     out
 }
 
-/// Index of the measure within the staff and onset in 768ths of a whole note for each chord symbol of the page.
-pub fn chord_places(page: &Page) -> Vec<(usize, u32)> {
+/// When a chord symbol is played.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChordPlace {
+    /// Index within the staff
+    pub measure: usize,
+    /// In 768ths of a whole note
+    pub onset: u32,
+    /// Its place on the middle line of the staff
+    pub x: f32,
+    /// Distance from the nearest note in staff spacings
+    far: f32,
+}
+
+/// The time of each chord symbol of the page.
+pub fn chord_places(page: &Page) -> Vec<ChordPlace> {
     // On a page, either all of them begin where the note begins, or their middle is above it.
     let [left, centered] = [false, true].map(|centered| {
         let mut writer = Writer::new(page);
         let own = page.chords.iter().map(|c| writer.chord_place(c, centered));
         own.collect::<Vec<_>>()
     });
-    let far = |all: &[(usize, u32, f32)]| all.iter().map(|p| p.2.min(1.0)).sum::<f32>();
-    let best = if far(&centered) < far(&left) { centered } else { left };
-    best.into_iter().map(|p| (p.0, p.1)).collect()
+    // For those set by hand, it makes no difference.
+    let far = |all: &[ChordPlace]| all.iter().map(|p| p.far.min(1.0)).sum::<f32>();
+    if far(&centered) < far(&left) { centered } else { left }
 }
 
 /// One measure of a system.
@@ -164,8 +177,8 @@ struct Writer<'a> {
     breaths: Vec<usize>,
     /// Number of each slur, so that those that overlap can be told apart.
     slurs: Vec<usize>,
-    /// Staff, measure and onset of each chord symbol with its meaning
-    chords: Vec<(usize, usize, u32, &'a ChordSymbol, Harmony)>,
+    /// Chord symbols with their meaning, `None` for any other text
+    chords: Vec<(ChordPlace, &'a ChordSymbol, Option<Harmony>)>,
     length: u32,
     out: String,
 }
@@ -184,8 +197,7 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// Measure and onset of a chord symbol and its distance from the nearest note in staff spacings.
-    fn chord_place(&mut self, c: &ChordSymbol, centered: bool) -> (usize, u32, f32) {
+    fn chord_place(&mut self, c: &ChordSymbol, centered: bool) -> ChordPlace {
         /// Largest distance between a symbol and its note
         const NEAR: f32 = 1.5;
         /// Others are at multiples of an eighth.
@@ -198,7 +210,8 @@ impl<'a> Writer<'a> {
         // The place below it, at a right angle to the staff
         let slope = (staff.y_at(0.0, c.x + s) - staff.y_at(0.0, c.x - s)) / (2.0 * s);
         let shift = slope * (staff.center_y(c.x) - c.y);
-        let x = if centered { c.x } else { c.left + HEAD * s } - shift;
+        let printed = if centered { c.x } else { c.left + HEAD * s } - shift;
+        let x = c.on.unwrap_or(printed);
         let measure = measure_index(&page.barlines, c.staff, x);
         self.length = page.rhythm.length_at(c.staff).unwrap_or(self.length);
         // Place and time of the notes and rests of all staves
@@ -214,7 +227,12 @@ impl<'a> Writer<'a> {
         let nearest = events.iter().min_by(|a, b| distance(a).total_cmp(&distance(b)));
         let far = nearest.map_or(f32::MAX, distance);
         if let Some(e) = nearest.filter(|_| far < NEAR) {
-            return (measure, e.1, far);
+            return ChordPlace {
+                measure,
+                onset: e.1,
+                x,
+                far,
+            };
         }
         // Between two notes
         let barline = page.barlines.iter().filter(|b| b.staff == c.staff).nth(measure);
@@ -225,17 +243,18 @@ impl<'a> Writer<'a> {
             let exact = before.1 as f32 + share * after.1.saturating_sub(before.1) as f32;
             ((exact / GRID as f32).round() as u32 * GRID).max(before.1)
         });
-        (measure, onset, far)
+        ChordPlace { measure, onset, x, far }
     }
 
     fn with_chords(page: &'a Page) -> Self {
         let german = is_german(&page.chords);
         let places = chord_places(page);
-        let one = |(c, (measure, onset)): (&'a ChordSymbol, (usize, u32))| {
-            Some((c.staff, measure, onset, c, harmony(&c.text, german)?))
-        };
         Self {
-            chords: page.chords.iter().zip(places).filter_map(one).collect(),
+            chords: places
+                .into_iter()
+                .zip(&page.chords)
+                .map(|(p, c)| (p, c, harmony(&c.text, german)))
+                .collect(),
             ..Self::new(page)
         }
     }
@@ -481,8 +500,11 @@ impl<'a> Writer<'a> {
             let marks = self.marks(staff, measure, &events);
             let mut clefs = self.clef_changes(staff, measure).into_iter().peekable();
             let mut wedges = self.wedges(staff, measure);
-            let own = self.chords.iter().filter(|c| c.0 == staff && c.1 == measure);
-            let mut chords: Vec<_> = own.map(|c| (c.2, harmony_xml(c.3, &c.4))).collect();
+            let own = self
+                .chords
+                .iter()
+                .filter(|c| c.1.staff == staff && c.0.measure == measure);
+            let mut chords: Vec<_> = own.map(|c| (c.0.onset, chord_xml(c.1, c.2.as_ref()))).collect();
             chords.sort_by_key(|c| c.0);
             for (v, voice) in self.placed(staff, &events).into_iter().enumerate() {
                 let mut beamed = false;
@@ -502,7 +524,7 @@ impl<'a> Writer<'a> {
                     self.shift(&mut cursor, onset);
                     let next = onsets.get(i).copied().unwrap_or(u32::MAX);
                     for (time, xml) in chords.extract_if(.., |c| c.0 < next) {
-                        self.harmony(k, &xml, time as i32 - onset as i32);
+                        self.chord_symbol(k, xml, time as i32 - onset as i32);
                     }
                     while let Some(c) = clefs.next_if(|c| c.x < events[e].x) {
                         self.clef(k, &c);
@@ -534,7 +556,7 @@ impl<'a> Writer<'a> {
             clefs.for_each(|c| self.clef(k, &c));
             // Without any note or rest
             for (time, xml) in chords {
-                self.harmony(k, &xml, time as i32 - cursor as i32);
+                self.chord_symbol(k, xml, time as i32 - cursor as i32);
             }
             self.directions(k, wedges.iter().filter(|w| w.starts), true);
             self.directions(k, wedges.iter().filter(|w| w.stops), false);
@@ -546,14 +568,14 @@ impl<'a> Writer<'a> {
     }
 
     /// A chord symbol, `offset` after the current position.
-    fn harmony(&mut self, staff: usize, xml: &str, offset: i32) {
+    fn chord_symbol(&mut self, staff: usize, (start, end): (String, &str), offset: i32) {
         let offset = if offset == 0 {
             String::new()
         } else {
             format!("<offset>{offset}</offset>")
         };
         let staff = staff + 1;
-        let _ = writeln!(self.out, "<harmony>{xml}{offset}<staff>{staff}</staff></harmony>");
+        let _ = writeln!(self.out, "{start}{offset}<staff>{staff}</staff></{end}>");
     }
 
     fn clef(&mut self, staff: usize, clef: &Clef) {
@@ -833,13 +855,25 @@ fn kind(value: u32, dots: u32, cue: bool) -> String {
     format!("<type{size}>{name}</type>{}", "<dot/>".repeat(dots as usize))
 }
 
-/// Clef of the staff with this index within its instrument.
+/// Start and name of the element for a chord symbol. A text that is none is written as it is.
+fn chord_xml(symbol: &ChordSymbol, meaning: Option<&Harmony>) -> (String, &'static str) {
+    match meaning {
+        Some(m) => (format!("<harmony>{}", harmony_xml(symbol, m)), "harmony"),
+        None => {
+            let words = escape(&symbol.text);
+            let start = "<direction placement=\"above\"><direction-type><words>";
+            (format!("{start}{words}</words></direction-type>"), "direction")
+        }
+    }
+}
+
 /// Content of a harmony element.
 fn harmony_xml(symbol: &ChordSymbol, meaning: &Harmony) -> String {
     // German names are kept as printed.
-    let mut printed = symbol.text.trim_matches(['(', ')']).split('/');
-    let mut note = |tag: &str, (letter, alter): (char, i32)| {
-        let own = printed.next().and_then(|t| t.chars().next()).unwrap_or(letter);
+    let printed = symbol.text.trim_matches(['(', ')']);
+    let bass = printed.rsplit('/').next().unwrap_or(printed);
+    let note = |tag: &str, printed: &str, (letter, alter): (char, i32)| {
+        let own = printed.chars().next().unwrap_or(letter);
         let is_printed = own == letter;
         let text = if is_printed {
             String::new()
@@ -858,8 +892,8 @@ fn harmony_xml(symbol: &ChordSymbol, meaning: &Harmony) -> String {
         };
         format!("<{tag}><{tag}-step{text}>{letter}</{tag}-step>{alter}</{tag}>")
     };
-    let root = note("root", meaning.root);
-    let bass = meaning.bass.map_or_else(String::new, |b| note("bass", b));
+    let root = note("root", printed, meaning.root);
+    let bass = meaning.bass.map_or_else(String::new, |b| note("bass", bass, b));
     let degrees: String = meaning
         .degrees
         .iter()
@@ -875,6 +909,7 @@ fn harmony_xml(symbol: &ChordSymbol, meaning: &Harmony) -> String {
     )
 }
 
+/// Clef of the staff with this index within its instrument.
 fn clef_xml(staff: usize, (kind, step): (ClefKind, i32)) -> String {
     let (sign, line) = (["G", "F", "C"][kind as usize], 3 + step / 2);
     let number = staff + 1;

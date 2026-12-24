@@ -27,6 +27,10 @@ pub struct ChordSymbol {
     pub half_height: f32,
     /// Confidence, 0..1
     pub score: f32,
+    /// Set by hand: where it belongs, as a place on the middle line of the staff
+    pub on: Option<f32>,
+    /// Not in the image
+    pub added: bool,
 }
 
 /// Note that is added to a chord or changed in it: `add` or `alter`, degree and semitones.
@@ -124,6 +128,24 @@ impl ChordSymbol {
     fn is_large(&self) -> bool {
         self.text.trim_start_matches('(').starts_with(char::is_uppercase)
     }
+}
+
+/// Text of a chord symbol as it is printed, from one that was typed, such as `Bb7` or `F#m7b5`. A text that is no chord
+/// symbol stays as it is.
+pub fn typed_chord(typed: &str) -> String {
+    let text = typed.trim();
+    let mut out = String::new();
+    for c in text.chars() {
+        // Is it the letter of a note and not a sign?
+        let is_note = out.is_empty() || out == "(" || out.ends_with('/');
+        match c {
+            '#' => out.push('♯'),
+            'b' if !is_note => out.push('♭'),
+            ' ' => {}
+            c => out.push(c),
+        }
+    }
+    if parts(&out).is_some() { out } else { text.to_string() }
 }
 
 /// Divides the text of a chord symbol into root, ending and bass.
@@ -943,6 +965,8 @@ pub fn detect_chords(level: &GrayImage, views: &[CleanStaff], systems: &[System]
             half_width: (x1 - x0) / 2.0,
             half_height: (y1 - y0) / 2.0,
             score: r.score,
+            on: None,
+            added: false,
         });
     }
     // Single letters can be marks or belong to a title, and small ones are only used together with large ones.
@@ -1277,6 +1301,26 @@ mod tests {
     fn meaning(text: &str, german: bool) -> ((char, i32), &'static str, Option<(char, i32)>) {
         let h = harmony(text, german).expect("known chord symbol");
         (h.root, h.kind, h.bass)
+    }
+
+    #[test]
+    fn typed_names() {
+        let typed = [
+            "Bb7", "F#m7b5", " bb ", "G/b", "(Eb)", "C7(b9)", "D / F#", "N.C.", "2. Solo", "",
+        ];
+        let text = [
+            "B♭7",
+            "F♯m7♭5",
+            "b♭",
+            "G/b",
+            "(E♭)",
+            "C7(♭9)",
+            "D/F♯",
+            "N.C.",
+            "2. Solo",
+            "",
+        ];
+        assert_eq!(typed.map(typed_chord), text);
     }
 
     #[test]

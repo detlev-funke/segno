@@ -7,6 +7,7 @@ use crate::accidentals::{Accidental, AccidentalKind};
 use crate::barlines::{Barline, BarlineKind, measure_index};
 use crate::binarize::BinaryImage;
 use crate::breaths::BREATH;
+use crate::chords::{ChordSymbol, typed_chord};
 use crate::curves::{Curve, CurveKind, drawn};
 use crate::dynamics::Dynamic;
 use crate::hairpins::{Hairpin, HairpinKind};
@@ -117,6 +118,17 @@ pub struct SyllableAt {
     pub hyphen: bool,
 }
 
+/// Chord symbol above a staff.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChordAt {
+    /// Where it belongs, on the middle line of the staff below it.
+    pub on: Point,
+    /// Center of the symbol in the image, `None` if it is not there.
+    pub place: Option<Point>,
+    /// Any text, but only chord symbols become harmonies.
+    pub text: String,
+}
+
 /// Another clef within a line.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClefAt {
@@ -157,6 +169,7 @@ pub struct Corrections {
     /// `at` is the middle of the curve, see [`Curve::middle`].
     pub curves: Vec<Change<CurveAt>>,
     pub lyrics: Vec<Change<SyllableAt>>,
+    pub chords: Vec<Change<ChordAt>>,
     pub titles: Titles,
 }
 
@@ -692,4 +705,58 @@ pub(crate) fn lyrics(
     // A note has one syllable of each verse. Those that were only read find another note.
     let same = |a: &Syllable, b: &Syllable| b.manual && a.head.is_some() && (a.verse, a.head) == (b.verse, b.head);
     apply(syllables, changes, distance, make, same);
+}
+
+/// Is this chord symbol replaced or removed by a change at the place?
+fn chord_distance(c: &ChordSymbol, p: Point, views: &[CleanStaff]) -> f32 {
+    (c.x - p.0).hypot(c.y - p.1) / spacing(views, c.staff, c.x)
+}
+
+pub(crate) fn chords(chords: &mut Vec<ChordSymbol>, changes: &[Change<ChordAt>], views: &[CleanStaff]) {
+    /// Usual size of the letters and distance from the middle line, in staff spacings
+    const HEIGHT: f32 = 1.8;
+    const ABOVE: f32 = 5.5;
+    /// Half the width of a head
+    const HEAD: f32 = 0.6;
+    let make = |old: Option<&ChordSymbol>, new: &ChordAt, others: &[ChordSymbol]| {
+        let text = typed_chord(&new.text);
+        let staff = on_view(views, new.on)?;
+        let s = spacing(views, staff, new.on.0);
+        let height = |c: &ChordSymbol| views[staff].staff.center_y(c.x) - c.y;
+        let printed = new.place.zip(old.filter(|o| !o.added));
+        let (x, y, half_width, half_height) = match printed {
+            Some(((x, y), o)) => (x, y, o.half_width, o.half_height),
+            None => {
+                // In one line with the others
+                let own = others.iter().filter(|c| c.staff == staff);
+                let nearest = own.min_by(|a, b| (a.x - new.on.0).abs().total_cmp(&(b.x - new.on.0).abs()));
+                let half_height = nearest.map_or(HEIGHT / 2.0 * s, |c| c.half_height);
+                let half_width = 0.65 * half_height * text.chars().count() as f32;
+                let above = nearest.map_or(ABOVE * s, height);
+                let x = new.on.0 - HEAD * s + half_width;
+                (x, views[staff].staff.center_y(x) - above, half_width, half_height)
+            }
+        };
+        (!text.is_empty()).then_some(ChordSymbol {
+            staff,
+            text,
+            left: x - half_width,
+            x,
+            y,
+            half_width,
+            half_height,
+            score: 1.0,
+            on: Some(new.on.0),
+            added: printed.is_none(),
+        })
+    };
+    let same = |a: &ChordSymbol, b: &ChordSymbol| a.contains(b.x, b.y) || b.contains(a.x, a.y);
+    apply(chords, changes, |c, p| chord_distance(c, p, views), make, same);
+    chords.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
+}
+
+/// Is a chord symbol removed because there is none in the image?
+pub(crate) fn is_no_chord(c: &ChordSymbol, changes: &[Change<ChordAt>], views: &[CleanStaff]) -> bool {
+    let mut removed = changes.iter().filter(|d| d.new.is_none()).filter_map(|d| d.at);
+    removed.any(|p| chord_distance(c, p, views) <= 1.0)
 }

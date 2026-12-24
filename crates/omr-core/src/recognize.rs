@@ -189,8 +189,10 @@ impl Recognizer {
         corrections::clefs(&mut clefs, &by_hand.clefs, views);
         // Their letters are no other symbols.
         let chords = &mut cache.chords;
-        let chords = chords.get(systems.clone(), |systems| detect_chords(&self.level, views, systems));
-        let on_chord = |x: f32, y: f32| chords.iter().any(|c| c.contains(x, y));
+        let mut chords = chords.get(systems.clone(), |systems| detect_chords(&self.level, views, systems));
+        let mut printed = chords.clone();
+        printed.retain(|c| !corrections::is_no_chord(c, &by_hand.chords, views));
+        let on_chord = |x: f32, y: f32| printed.iter().any(|c| c.contains(x, y));
         // The C clef contains strokes that look like a barline.
         barlines.retain(|b| b.u0 > clefs[b.staff].end || clefs[b.staff].score == 0.0);
         without_written_stems(views, &systems, &mut barlines);
@@ -296,6 +298,7 @@ impl Recognizer {
         let text = &*cache
             .text
             .get_or_insert_with(|| read_text(&self.level, views, &heads, &known, &curves, &chords));
+        corrections::chords(&mut chords, &by_hand.chords, views);
         let lyrics = assign_lyrics(text, views, &systems, &heads, &curves, &by_hand.lyrics);
         let mut page = Page {
             rhythm,

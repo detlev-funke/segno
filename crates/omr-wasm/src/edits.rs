@@ -1,8 +1,8 @@
 //! Corrections as they come from the editor: one list in the order in which they were made.
 
 use omr_core::corrections::{
-    AccidentalAt, Change, ClefAt, Corrections, CurveAt, DynamicAt, HairpinAt, Joint, NoteAt, Point, RestAt, StaffFrame,
-    SyllableAt, Titles,
+    AccidentalAt, Change, ChordAt, ClefAt, Corrections, CurveAt, DynamicAt, HairpinAt, Joint, NoteAt, Point, RestAt,
+    StaffFrame, SyllableAt, Titles,
 };
 use omr_core::{AccidentalKind, BREATH, BarlineKind, ClefKind, CurveKind, HairpinKind, MeterSymbol, StemDirection};
 use serde::Deserialize;
@@ -67,6 +67,10 @@ pub enum Edit {
     Lyrics {
         at: Option<Point>,
         new: Option<Syllable>,
+    },
+    Chords {
+        at: Option<Point>,
+        new: Option<Chord>,
     },
     Titles {
         title: String,
@@ -175,6 +179,14 @@ pub struct Syllable {
     hyphen: bool,
 }
 
+/// `on` is where it belongs, `place` its center in the image, or null if it is not there.
+#[derive(Deserialize)]
+pub struct Chord {
+    on: Point,
+    place: Option<Point>,
+    text: String,
+}
+
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StemName {
@@ -280,6 +292,11 @@ pub fn corrections(edits: Vec<Edit>) -> Corrections {
                 text: s.text,
                 hyphen: s.hyphen,
             })),
+            Edit::Chords { at, new } => out.chords.push(change(at, new, |c| ChordAt {
+                on: c.on,
+                place: c.place,
+                text: c.text,
+            })),
             Edit::Titles { title, composer, parts } => out.titles = Titles { title, composer, parts },
         }
     }
@@ -340,6 +357,7 @@ mod tests {
             {"layer":"curves","at":null,"new":{"tie":true,"above":null,"from":[1,2],"to":[3,4]}},
             {"layer":"hairpins","at":[5,6],"new":{"on":[1,2],"opens":false,"from":[1,8],"to":[9,8]}},
             {"layer":"lyrics","at":[5,6],"new":{"on":[1,2],"verse":1,"text":"Glo","hyphen":true}},
+            {"layer":"chords","at":null,"new":{"on":[1,2],"place":null,"text":"Bb7"}},
             {"layer":"clefs","on":[1,2],"clef":"C4"},
             {"layer":"meter","meter":"6/8"},
             {"layer":"staves","at":null,"new":{"left":[1,2,3],"right":[9,2,3]}},
@@ -357,6 +375,10 @@ mod tests {
         assert_eq!(
             (syllable.text.as_str(), syllable.verse, syllable.hyphen),
             ("Glo", 1, true)
+        );
+        assert_eq!(
+            c.chords[0].new.as_ref().map(|c| (c.text.as_str(), c.place)),
+            Some(("Bb7", None))
         );
         assert_eq!(c.clefs[0], ((1.0, 2.0), ClefKind::C, 2));
         assert_eq!((c.meter, c.staves.len()), (Some(Some((6, 8, None))), 1));

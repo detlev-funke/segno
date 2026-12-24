@@ -42,7 +42,7 @@ pub use accidentals::{Accidental, AccidentalKind, assign_accidentals, detect_acc
 pub use barlines::{Barline, BarlineKind, detect_barlines, measure_index};
 pub use binarize::{Binarization, BinaryImage, binarize, level};
 pub use breaths::BREATH;
-pub use chords::{ChordSymbol, Harmony, harmony, is_german};
+pub use chords::{ChordSymbol, Harmony, harmony, is_german, typed_chord};
 pub use confidence::{Confidence, confidence};
 pub use corrections::Corrections;
 pub use curves::{Curve, CurveKind, detect_curves};
@@ -53,7 +53,7 @@ pub use faint::{find_staves, turned, turns};
 pub use hairpins::{Hairpin, HairpinKind};
 pub use heads::{Alternative, Candidate, HeadKind, Known, NoteHead, StemDirection, detect_heads};
 pub use lyrics::{Syllabic, Syllable};
-pub use musicxml::{Sound, chord_places, sounds, to_musicxml};
+pub use musicxml::{ChordPlace, Sound, chord_places, sounds, to_musicxml};
 pub use recognize::{Page, Recognizer, recognize};
 pub use rests::{Rest, detect_rests};
 pub use rhythm::{Fit, MeasureCheck, Printed, Rhythm, check_rhythm};

@@ -246,11 +246,12 @@ pub fn to_json(page: &Page) -> String {
     let german = is_german(&page.chords);
     let places = chord_places(page);
     let chords = page.chords.iter().zip(places).zip(&sure.chords);
-    let chords = chords.map(|((c, (measure, onset)), &sure)| {
+    let chords = chords.map(|((c, place), &sure)| {
         let note = |(letter, alter): (char, i32)| json!({"step": letter.to_string(), "alter": alter});
         let meaning = harmony(&c.text, german);
-        json!({"sure": percent(sure), "staff": c.staff, "x": round(c.x), "y": round(c.y), "w": round(c.half_width), "h": round(c.half_height),
-            "text": c.text, "measure": measure, "onset": onset, "root": meaning.as_ref().map(|m| note(m.root)),
+        json!({"sure": percent(sure), "manual": c.on.is_some(), "added": c.added, "known": meaning.is_some(), "staff": c.staff,
+            "x": round(c.x), "y": round(c.y), "w": round(c.half_width), "h": round(c.half_height), "on": round(place.x),
+            "text": c.text, "measure": place.measure, "onset": place.onset, "root": meaning.as_ref().map(|m| note(m.root)),
             "kind": meaning.as_ref().map(|m| m.kind), "bass": meaning.as_ref().and_then(|m| m.bass).map(note)})
     });
     let chords: Vec<Value> = chords.collect();

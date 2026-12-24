@@ -4,6 +4,7 @@
 //! blurred notes are usually right. Whether the measure adds up says much more, because a missing, spurious or
 //! misread note nearly always changes the sum.
 
+use crate::chords::{ChordSymbol, harmony};
 use crate::recognize::Page;
 use crate::rhythm::Fit;
 
@@ -21,6 +22,11 @@ pub struct Confidence {
     pub chords: Vec<f32>,
     pub notes: Vec<f32>,
     pub curves: Vec<f32>,
+}
+
+/// Other text may have been typed, but should be looked at.
+fn chord(c: &ChordSymbol) -> f32 {
+    harmony(&c.text, false).map_or(0.0, |_| between(c.score, 0.35, 0.8))
 }
 
 /// Position of a score between the least that is accepted and what is usual.
@@ -84,7 +90,7 @@ pub fn confidence(page: &Page) -> Confidence {
         rests: rests.collect(),
         dynamics: page.dynamics.iter().map(|d| between(d.score, 0.5, 0.75)).collect(),
         hairpins: page.hairpins.iter().map(|h| between(h.score, 0.55, 0.8)).collect(),
-        chords: page.chords.iter().map(|c| between(c.score, 0.35, 0.8)).collect(),
+        chords: page.chords.iter().map(chord).collect(),
         notes: notes.collect(),
         curves: page.curves.iter().map(|c| between(c.score, 0.6, 0.95)).collect(),
     }
