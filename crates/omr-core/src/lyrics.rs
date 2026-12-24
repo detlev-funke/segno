@@ -401,6 +401,11 @@ pub(crate) struct Chunk {
 }
 
 impl Chunk {
+    /// Are most of its characters letters?
+    fn has_letters(&self) -> bool {
+        2 * self.text.chars().filter(|c| c.is_alphabetic()).count() > self.text.chars().count()
+    }
+
     /// The word "I", an exclamation mark or no letter at all
     pub(crate) fn is_stroke(&self) -> bool {
         matches!(self.text.trim_matches(|c: char| !c.is_alphabetic()), "l" | "I")
@@ -505,6 +510,10 @@ pub(crate) fn read_text(
         }
     }
     rows.retain(|r| !r.is_direction());
+    for r in &mut rows {
+        r.chunks
+            .retain(|c| c.hyphen || c.text.chars().count() < 3 || c.has_letters());
+    }
     let typical = typical(&rows);
     /// From the staff to its first verse, in staff spacings.
     const MAX_DISTANCE: f32 = 10.5;
@@ -919,7 +928,9 @@ impl Row {
             word.len() > 2 && TERMS.contains(&format!(" {word} "))
         };
         let count = self.words().count();
-        count <= MAX_WORDS && !self.words().any(|c| c.hyphen) && self.words().any(term)
+        // Dashes can follow, as in "cresc. - - -".
+        let one_word = self.words().all(term);
+        count <= MAX_WORDS && (one_word || !self.words().any(|c| c.hyphen)) && self.words().any(term)
     }
 
     /// Lyrics stand below the notes and can be read; other text and symbols do not.
@@ -933,11 +944,13 @@ impl Row {
         // Of a few clear words, one note may be missing.
         let few = (3..=4).contains(&count) && near + 1 == count && self.is_text(1.25 * typical);
         // Figures and stray signs look a bit like letters, but none of them clearly.
-        let letters = |c: &Chunk| 2 * c.text.chars().filter(|c| c.is_alphabetic()).count() > c.text.chars().count();
         let clear = self
             .words()
-            .any(|c| c.sure >= 0.7 && c.text.chars().any(is_vowel) && letters(c) && !c.is_stroke());
-        clear && self.is_text(typical) && (4 * near >= 3 * count || few) && count <= most
+            .any(|c| c.sure >= 0.7 && c.text.chars().any(is_vowel) && c.has_letters() && !c.is_stroke());
+        // Signs that happen to look like one of them make no line.
+        const MIN_CLEAR: f32 = 0.4;
+        let most_clear = self.words().filter(|c| c.sure >= 0.6).count() as f32 >= MIN_CLEAR * count as f32;
+        clear && (count < 3 || most_clear) && self.is_text(typical) && (4 * near >= 3 * count || few) && count <= most
     }
 
     /// Can it be read about as well as the other lines?
@@ -1223,6 +1236,7 @@ mod tests {
         };
         assert!(is_direction(&["sempre", "cresc."], false));
         assert!(is_direction(&["poco", "a", "poco", "rit."], false));
+        assert!(is_direction(&["cresc."], true));
         assert!(!is_direction(&["la", "la", "la"], false));
         // "in tem-po-re"
         assert!(!is_direction(&["in", "tempo", "re"], true));

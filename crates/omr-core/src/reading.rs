@@ -295,7 +295,7 @@ impl Known {
 
 /// Known words that differ from an unknown one only in letters that look alike in print.
 fn look_alikes(text: &str, known: &Known) -> Vec<String> {
-    const ALIKE: [(&str, &str); 13] = [
+    const ALIKE: [(&str, &str); 14] = [
         ("rn", "m"),
         ("ni", "m"),
         ("in", "m"),
@@ -307,6 +307,7 @@ fn look_alikes(text: &str, known: &Known) -> Vec<String> {
         ("li", "h"),
         ("G", "C"),
         ("C", "G"),
+        ("V", "W"),
         ("e", "c"),
         ("c", "e"),
     ];
