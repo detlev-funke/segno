@@ -67,6 +67,7 @@ fn find_alike(staves: &[CleanStaff], bars: &dyn Fn(usize) -> Vec<Barline>, old: 
     const MIN_COARSE_LIKENESS: f32 = 0.76;
     /// In old prints, all of them reach 0.84, other symbols 0.73.
     const MIN_OLD: f32 = 0.8;
+    const LEANING: [f32; 3] = [-0.12, 0.12, 0.24];
     /// Without the clef.
     const START: f32 = 2.6;
     let usual = if old { MIN_OLD } else { MIN_LIKENESS };
@@ -89,6 +90,12 @@ fn find_alike(staves: &[CleanStaff], bars: &dyn Fn(usize) -> Vec<Barline>, old: 
             best.below,
             &[0.95, 1.0, 1.05],
         );
+        // The stems of the quarter rests in old prints are not always upright.
+        let sample = if old && symbol == 2 {
+            sample.with_leaning(&LEANING)
+        } else {
+            sample
+        };
         for (i, staff) in staves.iter().enumerate() {
             let from = staff.geometry.from_page(staff.staff.x0, 0.0).0 + START * staff.spacing;
             for step in (-REACH..=REACH).step_by(2) {

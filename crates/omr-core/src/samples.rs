@@ -59,6 +59,24 @@ impl Sample {
         }
     }
 
+    /// Adds copies whose lower part is further right (above 0) or left, by the given share of the height.
+    pub fn with_leaning(mut self, shares: &[f32]) -> Self {
+        let lean = |size: &SampleSize, share: f32| SampleSize {
+            points: size
+                .points
+                .iter()
+                .map(|&(dx, dy, v)| (dx + (share * dy as f32).round() as i32, dy, v))
+                .collect(),
+            ..*size
+        };
+        let more: Vec<SampleSize> = shares
+            .iter()
+            .flat_map(|&share| self.sizes.iter().map(move |size| lean(size, share)))
+            .collect();
+        self.sizes.extend(more);
+        self
+    }
+
     /// Places behind `from` that look like the sample.
     pub fn find(&self, staff: &CleanStaff, step: i32, from: f32, min: f32, bars: &[Barline]) -> Vec<Match> {
         const MIN_COARSE: f32 = 0.45;
