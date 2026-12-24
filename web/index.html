@@ -49,7 +49,7 @@ main.drag{outline:4px dashed var(--hot);outline-offset:-10px}
 .tabs{display:flex;flex-wrap:wrap;gap:1px;background:var(--line);border:1px solid var(--line);border-radius:6px;margin:0 0 14px;padding:0;overflow:hidden}
 .tabs legend{float:left;width:100%;background:var(--panel);padding:0 0 6px;margin:0}
 #toolList{border:0;background:none;gap:6px;border-radius:0;overflow:visible;margin-bottom:4px}
-.tabs label{flex:1 1 auto;display:flex;align-items:center;justify-content:center;min-height:44px;padding:0 10px;cursor:pointer;background:var(--panel)}
+.tabs label{position:relative;flex:1 1 auto;display:flex;align-items:center;justify-content:center;min-height:44px;padding:0 10px;cursor:pointer;background:var(--panel)}
 #toolList label{border:1px solid var(--line);border-radius:6px}
 .tabs input{position:absolute;opacity:0}
 .tabs label:has(:checked){background:var(--cover);color:var(--on-cover);font-weight:600}
@@ -92,7 +92,7 @@ body:not(.sure) #engraved :is(.syl,.harm,.dir):not(.on){fill:#000}
 #engraved :is(.syl,.harm,.dir):not(.on){stroke:none!important}
 #engraved .on,#engraved .doubt.on{fill:#0b63d6;color:#0b63d6;stroke:#0b63d6;stroke-width:30}
 .sure #engraved .on{fill:#10202f;color:#10202f;stroke:#ffb400;stroke-width:60;paint-order:stroke}
-aside{background:var(--panel);overflow:auto;padding:18px 18px 28px}
+aside{position:relative;background:var(--panel);overflow:auto;padding:18px 18px 28px}
 #status{font-weight:600;font-size:18px;line-height:1.3;margin:0 0 14px}
 .busy::before{content:"";display:inline-block;width:.8em;height:.8em;margin-right:.5em;border:3px solid var(--line);border-top-color:var(--hot);border-radius:50%;animation:spin 1s linear infinite}
 @keyframes spin{to{transform:rotate(1turn)}}
