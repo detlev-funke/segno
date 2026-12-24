@@ -4307,15 +4307,24 @@ fn run_widths(staff: &CleanStaff, dynamics: &[Dynamic]) -> Vec<u16> {
                 out[y * w + x] = 1;
             }
         }
-        if !dynamics.is_empty() {
-            for x in (0..w)
-                .filter(|&x| cover.known(y) && out[y * w + x] > 0)
-                .collect::<Vec<_>>()
-            {
-                let (px, py) = staff.geometry.to_page(x as f32 + 0.5, y as f32 + 0.5);
-                if dynamics.iter().any(|d| d.contains(px, py)) {
-                    out[y * w + x] = 0;
-                }
+    }
+    if dynamics.is_empty() {
+        return out;
+    }
+    let max_stem = (0.27 * staff.spacing) as u16;
+    let widths = out.clone();
+    for y in (0..h).filter(|&y| cover.known(y)) {
+        for x in (0..w).filter(|&x| widths[y * w + x] > 0) {
+            let (px, py) = staff.geometry.to_page(x as f32 + 0.5, y as f32 + 0.5);
+            // A stem that touches the mark goes on.
+            let stem = || {
+                let dark = |&y: &usize| widths[y * w + x] > 0 || !cover.known(y);
+                let rows = (0..=y).rev().take_while(dark).last().unwrap_or(y)..(y..h).take_while(dark).count() + y;
+                let thin = rows.clone().filter(|&y| widths[y * w + x] <= max_stem).count();
+                rows.len() as f32 >= 1.8 * staff.spacing && 2 * thin >= rows.len()
+            };
+            if dynamics.iter().any(|d| d.contains(px, py)) && !stem() {
+                out[y * w + x] = 0;
             }
         }
     }

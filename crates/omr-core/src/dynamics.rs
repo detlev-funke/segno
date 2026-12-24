@@ -3,6 +3,7 @@
 //! The letters p, m and f are compared with their shapes from a music font, in several sizes. A mark has to
 //! explain all the ink of the spots it is made of: words, or heads with their stems, leave too much over.
 
+use crate::binarize::BinaryImage;
 use crate::components::{Component, components};
 use crate::dewarp::DewarpOptions;
 use crate::glyphs;
@@ -37,6 +38,10 @@ const MIN_LETTER: f32 = 0.45;
 const MIN_MARK: f32 = 0.55;
 /// Broken heads can look like a single letter, but hardly like two.
 const MIN_SINGLE: f32 = 0.675;
+/// The same for an f that also has the outline of one.
+const MIN_SLANTED: f32 = 0.56;
+/// The same for every mark that touches a stem.
+const MIN_TOUCHING: f32 = 0.6;
 /// A clef takes up at least this much of the start of the line.
 const CLEF_WIDTH: f32 = 2.6;
 
@@ -88,7 +93,8 @@ struct Hit {
 }
 
 /// Dynamics of all staves, sorted from top to bottom and left to right.
-pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>) -> Vec<Dynamic> {
+/// `old`: see [`crate::clefs::Clef::old`].
+pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>, old: bool) -> Vec<Dynamic> {
     let letters: Vec<Letter> = SIZES
         .iter()
         .flat_map(|&size| {
@@ -100,7 +106,17 @@ pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>
         if staff.written {
             circled(staff, i)
         } else {
-            on_staff(staff, &letters, i)
+            let mut found = on_staff(staff, &staff.ink, &letters, i);
+            if !old && !staff.is_coarse() {
+                // Stems often touch an f. Heads look like a p.
+                let single = on_staff(staff, &without_stems(&staff.ink, staff.spacing), &letters, i);
+                found.extend(
+                    single
+                        .into_iter()
+                        .filter(|d| d.mark.ends_with('f') && d.score >= MIN_TOUCHING),
+                );
+            }
+            found
         }
     };
     let mut all: Vec<Dynamic> = staves.flat_map(find).collect();
@@ -214,9 +230,37 @@ fn circled(staff: &CleanStaff, index: usize) -> Vec<Dynamic> {
         .collect()
 }
 
-fn on_staff(staff: &CleanStaff, letters: &[Letter], index: usize) -> Vec<Dynamic> {
+/// Removes thin vertical lines, but not where they cross something wider.
+fn without_stems(ink: &BinaryImage, s: f32) -> BinaryImage {
+    const MIN_STEM: f32 = 1.8;
+    const MAX_WIDTH: f32 = 0.27;
+    let (w, h) = (ink.width(), ink.height());
+    let mut out = ink.clone();
+    for x in 0..w {
+        let mut y = 0;
+        while y < h {
+            let start = y;
+            while y < h && ink.get(x, y) {
+                y += 1;
+            }
+            if (y - start) as f32 >= MIN_STEM * s {
+                for y in start..y {
+                    let left = (0..x).rev().take_while(|&x| ink.get(x, y)).count();
+                    let right = (x + 1..w).take_while(|&x| ink.get(x, y)).count();
+                    if (left + right + 1) as f32 <= MAX_WIDTH * s {
+                        out.set(x, y, false);
+                    }
+                }
+            }
+            y += 1;
+        }
+    }
+    out
+}
+
+fn on_staff(staff: &CleanStaff, ink: &BinaryImage, letters: &[Letter], index: usize) -> Vec<Dynamic> {
     let s = staff.spacing;
-    clusters(blobs(staff), s)
+    clusters(blobs(staff, ink), s)
         .iter()
         .filter_map(|blob| {
             let (w, h) = ((blob.x1 - blob.x0) / s, (blob.y1 - blob.y0) / s);
@@ -259,8 +303,7 @@ struct Blob {
 }
 
 /// Connected ink outside the staff, without specks and long symbols.
-fn blobs(staff: &CleanStaff) -> Vec<Blob> {
-    let img = &staff.ink;
+fn blobs(staff: &CleanStaff, img: &BinaryImage) -> Vec<Blob> {
     let s = staff.spacing;
     let (w, h) = (img.width(), img.height());
     // A head on the outermost line with its stem looks like a p.
@@ -389,6 +432,27 @@ fn is_word(g: &[Hit], s: f32) -> bool {
     })
 }
 
+/// Does the blob have the outline of an f: tall, from the lower left to the upper right corner?
+fn is_slanted(blob: &Blob, s: f32) -> bool {
+    let (w, h) = (blob.x1 - blob.x0, blob.y1 - blob.y0);
+    // Mean position of the ink of a third of the height, 0..1.
+    let place = |k: f32| {
+        let rows = blob.y0 + k * h / 3.0..blob.y0 + (k + 1.0) * h / 3.0;
+        let xs: Vec<f32> = blob
+            .pixels
+            .iter()
+            .filter(|p| rows.contains(&(p.1 as f32)))
+            .map(|p| p.0 as f32)
+            .collect();
+        (xs.iter().sum::<f32>() / xs.len().max(1) as f32 - blob.x0) / w
+    };
+    let [top, middle, bottom] = [2.0, 1.0, 0.0].map(|k| place(2.0 - k));
+    (2.3..3.1).contains(&(h / s))
+        && (1.8..2.6).contains(&(w / s))
+        && top - bottom > 0.35
+        && (0.35..0.65).contains(&middle)
+}
+
 /// The mark that explains the ink best, with its quality.
 fn best_mark(hits: &[Hit], blob: &Blob, s: f32) -> Option<(String, f32)> {
     let follows = |a: &Hit, b: &Hit| {
@@ -406,6 +470,7 @@ fn best_mark(hits: &[Hit], blob: &Blob, s: f32) -> Option<(String, f32)> {
         let explained = blob.pixels.iter().filter(inside).count() as f32 / blob.pixels.len() as f32;
         g.iter().map(|l| l.score).sum::<f32>() / g.len() as f32 - 1.5 * (1.0 - explained)
     };
+    let slanted = is_slanted(blob, s);
     let mut best: Option<(String, f32)> = None;
     let mut groups: Vec<Vec<Hit>> = hits.iter().map(|h| vec![*h]).collect();
     for _ in 0..3 {
@@ -414,6 +479,8 @@ fn best_mark(hits: &[Hit], blob: &Blob, s: f32) -> Option<(String, f32)> {
             if MARKS.contains(&mark.as_str()) {
                 let q = quality(g);
                 let min = match mark.as_str() {
+                    // Nothing else is as tall and as slanted, so that other fonts are possible.
+                    "f" if slanted => MIN_SLANTED,
                     "p" | "f" => MIN_SINGLE,
                     // Short words with a "y" at the end.
                     "mf" => 0.6,

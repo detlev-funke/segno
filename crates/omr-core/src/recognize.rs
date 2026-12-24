@@ -252,7 +252,7 @@ impl Recognizer {
         // What is in the middle of a wide gap between two staves would be cut off in both views.
         let gaps = cache.gaps.get_or_insert_with(|| views_of_gaps(views, &self.level));
         let all_views = || views.iter().enumerate().chain(gaps.iter().map(|(i, view)| (*i, view)));
-        let mut dynamics = cache.dynamics.get((), |_| detect_dynamics(all_views()));
+        let mut dynamics = cache.dynamics.get((), |_| detect_dynamics(all_views(), old));
         dynamics.retain(|d| !on_chord(d.x, d.y));
 
         let input = (barlines.clone(), old);
