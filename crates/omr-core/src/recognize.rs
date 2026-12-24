@@ -319,7 +319,7 @@ impl Recognizer {
         rests.retain(|r| !on_clef(r.x, r.y) && !on_meter(r) && !on_chord(r.x, r.y));
         let doubtful: Vec<Rest> = rests.extract_if(.., |r| r.doubtful).collect();
         corrections::rests(&mut rests, &by_hand.rests, views, &barlines);
-        let breaths = detect_breaths(views, &rests, &signs);
+        let breaths = detect_breaths(views, &rests, &signs, old);
         dynamics.extend(breaths.into_iter().filter(|b| !on_chord(b.x, b.y)));
         corrections::dynamics(&mut dynamics, &by_hand.dynamics, views);
 

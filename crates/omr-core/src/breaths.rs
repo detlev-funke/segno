@@ -11,7 +11,7 @@ use crate::symbols::CleanStaff;
 pub const BREATH: &str = ",";
 
 /// Searches all staves. The shape is a drop with a tail to the lower left, and nothing else is close to it.
-pub(crate) fn detect_breaths(staves: &[CleanStaff], rests: &[Rest], signs: &[Accidental]) -> Vec<Dynamic> {
+pub(crate) fn detect_breaths(staves: &[CleanStaff], rests: &[Rest], signs: &[Accidental], old: bool) -> Vec<Dynamic> {
     let mut out = Vec::new();
     let mut pale = Vec::new();
     for (i, staff) in staves.iter().enumerate() {
@@ -21,6 +21,7 @@ pub(crate) fn detect_breaths(staves: &[CleanStaff], rests: &[Rest], signs: &[Acc
         let distance = if staff.written { 0.55 } else { 0.2 };
         let marks = all.iter().enumerate().filter_map(|(k, c)| match comma(staff, c) {
             Some(c) => Some((k, c, 0)),
+            None if old || in_row(&all, k, s) => None,
             None => pale_comma(staff, c).map(|p| (k, c.clone(), p)),
         });
         for (k, c, others) in marks {
@@ -66,6 +67,18 @@ pub(crate) fn detect_breaths(staves: &[CleanStaff], rests: &[Rest], signs: &[Acc
     out.extend(pale.into_iter().map(|p| p.0));
     out.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
     out
+}
+
+/// Dots of a dotted line, as after "cresc."
+fn in_row(all: &[Component], index: usize, s: f32) -> bool {
+    const MAX_GAP: f32 = 4.0;
+    let c = &all[index];
+    let (x, y) = c.center();
+    let alike = |o: &Component| {
+        let (dx, dy) = (o.center().0 - x, o.center().1 - y);
+        dx.abs() < MAX_GAP * s && dy.abs() < 0.3 * s && (0.4..2.5).contains(&(o.area / c.area))
+    };
+    all.iter().enumerate().any(|(k, o)| k != index && alike(o))
 }
 
 /// In blurred prints, only the drop is dark. Its tail turns to the left below it, and there is white all around.
