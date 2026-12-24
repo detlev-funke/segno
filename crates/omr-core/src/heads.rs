@@ -3395,13 +3395,17 @@ impl<'a> StaffFinder<'a> {
     /// Is there without doubt a small black head at the lower end of the stem, and no other one?
     fn is_small_note(&self, stem: &Stem) -> bool {
         const SURE: f32 = 0.88;
-        if self.known.old || self.coarse {
+        const LENGTH: std::ops::Range<f32> = 1.7..2.9;
+        if self.known.old {
             return false;
         }
         match self.heads_on(stem).as_slice() {
             [h] => {
                 let filled = h.kind[0].value == HeadKind::Filled;
-                h.size < 1.0 && filled && h.score >= SURE && h.stem == Some(StemDirection::Up)
+                // In small photos, accidentals look similar.
+                let own = || LENGTH.contains(&((h.view.1 - stem.top) / self.s)) && !self.in_sign(stem, self.known);
+                let small = if self.coarse { h.small && own() } else { h.size < 1.0 };
+                small && filled && h.score >= SURE && h.stem == Some(StemDirection::Up)
             }
             _ => false,
         }
