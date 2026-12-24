@@ -3578,19 +3578,16 @@ impl<'a> StaffFinder<'a> {
         if heads.iter().all(hollow)
             && let Some(first) = steep.iter().find(first)
         {
-            // And its neighbor on the other side of the stem
+            // Together with its second on the other side of the stem
             let second = |h: &&Hit| {
-                let beside = (h.step - first.step).abs() == 1 && (h.x - first.x).abs() > 0.8 * s;
-                beside && h.score >= 0.85 && open(h) && heads.iter().all(|o| o.step != h.step)
+                let other = (h.x - stem.x) * (first.x - stem.x) < 0.0;
+                other && (h.step - first.step).abs() == 1 && h.score >= 0.8 && open(h) && heads.iter().all(|o| o.step != h.step)
             };
-            let new: Vec<NoteHead> = std::iter::once(first)
-                .chain(steep.iter().filter(second))
-                .map(|h| NoteHead {
-                    tip: Some(tip),
-                    ..self.note(h, &self.steep, Some(direction))
-                })
-                .collect();
-            heads.extend(new);
+            let new: Vec<&Hit> = std::iter::once(first).chain(steep.iter().find(second)).collect();
+            heads.extend(new.into_iter().map(|h| NoteHead {
+                tip: Some(tip),
+                ..self.note(h, &self.steep, Some(direction))
+            }));
             return;
         }
         let same = steep.len() == heads.len() && steep.iter().all(|h| heads.iter().any(|o| o.step == h.step));
