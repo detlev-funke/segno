@@ -165,6 +165,30 @@ fn comma(staff: &CleanStaff, c: &Component) -> Option<Component> {
     is_comma(staff, &whole).then_some(whole)
 }
 
+/// In small photos, the tip is only a pale trace below the dark part. Does it go on to the left?
+fn pale_tip_turns(staff: &CleanStaff, c: &Component) -> bool {
+    const MIN_INK: f32 = 0.15;
+    const MIN_TURN: f32 = 0.1;
+    let s = staff.spacing;
+    let cover = &staff.cover;
+    // Middle of the ink of the rows
+    let middle = |from: f32, to: f32| {
+        let rows = (c.bottom + from * s) as usize..((c.bottom + to * s) as usize).min(cover.height());
+        let columns = (c.left - 0.2 * s).max(0.0) as usize..((c.right + 0.2 * s) as usize).min(cover.width());
+        let places = rows
+            .filter(|&y| cover.known(y))
+            .flat_map(|y| columns.clone().map(move |x| (x, y)));
+        let ink = places
+            .map(|(x, y)| (x as f32, cover.at(x, y)))
+            .filter(|p| p.1 >= MIN_INK);
+        let (sum, all) = ink.fold((0.0, 0.0), |a, p| (a.0 + p.0 * p.1, a.1 + p.1));
+        (all > 0.0).then(|| sum / all)
+    };
+    middle(-0.4, -0.1)
+        .zip(middle(0.0, 0.35))
+        .is_some_and(|(upper, lower)| upper - lower >= MIN_TURN * s)
+}
+
 fn is_comma(staff: &CleanStaff, c: &Component) -> bool {
     let s = staff.spacing;
     // Notes stand after the clef.
@@ -204,13 +228,14 @@ fn is_comma(staff: &CleanStaff, c: &Component) -> bool {
         // Digits consist of lines.
         let upper = c.rows.iter().filter(|r| (r.0 as f32) < c.center().1);
         let solid = upper.filter(|r| (r.2 - r.1) as f32 >= 0.4 * s).count() as f32 >= 0.25 * s;
-        return w < 0.85
+        let turned = start.2 - tip.2 >= 0.08 || staff.is_small() && pale_tip_turns(staff, c);
+        return w <= if staff.is_small() { 0.85 } else { 0.84 }
             && filled
             && solid
             && drop.0 >= 0.5
             && drop.1 >= 0.45
             && tail.1 <= 0.6 * drop.1
-            && start.2 - tip.2 >= 0.08
+            && turned
             && start.2 - drop.2 >= -0.02;
     }
     // Hand-drawn drops are often hooks, but the left edge of a flag is its straight stem.

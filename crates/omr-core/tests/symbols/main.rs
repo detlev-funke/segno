@@ -710,6 +710,18 @@ fn marks_in_a_small_photo() {
     assert_eq!(r.accidental_errors, 0);
 }
 
+/// There, breath marks lose their tips, and the heads of grace notes look as large as others.
+#[test]
+fn breath_marks_and_grace_notes_in_a_small_photo() {
+    let (_, distortion) = HARDER.iter().find(|c| c.0 == "messenger").expect("known case");
+    parallel(vec!["melody", "graces"], |name| {
+        let page = distortion(load(name));
+        let r = evaluate(&format!("{name}/messenger"), &page, recognize(&page.image));
+        assert!(r.dynamics_errors <= 1, "{name}: breath marks");
+        assert!(r.score_missing <= 0.12, "{name}: grace notes");
+    });
+}
+
 /// Out of focus, stems and staff lines get so wide and pale that every value would be wrong.
 #[test]
 fn photos_out_of_focus() {
