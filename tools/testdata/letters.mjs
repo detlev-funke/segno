@@ -1,12 +1,13 @@
-// Draws the letters of some free book fonts (SIL Open Font License) as small gray images for the recognition of lyrics.
-// Usage: node letters.mjs   (writes crates/omr-core/src/letters.bin)
+// Draws the letters of some free book fonts (SIL Open Font License) as small gray images for the recognition of lyrics
+// and chord symbols.
+// Usage: node letters.mjs   (writes letters.bin and chord_letters.bin in crates/omr-core/src)
 //
 // Format: x-height in pixels and number of fonts, one byte each. Then for each letter: font, height of the top edge
 // above the baseline (signed), width, height, code point (2 bytes, little endian) and the pixels from top left to bottom
 // right with 4 bits each, 0 = paper, 15 = ink, the first one in the lower half of a byte.
 //
-// The licence of the fonts applies to letters.bin as well, see letters.LICENSE next to it. The fonts are only needed to
-// write the file again: npm install --no-save $(node letters.mjs --fonts)
+// The licence of the fonts applies to both files as well, see letters.LICENSE next to them. The fonts are only needed to
+// write them again: npm install --no-save $(node letters.mjs --fonts)
 import { writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,10 +26,21 @@ const FONTS = [
   ['eb-garamond', '400Regular/EBGaramond_400Regular', 'EB Garamond'],
   ['libre-baskerville', '400Regular/LibreBaskerville_400Regular', 'Libre Baskerville'],
 ];
+const CHORD_FONTS = [
+  ['tinos', '400Regular/Tinos_400Regular', 'Tinos'],
+  ['tinos', '700Bold/Tinos_700Bold', 'Tinos'],
+  ['arimo', '400Regular/Arimo_400Regular', 'Arimo'],
+  ['arimo', '700Bold/Arimo_700Bold', 'Arimo'],
+  ['arimo', '700Bold_Italic/Arimo_700Bold_Italic', 'Arimo'],
+  ['gelasio', '400Regular/Gelasio_400Regular', 'Gelasio'],
+  ['eb-garamond', '400Regular/EBGaramond_400Regular', 'EB Garamond'],
+];
 const LETTERS = 'abcdefghijklmnopqrstuvwxyzäöüßABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÜéèàçñ0123456789.,;:!?’()„“”';
+/** Sharps and flats come from the music font, see glyphs.mjs. */
+const CHORD_LETTERS = 'ABCDEFGHabcdefghijmsuM0123456789()/#+°ø';
 
 if (process.argv.includes('--fonts')) {
-  console.log([...new Set(FONTS.map(([dir]) => `@expo-google-fonts/${dir}`))].join(' '));
+  console.log([...new Set([...FONTS, ...CHORD_FONTS].map(([dir]) => `@expo-google-fonts/${dir}`))].join(' '));
   process.exit();
 }
 
@@ -46,29 +58,39 @@ function draw([dir, file, family], letter, fontSize) {
   return { at, x0, x1: x1 + 1, y0, y1: y1 + 1 };
 }
 
-const out = [X_HEIGHT, FONTS.length];
-FONTS.forEach((font, index) => {
-  const x = draw(font, 'x', 100);
-  const size = (100 * X_HEIGHT * FINE) / (50 * FINE - x.y0);
-  for (const letter of LETTERS) {
-    const { at, x0, x1, y0, y1 } = draw(font, letter, size);
-    // The left edge of the ink is at a pixel edge, so that the letters line up.
-    const [top, bottom] = [Math.floor(y0 / FINE), Math.ceil(y1 / FINE)];
-    const width = Math.ceil((x1 - x0) / FINE);
-    out.push(index, (50 - top) & 255, width, bottom - top);
-    const code = letter.codePointAt(0);
-    out.push(code & 255, code >> 8);
-    const pixels = [];
-    for (let row = top; row < bottom; row++) {
-      for (let column = 0; column < width; column++) {
-        let sum = 0;
-        for (let y = 0; y < FINE; y++) for (let k = 0; k < FINE; k++) sum += at(x0 + column * FINE + k, row * FINE + y);
-        pixels.push(Math.round((15 * sum) / FINE ** 2));
+function write(name, fonts, letters, figures = {}) {
+  const out = [X_HEIGHT, fonts.length];
+  fonts.forEach((font, index) => {
+    const x = draw(font, 'x', 100);
+    const size = (100 * X_HEIGHT * FINE) / (50 * FINE - x.y0);
+    const height = (font, letter) => 50 * FINE - draw(font, letter, size).y0;
+    for (const letter of letters) {
+      // Figures from another font are as high as the capital letters.
+      const other = /\d/.test(letter) && figures[font[2]];
+      const own = other ? (size * height(font, 'E')) / height(other, '7') : size;
+      const { at, x0, x1, y0, y1 } = draw(other || font, letter, own);
+      // The left edge of the ink is at a pixel edge, so that the letters line up.
+      const [top, bottom] = [Math.floor(y0 / FINE), Math.ceil(y1 / FINE)];
+      const width = Math.ceil((x1 - x0) / FINE);
+      out.push(index, (50 - top) & 255, width, bottom - top);
+      const code = letter.codePointAt(0);
+      out.push(code & 255, code >> 8);
+      const pixels = [];
+      for (let row = top; row < bottom; row++) {
+        for (let column = 0; column < width; column++) {
+          let sum = 0;
+          for (let y = 0; y < FINE; y++) for (let k = 0; k < FINE; k++) sum += at(x0 + column * FINE + k, row * FINE + y);
+          pixels.push(Math.round((15 * sum) / FINE ** 2));
+        }
       }
+      if (pixels.length % 2) pixels.push(0);
+      for (let i = 0; i < pixels.length; i += 2) out.push(pixels[i] | (pixels[i + 1] << 4));
     }
-    if (pixels.length % 2) pixels.push(0);
-    for (let i = 0; i < pixels.length; i += 2) out.push(pixels[i] | (pixels[i + 1] << 4));
-  }
-});
-writeFileSync(join(HERE, '../../crates/omr-core/src/letters.bin'), Uint8Array.from(out));
-console.log(`${FONTS.length * LETTERS.length} letters, ${out.length} bytes`);
+  });
+  writeFileSync(join(HERE, '../../crates/omr-core/src', name), Uint8Array.from(out));
+  console.log(`${name}: ${fonts.length * [...letters].length} letters, ${out.length} bytes`);
+}
+
+write('letters.bin', FONTS, LETTERS);
+// The figures of Gelasio reach above and below the others, which is unusual for chord symbols.
+write('chord_letters.bin', CHORD_FONTS, CHORD_LETTERS, { Gelasio: CHORD_FONTS[0] });

@@ -5,6 +5,7 @@ use crate::barlines::{Barline, detect_barlines};
 use crate::binarize::{Binarization, BinaryImage, fill_dots, level};
 use crate::brackets::mark_brackets;
 use crate::breaths::detect_breaths;
+use crate::chords::{ChordSymbol, detect_chords};
 use crate::corrections::{self, Change, Corrections, StaffFrame, Titles};
 use crate::cross_staff::cross_staves;
 use crate::curves::{Curve, CurveKind, detect_curves};
@@ -48,6 +49,7 @@ pub struct Page {
     pub meter: Option<Meter>,
     pub titles: Titles,
     pub lyrics: Vec<Syllable>,
+    pub chords: Vec<ChordSymbol>,
 }
 
 impl Page {
@@ -86,6 +88,7 @@ struct Cache {
     barlines: Memo<(), Vec<Barline>>,
     dynamics: Memo<(), Vec<Dynamic>>,
     hairpins: Memo<(), Vec<Hairpin>>,
+    chords: Memo<Vec<System>, Vec<ChordSymbol>>,
     clefs: Memo<Vec<System>, Vec<Clef>>,
     clef_changes: Memo<(Vec<Barline>, Vec<Clef>), Vec<Clef>>,
     accidentals: Memo<Vec<Barline>, Vec<Accidental>>,
@@ -184,6 +187,10 @@ impl Recognizer {
             return self.run(by_hand);
         }
         corrections::clefs(&mut clefs, &by_hand.clefs, views);
+        // Their letters are no other symbols.
+        let chords = &mut cache.chords;
+        let chords = chords.get(systems.clone(), |systems| detect_chords(&self.level, views, systems));
+        let on_chord = |x: f32, y: f32| chords.iter().any(|c| c.contains(x, y));
         // The C clef contains strokes that look like a barline.
         barlines.retain(|b| b.u0 > clefs[b.staff].end || clefs[b.staff].score == 0.0);
         without_written_stems(views, &systems, &mut barlines);
@@ -200,7 +207,7 @@ impl Recognizer {
         let accidentals = &mut cache.accidentals;
         let mut signs = accidentals.get(barlines.clone(), |bars| detect_accidentals(views, bars));
         add_written_signs(views, &mut signs);
-        signs.retain(|a| !on_clef(a.x, a.y));
+        signs.retain(|a| !on_clef(a.x, a.y) && !on_chord(a.x, a.y));
         corrections::accidentals(&mut signs, &by_hand.accidentals, views);
         let fixed = corrections::keys(&by_hand.keys, views, &systems);
         let (keys, key_signs) = detect_keys(views, &systems, &clefs, &mut signs, &fixed);
@@ -210,15 +217,17 @@ impl Recognizer {
         });
 
         let mut dynamics = cache.dynamics.get((), |_| detect_dynamics(views));
+        dynamics.retain(|d| !on_chord(d.x, d.y));
 
         let old = clefs.iter().any(|c| c.old);
         let input = (barlines.clone(), old);
         let mut rests = cache.rests.get(input, |(bars, old)| detect_rests(views, bars, *old));
         let on_meter = |r: &Rest| meter.as_ref().is_some_and(|m| m.contains(r.x, r.y));
-        rests.retain(|r| !on_clef(r.x, r.y) && !on_meter(r));
+        rests.retain(|r| !on_clef(r.x, r.y) && !on_meter(r) && !on_chord(r.x, r.y));
         let doubtful: Vec<Rest> = rests.extract_if(.., |r| r.doubtful).collect();
         corrections::rests(&mut rests, &by_hand.rests, views, &barlines);
-        dynamics.extend(detect_breaths(views, &rests, &signs));
+        let breaths = detect_breaths(views, &rests, &signs);
+        dynamics.extend(breaths.into_iter().filter(|b| !on_chord(b.x, b.y)));
         corrections::dynamics(&mut dynamics, &by_hand.dynamics, views);
 
         let mut known = Known {
@@ -238,13 +247,18 @@ impl Recognizer {
         let cut_off: Vec<usize> = (0..views.len()).filter(|&i| is_cut_off(&views[i], &found[i])).collect();
         if !self.taller && !old && !cut_off.is_empty() {
             self.taller = true;
-            self.cache = Cache::default();
+            self.cache = Cache {
+                // They do not depend on the height of the views.
+                chords: std::mem::take(&mut self.cache.chords),
+                ..Cache::default()
+            };
             for i in cut_off {
                 self.views[i] = self.views[i].taller(&self.level);
             }
             return self.run(by_hand);
         }
         let mut heads = merge_heads(found, views, &known.barlines, old);
+        heads.retain(|h| !on_chord(h.x, h.y));
         // No notes stand between the clef and the key signature.
         heads.retain(|h| !key_signs.iter().any(|k| k.staff == h.staff && h.x < k.x));
         let written = views.iter().any(|v| v.written);
@@ -281,7 +295,7 @@ impl Recognizer {
         corrections::curves(&mut curves, &by_hand.curves, views, &systems, &heads);
         let text = &*cache
             .text
-            .get_or_insert_with(|| read_text(&self.level, views, &heads, &known, &curves));
+            .get_or_insert_with(|| read_text(&self.level, views, &heads, &known, &curves, &chords));
         let lyrics = assign_lyrics(text, views, &systems, &heads, &curves, &by_hand.lyrics);
         let mut page = Page {
             rhythm,
@@ -300,6 +314,7 @@ impl Recognizer {
             meter: known.meter,
             titles: by_hand.titles.clone(),
             lyrics,
+            chords,
         };
         // Only the same pitch can be tied.
         let sounds = sounds(&page);

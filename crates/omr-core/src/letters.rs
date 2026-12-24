@@ -13,12 +13,46 @@ pub struct Letter {
 }
 
 impl Letter {
-    fn energy(&self) -> f32 {
+    pub(crate) fn energy(&self) -> f32 {
         self.ink.iter().map(|v| v * v).sum()
     }
 
+    /// Smaller or larger, `raised` above the baseline (in pixels).
+    pub(crate) fn resized(&self, factor: f32, raised: f32) -> Letter {
+        let from = self.top as f32 * factor + raised;
+        let top = from.ceil() as i32;
+        let bottom = ((self.top - self.height as i32) as f32 * factor + raised).floor() as i32;
+        let height = (top - bottom).max(1) as usize;
+        let narrow = self.stretched(factor);
+        let column = |x: usize| {
+            (0..self.height)
+                .map(|y| narrow.ink[y * narrow.width + x])
+                .collect::<Vec<_>>()
+        };
+        let columns: Vec<Vec<f32>> = (0..narrow.width).map(column).collect();
+        let mut ink = Vec::with_capacity(narrow.width * height);
+        for y in 0..height {
+            // The rows of the original that this row covers
+            let start = (y as f32 - (top as f32 - from)) / factor;
+            let end = start + 1.0 / factor;
+            let (a, b) = (start.max(0.0), end.min(self.height as f32));
+            ink.extend(
+                columns
+                    .iter()
+                    .map(|c| if b > a { mean(c, a, b) * (b - a) * factor } else { 0.0 }),
+            );
+        }
+        Letter {
+            char: self.char,
+            top,
+            width: narrow.width,
+            height,
+            ink,
+        }
+    }
+
     /// Wider or narrower, with the same height.
-    fn stretched(&self, factor: f32) -> Letter {
+    pub(crate) fn stretched(&self, factor: f32) -> Letter {
         let width = ((self.width as f32 * factor).round() as usize).max(1);
         let step = self.width as f32 / width as f32;
         let mut ink = Vec::with_capacity(width * self.height);
@@ -47,7 +81,15 @@ pub const X_HEIGHT: f32 = 12.0;
 /// The built-in shapes, one list per font.
 pub fn fonts() -> Vec<Vec<Letter>> {
     // Written by tools/testdata/letters.mjs, which describes the format.
-    let data = include_bytes!("letters.bin");
+    decode(include_bytes!("letters.bin"))
+}
+
+/// The same for chord symbols, with other fonts and characters.
+pub(crate) fn chord_fonts() -> Vec<Vec<Letter>> {
+    decode(include_bytes!("chord_letters.bin"))
+}
+
+fn decode(data: &[u8]) -> Vec<Vec<Letter>> {
     assert_eq!(data[0] as f32, X_HEIGHT);
     let mut out = vec![Vec::new(); data[1] as usize];
     let mut i = 2;
@@ -104,7 +146,7 @@ fn sharpened(ink: &[f32], width: usize) -> Vec<f32> {
 }
 
 /// Ink influences its surroundings so far, see [`sharpened`].
-const HALO: usize = 2;
+pub(crate) const HALO: usize = 2;
 
 impl Line {
     pub fn sharpen(&mut self) {
@@ -345,7 +387,7 @@ fn difference(a: &Letter, b: &Letter) -> f32 {
 }
 
 /// How much would be gained twice on black paper if `b` began `overlap` columns before the end of `a`.
-fn shared(a: &Letter, b: &Letter, overlap: usize) -> f32 {
+pub(crate) fn shared(a: &Letter, b: &Letter, overlap: usize) -> f32 {
     // Only the edges of letters can overlap.
     if 2 * overlap > a.width.min(b.width) + 2 * HALO {
         return f32::INFINITY;

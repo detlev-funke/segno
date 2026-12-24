@@ -3,6 +3,7 @@
 //! Reading takes much longer than everything else, so it uses the symbols as they were recognized. Only the assignment
 //! depends on notes that were corrected by hand.
 
+use crate::chords::ChordSymbol;
 use crate::corrections::{self, Change, SyllableAt};
 use crate::curves::{Curve, CurveKind};
 use crate::heads::{Known, NoteHead};
@@ -16,30 +17,30 @@ use image::GrayImage;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Straightened strip of paper below a staff, in the coordinates of its view but starting at the row `top`.
-struct Strip {
-    staff: usize,
-    top: f32,
-    width: usize,
-    height: usize,
-    ink: Vec<f32>,
-    pieces: Vec<Piece>,
+pub(crate) struct Strip {
+    pub(crate) staff: usize,
+    pub(crate) top: f32,
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+    pub(crate) ink: Vec<f32>,
+    pub(crate) pieces: Vec<Piece>,
 }
 
 /// Connected ink, as columns and rows of the strip; the ends are exclusive.
 #[derive(Clone, Copy, Debug)]
-struct Piece {
-    x0: usize,
-    x1: usize,
-    y0: usize,
-    y1: usize,
+pub(crate) struct Piece {
+    pub(crate) x0: usize,
+    pub(crate) x1: usize,
+    pub(crate) y0: usize,
+    pub(crate) y1: usize,
 }
 
 impl Piece {
-    fn width(&self) -> f32 {
+    pub(crate) fn width(&self) -> f32 {
         (self.x1 - self.x0) as f32
     }
 
-    fn height(&self) -> f32 {
+    pub(crate) fn height(&self) -> f32 {
         (self.y1 - self.y0) as f32
     }
 }
@@ -60,10 +61,25 @@ impl Strip {
             above.into_iter().fold(f32::MAX, f32::min) - 0.3 * s
         });
         let end = next.unwrap_or(f32::MAX).min(bottom + MAX_HEIGHT * s);
-        let (width, height) = (g.image.width() as usize, (end - top) as usize);
+        // Letters are at most so high, in staff spacings.
+        const MAX_LETTER: f32 = 2.3;
+        Strip::between(level, view, staff, (top, end), taken, MAX_LETTER)
+    }
+
+    /// Strip between two heights in the view of a staff. `highest`: letters are at most so high, in staff spacings.
+    pub(crate) fn between(
+        level: &GrayImage,
+        view: &CleanStaff,
+        staff: usize,
+        (top, end): (f32, f32),
+        taken: &[[f32; 4]],
+        highest: f32,
+    ) -> Option<Strip> {
+        let (g, s) = (&view.geometry, view.spacing);
         if end <= top + s {
             return None;
         }
+        let (width, height) = (g.image.width() as usize, (end - top) as usize);
         // Between a few knots, the page is (almost) even.
         let knots = (height as f32 / s).ceil() as usize + 1;
         let mut pixels = vec![0u8; width * height];
@@ -87,12 +103,12 @@ impl Strip {
             ink: coverage(&image, s),
             pieces: Vec::new(),
         };
-        out.find_pieces(s, taken);
+        out.find_pieces(s, taken, highest);
         Some(out)
     }
 
     /// Collects connected ink that can be letters, and erases everything else.
-    fn find_pieces(&mut self, s: f32, taken: &[[f32; 4]]) {
+    fn find_pieces(&mut self, s: f32, taken: &[[f32; 4]], highest: f32) {
         let (w, h) = (self.width, self.height);
         let mut hidden = vec![false; w * h];
         for &[x0, y0, x1, y1] in taken {
@@ -139,7 +155,7 @@ impl Strip {
             let (width, height) = (p.width() / s, p.height() / s);
             // Letters can touch each other, but long thin strokes are something else.
             let letter = covered < 0.3
-                && height < 2.3
+                && height < highest
                 && width < 6.0
                 && (width < 1.2 || height > 0.35)
                 && area.len() as f32 > 0.01 * s * s;
@@ -192,7 +208,14 @@ impl Strip {
 }
 
 /// Boxes of all known symbols that can reach into the strip below a staff, in the coordinates of its view.
-fn taken(views: &[CleanStaff], staff: usize, heads: &[NoteHead], known: &Known, curves: &[Curve]) -> Vec<[f32; 4]> {
+fn taken(
+    views: &[CleanStaff],
+    staff: usize,
+    heads: &[NoteHead],
+    known: &Known,
+    curves: &[Curve],
+    chords: &[ChordSymbol],
+) -> Vec<[f32; 4]> {
     let view = &views[staff];
     let near = |i: usize| i == staff || i == staff + 1;
     let around = |i: usize, x: f32, y: f32, w: f32, above: f32, below: f32| {
@@ -215,6 +238,9 @@ fn taken(views: &[CleanStaff], staff: usize, heads: &[NoteHead], known: &Known, 
     }
     for d in known.dynamics.iter().filter(|d| near(d.staff)) {
         out.push(around(d.staff, d.x, d.y, d.half_width, d.half_height, d.half_height));
+    }
+    for c in chords.iter().filter(|c| near(c.staff)) {
+        out.push(around(c.staff, c.x, c.y, c.half_width, c.half_height, c.half_height));
     }
     for a in known.accidentals.iter().filter(|a| near(a.staff)) {
         out.push(around(a.staff, a.x, a.y, a.half_width, a.above, a.below));
@@ -338,13 +364,14 @@ pub(crate) fn read_text(
     heads: &[NoteHead],
     known: &Known,
     curves: &[Curve],
+    chords: &[ChordSymbol],
 ) -> Text {
     // Handwriting has no fixed shapes.
     if views.is_empty() || views.iter().any(|v| v.written) {
         return Text::default();
     }
     let mut strips: Vec<Strip> = (0..views.len())
-        .filter_map(|i| Strip::new(level, views, i, &taken(views, i, heads, known, curves)))
+        .filter_map(|i| Strip::new(level, views, i, &taken(views, i, heads, known, curves, chords)))
         .collect();
     let s = views[0].spacing;
     darken(&mut strips);
@@ -622,7 +649,7 @@ fn set_syllabics(syllables: &mut [Syllable], systems: &[System]) {
 }
 
 /// Thin letters are gray in small images, but the shapes that they are compared with are black.
-fn darken(strips: &mut [Strip]) {
+pub(crate) fn darken(strips: &mut [Strip]) {
     let mut dark: Vec<f32> = strips
         .iter()
         .flat_map(|s| &s.ink)

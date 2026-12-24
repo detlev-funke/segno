@@ -74,7 +74,15 @@ Goal: recognize printed sheet music directly in the browser and in an app, **wit
 - Slurs: thin strokes that follow a parabola, continued across the staff lines, then connected to the closest chords
 - At the end of a line, both halves are joined
 
-### 10. Output
+### 10. Chord symbols
+- Ink above a system with small gaps is a candidate. It is read as a whole with the letters of a few fonts, but only as
+  something a chord symbol can be: root, accidental, one of the usual endings, bass note
+- Font, size and thickness are those that explain the best candidates of the page; the shapes are then learned from the page
+- C and G, E and F are told apart by comparing all of them: the same letters look the same everywhere on a page
+- Read early, so that their letters are not taken for accidentals, dynamics, notes or lyrics
+- `H` or small letters on a page mean German names: `H` is B, `B` is B flat, `a` is A minor
+
+### 11. Output
 - Generate MusicXML
 - Mark uncertain places so that the UI can highlight them
 

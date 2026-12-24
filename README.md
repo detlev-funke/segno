@@ -6,7 +6,9 @@ Turns printed (and, to some extent, handwritten) sheet music into MusicXML with 
 **Status:** staves and systems, clefs, key and time signatures, barlines, accidentals, dynamics, breath marks, rests, notes in up
 to two voices per staff, ties, slurs and hairpins. The length of the measures is used to check and correct the note values.
 Printed lyrics are read by comparing them with the letters of some free book fonts and assigned to the notes; expect wrong
-letters in small or worn print. Still missing: handwritten lyrics, grace notes, and changes of key or time in the middle of a line.
+letters in small or worn print. Chord symbols above the staves are read in the same way, with English or German names of the
+notes, and written as harmonies; they cannot be corrected by hand yet. Still missing:
+handwritten lyrics and chord symbols, grace notes, and changes of key or time in the middle of a line.
 
 ## Correcting a page
 
@@ -29,7 +31,7 @@ earlier corrections stay valid, see `crates/omr-core/src/corrections.rs`. They a
 | `testdata/fixtures` | Synthetic pages: MusicXML, PNG and the true positions of lines, barlines and heads |
 | `testdata/private` | Real scans and photos, not checked in because they may be copyrighted |
 | `tools/testdata` | Generates the fixtures with Verovio: `npm install && npm run generate` |
-| `crates/omr-core/src/letters.bin` | Letter shapes drawn from fonts, under the [SIL Open Font License](crates/omr-core/src/letters.LICENSE), see `tools/testdata/letters.mjs` |
+| `crates/omr-core/src/letters.bin`, `chord_letters.bin` | Letter shapes for lyrics and chord symbols, drawn from fonts, under the [SIL Open Font License](crates/omr-core/src/letters.LICENSE), see `tools/testdata/letters.mjs` |
 
 ## Usage
 
