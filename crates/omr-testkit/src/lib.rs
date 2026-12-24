@@ -271,6 +271,17 @@ pub fn fixture_path(name: &str, ext: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../testdata/fixtures/{name}.{ext}"))
 }
 
+/// The pages of the piece in which staves come and go, and its score.
+pub fn load_document() -> (Vec<GrayImage>, String) {
+    let page = |name| {
+        image::open(fixture_path(name, "png"))
+            .expect("fixture image")
+            .into_luma8()
+    };
+    let score = std::fs::read_to_string(fixture_path("duet", "musicxml")).expect("fixture score");
+    (["duet-1", "duet-2"].map(page).to_vec(), score)
+}
+
 pub fn load(name: &str) -> Page {
     let image = image::open(fixture_path(name, "png"))
         .expect("fixture image")

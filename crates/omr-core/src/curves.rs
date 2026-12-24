@@ -6,6 +6,7 @@
 //! are straight, beams are thick, and of everything else that is bent only ties and slurs begin and end at notes.
 
 use crate::components::{Component, components};
+use crate::document::lines;
 use crate::hairpins::Hairpin;
 use crate::heads::{Known, NoteHead, StemDirection};
 use crate::rests::Rest;
@@ -38,6 +39,19 @@ pub struct Curve {
     pub score: f32,
     /// Set by hand, see [`crate::corrections`].
     pub manual: bool,
+}
+
+/// Half of a curve at the edge of a page. The other one is on the page before or after it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenCurve {
+    pub staff: usize,
+    pub above: bool,
+    /// Does it go on after this page?
+    pub leaves: bool,
+    /// Heads of its chord, each with the distance from the end of the curve in staff spacings.
+    pub heads: Vec<(usize, f32)>,
+    /// Is there no other note between the chord and the edge?
+    pub next: bool,
 }
 
 /// Ink coverage from which a pixel belongs to a stroke.
@@ -1012,7 +1026,7 @@ pub fn detect_curves(
     known: &Known,
     hairpins: &[Hairpin],
     rhythm: &Rhythm,
-) -> Vec<Curve> {
+) -> (Vec<Curve>, Vec<OpenCurve>) {
     let all: Vec<Vec<Chord>> = (0..views.len())
         .map(|i| chords(&views[i], i, heads, &known.rests, rhythm.length_at(i).unwrap_or(WHOLE)))
         .collect();
@@ -1091,7 +1105,8 @@ pub fn detect_curves(
             kept.push(f);
         }
     }
-    let mut out = finish(views, systems, heads, &all, kept, known.old);
+    let lines = lines(systems, &known.clefs, heads);
+    let (mut out, open) = finish(views, systems, &lines, heads, &all, kept, known.old);
     for (f, from, to) in short {
         out.push(Curve {
             staff: f.staff,
@@ -1106,7 +1121,7 @@ pub fn detect_curves(
     }
     out.sort_by_key(|c| (c.from, c.to));
     out.dedup_by_key(|c| (c.from, c.to, c.kind == CurveKind::Tie));
-    out
+    (out, open)
 }
 
 /// Both ends on the page of the part of a beam between two notes
@@ -1443,24 +1458,49 @@ fn is_text(arc: &Stroke, s: f32) -> bool {
 fn finish(
     views: &[CleanStaff],
     systems: &[System],
+    lines: &[Vec<Option<usize>>],
     heads: &[NoteHead],
     chords: &[Vec<Chord>],
     found: Vec<Found>,
     old: bool,
-) -> Vec<Curve> {
+) -> (Vec<Curve>, Vec<OpenCurve>) {
     let (open, closed): (Vec<Found>, Vec<Found>) = found
         .into_iter()
         .partition(|f| f.from == End::Open || f.to == End::Open);
     let mut pairs: Vec<(Found, Option<Found>)> = closed.into_iter().map(|f| (f, None)).collect();
     let (mut starts, mut ends): (Vec<Found>, Vec<Found>) = open.into_iter().partition(|f| f.to == End::Open);
     starts.sort_by_key(|f| f.staff);
+    let half = |f: &Found, leaves: bool| {
+        let all = &chords[f.staff];
+        let (end, y) = if leaves {
+            (f.from, f.arc.first().1)
+        } else {
+            (f.to, f.arc.last().1)
+        };
+        let End::Chord(i) = end else {
+            return None;
+        };
+        let view = &views[f.staff];
+        let distance = |&h: &usize| (h, (y - view.step_y(heads[h].step)).abs() / view.spacing);
+        Some(OpenCurve {
+            staff: f.staff,
+            above: f.above,
+            leaves,
+            heads: all[i].heads.iter().map(distance).collect(),
+            next: if leaves {
+                i + 1 == all.len()
+            } else {
+                all[..i].iter().all(|c| c.grace)
+            },
+        })
+    };
+    let mut halves = Vec::new();
     for a in starts {
         let Some(i) = systems.iter().position(|y| y.staves.contains(&a.staff)) else {
             continue;
         };
-        let next = systems
-            .get(i + 1)
-            .map(|y| y.staves.start + a.staff - systems[i].staves.start);
+        let line = lines[i].iter().position(|&staff| staff == Some(a.staff));
+        let next = line.and_then(|line| *lines.get(i + 1)?.get(line)?);
         let same = |b: &Found| Some(b.staff) == next && b.above == a.above;
         if let Some(k) = ends.iter().position(same) {
             pairs.push((a, Some(ends.swap_remove(k))));
@@ -1484,8 +1524,16 @@ fn finish(
                 above: a.above,
             };
             pairs.push((a, Some(rest)));
+        } else if i + 1 == systems.len() {
+            halves.extend(half(&a, true));
         }
     }
+    let first = systems.first().map_or(0..0, |s| s.staves.clone());
+    halves.extend(
+        ends.iter()
+            .filter(|f| first.contains(&f.staff))
+            .filter_map(|f| half(f, false)),
+    );
     let page = |f: &Found| on_page(&views[f.staff], &f.arc);
     let mut out = Vec::new();
     for (a, b) in pairs {
@@ -1525,7 +1573,7 @@ fn finish(
             manual: false,
         });
     }
-    out
+    (out, halves)
 }
 
 /// Heads that a curve ties: the same pitch in two neighboring chords, at the height of both of its ends.

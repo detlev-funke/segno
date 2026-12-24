@@ -148,13 +148,16 @@ function harmonyXml(symbol) {
 }
 
 /**
+ * `keys` are other keys from a measure on, `breaks` the measures that begin a new line or page. `endings` are brackets above
+ * measures: [first, last, numbers, 'stop' | 'discontinue'], and `signs` signs and words for jumps.
+ * A part is `absent` in some measures, [first, last] each.
  * With `curves`, a staff has ties and slurs, with `symbols`, a part has these chord symbols above it. `wedges` are hairpins of one measure each.
- * opts: { title, seed, measures, bars: { measure: 'double' | 'repeat-start' | 'repeat-end' }, dynamics: { measure: 'mf' }, wedges: { measure: 'crescendo' | 'diminuendo' }, beats, beatType, fifths, parts: [{ name, staves: [{ clef, low, high, style, chords, curves, rests: probability, breaths: probability, graces: probability, marks: probability }], lyrics, symbols }] }
+ * opts: { title, seed, measures, bars: { measure: 'double' | 'repeat-start' | 'repeat-end' }, dynamics: { measure: 'mf' }, wedges: { measure: 'crescendo' | 'diminuendo' }, keys: { measure: fifths }, breaks: { measure: 'system' | 'page' }, endings, signs: { measure: 'segno' | 'coda' | 'tocoda' | 'D.S. al Coda' | ... }, beats, beatType, fifths, parts: [{ name, absent, staves: [{ clef, low, high, style, chords, curves, rests: probability, breaths: probability, graces: probability, marks: probability }], lyrics, symbols }] }
  * low/high are diatonic steps (octave * 7 + step).
  */
 export function makeScore(opts) {
   let accidentals = 0;
-  const inKey = opts.fifths < 0 ? FIFTHS.slice(opts.fifths) : FIFTHS.slice(0, opts.fifths);
+  const signs = (fifths) => (fifths < 0 ? FIFTHS.slice(fifths) : FIFTHS.slice(0, fifths));
   const r = rng(opts.seed);
   // Separate, so that the notes do not depend on the curves.
   const c = rng(opts.seed + 100);
@@ -169,10 +172,23 @@ export function makeScore(opts) {
     const struck = part.staves.map(() => []);
     let ids = 0;
     let xml = '';
+    let fifths = opts.fifths;
     for (let m = 1; m <= opts.measures; m++) {
       xml += `<measure number="${m}">`;
       const bar = opts.bars?.[m];
+      if (opts.breaks?.[m]) xml += `<print new-${opts.breaks[m]}="yes"/>`;
+      const ending = (type) => {
+        const own = opts.endings?.find((e) => (type === 'start' ? e[0] : e[1]) === m);
+        return own ? `<ending number="${own[2]}" type="${type === 'start' ? type : own[3]}"/>` : '';
+      };
       if (bar === 'repeat-start') xml += '<barline location="left"><bar-style>heavy-light</bar-style><repeat direction="forward"/></barline>';
+      if (ending('start')) xml += `<barline location="left">${ending('start')}</barline>`;
+      fifths = opts.keys?.[m] ?? fifths;
+      const inKey = signs(fifths);
+      if (m > 1 && opts.keys?.[m] !== undefined) xml += `<attributes><key><fifths>${fifths}</fifths></key></attributes>`;
+      const mark = pi === 0 && opts.signs?.[m];
+      const above = (content, offset = 0) => `<direction placement="above"><direction-type>${content}</direction-type>${offset ? `<offset>${offset}</offset>` : ''}<staff>1</staff></direction>`;
+      if (mark === 'segno' || mark === 'coda') xml += above(`<${mark}/>`);
       if (m === 1) {
         xml += `<attributes><divisions>${DIVISIONS}</divisions><key><fifths>${opts.fifths}</fifths></key>`;
         xml += `<time><beats>${opts.beats}</beats><beat-type>${opts.beatType}</beat-type></time>`;
@@ -191,9 +207,14 @@ export function makeScore(opts) {
       part.staves.forEach((s, si) => {
         // Printed accidentals are valid until the end of the measure.
         const altered = new Map();
-        const sounding = (d) => altered.get(d) ?? (inKey.includes(STEPS[d % 7]) ? Math.sign(opts.fifths) : 0);
+        const sounding = (d) => altered.get(d) ?? (inKey.includes(STEPS[d % 7]) ? Math.sign(fifths) : 0);
         if (si > 0) xml += `<backup><duration>${measureLen}</duration></backup>`;
         let time = 0;
+        if (part.absent?.some(([from, to]) => from <= m && m <= to)) {
+          xml += `<note><rest measure="yes"/><duration>${measureLen}</duration><voice>${si + 1}</voice><staff>${si + 1}</staff></note>`;
+          struck[si].push(null);
+          return;
+        }
         /** Grace notes that lead to a note from below or above, with a slur. */
         const graceNotes = (to, staff) => {
           const { types, slash } = g.pick(GRACES);
@@ -261,9 +282,12 @@ export function makeScore(opts) {
         }
       });
       if (wedge) xml += direction('stop');
-      if (m === opts.measures) xml += '<barline location="right"><bar-style>light-heavy</bar-style></barline>';
-      if (bar === 'double') xml += '<barline location="right"><bar-style>light-light</bar-style></barline>';
-      if (bar === 'repeat-end') xml += '<barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward"/></barline>';
+      // Words are at the end of the measure.
+      if (mark && !['segno', 'coda'].includes(mark)) xml += above(`<words font-style="italic">${mark === 'tocoda' ? 'To Coda' : mark}</words>`, (mark === 'tocoda' ? -2.5 : -1.5) * DIVISIONS);
+      if (mark === 'tocoda') xml += above('<coda/>', -1);
+      const style = { double: 'light-light', 'repeat-end': 'light-heavy' }[bar] ?? (m === opts.measures ? 'light-heavy' : null);
+      const end = (style ? `<bar-style>${style}</bar-style>` : '') + ending('end') + (bar === 'repeat-end' ? '<repeat direction="backward"/>' : '');
+      if (end) xml += `<barline location="right">${end}</barline>`;
       xml += '</measure>\n';
     }
     return { id: `P${pi + 1}`, name: part.name, xml: withCurves(xml, struck, c) };

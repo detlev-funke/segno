@@ -1,4 +1,4 @@
-//! Writes the recognized page as MusicXML.
+//! Writes the measures of a page as MusicXML, see [`crate::document`] for the whole file.
 
 use crate::accidentals::AccidentalKind;
 use crate::articulations::{Articulation, ArticulationKind};
@@ -11,6 +11,7 @@ use crate::hairpins::{Hairpin, HairpinKind};
 use crate::heads::{NoteHead, StemDirection};
 use crate::lyrics::{Syllabic, Syllable};
 use crate::recognize::Page;
+use crate::repeats::{self, Bracket};
 use crate::rhythm::{Event, WHOLE, events, voices};
 use crate::signatures::{Clef, ClefKind, Meter, MeterChange, MeterSymbol, key_letters};
 use std::collections::HashMap;
@@ -21,45 +22,7 @@ use std::ops::Range;
 const DIVISIONS: u32 = WHOLE / 4;
 const LETTERS: [char; 7] = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
 
-pub fn to_musicxml(page: &Page) -> String {
-    let parts = page.systems.iter().map(|s| s.parts.len()).max().unwrap_or(0);
-    let names: String = (1..=parts)
-        .map(|p| {
-            let own = page.titles.parts.get(p - 1).filter(|n| !n.is_empty());
-            let name = match own {
-                Some(name) => escape(name),
-                None if parts > 1 => format!("Part {p}"),
-                None => String::new(),
-            };
-            format!("<score-part id=\"P{p}\"><part-name>{name}</part-name></score-part>\n")
-        })
-        .collect();
-    let parts: String = (0..parts)
-        .map(|p| {
-            format!(
-                "<part id=\"P{}\">\n{}</part>\n",
-                p + 1,
-                Writer::with_chords(page).part(p)
-            )
-        })
-        .collect();
-    let text = |s: &str, open: &str, close: &str| {
-        if s.is_empty() {
-            String::new()
-        } else {
-            format!("{open}{}{close}\n", escape(s))
-        }
-    };
-    let title = text(&page.titles.title, "<work><work-title>", "</work-title></work>");
-    let composer = text(&page.titles.composer, "<creator type=\"composer\">", "</creator>");
-    format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<score-partwise version=\"4.0\">\n\
-         {title}<identification>{composer}<encoding><software>segno</software></encoding></identification>\n\
-         <part-list>\n{names}</part-list>\n{parts}</score-partwise>\n"
-    )
-}
-
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
@@ -77,13 +40,13 @@ pub struct Sound {
 pub fn sounds(page: &Page) -> Vec<Sound> {
     let mut out = vec![Sound::default(); page.heads.len()];
     let mut chord = 0;
-    for (system, &key) in page.systems.iter().zip(&page.keys) {
+    for (index, system) in page.systems.iter().enumerate() {
         for staff in system.staves.clone() {
             let own = |h: &&NoteHead| h.voice_staff.unwrap_or(h.staff) == staff;
             let last = page.heads.iter().filter(own).map(|h| h.measure).max();
             for measure in 0..last.map_or(0, |m| m + 1) {
                 let events = events(&page.staves[staff], staff, measure, &page.heads, &page.rests);
-                let pitches = pitches(page, &events, key);
+                let pitches = pitches(page, &events, page.key_at(index, measure));
                 for event in &events {
                     chord += 1;
                     for h in &event.heads {
@@ -172,13 +135,58 @@ impl Wedge {
     }
 }
 
-struct Writer<'a> {
+/// Staves of an instrument in a system, `None` for those that are left out there because they do not play.
+pub(crate) type Lines = [Option<usize>];
+
+type Time = (u32, u32, Option<MeterSymbol>);
+
+/// What stays valid from one measure to the next, also on the next page.
+#[derive(Clone, Default)]
+pub(crate) struct Before {
+    /// Number and duration of the last measure.
+    number: u32,
+    duration: u32,
+    length: Option<u32>,
+    time: Option<Time>,
+    key: Option<i32>,
+    clefs: Vec<(ClefKind, i32)>,
+    /// Staves that are left out.
+    hidden: Vec<bool>,
+}
+
+impl Before {
+    /// `clefs`: the usual ones, for staves that do not play at the beginning.
+    pub(crate) fn with_clefs(clefs: Vec<(ClefKind, i32)>) -> Self {
+        Self {
+            clefs,
+            ..Self::default()
+        }
+    }
+}
+
+/// End of a curve that goes on at the next page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Crossing {
+    pub head: usize,
+    pub tie: bool,
+    pub above: bool,
+    /// Does it begin here?
+    pub starts: bool,
+    /// Tells slurs apart.
+    pub number: usize,
+}
+
+pub(crate) struct Writer<'a> {
     page: &'a Page,
-    sounds: Vec<Sound>,
+    pub sounds: Vec<Sound>,
+    pub crossings: Vec<Crossing>,
+    /// Added to the ids: only the first one is empty.
+    pub prefix: String,
     /// Heads before a breath mark.
     breaths: Vec<usize>,
+    pub endings: Vec<Bracket>,
     /// Number of each slur, so that those that overlap can be told apart.
-    slurs: Vec<usize>,
+    pub slurs: Vec<usize>,
     /// Chord symbols with their meaning, `None` for any other text
     chords: Vec<(ChordPlace, &'a ChordSymbol, Option<Harmony>)>,
     length: u32,
@@ -191,6 +199,9 @@ impl<'a> Writer<'a> {
         Self {
             page,
             sounds: sounds(page),
+            crossings: Vec::new(),
+            prefix: String::new(),
+            endings: Vec::new(),
             breaths: before_breaths(&page.dynamics, &page.heads),
             slurs: slur_numbers(page),
             chords: Vec::new(),
@@ -248,7 +259,7 @@ impl<'a> Writer<'a> {
         ChordPlace { measure, onset, x, far }
     }
 
-    fn with_chords(page: &'a Page) -> Self {
+    pub(crate) fn with_chords(page: &'a Page) -> Self {
         let german = is_german(&page.chords);
         let places = chord_places(page);
         Self {
@@ -261,87 +272,119 @@ impl<'a> Writer<'a> {
         }
     }
 
-    fn part(mut self, part: usize) -> String {
+    /// The measures of an instrument. `lines`: its staves in each system, `ids`: also of the measures.
+    pub(crate) fn part(&mut self, lines: &[Vec<Option<usize>>], before: &mut Before, ids: bool) -> String {
         let page = self.page;
-        let mut previous: Option<(i32, Vec<(ClefKind, i32)>)> = None;
-        // Number and duration of the measure before.
-        let (mut number, mut before) = (0, self.length);
-        for (index, (system, &key)) in page.systems.iter().zip(&page.keys).enumerate() {
-            let Some(staves) = system.parts.get(part).cloned() else {
-                continue;
-            };
+        let first = page.rhythm.length.or(page.meter.as_ref().map(|m| m.length()));
+        self.length = before.length.or(first).unwrap_or(WHOLE);
+        let mut new_page = before.key.is_some();
+        for (index, (system, lines)) in page.systems.iter().zip(lines).enumerate() {
             for (i, measure) in self.measures(&system.staves).into_iter().enumerate() {
                 let length = page.rhythm.length_in(system.staves.start, measure.index);
                 let changed = length.is_some_and(|n| n != self.length);
                 self.length = length.unwrap_or(self.length);
-                let later = previous.is_some();
                 let duration = self.duration(&system.staves, measure.index);
                 let short = duration < self.length;
                 // Pickups and the second half of a measure divided by a repeat are not counted.
-                let implicit = short && (previous.is_none() || before + duration == self.length);
+                let implicit = short && (before.key.is_none() || before.duration + duration == self.length);
                 if !implicit {
-                    number += 1;
+                    before.number += 1;
                 }
-                before = duration;
-                let label = match (implicit, number) {
+                before.duration = duration;
+                let label = match (implicit, before.number) {
                     (false, n) => format!("number=\"{n}\""),
                     (true, 0) => "number=\"0\" implicit=\"yes\"".into(),
                     (true, n) => format!("number=\"X{n}\" implicit=\"yes\""),
                 };
                 // Connects the engraving with the page; an id may occur only once.
-                let id = if part == 0 {
-                    format!(" id=\"bar-{index}-{}\"", measure.index)
+                let id = if ids {
+                    format!(" id=\"{}bar-{index}-{}\"", self.prefix, measure.index)
                 } else {
                     String::new()
                 };
                 let _ = writeln!(self.out, "<measure {label}{id}>");
-                if i == 0 && previous.is_some() {
-                    self.out.push_str("<print new-system=\"yes\"/>\n");
+                if i == 0 && before.key.is_some() {
+                    let new = if new_page { "page" } else { "system" };
+                    let _ = writeln!(self.out, "<print new-{new}=\"yes\"/>");
                 }
+                new_page = false;
+                let brackets = self
+                    .endings
+                    .iter()
+                    .filter(|b| (b.system, b.measure) == (index, measure.index));
+                let (begins, stops) = brackets.fold(Default::default(), |a: (String, String), b| b.join(a));
                 if measure.opens {
-                    self.barline("left", "heavy-light", Some("forward"));
+                    self.barline("left", Some("heavy-light"), &begins, Some("forward"));
+                } else if !begins.is_empty() {
+                    self.barline("left", None, &begins, None);
                 }
-                if i == 0 {
-                    let clefs: Vec<_> = staves
-                        .clone()
-                        .map(|s| (page.clefs[s].kind, page.clefs[s].step))
-                        .collect();
-                    let time = self.time_at(index, measure.index);
-                    self.attributes(previous.as_ref(), key, time, &clefs);
-                    previous = Some((key, clefs));
-                }
+                let key = page.key_at(index, measure.index);
                 let here = |c: &MeterChange| (c.system, c.measure) == (index, measure.index);
-                if later && (changed || page.meter_changes.iter().any(here)) {
-                    let time = time_xml(self.time_at(index, measure.index));
-                    let _ = writeln!(self.out, "<attributes>{time}</attributes>");
+                let changed = changed || page.meter_changes.iter().any(here);
+                // It is usually not printed again on later pages.
+                let printed = page.meter.as_ref().filter(|m| m.length() == self.length);
+                let printed = printed.filter(|_| index == 0 && i == 0).map(|m| (m.beats, m.beat_type));
+                let time = match before.time {
+                    Some(t) if !changed && printed.is_none_or(|p| p == (t.0, t.1)) => None,
+                    _ => Some(self.time_at(index, measure.index)),
+                };
+                if i == 0 {
+                    self.attributes(before, key, time, lines);
+                } else {
+                    self.changes(before, key, time);
                 }
-                self.notes(&staves, measure.index, duration);
-                if let Some((_, clefs)) = &mut previous {
-                    for (clef, staff) in clefs.iter_mut().zip(staves.clone()) {
-                        if let Some(c) = self.clef_changes(staff, measure.index).last() {
-                            *clef = (c.kind, c.step);
-                        }
+                before.length = Some(self.length);
+                let staves = system.staves.clone();
+                let jumps = || {
+                    page.jumps
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, j)| j.measure == measure.index && staves.contains(&j.staff))
+                };
+                let written = |begins: bool| -> String {
+                    let own = jumps().filter(|(_, j)| j.kind.begins() == begins);
+                    let own = own.filter_map(|(k, j)| {
+                        let line = lines.iter().position(|l| *l == Some(j.staff))?;
+                        Some(repeats::jump_xml(
+                            j,
+                            &format!("{}jump-{k}", self.prefix),
+                            line + 1,
+                            duration,
+                        ))
+                    });
+                    own.collect()
+                };
+                let (start, end) = (written(true), written(false));
+                self.out.push_str(&start);
+                self.notes(lines, measure.index, duration);
+                for (clef, staff) in before.clefs.iter_mut().zip(lines) {
+                    let changes = staff.map_or(Vec::new(), |s| self.clef_changes(s, measure.index));
+                    if let Some(c) = changes.last() {
+                        *clef = (c.kind, c.step);
                     }
                 }
+                self.out.push_str(&end);
                 match measure.ends {
-                    Some(BarlineKind::Double) => self.barline("right", "light-light", None),
-                    Some(BarlineKind::Final) => self.barline("right", "light-heavy", None),
+                    Some(BarlineKind::Double) => self.barline("right", Some("light-light"), &stops, None),
+                    Some(BarlineKind::Final) => self.barline("right", Some("light-heavy"), &stops, None),
                     Some(BarlineKind::RepeatEnd | BarlineKind::RepeatBoth) => {
-                        self.barline("right", "light-heavy", Some("backward"));
+                        self.barline("right", Some("light-heavy"), &stops, Some("backward"));
                     }
+                    _ if !stops.is_empty() => self.barline("right", None, &stops, None),
                     _ => {}
                 }
                 self.out.push_str("</measure>\n");
             }
         }
-        self.out
+        std::mem::take(&mut self.out)
     }
 
-    fn barline(&mut self, side: &str, style: &str, repeat: Option<&str>) {
+    fn barline(&mut self, side: &str, style: Option<&str>, endings: &str, repeat: Option<&str>) {
+        let style = style.map_or_else(String::new, |s| format!("<bar-style>{s}</bar-style>"));
         let repeat = repeat.map_or_else(String::new, |r| format!("<repeat direction=\"{r}\"/>"));
         let _ = writeln!(
             self.out,
-            "<barline location=\"{side}\"><bar-style>{style}</bar-style>{repeat}</barline>"
+            "<barline location=\"{side}\">{style}{endings}{repeat}</barline>"
         );
     }
 
@@ -474,32 +517,57 @@ impl<'a> Writer<'a> {
         found.map_or_else(|| self.usual_meter(), printed)
     }
 
-    fn attributes(
-        &mut self,
-        previous: Option<&(i32, Vec<(ClefKind, i32)>)>,
-        key: i32,
-        time: Time,
-        clefs: &[(ClefKind, i32)],
-    ) {
+    /// A new key or time signature within a line
+    fn changes(&mut self, before: &mut Before, key: i32, time: Option<Time>) {
         let mut xml = String::new();
-        if previous.is_none() {
+        if before.key.replace(key) != Some(key) {
+            xml.push_str(&key_xml(key));
+        }
+        if let Some(time) = time {
+            before.time = Some(time);
+            xml.push_str(&time_xml(time));
+        }
+        if !xml.is_empty() {
+            let _ = writeln!(self.out, "<attributes>{xml}</attributes>");
+        }
+    }
+
+    /// Writes what differs from the measure before. Then `before.clefs` are those of these staves; at the beginning, they
+    /// are the usual ones for staves that do not play yet.
+    fn attributes(&mut self, before: &mut Before, key: i32, time: Option<Time>, lines: &Lines) {
+        let page = self.page;
+        let begins = before.key.is_none();
+        let mut xml = String::new();
+        if begins {
             let _ = write!(xml, "<divisions>{DIVISIONS}</divisions>");
         }
-        if previous.is_none_or(|p| p.0 != key) {
-            let _ = write!(xml, "<key><fifths>{key}</fifths></key>");
+        if before.key != Some(key) {
+            xml.push_str(&key_xml(key));
         }
-        if previous.is_none() {
-            // On later pages the time signature is not printed again.
+        if let Some(time) = time {
             xml.push_str(&time_xml(time));
-            if clefs.len() > 1 {
-                let _ = write!(xml, "<staves>{}</staves>", clefs.len());
+        }
+        if begins && lines.len() > 1 {
+            let _ = write!(xml, "<staves>{}</staves>", lines.len());
+        }
+        for (i, (staff, usual)) in lines.iter().zip(&mut before.clefs).enumerate() {
+            let clef = staff.map_or(*usual, |s| (page.clefs[s].kind, page.clefs[s].step));
+            if begins || *usual != clef {
+                xml.push_str(&clef_xml(i, clef));
+            }
+            *usual = clef;
+        }
+        before.hidden.resize(lines.len(), false);
+        for (i, (staff, hidden)) in lines.iter().zip(&mut before.hidden).enumerate() {
+            if *hidden != staff.is_none() {
+                *hidden = staff.is_none();
+                let shown = if *hidden { "no" } else { "yes" };
+                let number = i + 1;
+                let _ = write!(xml, "<staff-details number=\"{number}\" print-object=\"{shown}\"/>");
             }
         }
-        for (i, clef) in clefs.iter().enumerate() {
-            if previous.is_none_or(|p| p.1.get(i) != Some(clef)) {
-                xml.push_str(&clef_xml(i, *clef));
-            }
-        }
+        before.key = Some(key);
+        before.time = time.or(before.time);
         if !xml.is_empty() {
             let _ = writeln!(self.out, "<attributes>{xml}</attributes>");
         }
@@ -513,11 +581,21 @@ impl<'a> Writer<'a> {
             .collect()
     }
 
-    fn notes(&mut self, staves: &Range<usize>, measure: usize, length: u32) {
+    fn notes(&mut self, lines: &Lines, measure: usize, length: u32) {
         let page = self.page;
         // Position within the measure
         let mut cursor = 0;
-        for (k, staff) in staves.clone().enumerate() {
+        for (k, staff) in lines.iter().enumerate() {
+            let Some(staff) = *staff else {
+                self.shift(&mut cursor, 0);
+                let (voice, number) = (4 * k + 1, k + 1);
+                let _ = writeln!(
+                    self.out,
+                    "<note print-object=\"no\"><rest measure=\"yes\"/><duration>{length}</duration><voice>{voice}</voice><staff>{number}</staff></note>"
+                );
+                cursor = length;
+                continue;
+            };
             let events = self.events(staff, measure);
             let marks = self.marks(staff, measure, &events);
             let mut clefs = self.clef_changes(staff, measure).into_iter().peekable();
@@ -563,7 +641,7 @@ impl<'a> Writer<'a> {
                     // The notes of a voice can be on the neighboring staff.
                     let own = events[e].heads.first().map_or(staff, |&h| page.heads[h].staff);
                     let context = Context {
-                        staff: own - staves.start + 1,
+                        staff: lines.iter().position(|l| *l == Some(own)).unwrap_or(k) + 1,
                         voice: 4 * k + v + 1,
                         duration,
                         tuplet: brackets[i],
@@ -701,6 +779,20 @@ impl<'a> Writer<'a> {
                 }
             }
         }
+        for c in &self.crossings {
+            let kind = if c.starts { "start" } else { "stop" };
+            let side = match (c.starts, c.above) {
+                (false, _) => "",
+                (true, true) => " placement=\"above\"",
+                (true, false) => " placement=\"below\"",
+            };
+            if c.tie && c.head == head {
+                let _ = write!(tie, "<tie type=\"{kind}\"/>");
+                let _ = write!(out, "<tied type=\"{kind}\"{side}/>");
+            } else if !c.tie && chord.contains(&c.head) {
+                let _ = write!(out, "<slur type=\"{kind}\" number=\"{}\"{side}/>", c.number);
+            }
+        }
         let marks = self.page.articulations.iter();
         let marks: Vec<&Articulation> = marks.filter(|a| a.head.is_some_and(|h| chord.contains(&h))).collect();
         out.push_str(&articulations(&marks, chord.iter().any(|h| self.breaths.contains(h))));
@@ -752,7 +844,8 @@ impl<'a> Writer<'a> {
             };
             let _ = writeln!(
                 self.out,
-                "<note id=\"rest-{r}\">{tag}<duration>{duration}</duration><voice>{voice}</voice>{kind}<staff>{staff}</staff>{notations}</note>"
+                "<note id=\"{}rest-{r}\">{tag}<duration>{duration}</duration><voice>{voice}</voice>{kind}<staff>{staff}</staff>{notations}</note>",
+                self.prefix
             );
             return;
         }
@@ -800,8 +893,9 @@ impl<'a> Writer<'a> {
             );
             let _ = writeln!(
                 self.out,
-                "<note id=\"note-{h}\">{grace}{}<pitch><step>{letter}</step>{alter}<octave>{}</octave></pitch>{duration}{tie}\
+                "<note id=\"{}note-{h}\">{grace}{}<pitch><step>{letter}</step>{alter}<octave>{}</octave></pitch>{duration}{tie}\
                  <voice>{voice}</voice>{}{accidental}{}{stem}{}<staff>{staff}</staff>{}{notations}{}</note>",
+                self.prefix,
                 if i > 0 { "<chord/>" } else { "" },
                 pitch.div_euclid(7),
                 kind(head.value, head.dots, event.cue),
@@ -1006,7 +1100,9 @@ fn clef_xml(staff: usize, (kind, step): (ClefKind, i32)) -> String {
     format!("<clef number=\"{number}\"><sign>{sign}</sign><line>{line}</line></clef>")
 }
 
-type Time = (u32, u32, Option<MeterSymbol>);
+fn key_xml(key: i32) -> String {
+    format!("<key><fifths>{key}</fifths></key>")
+}
 
 fn time_xml((beats, beat_type, symbol): Time) -> String {
     let symbol = match symbol {

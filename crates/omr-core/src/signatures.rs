@@ -429,7 +429,7 @@ fn below_staff(staff: &CleanStaff) -> bool {
 }
 
 /// Step of the `n`th sign of a key signature.
-fn key_step(clef: &Clef, flat: bool, n: usize) -> i32 {
+pub(crate) fn key_step(clef: &Clef, flat: bool, n: usize) -> i32 {
     /// With a treble clef.
     const FLATS: [i32; 7] = [0, 3, -1, 2, -2, 1, -3];
     const SHARPS: [i32; 7] = [4, 1, 5, 2, -1, 3, 0];

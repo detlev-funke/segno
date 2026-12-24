@@ -317,6 +317,15 @@ pub struct Font {
 }
 
 impl Font {
+    /// For given texts, where it does not matter which letters often follow each other.
+    pub fn without_prices(letters: Vec<Letter>) -> Font {
+        let mut font = Font::new(letters);
+        for prices in [&mut font.follows, &mut font.first, &mut font.last] {
+            prices.fill(0.0);
+        }
+        font
+    }
+
     pub fn new(letters: Vec<Letter>) -> Font {
         let shared = std::array::from_fn(|o| {
             letters

@@ -1,6 +1,7 @@
 //! Reads the notes of a MusicXML file, to compare the output with the original score.
 
 use roxmltree::{Document, Node, ParsingOptions};
+use std::collections::BTreeSet;
 
 /// Note or rest with its place in the score. Times are in 768ths of a whole note.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -305,5 +306,33 @@ pub fn chord_symbols(musicxml: &str) -> Vec<ChordSymbol> {
         }
     }
     out.sort();
+    out
+}
+
+/// What tells the order of the measures, with the measure it belongs to: repeats, their endings, signs and words. The
+/// changes of the key are among them. All parts count as one.
+pub fn structure(musicxml: &str) -> BTreeSet<(usize, String)> {
+    let options = ParsingOptions {
+        allow_dtd: true,
+        ..ParsingOptions::default()
+    };
+    let doc = Document::parse_with_options(musicxml, options).expect("valid MusicXML");
+    let mut out = BTreeSet::new();
+    for part in doc.descendants().filter(|n| n.has_tag_name("part")) {
+        for (measure, node) in part.children().filter(|n| n.has_tag_name("measure")).enumerate() {
+            for item in node.descendants() {
+                let own = |name: &str| item.attribute(name).unwrap_or_default();
+                let text = match item.tag_name().name() {
+                    "repeat" => format!("repeat {}", own("direction")),
+                    "ending" => format!("ending {} {}", own("number"), own("type")),
+                    "key" => format!("key {}", number(item, "fifths").unwrap_or(0)),
+                    "words" => item.text().unwrap_or_default().trim().to_string(),
+                    name @ ("segno" | "coda") => name.to_string(),
+                    _ => continue,
+                };
+                out.insert((measure, text));
+            }
+        }
+    }
     out
 }

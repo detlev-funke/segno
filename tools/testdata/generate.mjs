@@ -136,6 +136,29 @@ const SCORES = [
   },
 ];
 
+/** A piece on several pages, in which not every part has a staff in every line. */
+const DOCUMENTS = [
+  {
+    name: 'duet',
+    title: 'Duet',
+    seed: 11,
+    measures: 34,
+    breaks: { 5: 'system', 9: 'system', 13: 'system', 17: 'page', 21: 'system', 25: 'system', 30: 'system' },
+    bars: { 4: 'double', 5: 'repeat-start', 11: 'double', 19: 'repeat-end', 26: 'double', 29: 'double' },
+    keys: { 12: 2, 21: -1, 27: 0 },
+    endings: [[16, 19, '1', 'stop'], [20, 20, '2', 'discontinue'], [22, 22, '1, 2', 'stop'], [23, 24, '3', 'stop']],
+    signs: { 5: 'segno', 14: 'tocoda', 24: 'D.C. al Fine', 26: 'Fine', 29: 'D.S. al Coda', 30: 'coda' },
+    beats: 4,
+    beatType: 4,
+    fifths: -1,
+    parts: [
+      { name: 'Soprano', absent: [[1, 4], [17, 20]], staves: [{ ...treble, curves: true }] },
+      { name: 'Bass', absent: [[1, 8], [25, 29]], staves: [{ ...bass, curves: true }] },
+      { name: 'Piano', staves: [{ ...treble, chords: true, curves: true }, { ...bass, curves: true }] },
+    ],
+  },
+];
+
 /** Minimal SVG parser, sufficient for the regular output of Verovio. */
 function parseSvg(svg) {
   const root = { tag: '#root', attrs: {}, children: [] };
@@ -371,23 +394,31 @@ function curveTruth(margin, heads) {
 
 const tk = new VerovioToolkit(await createVerovioModule());
 mkdirSync(OUT, { recursive: true });
-const names = process.argv.slice(2);
-for (const score of SCORES.filter((s) => !names.length || names.includes(s.name))) {
-  const xml = makeScore(score);
-  tk.setOptions({ pageWidth: PAGE.width, pageHeight: PAGE.height, scale: 100, header: 'none', footer: 'none', staffLineWidth: 0.26, xmlIdSeed: score.seed, svgAdditionalAttribute: ['note@dur', 'note@dots', 'note@grace', 'chord@dur', 'chord@dots', 'rest@dur', 'rest@dots', 'slur@startid', 'slur@endid', 'tie@startid', 'tie@endid'] });
-  // Verovio prints them although they are hidden.
-  const shown = xml.replace(/<degree print-object="no">.*?<\/degree>/g, '');
-  if (!tk.loadData(shown)) throw new Error(`Verovio could not load ${score.name}`);
-  const svg = tk.renderToSVG(1);
+const OPTIONS = { pageWidth: PAGE.width, pageHeight: PAGE.height, scale: 100, header: 'none', footer: 'none', staffLineWidth: 0.26, breaks: 'auto', condense: 'auto', svgAdditionalAttribute: ['note@dur', 'note@dots', 'note@grace', 'chord@dur', 'chord@dots', 'rest@dur', 'rest@dots', 'slur@startid', 'slur@endid', 'tie@startid', 'tie@endid'] };
+
+function drawPng(svg) {
   const width = Math.round((PAGE.width / 254) * DPI);
   // resvg does not resolve currentColor from the outer style block in nested SVGs
   // The accidentals of chord symbols are in a font that Resvg does not know.
   const sign = (all, content) => (/\uea64|\uea66/.test(content) ? `<tspan font-family="DejaVu Sans" font-size="405px">${content.replace('\uea64', '♭').replace('\uea66', '♯')}</tspan>` : all);
   const drawn = svg.replaceAll('currentColor', 'black').replace(/<tspan font-family="Leipzig"[^>]*>([^<]*)<\/tspan>/g, sign);
-  const png = new Resvg(drawn, {
+  return new Resvg(drawn, {
     fitTo: { mode: 'width', value: width },
     background: 'white',
   }).render();
+}
+
+// Without names, all pages
+const names = process.argv.slice(2);
+const chosen = (scores) => scores.filter((s) => !names.length || names.includes(s.name));
+for (const score of chosen(SCORES)) {
+  const xml = makeScore(score);
+  tk.setOptions({ ...OPTIONS, xmlIdSeed: score.seed });
+  // Verovio prints them although they are hidden.
+  const shown = xml.replace(/<degree print-object="no">.*?<\/degree>/g, '');
+  if (!tk.loadData(shown)) throw new Error(`Verovio could not load ${score.name}`);
+  const svg = tk.renderToSVG(1);
+  const png = drawPng(svg);
   const signature = { clefs: score.parts.flatMap((p) => p.staves.map((s) => s.clef)), fifths: score.fifths, beats: score.beats, beat_type: score.beatType };
   const truth = { signature, ...pageTruth(svg, png.width) };
   // Only one page has them.
@@ -402,4 +433,18 @@ for (const score of SCORES.filter((s) => !names.length || names.includes(s.name)
       .replace(/\{\s+("(?:staff|mark|kind)"[^}]*?)\s+\}/g, (_, v) => `{ ${v.replace(/\s+/g, ' ')} }`) + '\n',
   );
   console.log(`${score.name}: ${png.width}x${png.height}, ${truth.staves.length} staves, ${truth.barlines.length} barlines, ${truth.heads.length} heads, ${truth.dynamics.length} dynamics, ${truth.accidentals.length} accidentals, ${truth.rests.length} rests, ${truth.curves.length} curves, ${tk.getPageCount()} page(s)`);
+}
+
+for (const score of chosen(DOCUMENTS)) {
+  const xml = makeScore(score);
+  const options = { ...OPTIONS, breaks: 'encoded', xmlIdSeed: score.seed };
+  tk.setOptions({ ...options, condense: 'auto' });
+  if (!tk.loadData(xml)) throw new Error(`Verovio could not load ${score.name}`);
+  // Leaves out the parts that do not play in a line.
+  const mei = tk.getMEI().replace('<scoreDef', '<scoreDef optimize="true"');
+  tk.setOptions({ ...options, condense: 'encoded', condenseFirstPage: true, condenseNotLastSystem: false });
+  tk.loadData(mei);
+  writeFileSync(join(OUT, `${score.name}.musicxml`), xml);
+  for (let page = 1; page <= tk.getPageCount(); page++) writeFileSync(join(OUT, `${score.name}-${page}.png`), drawPng(tk.renderToSVG(page)).asPng());
+  console.log(`${score.name}: ${tk.getPageCount()} pages`);
 }

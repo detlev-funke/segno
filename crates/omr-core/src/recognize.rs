@@ -11,9 +11,10 @@ use crate::breaths::detect_breaths;
 use crate::chords::{ChordSymbol, detect_chords};
 use crate::corrections::{self, Change, Corrections, StaffFrame, Titles};
 use crate::cross_staff::cross_staves;
-use crate::curves::{Curve, CurveKind, detect_curves};
+use crate::curves::{Curve, CurveKind, OpenCurve, detect_curves};
 use crate::durations::detect_durations;
 use crate::dynamics::{Dynamic, detect_dynamics};
+use crate::endings::Ending;
 use crate::faint::find_staves;
 use crate::graces::mark_graces;
 use crate::hairpins::{Hairpin, assign_hairpins, detect_hairpins};
@@ -21,8 +22,11 @@ use crate::heads::{
     Known, NoteHead, StemDirection, add_written_signs, heads_on_staff, merge_heads, move_to_heads, without_sign_stems,
     without_written_heads, without_written_lyrics, without_written_meter, without_written_stems,
 };
+use crate::jumps::Jump;
+use crate::key_changes::{KeyChange, detect_key_changes, key_at, take_signs};
 use crate::lyrics::{Syllable, Text, assign_lyrics, read_text};
 use crate::musicxml::sounds;
+use crate::repeats::Repeats;
 use crate::rests::{Rest, detect_rests, free_doubtful, rests_in_empty_measures, without_dashes};
 use crate::rhythm::{LocalLength, Printed, Rhythm, check_rhythm};
 use crate::signatures::{
@@ -44,6 +48,8 @@ pub struct Page {
     pub heads: Vec<NoteHead>,
     /// Ties and slurs.
     pub curves: Vec<Curve>,
+    /// Those that go on at the page before or after this one.
+    pub open_curves: Vec<OpenCurve>,
     pub hairpins: Vec<Hairpin>,
     pub articulations: Vec<Articulation>,
     pub rhythm: Rhythm,
@@ -53,6 +59,10 @@ pub struct Page {
     /// Other clefs within the lines, from left to right for each staff.
     pub clef_changes: Vec<Clef>,
     pub keys: Vec<i32>,
+    /// Other keys within the lines, sorted by system and measure.
+    pub key_changes: Vec<KeyChange>,
+    pub endings: Vec<Ending>,
+    pub jumps: Vec<Jump>,
     pub meter: Option<Meter>,
     /// Other time signatures within the piece, in reading order.
     pub meter_changes: Vec<MeterChange>,
@@ -62,6 +72,11 @@ pub struct Page {
 }
 
 impl Page {
+    /// Number of sharps in a measure of a system, negative for flats.
+    pub fn key_at(&self, system: usize, measure: usize) -> i32 {
+        key_at(&self.key_changes, self.keys[system], system, measure)
+    }
+
     /// The clef that is valid at a place in a staff.
     pub fn clef_at(&self, staff: usize, x: f32) -> &Clef {
         let mut changes = self.clef_changes.iter();
@@ -105,6 +120,7 @@ struct Cache {
     clef_changes: Memo<(Vec<Barline>, Vec<Clef>), Vec<Clef>>,
     accidentals: Memo<(Vec<Barline>, bool), Vec<Accidental>>,
     rests: Memo<(Vec<Barline>, bool), Vec<Rest>>,
+    repeats: Memo<(Vec<System>, Vec<Clef>), Repeats>,
     meter: Memo<MeterInput, (Option<Meter>, Vec<MeterChange>)>,
     /// For each staff.
     heads: Vec<Memo<Known, Vec<NoteHead>>>,
@@ -212,18 +228,28 @@ impl Recognizer {
             return self.run(by_hand);
         }
         corrections::clefs(&mut clefs, &by_hand.clefs, views);
-        // Their letters are no other symbols.
         let chords = &mut cache.chords;
         let mut chords = chords.get(systems.clone(), |systems| detect_chords(&self.level, views, systems));
-        let mut printed = chords.clone();
-        printed.retain(|c| !corrections::is_no_chord(c, &by_hand.chords, views));
-        let on_chord = |x: f32, y: f32| printed.iter().any(|c| c.contains(x, y));
         // The C clef contains strokes that look like a barline.
         barlines.retain(|b| b.u0 > clefs[b.staff].end || clefs[b.staff].score == 0.0);
         without_written_stems(views, &systems, &mut barlines);
         complete_barlines(&self.level, &systems, views, &mut barlines);
         unify_barlines(&systems, staves, &mut barlines);
         corrections::barlines(&mut barlines, &by_hand.barlines, views, &systems);
+
+        let input = (systems.clone(), clefs.clone());
+        let mut repeats = cache.repeats.get(input, |(systems, clefs)| {
+            Repeats::detect(&self.level, views, systems, clefs)
+        });
+        repeats.assign(views, &systems, &barlines);
+        corrections::endings(&mut repeats.endings, &by_hand.endings, views, &barlines);
+        corrections::jumps(&mut repeats.jumps, &by_hand.jumps, views, &barlines);
+        chords.retain(|c| !repeats.contains(c.x, c.y));
+        let mut labels = chords.clone();
+        labels.retain(|c| !corrections::is_no_chord(c, &by_hand.chords, views));
+        // Their letters are no other symbols.
+        labels.extend(repeats.as_text());
+        let on_chord = |x: f32, y: f32| labels.iter().any(|c| c.contains(x, y));
 
         let input = (barlines.clone(), clefs.clone());
         let changes = &mut cache.clef_changes;
@@ -243,6 +269,9 @@ impl Recognizer {
         corrections::accidentals(&mut signs, &by_hand.accidentals, views);
         let fixed = corrections::keys(&by_hand.keys, views, &systems);
         let (keys, key_signs) = detect_keys(views, &systems, &clefs, &mut signs, &fixed);
+        let mut key_changes = detect_key_changes(views, &systems, &barlines, &clefs, &clef_changes, &keys, &signs);
+        corrections::key_changes(&mut key_changes, &by_hand.key_changes, views, &systems, &barlines);
+        let new_keys = take_signs(&key_changes, &mut signs, &mut barlines, views);
         let input = (systems.clone(), clefs.clone(), key_signs.clone(), barlines.clone());
         let (meter, meter_changes) = cache.meter.get(input, |(systems, clefs, keys, bars)| {
             let main = detect_meter(views, systems, clefs, keys, bars);
@@ -275,7 +304,7 @@ impl Recognizer {
             rests,
             meter: corrections::meter(meter, by_hand.meter),
             meter_changes,
-            accidentals: signs.iter().chain(&key_signs).copied().collect(),
+            accidentals: signs.iter().chain(&key_signs).chain(&new_keys).copied().collect(),
             barlines,
             clefs: clefs.clone(),
             clef_changes,
@@ -323,6 +352,7 @@ impl Recognizer {
         }
         known.accidentals = assign_accidentals(&mut heads, signs, views);
         known.accidentals.extend(key_signs.iter().copied());
+        known.accidentals.extend(new_keys.iter().copied());
         detect_durations(views, &mut known, &mut heads);
         cross_staves(views, &mut systems, !by_hand.joints.is_empty(), &mut known, &mut heads);
         mark_brackets(views, &mut heads);
@@ -383,16 +413,17 @@ impl Recognizer {
             let found = &mut known.articulations;
             found.retain(|a| a.kind == ArticulationKind::Fermata || !hairpins.iter().any(|h| inside(a, h)));
         }
-        let mut curves = detect_curves(views, &systems, &heads, &known, &hairpins, &rhythm);
+        let (mut curves, open_curves) = detect_curves(views, &systems, &heads, &known, &hairpins, &rhythm);
         corrections::curves(&mut curves, &by_hand.curves, views, &systems, &heads);
         let text = &*cache
             .text
-            .get_or_insert_with(|| read_text(&self.level, views, &systems, &heads, &known, &curves, &chords));
+            .get_or_insert_with(|| read_text(&self.level, views, &systems, &heads, &known, &curves, &labels));
         corrections::chords(&mut chords, &by_hand.chords, views);
         let lyrics = assign_lyrics(text, views, &systems, &heads, &curves, &by_hand.lyrics);
         let mut page = Page {
             rhythm,
             curves,
+            open_curves,
             hairpins,
             articulations: known.articulations,
             staves: staves.clone(),
@@ -405,6 +436,9 @@ impl Recognizer {
             clefs,
             clef_changes: known.clef_changes,
             keys,
+            key_changes,
+            endings: repeats.endings,
+            jumps: repeats.jumps,
             meter: known.meter,
             meter_changes: known.meter_changes,
             titles: by_hand.titles.clone(),

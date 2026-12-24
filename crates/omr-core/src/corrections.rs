@@ -10,9 +10,12 @@ use crate::breaths::BREATH;
 use crate::chords::{ChordSymbol, typed_chord};
 use crate::curves::{Curve, CurveKind, drawn};
 use crate::dynamics::Dynamic;
+use crate::endings::Ending;
 use crate::graces::Grace;
 use crate::hairpins::{Hairpin, HairpinKind};
 use crate::heads::{Candidate, HeadKind, NoteHead, StemDirection};
+use crate::jumps::{Jump, JumpKind};
+use crate::key_changes::KeyChange;
 use crate::lyrics::{Syllabic, Syllable};
 use crate::rests::Rest;
 use crate::signatures::{Clef, ClefKind, Meter, MeterSymbol};
@@ -108,6 +111,30 @@ pub struct HairpinAt {
     pub to: Point,
 }
 
+/// Bracket above the measures of an ending.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EndingAt {
+    /// Any point on the staff below it.
+    pub on: Point,
+    pub numbers: Vec<u32>,
+    /// Both ends of the line.
+    pub from: Point,
+    pub to: Point,
+    /// It does not go on from the line before.
+    pub begins: bool,
+    /// It does not go on in the next line, and has a hook at its end.
+    pub closed: bool,
+}
+
+/// Sign or words that tell where to go on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JumpAt {
+    pub on: Point,
+    /// Height of the sign itself.
+    pub y: f32,
+    pub kind: JumpKind,
+}
+
 /// Syllable of the lyrics below a note.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SyllableAt {
@@ -160,6 +187,8 @@ pub struct Corrections {
     pub clef_changes: Vec<Change<ClefAt>>,
     /// Number of sharps for the system at the point, negative for flats.
     pub keys: Vec<(Point, i32)>,
+    /// Keys from a measure on, with a point in it on the middle line of a staff.
+    pub key_changes: Vec<Change<(Point, i32)>>,
     /// `Some(None)`: there is no time signature.
     pub meter: Option<Option<(u32, u32, Option<MeterSymbol>)>>,
     pub accidentals: Vec<Change<AccidentalAt>>,
@@ -167,6 +196,8 @@ pub struct Corrections {
     pub dynamics: Vec<Change<DynamicAt>>,
     /// `at` is the middle, see [`Hairpin::middle`].
     pub hairpins: Vec<Change<HairpinAt>>,
+    pub endings: Vec<Change<EndingAt>>,
+    pub jumps: Vec<Change<JumpAt>>,
     pub notes: Vec<Change<NoteAt>>,
     /// `at` is the middle of the curve, see [`Curve::middle`].
     pub curves: Vec<Change<CurveAt>>,
@@ -410,6 +441,47 @@ pub(crate) fn keys(changes: &[(Point, i32)], views: &[CleanStaff], systems: &[Sy
     out
 }
 
+/// System and measure at a point.
+fn measure_at(p: Point, views: &[CleanStaff], systems: &[System], barlines: &[Barline]) -> Option<(usize, usize)> {
+    let i = on_view(views, p)?;
+    let system = systems.iter().position(|s| s.staves.contains(&i))?;
+    Some((system, measure_index(barlines, i, p.0)))
+}
+
+pub(crate) fn key_changes(
+    keys: &mut Vec<KeyChange>,
+    changes: &[Change<(Point, i32)>],
+    views: &[CleanStaff],
+    systems: &[System],
+    barlines: &[Barline],
+) {
+    // All of them have different measures.
+    let distance = |k: &KeyChange, p: Point| {
+        let same = measure_at(p, views, systems, barlines) == Some((k.system, k.measure));
+        if same { 0.0 } else { 2.0 }
+    };
+    let make = |old: Option<&KeyChange>, &(on, key): &(Point, i32), _: &[KeyChange]| {
+        let (system, measure) = measure_at(on, views, systems, barlines)?;
+        let staff = &views[systems[system].staves.start].staff;
+        let kept = old.filter(|o| (o.system, o.measure) == (system, measure));
+        Some(KeyChange {
+            system,
+            measure,
+            key: key.clamp(-7, 7),
+            x: kept.map_or(on.0, |o| o.x),
+            y: kept.map_or(staff.center_y(on.0), |o| o.y),
+            half_width: kept.map_or(staff.spacing_at(on.0), |o| o.half_width),
+            score: 1.0,
+            manual: true,
+            announced: false,
+            signs: kept.map_or_else(Vec::new, |o| o.signs.clone()),
+        })
+    };
+    let clash = |a: &KeyChange, b: &KeyChange| (a.system, a.measure) == (b.system, b.measure);
+    apply(keys, changes, distance, make, clash);
+    keys.sort_by_key(|k| (k.system, k.measure));
+}
+
 pub(crate) fn meter(found: Option<Meter>, change: Option<Option<(u32, u32, Option<MeterSymbol>)>>) -> Option<Meter> {
     match change {
         None => found,
@@ -555,6 +627,84 @@ pub(crate) fn hairpins(hairpins: &mut Vec<Hairpin>, changes: &[Change<HairpinAt>
     };
     apply(hairpins, changes, distance, make, same);
     hairpins.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.from.0.total_cmp(&b.from.0)));
+}
+
+pub(crate) fn endings(
+    endings: &mut Vec<Ending>,
+    changes: &[Change<EndingAt>],
+    views: &[CleanStaff],
+    barlines: &[Barline],
+) {
+    let distance = |e: &Ending, p: Point| {
+        let middle = e.middle();
+        (middle.0 - p.0).hypot(middle.1 - p.1) / spacing(views, e.staff, middle.0)
+    };
+    let make = |_: Option<&Ending>, new: &EndingAt, _: &[Ending]| {
+        let staff = on_view(views, new.on)?;
+        let s = spacing(views, staff, new.on.0);
+        let (from, to) = if new.from.0 <= new.to.0 {
+            (new.from, new.to)
+        } else {
+            (new.to, new.from)
+        };
+        let mut numbers = new.numbers.clone();
+        numbers.retain(|n| (1..100).contains(n));
+        numbers.sort();
+        numbers.dedup();
+        let mut ending = Ending {
+            staff,
+            numbers,
+            from,
+            to,
+            first: 0,
+            last: 0,
+            begins: new.begins,
+            closed: new.closed,
+            score: 1.0,
+            manual: true,
+            label: [from.0 + 1.5 * s, from.1 + 1.2 * s, s, 0.8 * s],
+        };
+        ending.assign(views, barlines);
+        (to.0 - from.0 > 2.0 * s).then_some(ending)
+    };
+    let system = |e: &Ending| views[e.staff].staff.center_y(e.from.0);
+    let same = |a: &Ending, b: &Ending| a.staff == b.staff && a.first <= b.last && b.first <= a.last;
+    apply(endings, changes, distance, make, same);
+    endings.sort_by(|a, b| system(a).total_cmp(&system(b)).then(a.from.0.total_cmp(&b.from.0)));
+}
+
+pub(crate) fn jumps(jumps: &mut Vec<Jump>, changes: &[Change<JumpAt>], views: &[CleanStaff], barlines: &[Barline]) {
+    let distance = |j: &Jump, p: Point| (j.x - p.0).hypot(j.y - p.1) / spacing(views, j.staff, j.x);
+    let make = |old: Option<&Jump>, new: &JumpAt, _: &[Jump]| {
+        let staff = on_view(views, new.on)?;
+        let s = spacing(views, staff, new.on.0);
+        let size = old
+            .filter(|o| o.kind == new.kind)
+            .map(|o| (o.half_width, o.half_height));
+        let wide = if new.kind.begins() {
+            1.2
+        } else {
+            0.45 * new.kind.text().len() as f32
+        };
+        let (half_width, half_height) = size.unwrap_or((wide * s, 1.2 * s));
+        let mut jump = Jump {
+            staff,
+            kind: new.kind,
+            measure: 0,
+            x: new.on.0,
+            y: new.y,
+            half_width,
+            half_height,
+            below: new.y > views[staff].staff.center_y(new.on.0),
+            score: 1.0,
+            manual: true,
+        };
+        jump.assign(views, barlines);
+        Some(jump)
+    };
+    let same = |a: &Jump, b: &Jump| a.contains(b.x, b.y);
+    apply(jumps, changes, distance, make, same);
+    jumps.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
 }
 
 /// Heads that were set by hand keep their value, see [`NoteHead::manual`].

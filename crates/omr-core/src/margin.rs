@@ -1,0 +1,250 @@
+//! The paper above or below the staves, where brackets, signs and words for repeats are printed.
+
+use crate::letters::Letter;
+use crate::staff::LINES;
+use crate::symbols::{CleanStaff, coverage};
+use image::GrayImage;
+
+/// Straightened piece of paper beside a staff, as ink coverage.
+pub(crate) struct Margin {
+    pub staff: usize,
+    /// Height of its top row in the view of the staff.
+    pub top: f32,
+    pub width: usize,
+    pub height: usize,
+    pub ink: Vec<f32>,
+    pub spacing: f32,
+    /// There is more paper up to the next staff.
+    pub is_cut: bool,
+}
+
+/// Connected ink: a box with the columns x0..x1 and the rows y0..y1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Blob {
+    pub x0: usize,
+    pub x1: usize,
+    pub y0: usize,
+    pub y1: usize,
+}
+
+impl Blob {
+    pub fn width(&self) -> f32 {
+        (self.x1 - self.x0) as f32
+    }
+
+    pub fn height(&self) -> f32 {
+        (self.y1 - self.y0) as f32
+    }
+
+    pub fn with(self, other: Blob) -> Blob {
+        Blob {
+            x0: self.x0.min(other.x0),
+            x1: self.x1.max(other.x1),
+            y0: self.y0.min(other.y0),
+            y1: self.y1.max(other.y1),
+        }
+    }
+}
+
+/// At least so much ink belongs to a stroke.
+pub(crate) const INK: f32 = 0.35;
+
+impl Margin {
+    /// Symbols are at most so far from the staff, in staff spacings.
+    const REACH: f32 = 14.0;
+
+    /// The paper above a staff, up to the next one.
+    pub fn above(level: &GrayImage, views: &[CleanStaff], staff: usize) -> Option<Margin> {
+        let (g, s) = (&views[staff].geometry, views[staff].spacing);
+        let end = g.line_y(0) - 0.2 * s;
+        let bottom = |i: usize| {
+            let o = &views[i].staff;
+            let y = |x: f32| g.from_page(x, o.y_at((LINES - 1) as f32 / 2.0, x)).1;
+            [o.x0, (o.x0 + o.x1) / 2.0, o.x1]
+                .map(y)
+                .into_iter()
+                .fold(f32::MIN, f32::max)
+        };
+        let from = staff.checked_sub(1).map_or(f32::MIN, bottom) + 0.2 * s;
+        let reach = end - Self::REACH * s;
+        let mut margin = Self::between(level, &views[staff], staff, from.max(reach), end)?;
+        margin.is_cut = from < reach;
+        Some(margin)
+    }
+
+    /// The paper below a staff, up to the next one.
+    pub fn below(level: &GrayImage, views: &[CleanStaff], staff: usize) -> Option<Margin> {
+        let (g, s) = (&views[staff].geometry, views[staff].spacing);
+        let top = g.line_y(LINES - 1) + 0.2 * s;
+        let next = views.get(staff + 1).map_or(f32::MAX, |v| {
+            let o = &v.staff;
+            let y = |x: f32| g.from_page(x, o.y_at((1 - LINES as i32) as f32 / 2.0, x)).1;
+            [o.x0, (o.x0 + o.x1) / 2.0, o.x1]
+                .map(y)
+                .into_iter()
+                .fold(f32::MAX, f32::min)
+        });
+        let to = (next - 0.2 * s).min(top + Self::REACH * s);
+        Self::between(level, &views[staff], staff, top, to)
+    }
+
+    fn between(level: &GrayImage, view: &CleanStaff, staff: usize, top: f32, end: f32) -> Option<Margin> {
+        let (g, s) = (&view.geometry, view.spacing);
+        if end <= top + s {
+            return None;
+        }
+        let (width, height) = (g.image.width() as usize, (end - top) as usize);
+        // Between a few knots, the page is (almost) even.
+        let knots = (height as f32 / s).ceil() as usize + 1;
+        let mut pixels = vec![0u8; width * height];
+        for x in 0..width {
+            let place = |k: usize| g.to_page(x as f32 + 0.5, top + k as f32 * s);
+            let column: Vec<(f32, f32)> = (0..=knots).map(place).collect();
+            for y in 0..height {
+                let t = (y as f32 + 0.5) / s;
+                let (a, b, f) = (column[t as usize], column[t as usize + 1], t.fract());
+                let value = crate::dewarp::sample(level, a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f);
+                pixels[y * width + x] = value.round() as u8;
+            }
+        }
+        let image = GrayImage::from_raw(width as u32, height as u32, pixels).expect("same size");
+        Some(Margin {
+            staff,
+            top,
+            width,
+            height,
+            ink: coverage(&image, s),
+            spacing: s,
+            is_cut: false,
+        })
+    }
+
+    pub fn at(&self, x: i32, y: i32) -> f32 {
+        let inside = (0..self.width as i32).contains(&x) && (0..self.height as i32).contains(&y);
+        if inside {
+            self.ink[y as usize * self.width + x as usize]
+        } else {
+            0.0
+        }
+    }
+
+    /// Place on the page.
+    pub fn to_page(&self, views: &[CleanStaff], x: f32, y: f32) -> (f32, f32) {
+        views[self.staff].geometry.to_page(x, self.top + y)
+    }
+
+    /// All connected ink, sorted from left to right.
+    pub fn blobs(&self) -> Vec<Blob> {
+        self.blobs_in(Blob {
+            x0: 0,
+            x1: self.width,
+            y0: 0,
+            y1: self.height,
+        })
+    }
+
+    /// The same for the ink in a window, whatever it is connected with outside.
+    pub fn blobs_in(&self, window: Blob) -> Vec<Blob> {
+        let (w, h) = (self.width, self.height);
+        let window = Blob {
+            x1: window.x1.min(w),
+            y1: window.y1.min(h),
+            ..window
+        };
+        let mut seen = vec![false; w * h];
+        let mut out = Vec::new();
+        for start in (window.y0..window.y1).flat_map(|y| (window.x0..window.x1).map(move |x| y * w + x)) {
+            if seen[start] || self.ink[start] < INK {
+                continue;
+            }
+            seen[start] = true;
+            let mut open = vec![start];
+            let mut b = Blob {
+                x0: w,
+                x1: 0,
+                y0: h,
+                y1: 0,
+            };
+            while let Some(i) = open.pop() {
+                let (x, y) = (i % w, i / w);
+                b = b.with(Blob {
+                    x0: x,
+                    x1: x + 1,
+                    y0: y,
+                    y1: y + 1,
+                });
+                for v in y.saturating_sub(1).max(window.y0)..(y + 2).min(window.y1) {
+                    for u in x.saturating_sub(1).max(window.x0)..(x + 2).min(window.x1) {
+                        let j = v * w + u;
+                        if !seen[j] && self.ink[j] >= INK {
+                            seen[j] = true;
+                            open.push(j);
+                        }
+                    }
+                }
+            }
+            out.push(b);
+        }
+        out.sort_by_key(|b| (b.x0, b.y0));
+        out
+    }
+
+    /// What is in the box, stretched to the size of a [`Picture`].
+    pub fn picture(&self, b: &Blob) -> Picture {
+        Picture::new(b.width(), b.height(), |x, y| {
+            self.at(b.x0 as i32 + x as i32, b.y0 as i32 + y as i32)
+        })
+    }
+}
+
+/// Small image of a symbol that fills its box.
+pub(crate) struct Picture {
+    /// Width compared with the height.
+    pub ratio: f32,
+    /// Mean 0 and sum of squares 1
+    values: [f32; PIXELS * PIXELS],
+}
+
+const PIXELS: usize = 14;
+
+impl Picture {
+    fn new(width: f32, height: f32, ink: impl Fn(usize, usize) -> f32) -> Self {
+        let mut values = [0.0; PIXELS * PIXELS];
+        for (i, value) in values.iter_mut().enumerate() {
+            let span = |k: usize, size: f32| (k as f32 * size / PIXELS as f32, (k + 1) as f32 * size / PIXELS as f32);
+            let ((x0, x1), (y0, y1)) = (span(i % PIXELS, width), span(i / PIXELS, height));
+            let mut sum = 0.0;
+            for y in y0 as usize..y1.ceil() as usize {
+                let share = y1.min(y as f32 + 1.0) - y0.max(y as f32);
+                for x in x0 as usize..x1.ceil() as usize {
+                    sum += share * (x1.min(x as f32 + 1.0) - x0.max(x as f32)) * ink(x, y);
+                }
+            }
+            *value = sum / ((x1 - x0) * (y1 - y0));
+        }
+        let mean = values.iter().sum::<f32>() / values.len() as f32;
+        values.iter_mut().for_each(|v| *v -= mean);
+        let norm = values.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
+        values.iter_mut().for_each(|v| *v /= norm);
+        Self {
+            ratio: width / height,
+            values,
+        }
+    }
+
+    pub fn of_rows(rows: &[&str]) -> Self {
+        let ink = |x: usize, y: usize| (rows[y].as_bytes()[x] == b'#') as u8 as f32;
+        Self::new(rows[0].len() as f32, rows.len() as f32, ink)
+    }
+
+    /// The pixels of a letter without the empty ones around it.
+    pub fn of_letter(letter: &Letter) -> Self {
+        let ink = |x: usize, y: usize| letter.ink[y * letter.width + x];
+        Self::new(letter.width as f32, letter.height as f32, ink)
+    }
+
+    /// 1 for the same shape, about 0 for others.
+    pub fn likeness(&self, other: &Picture) -> f32 {
+        self.values.iter().zip(&other.values).map(|(a, b)| a * b).sum()
+    }
+}

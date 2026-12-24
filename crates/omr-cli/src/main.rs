@@ -1,11 +1,11 @@
-//! `segno <image or PDF> [output dir] [--turn <n>]`: writes the recognized notes as MusicXML, and debug images of the
-//! staves. Each page of a PDF gets its own folder.
+//! `segno <images or PDFs>... [output dir] [--turn <n>]`: writes the recognized notes as MusicXML, and debug images of
+//! the staves. Several pages are joined to one score, and each of them gets its own folder.
 //! Sideways photos are turned upright, or by n quarter turns clockwise if that is given.
 
 use image::GrayImage;
 use omr_core::{
-    Binarization, BinaryImage, DewarpOptions, Staff, Verticals, binarize::level, debug, dewarp, find_staves, recognize,
-    to_musicxml, turned, turns,
+    Binarization, BinaryImage, DewarpOptions, Page, Staff, Verticals, binarize::level, debug, dewarp,
+    document_to_musicxml, find_staves, recognize, to_musicxml, turned, turns,
 };
 use omr_pdf::Document;
 use std::error::Error;
@@ -23,13 +23,15 @@ fn main() -> ExitCode {
             None
         }
     });
-    let (input, out) = match args.as_slice() {
-        _ if turn == Some(None) => return usage(),
-        [input] => (input, "out"),
-        [input, out] => (input, out.as_str()),
-        _ => return usage(),
-    };
-    match run(input, PathBuf::from(out), turn.flatten()) {
+    if turn == Some(None) {
+        return usage();
+    }
+    // The last one is the output folder unless it is a page as well.
+    let out = args.pop_if(|last| !Path::new(last).is_file());
+    if args.is_empty() {
+        return usage();
+    }
+    match run(&args, &PathBuf::from(out.as_deref().unwrap_or("out")), turn.flatten()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("Error: {e}");
@@ -39,29 +41,47 @@ fn main() -> ExitCode {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("Usage: segno <image or PDF> [output dir] [--turn <0..3>]");
+    eprintln!("Usage: segno <images or PDFs>... [output dir] [--turn <0..3>]");
     ExitCode::from(2)
 }
 
-fn run(input: &str, out: PathBuf, turn: Option<u32>) -> Result<(), Box<dyn Error>> {
-    let pdf = Path::new(input)
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
-    if !pdf {
-        return run_page(&image::open(input)?.into_luma8(), out, turn);
+fn run(inputs: &[String], out: &Path, turn: Option<u32>) -> Result<(), Box<dyn Error>> {
+    let is_pdf = |input: &&String| {
+        let extension = Path::new(input).extension();
+        extension.is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+    };
+    if let [image] = inputs
+        && !is_pdf(&image)
+    {
+        run_page(&image::open(image)?.into_luma8(), out, turn)?;
+        return Ok(());
     }
-    let document = Document::open(std::fs::read(input)?)?;
-    for i in 0..document.pages() {
-        let page = document.page(i).ok_or("a page of the PDF cannot be drawn")?;
-        println!("Page {}", i + 1);
-        run_page(&page, out.join(format!("page-{:02}", i + 1)), turn)?;
+    let mut pages = Vec::new();
+    let mut add = |page: &GrayImage| -> Result<(), Box<dyn Error>> {
+        let number = pages.len() + 1;
+        println!("Page {number}");
+        pages.push(run_page(page, &out.join(format!("page-{number:02}")), turn)?);
+        Ok(())
+    };
+    for input in inputs {
+        if is_pdf(&input) {
+            let document = Document::open(std::fs::read(input)?)?;
+            for i in 0..document.pages() {
+                add(&document.page(i).ok_or("a page of the PDF cannot be drawn")?)?;
+            }
+        } else {
+            add(&image::open(input)?.into_luma8())?;
+        }
     }
+    let pages: Vec<&Page> = pages.iter().collect();
+    std::fs::write(out.join("score.musicxml"), document_to_musicxml(&pages))?;
+    println!("MusicXML of all pages: {}", out.join("score.musicxml").display());
     Ok(())
 }
 
-fn run_page(page: &GrayImage, out: PathBuf, turn: Option<u32>) -> Result<(), Box<dyn Error>> {
+fn run_page(page: &GrayImage, out: &Path, turn: Option<u32>) -> Result<Page, Box<dyn Error>> {
     let page = turned(page, turn.unwrap_or_else(|| turns(page)));
-    std::fs::create_dir_all(&out)?;
+    std::fs::create_dir_all(out)?;
 
     let start = Instant::now();
     let level = level(&page, Binarization::Auto);
@@ -94,7 +114,7 @@ fn run_page(page: &GrayImage, out: PathBuf, turn: Option<u32>) -> Result<(), Box
     println!("{} notes in {} ms", result.heads.len(), start.elapsed().as_millis());
     std::fs::write(out.join("score.musicxml"), to_musicxml(&result))?;
     println!("MusicXML and debug images: {}", out.display());
-    Ok(())
+    Ok(result)
 }
 
 /// Detected lines as point sequences in page pixels, for the review page and the ground truth.
