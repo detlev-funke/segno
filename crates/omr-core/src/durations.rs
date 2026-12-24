@@ -141,7 +141,8 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             within.for_each(|h| others[h] = vec![(4 << beams[k].count, 1)]);
         }
         // Dots that are larger than usual count only if the measure needs them.
-        let mut blurred: Vec<((f32, f32), u32)> = Vec::new();
+        // Place of the head, number of dots and what they cost
+        let mut blurred: Vec<((f32, f32), u32, u32)> = Vec::new();
         let usual = if old { DotShape::Large } else { DotShape::Usual };
         let right_edges: Vec<((f32, f32), f32)> = stems
             .iter()
@@ -208,9 +209,11 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             };
             h.dots = find(shape);
             if h.dots == 0 && !old {
-                let others = [DotShape::Usual, DotShape::Large, DotShape::Pale];
-                let other = others.into_iter().map(find).find(|&n| n > 0);
-                blurred.push((h.view, other.unwrap_or(0)));
+                // A pale spot must not push out a clear dot elsewhere in the measure.
+                let others = [(DotShape::Usual, 1), (DotShape::Large, 1), (DotShape::Pale, 3)];
+                let mut others = others.into_iter().map(|(shape, cost)| (find(shape), cost));
+                let (dots, cost) = others.find(|o| o.0 > 0).unwrap_or((0, 1));
+                blurred.push((h.view, dots, cost));
             }
         }
         // All notes of a chord are dotted or none is.
@@ -229,7 +232,7 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             };
             if digit {
                 blurred.retain(|b| !stem.heads.iter().any(|&h| heads[h].view == b.0));
-                blurred.extend(stem.heads.iter().map(|&h| (heads[h].view, most)));
+                blurred.extend(stem.heads.iter().map(|&h| (heads[h].view, most, 1)));
             }
             for &h in &stem.heads {
                 if !heads[h].manual {
@@ -344,10 +347,10 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                 let both = others.iter().map(|&(v, c)| other(v, 0, c + cost));
                 h.alternatives.extend(both);
             }
-            let large = blurred.iter().find(|b| b.0 == h.view).map_or(0, |b| b.1);
+            let (large, cost) = blurred.iter().find(|b| b.0 == h.view).map_or((0, 1), |b| (b.1, b.2));
             if large > 0 {
-                h.alternatives.push(other(value, large, 1));
-                let both = others.iter().map(|&(v, c)| other(v, large, c + 1));
+                h.alternatives.push(other(value, large, cost));
+                let both = others.iter().map(|&(v, c)| other(v, large, c + cost));
                 h.alternatives.extend(both);
             }
         }
