@@ -504,6 +504,7 @@ pub(crate) fn read_text(
             }
         }
     }
+    rows.retain(|r| !r.is_direction());
     let typical = typical(&rows);
     /// From the staff to its first verse, in staff spacings.
     const MAX_DISTANCE: f32 = 10.5;
@@ -906,6 +907,21 @@ impl Row {
         self.chunks.iter().filter(|c| c.text.chars().any(char::is_alphabetic))
     }
 
+    /// Is it a direction for the musicians like "poco rit."? They stand alone and are not divided into syllables.
+    fn is_direction(&self) -> bool {
+        const MAX_WORDS: usize = 7;
+        const TERMS: &str = " accel cresc decresc dim diminuendo crescendo div espr espress legato marc marcato meno molto \
+            mosso piu più poco rall rit ritard ritardando sempre senza sim simile sost stacc staccato subito tenuto tempo tutti \
+            unis ";
+        let word = |c: &Chunk| c.text.trim_matches(|c: char| !c.is_alphabetic()).to_lowercase();
+        let term = |c: &Chunk| {
+            let word = word(c);
+            word.len() > 2 && TERMS.contains(&format!(" {word} "))
+        };
+        let count = self.words().count();
+        count <= MAX_WORDS && !self.words().any(|c| c.hyphen) && self.words().any(term)
+    }
+
     /// Lyrics stand below the notes and can be read; other text and symbols do not.
     fn is_sung(&self, places: &[Option<usize>], events: &[Sung], typical: f32) -> bool {
         let near = places.iter().filter(|p| p.is_some()).count();
@@ -1188,6 +1204,27 @@ mod tests {
         assert!(!ends(&[(21, 0), (21, 0)]));
         assert!(!ends(&[(21, 0), (4, -6)]));
         assert!(!ends(&[(21, 0), (12, 8)]));
+    }
+
+    #[test]
+    fn directions_are_no_lyrics() {
+        let is_direction = |texts: &[&str], hyphen: bool| {
+            let place = |(i, t): (usize, &&str)| Chunk {
+                hyphen,
+                ..chunk(t, 50.0 * i as f32, 50.0 * i as f32 + 40.0)
+            };
+            let row = Row {
+                strip: 0,
+                baseline: 0.0,
+                chunks: texts.iter().enumerate().map(place).collect(),
+            };
+            row.is_direction()
+        };
+        assert!(is_direction(&["sempre", "cresc."], false));
+        assert!(is_direction(&["poco", "a", "poco", "rit."], false));
+        assert!(!is_direction(&["la", "la", "la"], false));
+        // "in tem-po-re"
+        assert!(!is_direction(&["in", "tempo", "re"], true));
     }
 
     #[test]

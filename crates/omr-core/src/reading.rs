@@ -3,8 +3,8 @@
 //! prints decide together.
 
 use crate::letters::{
-    Fits, Font, HALO, Hit, Letter, Line, Shapes, Texts, X_HEIGHT, explained, fonts, known_syllables, printed, read,
-    read_as, read_level, rise, similar, stretched,
+    Fits, Font, HALO, Hit, Letter, Line, Shapes, Texts, X_HEIGHT, explained, fonts, known_syllables, mark_behind,
+    printed, read, read_as, read_level, rise, similar, stretched,
 };
 use crate::lyrics::{Chunk, Piece, Row, Strip, Sung, is_vowel};
 use std::collections::{BTreeMap, HashMap};
@@ -811,6 +811,7 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
         // The ink decides for the others, and the bonus counts only once.
         let most = |k: usize| own[k].iter().map(|r| r.gain).fold(0.0, f32::max);
         let best = most(i);
+        let mut corrected: Option<(f32, f32, String, Vec<Hit>)> = None;
         let mut results: Vec<(f32, f32, &str, Vec<Hit>)> = Vec::new();
         for text in all {
             let (own_gain, hits) = gain(i, text);
@@ -827,6 +828,22 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
             }
         }
         results.sort_by(|a, b| b.0.total_cmp(&a.0));
+        // The mark behind it is so small that measuring is better than comparing.
+        if last_round && let Some((total, own_gain, text, hits)) = results.first() {
+            let end = text.chars().last().filter(|c| MARKS.contains(*c));
+            let word = &hits[..hits.len() - usize::from(end.is_some())];
+            let mark = mark_behind(&chunks[i].line, font, word);
+            if let Some(mark) = mark.filter(|m| *m != end && !end.is_some_and(|e| !".,;:".contains(e))) {
+                let better: String = core(text).chars().chain(mark).collect();
+                let hits = gain(i, &better).1;
+                if !hits.is_empty() {
+                    corrected = Some((*total, *own_gain, better, hits));
+                }
+            }
+        }
+        if let Some((total, own_gain, text, hits)) = &corrected {
+            results.insert(0, (*total, *own_gain, text, hits.clone()));
+        }
         let Some(first) = results.first() else {
             chosen.push((Vec::new(), 0.0, Evidence::default()));
             continue;

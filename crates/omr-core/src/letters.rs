@@ -1067,15 +1067,63 @@ pub fn rise(line: &Line, font: &Font, hit: &Hit, right: bool) -> f32 {
     let columns = hit.x + HALO..(hit.x + l.width - HALO).min(line.width);
     // The first row above them, with some room for blur
     let end = line.baseline + line.dy - X_HEIGHT as i32 - 2;
-    let (mut above, mut all) = (0.0, 0.0);
+    // Dots end there, but letters of the line above come from farther up.
+    let top = end - (0.7 * X_HEIGHT) as i32;
+    let (mut above, mut higher, mut all) = (0.0, 0.0, 0.0);
     let half = if right { columns.len() / 2 } else { 0 };
     let sum = |row: &[f32]| row.iter().map(|v| v.max(0.0)).sum::<f32>();
     for y in 0..line.height {
         let row = &line.ink[y * line.width..][..line.width][columns.clone()];
         all += sum(row);
         above += if (y as i32) < end { sum(&row[half..]) } else { 0.0 };
+        higher += if (y as i32) < top { sum(&row[half..]) } else { 0.0 };
+    }
+    if right && higher > 0.2 * above {
+        return 0.0;
     }
     above / all.max(0.01)
+}
+
+/// The period, comma, colon or semicolon behind a word, judging by the ink there. `word`: its letters without the mark. Nothing if the ink
+/// is something else or too faint to tell.
+pub fn mark_behind(line: &Line, font: &Font, word: &[Hit]) -> Option<Option<char>> {
+    /// Ink of a mark, and that of no mark at all, in pixels.
+    const MARK: f32 = 2.5;
+    const NONE: f32 = 0.8;
+    /// Share of the ink that is below the baseline, measured on scans and photos: periods have none, and commas at least
+    /// 0.11.
+    const COMMA: f32 = 0.13;
+    const PERIOD: f32 = 0.05;
+    let last = word.last()?;
+    let begin = last.x + font.letters[last.letter].width - HALO;
+    if begin >= line.width {
+        return None;
+    }
+    let base = line.baseline + line.dy;
+    let row = |y: i32| {
+        let y = usize::try_from(y).ok().filter(|y| *y < line.height)?;
+        Some(&line.ink[y * line.width..][begin..line.width])
+    };
+    let ink = |rows: std::ops::Range<i32>| rows.filter_map(row).flatten().map(|v| v.max(0.0)).sum::<f32>();
+    let (high, low, below) = (
+        ink(base - 12..base - 5),
+        ink(base - 4..base + 1),
+        ink(base + 1..base + 6),
+    );
+    // Colons and semicolons have a gap between their dots, unlike exclamation marks.
+    let two = high > 0.5 * low && ink(base - 6..base - 4) < 0.15 * high && ink(base - 16..base - 12) < 0.15 * high;
+    let dark = |x: &usize| (base - 4..base + 6).filter_map(row).any(|r| r[*x] > 0.3);
+    let width = (0..line.width - begin).filter(dark).count();
+    if high > 1.0 && !two || width as f32 > 0.5 * X_HEIGHT {
+        return None;
+    }
+    let share = below / (low + below).max(0.01);
+    match low + below {
+        ..NONE => Some(None),
+        MARK.. if share > COMMA => Some(Some(if two { ';' } else { ',' })),
+        MARK.. if share < PERIOD => Some(Some(if two { ':' } else { '.' })),
+        _ => None,
+    }
 }
 
 /// How much ink a row of letters explains together, minus the prices. In contrast to [`read`], letters can stand between
