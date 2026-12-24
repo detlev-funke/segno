@@ -279,10 +279,14 @@ impl<'a> Finder<'a> {
         if (!connects_up && top < line_top - overhang) || (!connects_down && bottom > line_bottom + overhang) {
             return true;
         }
-        // There is no room for a head between the strokes of a repeat barline.
+        // There is no room for a head between the strokes of a repeat barline, nor between two thin ones at the end.
         let narrow = 0.9 * self.s;
         let room = |other: Option<&Stroke>| {
-            other.is_none_or(|o| (o.u0 - u1).max(u0 - o.u1) > narrow || !self.is_thick(o) && !self.is_thick(stroke))
+            other.is_none_or(|o| {
+                (o.u0 - u1).max(u0 - o.u1) > narrow || {
+                    !self.is_thick(o) && !self.is_thick(stroke) && !self.at_end(stroke.u0.min(o.u0))
+                }
+            })
         };
         let room_left = room(i.checked_sub(1).map(|i| &strokes[i]));
         let room_right = room(strokes.get(i + 1));
@@ -364,10 +368,18 @@ impl<'a> Finder<'a> {
         widths.len() > rows.len() / 2 && widths[widths.len() / 2] as f32 >= WIDE * self.s
     }
 
+    /// Is this so close to the end of the staff that no note can follow?
+    fn at_end(&self, u: f32) -> bool {
+        const REACH: f32 = 2.0;
+        self.staff.geometry.from_page(self.staff.staff.x1, 0.0).0 - u < REACH * self.s
+    }
+
     /// Outer edge of a second line beside the stroke that is too pale or broken to be found by itself.
     fn faint_line(&self, stroke: &Stroke, side: f32) -> Option<f32> {
         // Stems of the last notes are further away.
         const DISTANCES: (f32, f32) = (0.4, 0.7);
+        /// Behind the last barline, there are no stems.
+        const AT_END: f32 = 0.9;
         const MIN_ROWS: f32 = 0.75;
         const MIN_INK: f32 = 0.2;
         const LEANS: [f32; 5] = [0.0, -0.15, 0.15, -0.3, 0.3];
@@ -389,7 +401,9 @@ impl<'a> Finder<'a> {
             };
             rows.iter().filter(|&&y| is_line(y)).count() as f32 / rows.len() as f32
         };
-        let distances = (DISTANCES.0 * self.s) as i32..=(DISTANCES.1 * self.s) as i32;
+        let last = side > 0.0 && self.at_end(edge);
+        let most = if last { AT_END } else { DISTANCES.1 };
+        let distances = (DISTANCES.0 * self.s) as i32..=(most * self.s) as i32;
         let best = distances
             .flat_map(|d| LEANS.map(|lean| (share(d, lean), d)))
             .max_by(|a, b| a.0.total_cmp(&b.0))?;
