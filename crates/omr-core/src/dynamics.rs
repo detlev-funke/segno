@@ -108,10 +108,10 @@ pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>
         if staff.written {
             circled(staff, i)
         } else {
-            let mut found = on_staff(staff, &staff.ink, &letters, i);
+            let mut found = on_staff(staff, &staff.ink, &letters, i, false);
             if !old && !staff.is_coarse() {
                 // Stems often touch an f. Heads look like a p.
-                let single = on_staff(staff, &without_stems(&staff.ink, staff.spacing), &letters, i);
+                let single = on_staff(staff, &without_stems(&staff.ink, staff.spacing), &letters, i, true);
                 found.extend(
                     single
                         .into_iter()
@@ -260,10 +260,15 @@ fn without_stems(ink: &BinaryImage, s: f32) -> BinaryImage {
     out
 }
 
-fn on_staff(staff: &CleanStaff, ink: &BinaryImage, letters: &[Letter], index: usize) -> Vec<Dynamic> {
+fn on_staff(staff: &CleanStaff, ink: &BinaryImage, letters: &[Letter], index: usize, stemless: bool) -> Vec<Dynamic> {
     let s = staff.spacing;
     let all = blobs(staff, ink);
-    clusters(all.clone(), s)
+    let mut parts = all.clone();
+    if stemless {
+        // Stems that are cut off at the edge of the view or by a line are too short to be removed from the ink.
+        parts.retain(|b| b.x1 - b.x0 > 0.3 * s || b.y1 - b.y0 < 1.0 * s);
+    }
+    clusters(parts, s)
         .iter()
         .filter_map(|blob| {
             let (w, h) = ((blob.x1 - blob.x0) / s, (blob.y1 - blob.y0) / s);
