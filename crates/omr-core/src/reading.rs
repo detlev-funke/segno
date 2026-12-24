@@ -6,7 +6,7 @@ use crate::letters::{
     Fits, Font, HALO, Hit, Letter, Line, Shapes, Texts, X_HEIGHT, explained, fonts, known_syllables, printed, read,
     read_as, read_level, rise, similar, stretched,
 };
-use crate::lyrics::{Chunk, Piece, Row, Strip, Sung};
+use crate::lyrics::{Chunk, Piece, Row, Strip, Sung, is_vowel};
 use std::collections::{BTreeSet, HashMap};
 
 /// Paper beside a chunk, in x-heights.
@@ -274,18 +274,39 @@ pub(crate) fn split_words(strips: &[Strip], rows: &mut [Row], sung: &[Vec<Sung>]
     }
 }
 
-/// Old prints have a space in front of an exclamation mark, which then looks like a lone l.
-pub(crate) fn join_marks(rows: &mut [Row], near: f32) {
+/// A lone stroke is the word "I" if it has a note of its own. Otherwise it is an exclamation mark, because old prints
+/// have a space in front of it. `sung`: the notes of each staff.
+pub(crate) fn name_strokes(strips: &[Strip], rows: &mut [Row], sung: &[Vec<Sung>], near: f32, s: f32) {
+    /// From the word to its note, in staff spacings.
+    const NEAR_NOTE: f32 = 1.0;
     let known = Known::new();
-    let stroke = |c: &Chunk| matches!(c.text.as_str(), "l" | "I" | "!");
+    let stroke = |c: &Chunk| matches!(c.text.trim_end_matches(|c| MARKS.contains(c)), "l" | "I") || c.text == "!";
     for row in rows {
+        let events = &sung[strips[row.strip].staff];
+        let note =
+            |c: &Chunk| nearest(events, c.x0, c.x1, s).filter(|&e| events[e].distance(c.x0, c.x1, s) < NEAR_NOTE);
+        let notes: Vec<Option<usize>> = row.chunks.iter().map(note).collect();
         let mut chunks: Vec<Chunk> = Vec::new();
-        for c in std::mem::take(&mut row.chunks) {
+        for (i, mut c) in std::mem::take(&mut row.chunks).into_iter().enumerate() {
+            // Contractions like "I'll" and "I'm"
+            if ["l’m", "l’ll", "l’ve", "l’d"].contains(&c.text.trim_end_matches(|c| MARKS.contains(c))) {
+                c.text.replace_range(..1, "I");
+            }
+            let part = chunks.last().is_some_and(|last| last.hyphen) || c.hyphen;
+            if !stroke(&c) || part {
+                chunks.push(c);
+                continue;
+            }
+            let others = [i.checked_sub(1), Some(i + 1)].into_iter().flatten();
+            let own = notes[i].is_some() && others.filter_map(|o| notes.get(o)).all(|&o| o != notes[i]);
+            if own && c.text != "!" {
+                c.text.replace_range(..1, "I");
+                chunks.push(c);
+                continue;
+            }
             match chunks.last_mut() {
                 Some(last)
-                    if stroke(&c)
-                        && !last.hyphen
-                        && c.x0 - last.x1 < near
+                    if c.x0 - last.x1 < near
                         && last.text.ends_with(char::is_alphabetic)
                         && known.contains(&last.text)
                         && !known.contains(&format!("{}l", last.text)) =>
@@ -301,6 +322,12 @@ pub(crate) fn join_marks(rows: &mut [Row], near: f32) {
     }
 }
 
+/// The note that a word belongs to most likely.
+fn nearest(events: &[Sung], x0: f32, x1: f32, s: f32) -> Option<usize> {
+    let distance = |e: usize| events[e].distance(x0, x1, s);
+    (0..events.len()).min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
+}
+
 /// Removes the first word from a chunk with several ones and returns the others.
 fn split(
     c: &mut Chunk,
@@ -310,6 +337,8 @@ fn split(
     (start, zoom): (f32, f32),
     s: f32,
 ) -> Option<Chunk> {
+    /// Compared with the other gaps.
+    const CLEAR: f32 = 1.6;
     let letters: Vec<char> = c.text.chars().collect();
     if known.contains(&c.text) || letters.len() != c.hits.len() || letters.len() < 3 {
         return None;
@@ -331,11 +360,16 @@ fn split(
         let text: String = text.iter().collect();
         known.contains(&text) && (text.chars().filter(|c| c.is_alphabetic()).count() > 1 || "aAIoO".contains(&text))
     };
-    let note = |x0: f32, x1: f32| {
-        let distance = |e: &usize| events[*e].distance(x0, x1, s);
-        (0..events.len()).min_by(|a, b| distance(a).total_cmp(&distance(b)))
-    };
-    // All words have to be known.
+    let note = |x0: f32, x1: f32| nearest(events, x0, x1, s);
+    // One gap is much wider than those between the letters.
+    let second = gaps
+        .iter()
+        .map(|g| g.1 - g.0)
+        .filter(|g| *g < widest)
+        .fold(0.0, f32::max);
+    let clear = widest > CLEAR * second && gaps.len() > 1;
+    let syllable = |text: &[char]| text.iter().any(|&c| is_vowel(c));
+    // Otherwise, all words have to be known.
     let mut rest = vec![false; letters.len() + 1];
     rest[letters.len()] = true;
     for k in (0..letters.len()).rev() {
@@ -345,7 +379,9 @@ fn split(
         let x = place(&c.hits[k]);
         let gap = gaps.iter().find(|g| (g.1 - x).abs() < 3.0 * zoom)?;
         let apart = note(c.x0, gap.0) != note(gap.1, c.x1.min(gap.1 + s));
-        (rest[k] && word(&letters[..k]) && gap.1 - gap.0 >= 0.7 * widest && apart).then_some((k, *gap))
+        let known = rest[k] && word(&letters[..k]) && gap.1 - gap.0 >= 0.7 * widest;
+        let wide = clear && gap.1 - gap.0 == widest && syllable(&letters[..k]) && syllable(&letters[k..]);
+        ((known || wide) && apart).then_some((k, *gap))
     };
     let (k, gap) = (1..letters.len()).find_map(|k| good(&k))?;
     let first = |p: &Piece| ((p.x0 + p.x1) as f32) < gap.0 + gap.1;

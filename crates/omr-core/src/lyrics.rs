@@ -8,13 +8,14 @@ use crate::corrections::{self, Change, SyllableAt};
 use crate::curves::{Curve, CurveKind};
 use crate::heads::{Known, NoteHead, StemDirection};
 use crate::letters::{Font, Hit, Line, X_HEIGHT};
-use crate::reading::{join_marks, read_rows, split_words, typical};
+use crate::reading::{name_strokes, read_rows, split_words, typical};
 use crate::staff::LINES;
 use crate::symbols::{CleanStaff, coverage};
 use crate::systems::System;
 use image::GrayImage;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
 
 /// Straightened strip of paper below a staff, in the coordinates of its view but starting at the row `top`.
 pub(crate) struct Strip {
@@ -489,7 +490,7 @@ pub(crate) fn read_text(
         .collect();
     read_rows(&strips, &mut rows, x, &system);
     split_words(&strips, &mut rows, &sung.below, s);
-    join_marks(&mut rows, 0.7 * x);
+    name_strokes(&strips, &mut rows, &sung.below, 0.7 * x, s);
     for r in &mut rows {
         for c in &mut r.chunks {
             if c.text.ends_with(char::is_alphabetic) && c.ends_with_apostrophe(&strips[r.strip], r.baseline, x) {
@@ -518,11 +519,12 @@ pub(crate) fn read_text(
     let mut last: Option<(usize, f32)> = None;
     for r in &rows {
         let staff = strips[r.strip].staff;
-        let words: Vec<&Chunk> = r.words().collect();
+        let mut words: Vec<&Chunk> = r.words().collect();
         let ends: Vec<(f32, f32)> = words.iter().map(|c| (c.x0, c.x1)).collect();
-        let places = assign(&ends, &sung.below[staff].iter().collect::<Vec<_>>(), s);
+        let mut places = assign(&ends, &sung.below[staff].iter().collect::<Vec<_>>(), s);
         let y = strips[r.strip].top + r.baseline - 0.6 * x;
         let next = staff + 1;
+        let mut split = false;
         if next < views.len() && !words.is_empty() {
             // The same line in the view of the next staff
             let (from, to) = (&views[staff].geometry, &views[next].geometry);
@@ -540,23 +542,32 @@ pub(crate) fn read_text(
             let closer = to.line_y(0) - own < y - from.line_y(LINES - 1);
             let fits = r.is_sung(&near, &sung.above[next], typical);
             // The staff above can have rests.
-            let elsewhere = !sung_here && (closer || 2 * count(&places) <= places.len());
-            if fits && (elsewhere || closer && apart && count(&near) >= count(&places)) {
-                let words = words.iter().zip(&ends).map(|(c, e)| Word {
+            let elsewhere = !sung_here && (closer || count(&places) < count(&near));
+            let to_next = |range: Range<usize>| {
+                let words = words[range.clone()].iter().zip(&ends[range]).map(|(c, e)| Word {
                     x0: e.0,
                     x1: e.1,
                     ..word(c)
                 });
-                upper.push(TextLine {
+                TextLine {
                     staff: next,
                     verse: 0,
                     y: own,
                     words: joined(words.collect(), 0.7 * x),
-                });
+                }
+            };
+            // The staves can also take turns within the line.
+            let turns = (!sung_here && !ended.contains(&staff) && r.is_text(typical)).then(|| turns(&places, &near));
+            if let Some((here, there)) = turns.flatten() {
+                upper.push(to_next(there));
+                (words, places) = (words[here.clone()].to_vec(), places[here].to_vec());
+                split = true;
+            } else if fits && (elsewhere || closer && apart && count(&near) >= count(&places)) {
+                upper.push(to_next(0..words.len()));
                 continue;
             }
         }
-        if !r.is_sung(&places, &sung.below[staff], typical) {
+        if !split && !r.is_sung(&places, &sung.below[staff], typical) {
             if words.len() >= Row::TEXT && r.is_text(typical) {
                 ended.insert(staff);
             }
@@ -594,6 +605,24 @@ pub(crate) fn read_text(
     Text { x_height: x, lines }
 }
 
+/// The words of a line that belong to the staff above it and to the one below it, if one sings while the other rests.
+/// `above` and `below` are the notes of the words there.
+fn turns(above: &[Option<usize>], below: &[Option<usize>]) -> Option<(Range<usize>, Range<usize>)> {
+    const MIN_WORDS: usize = 3;
+    let n = above.len();
+    // Words with a note in their own staff, and those without one in the other
+    let own = |staff: &[Option<usize>], range: &Range<usize>| staff[range.clone()].iter().flatten().count();
+    let clear = |here: &Range<usize>, there: &Range<usize>| {
+        let sung = own(above, here) + own(below, there);
+        let resting = there.len() - own(above, there);
+        sung + n / 10 >= n && 4 * resting >= 3 * there.len()
+    };
+    let splits = (MIN_WORDS..(n + 1).saturating_sub(MIN_WORDS)).flat_map(|k| [(0..k, k..n), (k..n, 0..k)]);
+    splits
+        .filter(|(here, there)| clear(here, there))
+        .max_by_key(|(here, there)| 2 * own(above, here) + there.len() - own(above, there))
+}
+
 /// Usual distance between the lines of two verses.
 fn line_pitch(rows: &[Row], x: f32) -> f32 {
     let mut all: Vec<f32> = rows
@@ -606,7 +635,7 @@ fn line_pitch(rows: &[Row], x: f32) -> f32 {
     all.get(all.len() / 2).copied().unwrap_or(2.7 * x)
 }
 
-fn is_vowel(c: char) -> bool {
+pub(crate) fn is_vowel(c: char) -> bool {
     "aeiouyäöüáàâéèêíìóòúùœæ".contains(c.to_ascii_lowercase()) || "ÄÖÜ".contains(c)
 }
 
@@ -1150,21 +1179,44 @@ mod tests {
     }
 
     #[test]
-    fn lone_stroke_behind_a_word_is_an_exclamation_mark() {
-        let joined = |texts: &[&str]| {
+    fn staves_can_take_turns_within_a_line() {
+        let (note, rest) = (Some(0), None);
+        let (first, second) = ([rest; 4], [note; 3]);
+        let above = [&first[..], &second[..]].concat();
+        // The lower staff sings all the time, or only first.
+        assert_eq!(turns(&above, &[note; 7]), Some((4..7, 0..4)));
+        let below = [&[note; 4][..], &[rest; 3][..]].concat();
+        assert_eq!(turns(&above, &below), Some((4..7, 0..4)));
+        assert_eq!(turns(&below, &above), Some((0..4, 4..7)));
+        // Words without any notes
+        assert_eq!(turns(&above, &above), None);
+        assert_eq!(turns(&[note; 7], &[note; 7]), None);
+    }
+
+    #[test]
+    fn lone_stroke_is_a_word_at_a_note_of_its_own_and_an_exclamation_mark_otherwise() {
+        // A word is 40 wide and begins every 50. The notes are at the centers of the words with these numbers.
+        let named = |texts: &[&str], notes: &[usize]| {
             let place = |(i, t): (usize, &&str)| chunk(t, 50.0 * i as f32, 50.0 * i as f32 + 40.0);
-            let chunks = texts.iter().enumerate().map(place).collect();
             let mut rows = [Row {
                 strip: 0,
                 baseline: 0.0,
-                chunks,
+                chunks: texts.iter().enumerate().map(place).collect(),
             }];
-            join_marks(&mut rows, 15.0);
+            let sung = |&i: &usize| Sung {
+                x: 50.0 * i as f32 + 20.0,
+                head: i,
+                held: false,
+            };
+            let notes: Vec<Sung> = notes.iter().map(sung).collect();
+            name_strokes(&[strip(&[])], &mut rows, &[notes], 15.0, 10.0);
             rows[0].chunks.iter().map(|c| c.text.clone()).collect::<Vec<_>>()
         };
-        assert_eq!(joined(&["night", "l", "when"]), ["night!", "when"]);
+        assert_eq!(named(&["night", "l", "when"], &[0, 2]), ["night!", "when"]);
+        assert_eq!(named(&["when", "l", "sing"], &[0, 1, 2]), ["when", "I", "sing"]);
+        assert_eq!(named(&["now", "l’m"], &[0, 1]), ["now", "I’m"]);
         // Part of a torn word
-        assert_eq!(joined(&["wil", "l"]), ["wil", "l"]);
+        assert_eq!(named(&["wil", "l"], &[0]), ["wil", "l"]);
     }
 
     fn chunk(text: &str, x0: f32, x1: f32) -> Chunk {
