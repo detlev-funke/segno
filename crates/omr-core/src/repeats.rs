@@ -42,6 +42,15 @@ impl Repeats {
         self.jumps.iter_mut().for_each(|j| j.assign(views, barlines));
     }
 
+    /// A few letters like "F#m" can look like a word. They are a chord symbol if that explains all of them better.
+    pub fn remove_chords(&mut self, chords: &[ChordSymbol]) {
+        const COVERED: f32 = 0.8;
+        self.jumps.retain(|j| {
+            let whole = |c: &ChordSymbol| c.half_width > COVERED * j.half_width && j.contains(c.x, c.y);
+            !chords.iter().any(|c| whole(c) && c.score > j.score)
+        });
+    }
+
     /// Is the point on a sign, a word or a number?
     pub fn contains(&self, x: f32, y: f32) -> bool {
         let label = |e: &Ending| {

@@ -241,6 +241,7 @@ impl Recognizer {
         let mut repeats = cache.repeats.get(input, |(systems, clefs)| {
             Repeats::detect(&self.level, views, systems, clefs)
         });
+        repeats.remove_chords(&chords);
         repeats.assign(views, &systems, &barlines);
         corrections::endings(&mut repeats.endings, &by_hand.endings, views, &barlines);
         corrections::jumps(&mut repeats.jumps, &by_hand.jumps, views, &barlines);
