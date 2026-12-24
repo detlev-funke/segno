@@ -124,6 +124,8 @@ export function notation(page) {
   for (const h of page.hairpins) groups.hairpins.push(`<polyline points="${wedge(h).join(' ')}" stroke-width="${(0.16 * h.s).toFixed(1)}"/>`);
   for (const c of page.curves) for (const p of c.parts) groups.curves.push(`<polyline points="${p.join(' ')}" stroke-width="${(0.22 * c.s).toFixed(1)}"/>`);
 
+  for (const c of page.opencurves) groups.curves.push(`<polyline points="${c.points.join(' ')}" stroke-width="${(0.22 * page.staves[c.staff].s).toFixed(1)}"/>`);
+
   // Stems, flags and beams belong to a chord, heads to each note.
   const chords = new Map();
   for (const n of page.notes) chords.set(n.chord, [...(chords.get(n.chord) ?? []), n]);

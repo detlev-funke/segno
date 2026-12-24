@@ -86,6 +86,8 @@ export function draw(svg, page) {
       if (item.sure !== undefined) shape.style.setProperty('--sure', shade(item.sure));
       g.append(shape);
     }
+    // Curves that go on on another page belong to no pair of notes here, so they can only be seen.
+    if (name === 'curves') g.append(...page.opencurves.map((c) => SHAPES.curves({ parts: [c.points], s: page.staves[c.staff].s })));
     svg.append(g);
   }
   svg.append(values(page), el('g', { id: 'selection' }), el('g', { id: 'ghost' }));

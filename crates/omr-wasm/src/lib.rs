@@ -369,8 +369,13 @@ pub fn to_json(page: &Page) -> String {
     });
     let chords: Vec<Value> = chords.collect();
     let parts = instruments(page);
+    let open_curves = page.open_curves.iter().map(|c| {
+        let points: Vec<[f64; 2]> = c.points.iter().map(|p| [round(p.0), round(p.1)]).collect();
+        json!({"staff": c.staff, "above": c.above, "leaves": c.leaves, "points": points})
+    });
+    let open_curves: Vec<Value> = open_curves.collect();
     json!({"musicxml": to_musicxml(page), "hairpins": hairpins, "articulations": articulations, "endings": endings, "jumps": jumps, "keychanges": key_changes, "signatures": signatures, "changes": changes, "keys": page.keys, "parts": parts, "lyrics": lyrics, "chords": chords, "meter": meter, "measures": measures, "length": page.rhythm.length, "staves": staves, "barlines": barlines, "dynamics": dynamics, "accidentals": accidentals, "rests": rests,
-        "notes": notes, "curves": curves})
+        "notes": notes, "curves": curves, "opencurves": open_curves})
     .to_string()
 }
 

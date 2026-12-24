@@ -315,7 +315,15 @@ fn connect(layout: &Layout, pages: &[&Page], writers: &mut [Writer], i: usize) {
     let mut number = taken.unwrap_or(0);
     for (own, a) in half(i - 1, true) {
         let same = |e: &(Option<usize>, &OpenCurve)| e.0 == own && e.1.above == a.above;
-        let Some(k) = ends.iter().position(same) else {
+        // Of several ones the closest in height
+        let height = |page: usize, c: &OpenCurve| {
+            let edge = if c.leaves { c.points.last() } else { c.points.first() };
+            let staff = &pages[page].staves[c.staff];
+            edge.map_or(0.0, |p| (p.1 - staff.center_y(p.0)) / staff.spacing_at(p.0))
+        };
+        let far = |e: &OpenCurve| (height(i, e) - height(i - 1, a)).abs();
+        let fitting = (0..ends.len()).filter(|&k| same(&ends[k]));
+        let Some(k) = fitting.min_by(|&k, &l| far(ends[k].1).total_cmp(&far(ends[l].1))) else {
             continue;
         };
         let b = ends.swap_remove(k).1;

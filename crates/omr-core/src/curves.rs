@@ -54,6 +54,8 @@ pub struct OpenCurve {
     pub heads: Vec<(usize, f32)>,
     /// Is there no other note between the chord and the edge?
     pub next: bool,
+    /// Points on the page from left to right.
+    pub points: Vec<(f32, f32)>,
 }
 
 /// Ink coverage from which a pixel belongs to a stroke.
@@ -1632,7 +1634,9 @@ fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke, old: 
         .from_page(view.staff.x1, view.staff.center_y(view.staff.x1))
         .0;
     let mut from = nearest(a, 1.0)?;
-    if a.0 < first.x - 0.5 * s && a.0 > view.geometry.left_edge() + 2.0 * s {
+    // After rests at the beginning, there is no curve from the line before.
+    let left = view.geometry.left_edge();
+    if a.0 < first.x - 0.5 * s && a.0 > left + 2.0 * s && first.x < left + FIRST * s {
         from = (0.3, End::Open);
     }
     let mut to = nearest(b, -1.0)?;
@@ -1903,6 +1907,7 @@ fn finish(
             } else {
                 all[..i].iter().all(|c| c.grace)
             },
+            points: on_page(view, &f.arc),
         })
     };
     let mut halves = Vec::new();
@@ -1913,7 +1918,11 @@ fn finish(
         let line = lines[i].iter().position(|&staff| staff == Some(a.staff));
         let next = line.and_then(|line| *lines.get(i + 1)?.get(line)?);
         let same = |b: &Found| Some(b.staff) == next && b.above == a.above;
-        if let Some(k) = ends.iter().position(same) {
+        // Of several ones the closest in height
+        let height = |f: &Found, p: (f32, f32)| (p.1 - views[f.staff].step_y(0)) / views[f.staff].spacing;
+        let far = |b: &Found| (height(b, b.arc.first()) - height(&a, a.arc.last())).abs();
+        let fitting = (0..ends.len()).filter(|&k| same(&ends[k]));
+        if let Some(k) = fitting.min_by(|&k, &l| far(&ends[k]).total_cmp(&far(&ends[l]))) {
             pairs.push((a, Some(ends.swap_remove(k))));
         } else if a.arc.last().0 - a.arc.first().0 > 4.0 * views[a.staff].spacing
             && a.arc.arch().abs() > 0.3 * views[a.staff].spacing
