@@ -108,8 +108,12 @@ export function notation(page) {
       const x1 = n.end?.[0] ?? x;
       line('notes', x, up ? Math.max(...ys) : Math.min(...ys), x1, tip, 0.13 * s);
       const flags = Math.max(0, Math.log2(n.value) - 2);
-      const stem = { x: x1, tip, up, flags, s, beam: chord.some((c) => c.beam), staff: n.staff, measure: n.measure };
+      const stem = { x: x1, tip, up, flags, s, beam: chord.some((c) => c.beam), small: Boolean(n.grace), staff: n.staff, measure: n.measure };
       if (flags) stems.push(stem);
+      if (n.grace === 'slash') {
+        const y = tip + (up ? 1 : -1) * 1.2 * s;
+        line('notes', x1 - 0.7 * s, y + 0.6 * s, x1 + 0.9 * s, y - 0.7 * s, 0.12 * s);
+      }
     }
     for (const c of chord) {
       const head = HEADS[c.value] ?? 'black';
@@ -130,10 +134,10 @@ export function notation(page) {
     }
   }
   // `beam` tells that a beam leads to the next note.
-  stems.sort((a, b) => a.staff - b.staff || a.measure - b.measure || a.up - b.up || a.x - b.x);
+  stems.sort((a, b) => a.staff - b.staff || a.measure - b.measure || a.up - b.up || a.small - b.small || a.x - b.x);
   stems.forEach((a, i) => {
     const next = stems[i + 1];
-    if (a.beam && next && next.staff === a.staff && next.measure === a.measure && next.up === a.up) [a.after, next.before] = [next, a];
+    if (a.beam && next && next.staff === a.staff && next.measure === a.measure && next.up === a.up && next.small === a.small) [a.after, next.before] = [next, a];
   });
   for (const a of stems) {
     const other = a.after ?? a.before;

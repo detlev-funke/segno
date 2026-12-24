@@ -147,11 +147,13 @@ export function inspector(page, selection, act) {
       choice(
         'Size',
         [
-          [false, 'Normal'],
-          [true, 'Small print'],
+          ['normal', 'Normal'],
+          ['cue', 'Small print'],
+          ['plain', 'Grace note'],
+          ['slash', 'Grace note with a slash'],
         ],
-        item.cue,
-        (cue) => change({ cue }),
+        item.grace ?? (item.cue ? 'cue' : 'normal'),
+        (size) => change({ cue: size !== 'normal', grace: size === 'plain' || size === 'slash' ? size : null }),
       ),
       row(button('Add to chord', act.chord), button('Insert note after', () => act.insert('notes')), button('Insert rest after', () => act.insert('rests'))),
       row(button('Tie or slur to the next note', act.link), button(own ? `Lyrics: ${own.text}` : 'Add lyrics', () => act.sing(selection.index, own?.verse))),
