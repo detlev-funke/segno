@@ -88,7 +88,7 @@ struct Hit {
 }
 
 /// Dynamics of all staves, sorted from top to bottom and left to right.
-pub fn detect_dynamics(staves: &[CleanStaff]) -> Vec<Dynamic> {
+pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>) -> Vec<Dynamic> {
     let letters: Vec<Letter> = SIZES
         .iter()
         .flat_map(|&size| {
@@ -96,7 +96,6 @@ pub fn detect_dynamics(staves: &[CleanStaff]) -> Vec<Dynamic> {
                 .map(|(name, rows)| Letter::new(name, rows, size, DewarpOptions::default().spacing))
         })
         .collect();
-    let on_staves = staves.iter().enumerate();
     let find = |(i, staff): (usize, &CleanStaff)| {
         if staff.written {
             circled(staff, i)
@@ -104,7 +103,7 @@ pub fn detect_dynamics(staves: &[CleanStaff]) -> Vec<Dynamic> {
             on_staff(staff, &letters, i)
         }
     };
-    let mut all: Vec<Dynamic> = on_staves.flat_map(find).collect();
+    let mut all: Vec<Dynamic> = staves.flat_map(find).collect();
     // Marks between two staves show up in both views.
     all.sort_by(|a, b| b.score.total_cmp(&a.score));
     let mut kept: Vec<Dynamic> = Vec::new();

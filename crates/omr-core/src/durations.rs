@@ -29,6 +29,10 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
         let mut occupied = occupied(staff, i, heads, known);
         let old = known.old;
         let s = staff.staff.spacing_at((staff.staff.x0 + staff.staff.x1) / 2.0);
+        // The middle of a head
+        let middle = spans((0.4 * staff.spacing) as i32, |x, y| {
+            (x / 0.4).hypot(y / 0.3) <= staff.spacing
+        });
         let marks = Marks {
             staff,
             bars: &bars,
@@ -83,6 +87,10 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                 let flags = doubt.map(|n| (4 << n, 1));
                 others[h] = if filled {
                     let hollow = (count == 0).then(|| (2, cost(p(HeadKind::Hollow))));
+                    // A head without any hole stays black.
+                    let white = 1.0 - staff.cover.mean(heads[h].view.0, heads[h].view.1, &middle);
+                    let solid = !old && !marks.coarse && !staff.written && white < 0.08 && heads[h].score >= 0.88;
+                    let hollow = hollow.filter(|_| !solid);
                     // Something else next to the stem can look like a flag.
                     let flags_only = beams[k].count == 0 && count > 0;
                     // In old prints, two flags can merge.

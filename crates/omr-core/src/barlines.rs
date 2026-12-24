@@ -410,7 +410,9 @@ impl<'a> Finder<'a> {
         }
         // A single line never has dots.
         let dots = |edge: f32, side: f32| (!self.small || heavy || double) && self.has_dots(edge, side);
-        let (left, right) = (dots(u0, -1.0), dots(u1, 1.0));
+        // The stem and bowl of a flat after it look like dots as well.
+        let start = self.staff.written || heavy || double;
+        let (left, right) = (dots(u0, -1.0), start && dots(u1, 1.0));
         // By hand, single lines are as thick as anything else.
         heavy &= double || !self.staff.written;
         let kind = match (left, right) {

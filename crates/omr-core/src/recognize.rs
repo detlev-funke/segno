@@ -96,6 +96,8 @@ struct Cache {
     dynamics: Memo<(), Vec<Dynamic>>,
     hairpins: Memo<(), Vec<Hairpin>>,
     chords: Memo<Vec<System>, Vec<ChordSymbol>>,
+    /// Taller views of some staves.
+    gaps: Option<Vec<(usize, CleanStaff)>>,
     clefs: Memo<Vec<System>, Vec<Clef>>,
     clef_changes: Memo<(Vec<Barline>, Vec<Clef>), Vec<Clef>>,
     accidentals: Memo<(Vec<Barline>, bool), Vec<Accidental>>,
@@ -144,6 +146,18 @@ fn is_cut_off(view: &CleanStaff, heads: &[NoteHead]) -> bool {
         _ => false,
     };
     heads.iter().filter(at_edge).count() >= MIN_STEMS
+}
+
+/// Taller views of the staves that are so far from the next one that both views end in the middle of the gap.
+fn views_of_gaps(views: &[CleanStaff], level: &GrayImage) -> Vec<(usize, CleanStaff)> {
+    const GAPS: std::ops::Range<f32> = 10.0..14.0;
+    let gap = |i: usize| {
+        let (a, b) = (&views[i].staff, &views[i + 1].staff);
+        let x = (a.x0 + a.x1) / 2.0;
+        (b.center_y(x) - a.center_y(x)) / a.spacing_at(x) - 4.0
+    };
+    let wide = (1..views.len()).map(|i| i - 1).filter(|&i| GAPS.contains(&gap(i)));
+    wide.map(|i| (i, views[i].taller(level))).collect()
 }
 
 impl Recognizer {
@@ -235,7 +249,10 @@ impl Recognizer {
             (main, changes)
         });
 
-        let mut dynamics = cache.dynamics.get((), |_| detect_dynamics(views));
+        // What is in the middle of a wide gap between two staves would be cut off in both views.
+        let gaps = cache.gaps.get_or_insert_with(|| views_of_gaps(views, &self.level));
+        let all_views = || views.iter().enumerate().chain(gaps.iter().map(|(i, view)| (*i, view)));
+        let mut dynamics = cache.dynamics.get((), |_| detect_dynamics(all_views()));
         dynamics.retain(|d| !on_chord(d.x, d.y));
 
         let input = (barlines.clone(), old);
@@ -339,7 +356,7 @@ impl Recognizer {
         known
             .rests
             .sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
-        let mut hairpins = cache.hairpins.get((), |_| detect_hairpins(views));
+        let mut hairpins = cache.hairpins.get((), |_| detect_hairpins(all_views()));
         assign_hairpins(&mut hairpins, views, &systems);
         corrections::hairpins(&mut hairpins, &by_hand.hairpins, views);
         let mut curves = detect_curves(views, &systems, &heads, &known, &hairpins, &rhythm);

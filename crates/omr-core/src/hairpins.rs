@@ -119,9 +119,9 @@ impl Line {
 }
 
 /// Searches all staves.
-pub(crate) fn detect_hairpins(views: &[CleanStaff]) -> Vec<Hairpin> {
+pub(crate) fn detect_hairpins<'a>(views: impl Iterator<Item = (usize, &'a CleanStaff)>) -> Vec<Hairpin> {
     let mut out: Vec<Hairpin> = Vec::new();
-    for (i, view) in views.iter().enumerate() {
+    for (i, view) in views {
         let (top, bottom) = (view.step_y(5), view.step_y(-5));
         let height = view.cover.height() as f32;
         for rows in [bottom..height, 0.0..top] {
