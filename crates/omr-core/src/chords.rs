@@ -317,13 +317,7 @@ fn ring(capital: f32) -> Letter {
             0.0
         }
     };
-    let big = Letter {
-        char: '°',
-        top: SIZE as i32,
-        width: SIZE,
-        height: SIZE,
-        ink: (0..SIZE * SIZE).map(pixel).collect(),
-    };
+    let big = Letter::new('°', SIZE as i32, SIZE, (0..SIZE * SIZE).map(pixel).collect());
     big.resized(capital / SIZE as f32, 0.0)
 }
 
@@ -333,13 +327,12 @@ const THIN_FONT: usize = 2;
 /// Bitmap of an accidental from the music font as a letter as high as a capital one.
 fn sign(char: char, rows: &[&str], capital: f32) -> Letter {
     let pixel = |c: u8| if c == b'#' { 1.0 } else { 0.0 };
-    let big = Letter {
+    let big = Letter::new(
         char,
-        top: rows.len() as i32,
-        width: rows[0].len(),
-        height: rows.len(),
-        ink: rows.iter().flat_map(|r| r.bytes().map(pixel)).collect(),
-    };
+        rows.len() as i32,
+        rows[0].len(),
+        rows.iter().flat_map(|r| r.bytes().map(pixel)).collect(),
+    );
     big.resized(capital / rows.len() as f32, 0.0)
 }
 
@@ -1109,13 +1102,7 @@ fn settle_pairs(strips: &[Strip], groups: &[Group], read: &mut [Option<Reading>]
                     hit: k,
                     shapes: [a, b],
                     gains: [a, b].map(|i| best(i) / alphabet.shapes[a].energy),
-                    glyph: Letter {
-                        char: ' ',
-                        top: line.baseline,
-                        width: line.width,
-                        height: line.height,
-                        ink: line.ink,
-                    },
+                    glyph: Letter::new(' ', line.baseline, line.width, line.ink),
                 });
             }
         }

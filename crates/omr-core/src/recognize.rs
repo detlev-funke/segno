@@ -384,7 +384,7 @@ impl Recognizer {
         corrections::curves(&mut curves, &by_hand.curves, views, &systems, &heads);
         let text = &*cache
             .text
-            .get_or_insert_with(|| read_text(&self.level, views, &heads, &known, &curves, &chords));
+            .get_or_insert_with(|| read_text(&self.level, views, &systems, &heads, &known, &curves, &chords));
         corrections::chords(&mut chords, &by_hand.chords, views);
         let lyrics = assign_lyrics(text, views, &systems, &heads, &curves, &by_hand.lyrics);
         let mut page = Page {

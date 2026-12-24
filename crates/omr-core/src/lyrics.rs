@@ -7,9 +7,8 @@ use crate::chords::ChordSymbol;
 use crate::corrections::{self, Change, SyllableAt};
 use crate::curves::{Curve, CurveKind};
 use crate::heads::{Known, NoteHead};
-use crate::letters::{
-    Font, Hit, Line, X_HEIGHT, fonts, known_syllables, printed, read, read_as, read_level, stretched,
-};
+use crate::letters::{Font, Hit, Line, X_HEIGHT};
+use crate::reading::{read_rows, typical};
 use crate::staff::LINES;
 use crate::symbols::{CleanStaff, coverage};
 use crate::systems::System;
@@ -23,6 +22,8 @@ pub(crate) struct Strip {
     pub(crate) width: usize,
     pub(crate) height: usize,
     pub(crate) ink: Vec<f32>,
+    /// Number of the piece that a pixel belongs to, from 1; 0 = none.
+    pub(crate) owner: Vec<u32>,
     pub(crate) pieces: Vec<Piece>,
 }
 
@@ -33,6 +34,8 @@ pub(crate) struct Piece {
     pub(crate) x1: usize,
     pub(crate) y0: usize,
     pub(crate) y1: usize,
+    /// Number, see [`Strip::owner`].
+    pub(crate) id: u32,
 }
 
 impl Piece {
@@ -101,6 +104,7 @@ impl Strip {
             width,
             height,
             ink: coverage(&image, s),
+            owner: vec![0; width * height],
             pieces: Vec::new(),
         };
         out.find_pieces(s, taken, highest);
@@ -118,7 +122,6 @@ impl Strip {
             }
         }
         let mut seen = vec![false; w * h];
-        let mut kept = vec![false; w * h];
         for start in 0..w * h {
             if seen[start] || self.ink[start] < INK {
                 continue;
@@ -131,6 +134,7 @@ impl Strip {
                 x1: 0,
                 y0: h,
                 y1: 0,
+                id: self.pieces.len() as u32 + 1,
             };
             while next < area.len() {
                 let (x, y) = (area[next] % w, area[next] / w);
@@ -140,6 +144,7 @@ impl Strip {
                     x1: p.x1.max(x + 1),
                     y0: p.y0.min(y),
                     y1: p.y1.max(y + 1),
+                    id: p.id,
                 };
                 for v in y.saturating_sub(1)..(y + 2).min(h) {
                     for u in x.saturating_sub(1)..(x + 2).min(w) {
@@ -160,22 +165,27 @@ impl Strip {
                 && (width < 1.2 || height > 0.35)
                 && area.len() as f32 > 0.01 * s * s;
             if letter {
-                area.iter().for_each(|&i| kept[i] = true);
+                area.iter().for_each(|&i| self.owner[i] = p.id);
                 self.pieces.push(p);
             }
         }
         // The soft edges belong to the letters as well.
         let near = |i: usize| {
             let (x, y) = (i % w, i / w);
-            (y.saturating_sub(1)..(y + 2).min(h))
-                .any(|v| (x.saturating_sub(1)..(x + 2).min(w)).any(|u| kept[v * w + u]))
+            let mut around = (y.saturating_sub(1)..(y + 2).min(h))
+                .flat_map(|v| (x.saturating_sub(1)..(x + 2).min(w)).map(move |u| v * w + u));
+            if self.owner[i] > 0 || self.ink[i] <= 0.0 {
+                return self.owner[i];
+            }
+            around.find(|&j| self.owner[j] > 0).map_or(0, |j| self.owner[j])
         };
-        let hide: Vec<bool> = (0..w * h).map(|i| self.ink[i] > 0.0 && !near(i)).collect();
-        self.ink.iter_mut().zip(hide).filter(|p| p.1).for_each(|p| *p.0 = 0.0);
+        self.owner = (0..w * h).map(near).collect();
     }
 
-    /// Part of a text line, scaled so that the letters have the usual size.
-    fn line(&self, x0: f32, x1: f32, baseline: f32, x_height: f32) -> Line {
+    /// Some pieces of a text line, scaled so that the letters have the usual size.
+    pub(crate) fn line(&self, pieces: &[u32], x0: f32, x1: f32, baseline: f32, x_height: f32) -> Line {
+        let mut own = vec![false; self.pieces.len() + 1];
+        pieces.iter().for_each(|&i| own[i as usize] = true);
         let zoom = x_height / X_HEIGHT;
         let (above, below) = (24i32, 8i32);
         let (width, height) = (((x1 - x0) / zoom).ceil() as usize, (above + below) as usize);
@@ -183,7 +193,7 @@ impl Strip {
         for y in 0..height {
             for x in 0..width {
                 let (u0, v0) = (x0 + x as f32 * zoom, baseline + (y as i32 - above) as f32 * zoom);
-                ink[y * width + x] = self.mean(u0, u0 + zoom, v0, v0 + zoom);
+                ink[y * width + x] = self.mean(&own, u0, u0 + zoom, v0, v0 + zoom);
             }
         }
         Line {
@@ -195,12 +205,15 @@ impl Strip {
         }
     }
 
-    fn mean(&self, x0: f32, x1: f32, y0: f32, y1: f32) -> f32 {
+    fn mean(&self, own: &[bool], x0: f32, x1: f32, y0: f32, y1: f32) -> f32 {
         let mut sum = 0.0;
         for y in y0.max(0.0) as usize..(y1.max(0.0).ceil() as usize).min(self.height) {
             let share = y1.min(y as f32 + 1.0) - y0.max(y as f32);
             for x in x0.max(0.0) as usize..(x1.max(0.0).ceil() as usize).min(self.width) {
-                sum += share * (x1.min(x as f32 + 1.0) - x0.max(x as f32)) * self.ink[y * self.width + x];
+                let i = y * self.width + x;
+                if own[self.owner[i] as usize] {
+                    sum += share * (x1.min(x as f32 + 1.0) - x0.max(x as f32)) * self.ink[i];
+                }
             }
         }
         sum / ((x1 - x0) * (y1 - y0))
@@ -300,28 +313,31 @@ impl Syllable {
 }
 
 /// Text line below a staff; positions are in pixels of the strip.
-struct Row {
-    strip: usize,
-    baseline: f32,
-    chunks: Vec<Chunk>,
+pub(crate) struct Row {
+    pub(crate) strip: usize,
+    pub(crate) baseline: f32,
+    pub(crate) chunks: Vec<Chunk>,
 }
 
 /// Ink without larger gaps, usually a syllable or a word.
-struct Chunk {
-    x0: f32,
-    x1: f32,
-    line: Line,
-    hits: Vec<Hit>,
-    text: String,
+pub(crate) struct Chunk {
+    pub(crate) x0: f32,
+    pub(crate) x1: f32,
+    pub(crate) pieces: Vec<u32>,
+    pub(crate) line: Line,
+    pub(crate) hits: Vec<Hit>,
+    pub(crate) text: String,
     /// Ink that the letters explain, minus their prices.
-    gain: f32,
-    score: f32,
+    pub(crate) gain: f32,
+    pub(crate) score: f32,
+    /// How likely the text is right.
+    pub(crate) sure: f32,
     /// Is there a hyphen before the next one?
-    hyphen: bool,
+    pub(crate) hyphen: bool,
 }
 
 impl Chunk {
-    fn set(&mut self, gain: f32, hits: Vec<Hit>, font: &Font) {
+    pub(crate) fn set(&mut self, gain: f32, hits: Vec<Hit>, font: &Font) {
         self.gain = gain;
         self.score = gain / self.line.energy().max(1.0);
         self.text = hits.iter().map(|h| font.letters[h.letter].char).collect();
@@ -361,6 +377,7 @@ struct Word {
 pub(crate) fn read_text(
     level: &GrayImage,
     views: &[CleanStaff],
+    systems: &[System],
     heads: &[NoteHead],
     known: &Known,
     curves: &[Curve],
@@ -377,13 +394,23 @@ pub(crate) fn read_text(
     darken(&mut strips);
     let x = x_height(&strips, s);
     let sung: Vec<Vec<Sung>> = (0..views.len()).map(|i| events(i, views, heads, curves)).collect();
-    let mut rows: Vec<Row> = (0..strips.len())
-        .flat_map(|i| rows(&strips, i, x, &sung[strips[i].staff], s))
+    let lines: Vec<(usize, f32)> = (0..strips.len())
+        .flat_map(|i| baselines(&strips[i], x).into_iter().map(move |b| (i, b)))
         .collect();
+    let gap = word_gap(lines.iter().map(|&(i, b)| on_line(&strips[i], b, x)), x);
+    let row = |&(strip, baseline): &(usize, f32)| Row {
+        strip,
+        baseline,
+        chunks: chunks(&strips[strip], baseline, x, gap, &sung[strips[strip].staff], s),
+    };
+    let mut rows: Vec<Row> = lines.iter().map(row).collect();
     if rows.is_empty() {
         return Text::default();
     }
-    read_rows(&strips, &mut rows, x);
+    let system: Vec<usize> = (0..views.len())
+        .map(|i| systems.iter().position(|y| y.staves.contains(&i)).unwrap_or(usize::MAX))
+        .collect();
+    read_rows(&strips, &mut rows, x, &system);
     let typical = typical(&rows);
     let mut verses = vec![0; views.len()];
     let mut lines = Vec::new();
@@ -395,17 +422,19 @@ pub(crate) fn read_text(
         if !r.is_sung(&places, &sung[staff], typical) {
             continue;
         }
-        // The number of the verse
-        let number = usize::from(places[0].is_none() && words[0].text.chars().count() <= 3);
+        // The number of the verse, also in brackets
+        let first = &words[0].text;
+        let label = first.ends_with(')') || first.chars().count() <= 3;
+        let number = usize::from(places[0].is_none() && label);
         let word = |c: &&Chunk| Word {
             x0: c.x0,
             x1: c.x1,
             // No syllable begins like that, but a W can look like it.
             text: c.text.replace("Vv", "W").replace("vv", "w"),
-            score: ((c.score - UNSURE) / (SURE - UNSURE)).clamp(0.0, 1.0),
+            score: c.sure,
             hyphen: c.hyphen,
         };
-        let words: Vec<Word> = words[number..].iter().map(word).collect();
+        let words = joined(words[number..].iter().map(word).collect(), 0.7 * x);
         if !words.is_empty() {
             lines.push(TextLine {
                 staff,
@@ -417,6 +446,31 @@ pub(crate) fn read_text(
         }
     }
     Text { x_height: x, lines }
+}
+
+/// Adds single consonants to the syllable that they were torn from, and removes them if there is none.
+fn joined(words: Vec<Word>, near: f32) -> Vec<Word> {
+    let torn = |w: &Word| {
+        let vowel = |c: char| "aeiouyäöüáàâéèêíìóòúùœæ".contains(c.to_ascii_lowercase()) || "ÄÖÜ".contains(c);
+        let short = w.text.chars().filter(|c| c.is_alphabetic()).count() <= 2;
+        let single = w.text.trim_matches(|c: char| !c.is_alphabetic()) == "i";
+        short && !w.text.contains('’') && (single || !w.text.chars().any(vowel))
+    };
+    let mut out: Vec<Word> = Vec::new();
+    for w in words {
+        let part = torn(&w);
+        match out.last_mut() {
+            Some(last) if (part || torn(last)) && !last.hyphen && w.x0 - last.x1 < near => {
+                let (a, b) = (last.x1 - last.x0, w.x1 - w.x0);
+                last.score = (last.score * a + w.score * b) / (a + b);
+                last.text += &w.text;
+                (last.x1, last.hyphen) = (w.x1, w.hyphen);
+            }
+            _ => out.push(w),
+        }
+    }
+    out.retain(|w| !torn(w));
+    out
 }
 
 impl Text {
@@ -519,10 +573,6 @@ fn find_notes(syllables: &mut [Syllable], views: &[CleanStaff], sung: &[Vec<Sung
         }
     }
 }
-
-/// The explained share of the ink at which a reading is certainly wrong and right.
-const UNSURE: f32 = 0.2;
-const SURE: f32 = 0.75;
 
 /// Notes of a staff that are closer together begin at the same time, in staff spacings.
 const SAME_TIME: f32 = 0.9;
@@ -683,11 +733,10 @@ fn x_height(strips: &[Strip], s: f32) -> f32 {
     candidates.max_by(|&a, &b| near(a).total_cmp(&near(b))).unwrap_or(s)
 }
 
-/// The text lines of a strip from top to bottom.
-fn rows(strips: &[Strip], index: usize, x: f32, events: &[Sung], s: f32) -> Vec<Row> {
+/// The baselines of the text lines of a strip from top to bottom.
+fn baselines(strip: &Strip, x: f32) -> Vec<f32> {
     /// Letters that stand on the baseline.
     const MIN_LETTERS: usize = 3;
-    let strip = &strips[index];
     let small = |p: &&Piece| (0.8 * x..1.2 * x).contains(&p.height()) && p.width() < 6.0 * x;
     let tall = |p: &&Piece| (1.2 * x..2.0 * x).contains(&p.height()) && p.width() < 6.0 * x;
     // How many letters stand on each row of pixels.
@@ -711,22 +760,11 @@ fn rows(strips: &[Strip], index: usize, x: f32, events: &[Sung], s: f32) -> Vec<
         }
     }
     kept.sort_by(f32::total_cmp);
-    kept.into_iter()
-        .map(|baseline| Row {
-            strip: index,
-            baseline,
-            chunks: chunks(strip, baseline, x, events, s),
-        })
-        .collect()
+    kept
 }
 
-/// Splits a text line at its gaps and hyphens.
-fn chunks(strip: &Strip, baseline: f32, x: f32, events: &[Sung], s: f32) -> Vec<Chunk> {
-    /// Gap between words in x-heights. That between letters is up to 0.2.
-    const GAP: f32 = 0.36;
-    /// The same if the words belong to different notes, and how close they have to be to these, in staff spacings.
-    const SMALL_GAP: f32 = 0.22;
-    const NEAR: f32 = 0.6;
+/// The pieces of a text line from left to right.
+fn on_line(strip: &Strip, baseline: f32, x: f32) -> Vec<Piece> {
     let own = |p: &&Piece| {
         let (top, bottom) = (p.y0 as f32 - baseline, p.y1 as f32 - baseline);
         let middle = (top + bottom) / 2.0;
@@ -734,6 +772,37 @@ fn chunks(strip: &Strip, baseline: f32, x: f32, events: &[Sung], s: f32) -> Vec<
     };
     let mut pieces: Vec<Piece> = strip.pieces.iter().filter(own).copied().collect();
     pieces.sort_by_key(|p| p.x0);
+    pieces
+}
+
+/// The smallest gap between words, in x-heights: only few gaps are about as wide, those between letters are smaller.
+fn word_gap(lines: impl Iterator<Item = Vec<Piece>>, x: f32) -> f32 {
+    const USUAL: f32 = 0.34;
+    /// Price of a gap that is larger or smaller by one x-height.
+    const PRICE: f32 = 20.0;
+    const NEAR: f32 = 0.06;
+    let mut gaps: Vec<f32> = Vec::new();
+    for line in lines {
+        let mut end = None;
+        for p in line {
+            gaps.extend(end.map(|e: usize| (p.x0 as f32 - e as f32) / x));
+            end = end.max(Some(p.x1));
+        }
+    }
+    let price = |gap: f32| {
+        let near: f32 = gaps.iter().map(|g| (1.0 - (g - gap).abs() / NEAR).max(0.0)).sum();
+        near + PRICE * (gap - USUAL).abs()
+    };
+    let all = (0..=8).map(|i| 0.24 + 0.02 * i as f32);
+    all.min_by(|a, b| price(*a).total_cmp(&price(*b))).unwrap_or(USUAL)
+}
+
+/// Splits a text line at its gaps and hyphens.
+fn chunks(strip: &Strip, baseline: f32, x: f32, gap: f32, events: &[Sung], s: f32) -> Vec<Chunk> {
+    /// Smallest gap if the words belong to different notes, in x-heights, and how close they have to be to these, in staff spacings.
+    const SMALL_GAP: f32 = 0.22;
+    const NEAR: f32 = 0.6;
+    let pieces = on_line(strip, baseline, x);
     let flat = |p: &Piece| {
         let middle = baseline - (p.y0 + p.y1) as f32 / 2.0;
         p.height() < 0.4 * x && p.width() > 1.4 * p.height() && (0.2 * x..0.8 * x).contains(&middle)
@@ -754,7 +823,7 @@ fn chunks(strip: &Strip, baseline: f32, x: f32, events: &[Sung], s: f32) -> Vec<
                 continue;
             }
         }
-        if p.x0 as f32 - end > GAP * x {
+        if p.x0 as f32 - end > gap * x {
             groups.push((Vec::new(), false));
         }
         end = end.max(p.x1 as f32);
@@ -791,183 +860,19 @@ fn chunks(strip: &Strip, baseline: f32, x: f32, events: &[Sung], s: f32) -> Vec<
         .into_iter()
         .map(|(g, hyphen)| {
             let (x0, x1) = (g[0].x0 as f32, g.iter().map(|p| p.x1).max().unwrap_or(0) as f32);
+            let pieces: Vec<u32> = g.iter().map(|p| p.id).collect();
             Chunk {
                 x0,
                 x1,
-                line: strip.line(x0 - 0.25 * x, x1 + 0.25 * x, baseline, x),
+                line: strip.line(&pieces, x0 - 0.25 * x, x1 + 0.25 * x, baseline, x),
+                pieces,
                 hits: Vec::new(),
                 text: String::new(),
                 gain: 0.0,
                 score: 0.0,
+                sure: 0.0,
                 hyphen,
             }
         })
         .collect()
-}
-
-/// Reads all chunks: first finds the font, then learns the shapes of the letters from the page. `x` is the x-height.
-fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32) {
-    /// Chunks that decide on the font.
-    const SAMPLES: usize = 14;
-    /// The shapes of the letters are learned from the page between them.
-    const ROUNDS: usize = 3;
-    let cut = |r: &Row, c: &Chunk, x: f32| {
-        let mut line = strips[r.strip].line(c.x0 - 0.35 * x, c.x1 + 0.35 * x, r.baseline, x);
-        line.sharpen();
-        line
-    };
-    let long: Vec<(&Row, &Chunk)> = rows
-        .iter()
-        .flat_map(|r| r.chunks.iter().map(move |c| (r, c)))
-        .filter(|(_, c)| (2.0 * x..9.0 * x).contains(&(c.x1 - c.x0)))
-        .collect();
-    let sample: Vec<(&Row, &Chunk)> = long
-        .iter()
-        .step_by(long.len().div_ceil(SAMPLES).max(1))
-        .copied()
-        .collect();
-    let all = fonts(); // How far the samples are above or below their baselines is the same for all fonts.
-    let mut heights: Vec<Option<i32>> = vec![None; sample.len()];
-    let mut explained = |font: &Font, x: f32| {
-        let one = |(&(r, c), dy): (&(&Row, &Chunk), &mut Option<i32>)| {
-            let line = cut(r, c, x);
-            let gain = match *dy {
-                Some(dy) => read(&line, font, dy).0,
-                None => {
-                    let (gain, found, _) = read_level(&line, font);
-                    *dy = Some(found);
-                    gain
-                }
-            };
-            gain / line.energy().max(1.0)
-        };
-        sample.iter().zip(&mut heights).map(one).sum::<f32>()
-    };
-    // The width matters more than the font.
-    let make = |f: usize, width: f32, edge: f32, bold: f32| printed(&stretched(&all[f], width), edge, bold);
-    let mut best = (f32::MIN, (0, 1.0, 0.2, 1.25, x));
-    let mut attempt = |f: usize, width: f32, edge: f32, bold: f32, x: f32| {
-        let score = explained(&Font::new(make(f, width, edge, bold)), x);
-        if score > best.0 {
-            best = (score, (f, width, edge, bold, x));
-        }
-        best.1
-    };
-    // The edges are soft, so that pieces are a bit higher than the letters.
-    let x = 0.95 * x;
-    let mut now = (0, 1.0, 0.4, 1.25, x);
-    for f in 0..all.len() {
-        for width in [0.72, 0.82, 0.92, 1.03] {
-            now = attempt(f, width, 0.4, 1.25, x);
-        }
-    }
-    // Letters that touch each other can be taken for higher ones.
-    for height in [0.74, 0.83, 0.93, 1.07, 1.16] {
-        now = attempt(now.0, now.1, now.2, now.3, height * x);
-    }
-    for f in 0..all.len() {
-        now = attempt(f, now.1, now.2, now.3, now.4);
-    }
-    for (edge, bold) in [(0.2, 1.0), (0.2, 1.3), (0.4, 1.0), (0.4, 1.6), (0.7, 1.3), (0.7, 1.7)] {
-        now = attempt(now.0, now.1, edge, bold, now.4);
-    }
-    for step in [0.08, 0.04] {
-        for (dw, dx) in [(step, 0.0), (-step, 0.0), (0.0, step), (0.0, -step)] {
-            now = attempt(now.0, now.1 * (1.0 + dw), now.2, now.3, now.4 * (1.0 + dx));
-        }
-    }
-    let (f, width, edge, bold, x) = now;
-    let letters = make(f, width, edge, bold);
-    let mut font = Font::new(letters.clone());
-    let lines: Vec<Vec<Line>> = rows
-        .iter()
-        .map(|r| r.chunks.iter().map(|c| cut(r, c, x)).collect())
-        .collect();
-    for (r, lines) in rows.iter_mut().zip(lines) {
-        for (c, line) in r.chunks.iter_mut().zip(lines) {
-            c.line = line;
-        }
-    }
-    for round in 0..ROUNDS {
-        for c in rows.iter_mut().flat_map(|r| &mut r.chunks) {
-            if round == 0 {
-                c.line.dy = read_level(&c.line, &font).1;
-            }
-            let (gain, hits) = read(&c.line, &font, c.line.dy);
-            c.set(gain, hits, &font);
-        }
-        let typical = typical(rows);
-        prefer_known(rows, &font, typical);
-        if round + 1 < ROUNDS {
-            let good = rows.iter().flat_map(|r| &r.chunks).filter(|c| c.score > 0.75 * typical);
-            font = font.adapted(
-                &letters,
-                &good.map(|c| (&c.line, c.hits.as_slice())).collect::<Vec<_>>(),
-            );
-        }
-    }
-}
-
-/// The median of the scores.
-fn typical(rows: &[Row]) -> f32 {
-    let mut scores: Vec<f32> = rows.iter().flat_map(|r| &r.chunks).map(|c| c.score).collect();
-    scores.sort_by(f32::total_cmp);
-    scores.get(scores.len() / 2).copied().unwrap_or(0.0)
-}
-
-/// Syllables that occur in many songs, or several times on the page, are more likely than others.
-fn prefer_known(rows: &mut [Row], font: &Font, typical: f32) {
-    /// They may explain so much less ink.
-    const BONUS: f32 = 3.0;
-    let mut index: HashMap<char, usize> = HashMap::new();
-    for (i, l) in font.letters.iter().enumerate() {
-        index.entry(l.char).or_insert(i);
-    }
-    let spelled = |text: &str| -> Option<Vec<usize>> { text.chars().map(|c| index.get(&c).copied()).collect() };
-    let mut texts: BTreeMap<Vec<usize>, f32> = BTreeMap::new();
-    let mut add = |text: &str, bonus: f32| {
-        let mut chars = text.chars();
-        let Some(first) = chars.next() else { return };
-        for first in [first.to_lowercase().next(), first.to_uppercase().next()]
-            .into_iter()
-            .flatten()
-        {
-            if let Some(t) = spelled(&format!("{first}{}", chars.as_str())) {
-                texts.entry(t).or_insert(bonus);
-            }
-        }
-    };
-    known_syllables().for_each(|t| add(&t.replace('\'', "’"), BONUS));
-    let core = |t: &str| t.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    for c in rows.iter().flat_map(|r| &r.chunks).filter(|c| c.score > 0.9 * typical) {
-        *counts.entry(core(&c.text)).or_default() += 1;
-    }
-    counts.iter().filter(|c| *c.1 >= 3).for_each(|c| add(c.0, BONUS / 3.0));
-    let mark = |c: char| index.get(&c).copied();
-    let marks: Vec<usize> = [',', '.', '!', ';', ':', '?'].into_iter().filter_map(mark).collect();
-    for c in rows.iter_mut().flat_map(|r| &mut r.chunks) {
-        // Keep the punctuation that was read.
-        let end = c.hits.last().map(|h| h.letter).filter(|l| marks.contains(l));
-        // No other text explains more ink than the one that was read, so nothing is better if that is known.
-        let own = spelled(&c.text).unwrap_or_default();
-        let without_end = &own[..own.len() - usize::from(end.is_some() && !own.is_empty())];
-        if [&own, without_end].iter().any(|t| texts.get(*t) == Some(&BONUS)) {
-            let hits = std::mem::take(&mut c.hits);
-            c.set(c.gain + BONUS, hits, font);
-            continue;
-        }
-        // The same text with and without its end comes one after the other, which saves time.
-        let all: Vec<(Vec<usize>, f32)> = texts
-            .iter()
-            .flat_map(|(t, b)| {
-                let longer = end.map(|end| t.iter().copied().chain([end]).collect());
-                [Some(t.clone()), longer].into_iter().flatten().map(move |t| (t, *b))
-            })
-            .collect();
-        let all = all.iter().map(|(t, b)| (t.as_slice(), *b));
-        if let Some((gain, hits)) = read_as(&c.line, font, all).filter(|r| r.0 > c.gain) {
-            c.set(gain, hits, font);
-        }
-    }
 }

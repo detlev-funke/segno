@@ -10,9 +10,28 @@ pub struct Letter {
     pub width: usize,
     pub height: usize,
     pub ink: Vec<f32>,
+    pub font: u8,
+    /// Only for the beginning of a line, see [`Shapes`].
+    pub initial: bool,
+    /// Which place of the dots of an umlaut it has, 0 for that in the font.
+    pub(crate) dots: u8,
 }
 
 impl Letter {
+    /// `top`: height of the first row above the baseline.
+    pub(crate) fn new(char: char, top: i32, width: usize, ink: Vec<f32>) -> Letter {
+        Letter {
+            char,
+            top,
+            width,
+            height: ink.len() / width.max(1),
+            ink,
+            font: 0,
+            initial: false,
+            dots: 0,
+        }
+    }
+
     pub(crate) fn energy(&self) -> f32 {
         self.ink.iter().map(|v| v * v).sum()
     }
@@ -48,7 +67,15 @@ impl Letter {
             width: narrow.width,
             height,
             ink,
+            ..self.clone()
         }
+    }
+
+    /// Share of the ink above the small letters.
+    fn upper(&self) -> f32 {
+        let above = (self.top - X_HEIGHT as i32 - 2).max(0) as usize * self.width;
+        let sum = |ink: &[f32]| ink.iter().map(|v| v.max(0.0)).sum::<f32>();
+        sum(&self.ink[..above.min(self.ink.len())]) / sum(&self.ink).max(0.01)
     }
 
     /// Wider or narrower, with the same height.
@@ -105,6 +132,9 @@ fn decode(data: &[u8]) -> Vec<Vec<Letter>> {
             width,
             height,
             ink: (0..width * height).map(pixel).collect(),
+            font: head[0],
+            initial: false,
+            dots: 0,
         });
         i += (width * height).div_ceil(2);
     }
@@ -196,7 +226,7 @@ impl Language {
         let mut pairs = vec![0.0f32; n * n];
         let mut single = vec![1.0f32; n];
         let mut before = 0;
-        for c in include_str!("syllables.txt").chars() {
+        for c in SYLLABLES.iter().flat_map(|t| t.chars()) {
             let k = class(c);
             if before != 0 || k != 0 {
                 pairs[before * n + k] += 1.0;
@@ -218,11 +248,12 @@ impl Language {
     }
 
     /// How unusual a letter is after another one; it has to explain so much more ink.
-    fn price(&self, before: Option<char>, c: Option<char>) -> f32 {
+    fn price(&self, before: Option<(char, usize)>, c: Option<(char, usize)>) -> f32 {
         const PRICE: f32 = 0.2;
         const WEIGHT: f32 = 1.3;
         let n = CLASSES.chars().count();
-        let of = |c: Option<char>| c.map_or(0, class);
+        let pair = (before.map_or(0, |b| b.1), c.map_or(0, |c| c.1));
+        let (before, c) = (before.map(|b| b.0), c.map(|c| c.0));
         let first = before.is_none_or(|b| !b.is_alphanumeric());
         let inside = before.is_some_and(|b| !b.is_alphabetic() && !"’'(„“".contains(b));
         let extra = match c {
@@ -230,16 +261,15 @@ impl Language {
             // Punctuation and numbers end a word.
             Some(c) if c.is_alphabetic() && inside => 25.0,
             // Looks like a small l in many fonts.
-            Some('I') => 12.0,
+            Some('I') if first => 12.0,
             Some('A'..='Z' | 'Ä' | 'Ö' | 'Ü') if first => 0.5,
-            Some('A'..='Z' | 'Ä' | 'Ö' | 'Ü') => 9.0,
+            Some('A'..='Z' | 'Ä' | 'Ö' | 'Ü') => 20.0,
             Some('a'..='z' | 'ä' | 'ö' | 'ü' | 'ß') => 0.0,
             Some('.' | ',') => 1.0,
             Some('!' | ':' | ';' | '?' | '’') => 5.0,
             Some('0'..='9') if first => 7.0,
             Some(_) => 15.0,
         };
-        let pair = (of(before), of(c));
         // Several punctuation marks, or one alone
         let cost = if pair == (0, 0) {
             1.0
@@ -252,7 +282,10 @@ impl Language {
 
 /// How much ink the letter explains at each column where it can begin.
 fn gains(line: &Line, letter: &Letter, dy: i32) -> Vec<f32> {
+    /// Columns where the first letter can begin.
+    const BEGIN: usize = 8;
     let n = (line.width + 1).saturating_sub(letter.width);
+    let n = if letter.initial { n.min(BEGIN) } else { n };
     let mut out = vec![-letter.energy(); n];
     for (r, row) in letter.ink.chunks(letter.width).enumerate().filter(|_| n > 0) {
         let y = line.baseline + dy - letter.top + r as i32;
@@ -288,26 +321,32 @@ impl Font {
         let shared = std::array::from_fn(|o| {
             letters
                 .iter()
-                .flat_map(|a| letters.iter().map(move |b| shared(a, b, o + 1)))
+                .flat_map(|a| {
+                    letters
+                        .iter()
+                        .map(move |b| if b.initial { 0.0 } else { shared(a, b, o + 1) })
+                })
                 .collect()
         });
         let language = Language::new();
-        let price = |a: Option<&Letter>, b: Option<&Letter>| language.price(a.map(|l| l.char), b.map(|l| l.char));
+        let known: Vec<(char, usize)> = letters.iter().map(|l| (l.char, class(l.char))).collect();
+        let price = |a: Option<usize>, b: Option<usize>| language.price(a.map(|a| known[a]), b.map(|b| known[b]));
+        let all = 0..letters.len();
         Font {
             shared,
-            follows: letters
-                .iter()
-                .flat_map(|a| letters.iter().map(move |b| (a, b)))
+            follows: all
+                .clone()
+                .flat_map(|a| all.clone().map(move |b| (a, b)))
                 .map(|(a, b)| price(Some(a), Some(b)))
                 .collect(),
-            first: letters.iter().map(|l| price(None, Some(l))).collect(),
-            last: letters.iter().map(|l| price(Some(l), None)).collect(),
+            first: all.clone().map(|l| price(None, Some(l))).collect(),
+            last: all.map(|l| price(Some(l), None)).collect(),
             letters,
         }
     }
 
     /// The same letters with the shapes that they have on the page, as far as they were read often enough.
-    pub fn adapted(&self, built_in: &[Letter], read: &[(&Line, &[Hit])]) -> Font {
+    pub fn adapted(&self, built_in: &[Letter], read: &[(&Line, &[Hit])]) -> Vec<Letter> {
         /// Weight of the built-in shape compared to one letter of the page.
         const BUILT_IN: f32 = 5.0;
         const MIN_COUNT: usize = 3;
@@ -338,27 +377,22 @@ impl Font {
                 ..l.clone()
             })
         };
-        let mut medians: Vec<Option<Letter>> = self.letters.iter().zip(&samples).map(median).collect();
-        // The same print read as two different letters: only the more similar one is right.
-        let fit: Vec<f32> = built_in
-            .iter()
-            .zip(&medians)
-            .map(|(l, m)| m.as_ref().map_or(0.0, |m| 1.0 - difference(l, m)))
-            .collect();
-        let mut wrong: Vec<usize> = Vec::new();
-        for a in 0..medians.len() {
-            for b in a + 1..medians.len() {
-                if let (Some(p), Some(q)) = (&medians[a], &medians[b])
-                    && difference(p, q) < 0.4 * difference(&built_in[a], &built_in[b])
-                {
-                    let loser = if fit[a] < fit[b] { a } else { b };
-                    wrong.push(loser);
-                }
-            }
-        }
-        wrong.into_iter().for_each(|i| medians[i] = None);
+        let medians: Vec<Option<Letter>> = self.letters.iter().zip(&samples).map(median).collect();
+        let checked = |built_in: &[Letter]| -> Vec<Option<Letter>> {
+            let wrong = misread(&medians, built_in);
+            let keep = |(m, wrong): (&Option<Letter>, bool)| m.clone().filter(|_| !wrong);
+            medians.iter().zip(wrong).map(keep).collect()
+        };
+        // All letters are printed in the same way, also those that are not known yet.
+        let first = checked(built_in);
+        let style = Style::new(built_in.iter().zip(&first).filter_map(|(l, m)| Some((l, m.as_ref()?))));
+        let built_in: Vec<Letter> = built_in.iter().map(|l| style.print(l)).collect();
+        let built_in = built_in.as_slice();
+        let medians = checked(built_in);
         let adapt = |((l, own), m): ((&Letter, &Vec<Vec<f32>>), &Option<Letter>)| {
-            let Some(m) = m else { return l.clone() };
+            let Some(m) = m else {
+                return with_marks(l, &medians, built_in);
+            };
             let n = own.len() as f32;
             let mix = |(m, l): (&f32, &f32)| (n * m + BUILT_IN * l) / (n + BUILT_IN);
             Letter {
@@ -366,7 +400,221 @@ impl Font {
                 ..l.clone()
             }
         };
-        Font::new(built_in.iter().zip(&samples).zip(&medians).map(adapt).collect())
+        built_in.iter().zip(&samples).zip(&medians).map(adapt).collect()
+    }
+}
+
+/// Which letters were learned from other letters. `medians`: what they look like on the page.
+fn misread(medians: &[Option<Letter>], built_in: &[Letter]) -> Vec<bool> {
+    // The same print read as two different letters: only the more similar one is right.
+    let fit: Vec<f32> = built_in
+        .iter()
+        .zip(medians)
+        .map(|(l, m)| m.as_ref().map_or(0.0, |m| 1.0 - difference(l, m)))
+        .collect();
+    // A letter that was misread everywhere looks like another one now.
+    let changed = |a: usize| {
+        let Some(m) = &medians[a] else { return false };
+        // Capitals that were small letters, or a vowel with dots
+        if (m.upper() - built_in[a].upper()).abs() > (0.4 * built_in[a].upper()).max(0.06) {
+            return true;
+        }
+        let own = difference(m, &built_in[a]);
+        let other = |(b, l): (usize, &Letter)| {
+            l.char != built_in[a].char
+                && difference(m, l) < own - 0.02
+                && medians[b]
+                    .as_ref()
+                    .is_none_or(|o| difference(m, o) < own.min(0.5 * difference(&built_in[a], l)))
+        };
+        built_in.iter().enumerate().any(other)
+    };
+    let mut wrong: Vec<bool> = (0..medians.len()).map(changed).collect();
+    for a in 0..medians.len() {
+        for b in a + 1..medians.len() {
+            if let (Some(p), Some(q)) = (&medians[a], &medians[b])
+                && difference(p, q) < 0.4 * difference(&built_in[a], &built_in[b])
+            {
+                let loser = if fit[a] < fit[b] { a } else { b };
+                wrong[loser] = true;
+            }
+        }
+    }
+    wrong
+}
+
+/// How the shapes of a font differ from the print on the page: a small filter for thickness, blur and darkness.
+struct Style([f32; Style::SIZE]);
+
+impl Style {
+    const RADIUS: i32 = 2;
+    const WIDTH: usize = 2 * Style::RADIUS as usize + 1;
+    const SIZE: usize = Style::WIDTH * Style::WIDTH;
+
+    /// The surroundings of a pixel.
+    fn around(l: &Letter, i: usize) -> [f32; Style::SIZE] {
+        let (x, y) = ((i % l.width) as i32, (i / l.width) as i32);
+        std::array::from_fn(|k| {
+            let u = x + (k % Style::WIDTH) as i32 - Style::RADIUS;
+            let v = y + (k / Style::WIDTH) as i32 - Style::RADIUS;
+            let inside = (0..l.width as i32).contains(&u) && (0..l.height as i32).contains(&v);
+            if inside {
+                l.ink[v as usize * l.width + u as usize]
+            } else {
+                0.0
+            }
+        })
+    }
+
+    /// The filter that turns the first letters into the second ones with the smallest squared error.
+    fn new<'a>(pairs: impl Iterator<Item = (&'a Letter, &'a Letter)>) -> Style {
+        /// Weight of the unchanged shapes, in pixels.
+        const STRENGTH: f32 = 20.0;
+        const N: usize = Style::SIZE;
+        let mut a = [[0.0f32; N + 1]; N];
+        for (i, row) in a.iter_mut().enumerate() {
+            row[i] = STRENGTH;
+            row[N] = if i == N / 2 { STRENGTH } else { 0.0 };
+        }
+        for (from, to) in pairs {
+            // The neighbors reach into the outer columns.
+            let inner = (0..from.ink.len()).filter(|i| (HALO..from.width - HALO).contains(&(i % from.width)));
+            for i in inner {
+                let v = Style::around(from, i);
+                for (row, p) in a.iter_mut().zip(v) {
+                    row[..N].iter_mut().zip(v).for_each(|(r, q)| *r += p * q);
+                    row[N] += p * to.ink[i];
+                }
+            }
+        }
+        for i in 0..N {
+            let pivot = a[i];
+            for (_, row) in a.iter_mut().enumerate().filter(|r| r.0 != i) {
+                let factor = row[i] / pivot[i];
+                row.iter_mut().zip(pivot).for_each(|(r, p)| *r -= factor * p);
+            }
+        }
+        Style(std::array::from_fn(|i| a[i][N] / a[i][i]))
+    }
+
+    fn print(&self, l: &Letter) -> Letter {
+        let pixel = |i: usize| Style::around(l, i).iter().zip(self.0).map(|(v, w)| v * w).sum();
+        Letter {
+            ink: (0..l.ink.len()).map(pixel).collect(),
+            ..l.clone()
+        }
+    }
+}
+
+const VOWELS: [(char, char); 3] = [('ä', 'a'), ('ö', 'o'), ('ü', 'u')];
+
+/// Umlauts are rare, but below their dots they look like the vowel, whose shape on the page may be known.
+fn with_marks(letter: &Letter, known: &[Option<Letter>], built_in: &[Letter]) -> Letter {
+    let vowel = VOWELS.iter().find(|v| v.0 == letter.char).map(|v| v.1);
+    let own = built_in.iter().position(|l| Some(l.char) == vowel);
+    let Some(base) = own.and_then(|i| known[i].as_ref()) else {
+        return letter.clone();
+    };
+    let shift = (base.width as i32 - letter.width as i32) / 2;
+    let mut out = letter.clone();
+    for (i, ink) in out.ink.iter_mut().enumerate() {
+        let x = (i % letter.width) as i32 + shift;
+        let y = base.top - letter.top + (i / letter.width) as i32;
+        // The rows around the vowel are only its light surroundings.
+        if y >= HALO as i32 && y < base.height as i32 && (0..base.width as i32).contains(&x) {
+            *ink = base.ink[y as usize * base.width + x as usize];
+        }
+    }
+    out
+}
+
+/// The built-in letters as the page shows them. The height of capitals and of the dots of umlauts differs from font to
+/// font, and they are too rare to be learned. So there are several shapes of them, until it is known which ones fit.
+pub struct Shapes {
+    pub letters: Vec<Letter>,
+}
+
+/// The dots of an umlaut may be up to so many pixels lower and further apart than in the font.
+const LOWER: usize = 4;
+const WIDER: usize = 3;
+
+impl Shapes {
+    /// `print` turns the letters of a font into those of the page.
+    pub fn new(fonts: &[Vec<Letter>], font: usize, print: impl Fn(&[Letter]) -> Vec<Letter>) -> Shapes {
+        let mut letters = print(&fonts[font]);
+        for (umlaut, vowel) in VOWELS {
+            let find = |c: char| letters.iter().find(|l| l.char == c);
+            let (Some(l), Some(v)) = (find(umlaut), find(vowel)) else {
+                continue;
+            };
+            // The first row of the vowel itself
+            let end = (l.top - v.top) as usize + HALO;
+            let other = |lower: usize, wider: usize| {
+                let mut dots = l.ink[..(end - lower) * l.width].to_vec();
+                for row in dots.chunks_mut(l.width) {
+                    let middle = l.width / 2;
+                    row[..middle].rotate_left(wider);
+                    row[middle..].rotate_right(wider);
+                }
+                dots.extend(&l.ink[end * l.width..]);
+                Letter {
+                    top: l.top - lower as i32,
+                    height: l.height - lower,
+                    ink: dots,
+                    dots: (lower + LOWER * wider) as u8,
+                    ..l.clone()
+                }
+            };
+            let all = (0..LOWER).flat_map(|lower| (0..WIDER).map(move |wider| (lower, wider)));
+            let fits = |p: &(usize, usize)| *p != (0, 0) && p.0 + 2 * HALO < end && 2 * p.1 + 2 * HALO < l.width;
+            let more: Vec<Letter> = all.filter(fits).map(|(a, b)| other(a, b)).collect();
+            letters.extend(more);
+        }
+        for (_, other) in fonts.iter().enumerate().filter(|f| f.0 != font) {
+            let rare = |l: &&Letter| l.char.is_uppercase() || l.char == 'j';
+            let rare: Vec<Letter> = other.iter().filter(rare).cloned().collect();
+            letters.extend(print(&rare).into_iter().map(|l| Letter { initial: true, ..l }));
+        }
+        Shapes { letters }
+    }
+
+    /// Keeps only the shapes that explain most; `font` holds the learned letters. The shapes of umlauts can only be
+    /// told apart once the vowels are known.
+    pub fn choose(&mut self, learned: &mut Vec<Letter>, hits: &[&[Hit]], umlauts: bool) {
+        let mut gain = vec![0.0; self.letters.len()];
+        hits.iter()
+            .flat_map(|h| h.iter())
+            .for_each(|h| gain[h.letter] += h.gain);
+        let sum = |of: &dyn Fn(&Letter) -> bool| -> f32 {
+            let own = self.letters.iter().zip(&gain).filter(|l| of(l.0));
+            own.map(|l| l.1).sum()
+        };
+        let is_umlaut = |l: &Letter| VOWELS.iter().any(|v| v.0 == l.char);
+        let fonts: Vec<f32> = (0..=u8::MAX)
+            .map(|f| sum(&|l| l.font == f && l.char.is_uppercase()))
+            .collect();
+        let dots: Vec<f32> = (0..LOWER * WIDER)
+            .map(|d| sum(&|l| is_umlaut(l) && l.dots as usize == d))
+            .collect();
+        let keep = |i: usize| {
+            let l = &self.letters[i];
+            let mut same = (0..gain.len()).filter(|&k| self.letters[k].char == l.char);
+            if is_umlaut(l) {
+                let (own, most) = (dots[l.dots as usize], dots.iter().copied().fold(0.0, f32::max));
+                !umlauts || own >= most && (own > 0.0 || l.dots == 0)
+            } else {
+                // Of capitals that were never read, those of the font that fits the others best.
+                let value = |k: usize| (gain[k], fonts[self.letters[k].font as usize]);
+                same.all(|k| k == i || value(k) < value(i) || value(k) == value(i) && k > i)
+            }
+        };
+        let kept: Vec<bool> = (0..gain.len()).map(keep).collect();
+        let filter = |letters: &mut Vec<Letter>| {
+            let mut i = 0..;
+            letters.retain(|_| i.next().is_some_and(|i: usize| kept[i]));
+        };
+        filter(learned);
+        filter(&mut self.letters);
     }
 }
 
@@ -426,7 +674,7 @@ pub fn read(line: &Line, font: &Font, dy: i32) -> (f32, Vec<Hit>) {
     for end in 1..=line.width {
         for (i, l) in letters.iter().enumerate() {
             let Some(x) = end.checked_sub(l.width) else { continue };
-            let gain = gains[i][x];
+            let gain = gains[i].get(x).copied().unwrap_or(0.0);
             if gain <= 0.0 {
                 continue;
             }
@@ -438,8 +686,10 @@ pub fn read(line: &Line, font: &Font, dy: i32) -> (f32, Vec<Hit>) {
                     best = (total, Some(k));
                 }
             };
-            open[x].iter().for_each(|&k| try_after(k, 0.0));
-            for o in 1..=OVERLAP.min(l.width - 1) {
+            if !l.initial {
+                open[x].iter().for_each(|&k| try_after(k, 0.0));
+            }
+            for o in 1..=if l.initial { 0 } else { OVERLAP.min(l.width - 1) } {
                 for &k in &ending[x + o] {
                     try_after(k, font.shared[o - 1][nodes[k].letter * n + i]);
                 }
@@ -463,7 +713,11 @@ pub fn read(line: &Line, font: &Font, dy: i32) -> (f32, Vec<Hit>) {
         all.sort_by(by_total);
         let mut kept: Vec<usize> = Vec::with_capacity(KEPT);
         for k in all {
-            if kept.len() < KEPT && kept.iter().all(|&o| nodes[o].letter != nodes[k].letter) {
+            if kept.len() < KEPT
+                && kept
+                    .iter()
+                    .all(|&o| letters[nodes[o].letter].char != letters[nodes[k].letter].char)
+            {
                 kept.push(k);
             }
         }
@@ -528,24 +782,26 @@ pub fn printed(letters: &[Letter], edge: f32, bold: f32) -> Vec<Letter> {
     letters.iter().map(blur).collect()
 }
 
-/// Reads the line as one of the given texts, each with a bonus: the best of them, if any of them explains it. The gain
-/// includes the bonus.
+/// Reads the line as one of the given texts, each with a bonus, which is included in the gain: the `count` best ones that
+/// explain anything.
 pub fn read_as<'a>(
     line: &Line,
     font: &Font,
     texts: impl Iterator<Item = (&'a [usize], f32)>,
-) -> Option<(f32, Vec<Hit>)> {
+    count: usize,
+) -> Vec<(f32, Vec<Hit>)> {
     let gains: Vec<Vec<f32>> = font.letters.iter().map(|l| gains(line, l, line.dy)).collect();
     let n = font.letters.len();
     // For each letter of the last text and each column: the best total if the letter begins there, and where the one
     // before begins. Texts with the same beginning share it.
     let mut tables: Vec<Vec<(f32, usize)>> = Vec::new();
     let mut last_text: &[usize] = &[];
-    let place = |(text, bonus): (&'a [usize], f32)| -> Option<(f32, Vec<Hit>)> {
+    let mut out: Vec<(f32, Vec<Hit>)> = Vec::new();
+    for (text, bonus) in texts {
         let width = |k: usize| font.letters[text[k]].width;
         let all: usize = (0..text.len()).map(width).sum();
         if all > line.width + OVERLAP * text.len() || 2 * all < line.width {
-            return None;
+            continue;
         }
         let common = text.iter().zip(last_text).take_while(|(a, b)| a == b).count();
         tables.truncate(common);
@@ -579,27 +835,169 @@ pub fn read_as<'a>(
             };
             tables.push(table);
         }
-        let last = tables.last()?.iter().enumerate();
-        let (mut x, &(total, _)) = last.max_by(|a, b| a.1.0.total_cmp(&b.1.0))?;
-        let total = total - font.last[*text.last()?] + bonus;
-        if total <= 0.0 {
-            return None;
+        let Some(last) = tables.last().map(|t| t.iter().enumerate()) else {
+            continue;
+        };
+        let Some((mut x, &(total, _))) = last.max_by(|a, b| a.1.0.total_cmp(&b.1.0)) else {
+            continue;
+        };
+        let total = total - font.last[text[text.len() - 1]] + bonus;
+        if total <= 0.0 || out.len() == count && total <= out[count - 1].0 {
+            continue;
         }
         let mut hits = Vec::with_capacity(text.len());
         for (table, &letter) in tables.iter().zip(text).rev() {
-            let gain = gains[letter][x];
-            hits.push(Hit { letter, x, gain });
+            hits.push(Hit {
+                letter,
+                x,
+                gain: gains[letter][x],
+            });
             x = table[x].1;
         }
         hits.reverse();
-        Some((total, hits))
-    };
-    texts.filter_map(place).max_by(|a, b| a.0.total_cmp(&b.0))
+        let place = out.partition_point(|o| o.0 >= total);
+        out.insert(place, (total, hits));
+        out.truncate(count);
+    }
+    out
 }
 
-/// The syllables of the verses in `syllables.txt`, without punctuation.
+/// Other letters that explain the ink of a letter almost as well: for each hit the `count` best ones, with their places.
+pub fn similar(line: &Line, font: &Font, hits: &[Hit], count: usize) -> Vec<Vec<Hit>> {
+    let one = |h: &Hit| {
+        let own = &font.letters[h.letter];
+        let mut found: Vec<Hit> = Vec::new();
+        for (letter, l) in font.letters.iter().enumerate() {
+            if l.char == own.char || l.width.abs_diff(own.width) > 4 || l.initial && h.x > hits[0].x {
+                continue;
+            }
+            let middle = h.x as i32 + (own.width as i32 - l.width as i32) / 2;
+            let places = (middle - 2..=middle + 2).filter_map(|x| usize::try_from(x).ok());
+            let places = places.filter(|x| x + l.width <= line.width);
+            let gain = |x: usize| 2.0 * common(&line.ink, line, l, x) - l.energy();
+            let best = places.map(|x| (gain(x), x)).max_by(|a, b| a.0.total_cmp(&b.0));
+            found.extend(best.map(|(gain, x)| Hit { letter, x, gain }));
+        }
+        found.sort_by(|a, b| b.gain.total_cmp(&a.gain));
+        found.truncate(count);
+        found
+    };
+    hits.iter().map(one).collect()
+}
+
+/// Calls `f` with the pixels of the line and of a letter at the column `x`.
+fn overlay(line: &Line, letter: &Letter, x: usize, mut f: impl FnMut(usize, usize)) {
+    let first = line.baseline + line.dy - letter.top;
+    for r in (0..letter.height).filter(|&r| (0..line.height as i32).contains(&(first + r as i32))) {
+        f((first + r as i32) as usize * line.width + x, r * letter.width);
+    }
+}
+
+fn common(ink: &[f32], line: &Line, letter: &Letter, x: usize) -> f32 {
+    let mut sum = 0.0;
+    let n = letter.width.min(line.width - x);
+    overlay(line, letter, x, |i, j| {
+        sum += ink[i..i + n]
+            .iter()
+            .zip(&letter.ink[j..j + n])
+            .map(|p| p.0 * p.1)
+            .sum::<f32>();
+    });
+    sum
+}
+
+/// Share of the ink of a letter that is above the small letters.
+pub fn rise(line: &Line, font: &Font, hit: &Hit) -> f32 {
+    let l = &font.letters[hit.letter];
+    let columns = hit.x + HALO..(hit.x + l.width - HALO).min(line.width);
+    // The first row above them, with some room for blur
+    let end = line.baseline + line.dy - X_HEIGHT as i32 - 2;
+    let (mut above, mut all) = (0.0, 0.0);
+    for y in 0..line.height {
+        let row = &line.ink[y * line.width..][..line.width];
+        let ink: f32 = row[columns.clone()].iter().map(|v| v.max(0.0)).sum();
+        all += ink;
+        above += if (y as i32) < end { ink } else { 0.0 };
+    }
+    above / all.max(0.01)
+}
+
+/// How much ink a row of letters explains together, minus the prices. In contrast to [`read`], letters can stand between
+/// two columns and be printed a bit lighter or darker, so that thin ones are not at a disadvantage.
+pub fn explained(line: &Line, font: &Font, hits: &[Hit]) -> f32 {
+    /// How dark a letter may be.
+    const DARK: (f32, f32) = (0.7, 1.15);
+    /// Price of each letter, so that few letters are better than many.
+    const LETTER: f32 = 0.8;
+    const STEPS: usize = 4;
+    let mut left = line.ink.clone();
+    // Each letter is a mixture of its shapes at two columns.
+    let put = |left: &mut Vec<f32>, l: &Letter, at: [(usize, f32); 2], sign: f32| {
+        for (x, weight) in at.into_iter().filter(|a| a.1 != 0.0) {
+            let n = l.width.min(line.width.saturating_sub(x));
+            overlay(line, l, x, |i, j| {
+                let own = l.ink[j..j + n].iter();
+                left[i..i + n]
+                    .iter_mut()
+                    .zip(own)
+                    .for_each(|(o, v)| *o += sign * weight * v);
+            });
+        }
+    };
+    let mut places: Vec<[(usize, f32); 2]> = hits.iter().map(|h| [(h.x, 1.0), (h.x, 0.0)]).collect();
+    for (h, at) in hits.iter().zip(&places) {
+        put(&mut left, &font.letters[h.letter], *at, -1.0);
+    }
+    for _ in 0..2 {
+        for (h, place) in hits.iter().zip(&mut places) {
+            let l = &font.letters[h.letter];
+            put(&mut left, l, *place, 1.0);
+            let energy = l.energy();
+            let beside: f32 = l
+                .ink
+                .chunks(l.width)
+                .map(|r| r.windows(2).map(|p| p[0] * p[1]).sum::<f32>())
+                .sum();
+            let from = h.x.saturating_sub(1);
+            let columns: Vec<f32> = (from..=(h.x + 1).min(line.width - 1))
+                .map(|x| common(&left, line, l, x))
+                .collect();
+            let mut best = (f32::MIN, *place);
+            for k in 0..=(columns.len() - 1) * STEPS {
+                let (i, part) = (k / STEPS, (k % STEPS) as f32 / STEPS as f32);
+                let next = if part > 0.0 { columns[i + 1] } else { 0.0 };
+                let shared = (1.0 - part) * columns[i] + part * next;
+                let energy = energy - 2.0 * part * (1.0 - part) * (energy - beside);
+                let dark = (shared / energy.max(0.01)).clamp(DARK.0, DARK.1);
+                let gain = dark * (2.0 * shared - dark * energy);
+                if gain > best.0 {
+                    let x = from + i;
+                    best = (gain, [(x, dark * (1.0 - part)), (x + 1, dark * part)]);
+                }
+            }
+            *place = best.1;
+            put(&mut left, l, *place, -1.0);
+        }
+    }
+    let n = font.letters.len();
+    let mut price =
+        hits.first().map_or(0.0, |h| font.first[h.letter]) + hits.last().map_or(0.0, |h| font.last[h.letter]);
+    price += LETTER * hits.len() as f32;
+    price += hits
+        .windows(2)
+        .map(|p| font.follows[p[0].letter * n + p[1].letter])
+        .sum::<f32>();
+    line.energy() - left.iter().map(|v| v * v).sum::<f32>() - price
+}
+
+/// Verses of old songs and the most frequent words in German, English and Latin, split into syllables.
+const SYLLABLES: [&str; 2] = [include_str!("syllables.txt"), include_str!("words.txt")];
+
+/// All known syllables, without punctuation.
 pub fn known_syllables() -> impl Iterator<Item = &'static str> {
-    let all = include_str!("syllables.txt").split(|c: char| !(c.is_alphabetic() || c == '\''));
+    let all = SYLLABLES
+        .iter()
+        .flat_map(|t| t.split(|c: char| !(c.is_alphabetic() || c == '\'')));
     all.filter(|t| !t.is_empty())
 }
 

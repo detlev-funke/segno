@@ -28,6 +28,7 @@ pub mod heads;
 mod letters;
 pub mod lyrics;
 pub mod musicxml;
+mod reading;
 pub mod recognize;
 pub mod rests;
 pub mod rhythm;
