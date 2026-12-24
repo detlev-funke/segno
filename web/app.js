@@ -14,6 +14,7 @@ const EXAMPLES = [
   ['trio.png', 'Trio with three clefs'],
   ['slurs.png', 'Piano with ties and slurs'],
   ['graces.png', 'Piano with grace notes'],
+  ['marks.png', 'Piano with articulations'],
 ];
 const TOOLS = [
   ['', 'Select'],
