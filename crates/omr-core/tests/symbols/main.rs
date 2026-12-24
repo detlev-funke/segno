@@ -555,16 +555,6 @@ fn limits(label: &str) -> Limits {
     match label {
         // Double flags merge with the stem in the noisy scan.
         "rhythm/scan" => Limits { recall: 0.97, ..usual },
-        // Grace notes are half as large: noise and blur break their stems, strokes and slurs.
-        "graces/perspective" => Limits { curves: 0.1, ..usual },
-        "graces/photo" => Limits { curves: 0.17, ..usual },
-        "graces/scan" => Limits {
-            recall: 0.95,
-            values: 0.92,
-            curves: 0.47,
-            score: 0.2,
-            accidentals: 5,
-        },
         _ => usual,
     }
 }
