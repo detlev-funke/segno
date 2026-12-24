@@ -827,7 +827,6 @@ impl<'a> StaffFinder<'a> {
             self.small_on_beam(&mut chords);
             self.without_double_bars(&mut chords, &strokes);
         }
-        // Letters above a pale half note look like a cross at the other end of its stem.
         let empty = |c: &&Chord| c.1.iter().all(|h| h.cross);
         let unused: Vec<Stem> = chords.iter().filter(empty).map(|c| c.0).collect();
         for head in chords.into_iter().flat_map(|(_, heads)| heads) {
@@ -982,6 +981,10 @@ impl<'a> StaffFinder<'a> {
                 }
             }
         }
+        // Letters above a pale half note look like a cross at the other end of its stem.
+        let letters = |h: &NoteHead, half: &NoteHead| {
+            h.cross && (h.x - half.x).abs() < 2.0 * self.s && (h.y - half.y).abs() > 1.5 * self.s
+        };
         if !known.old {
             let lost = |m: &Stem| {
                 if self.coarse {
@@ -992,8 +995,8 @@ impl<'a> StaffFinder<'a> {
             };
             for head in unused.iter().filter_map(lost) {
                 let beside = |h: &NoteHead| (h.x - head.x).abs() < 2.0 * self.s && (h.y - head.y).abs() < 5.0 * self.s;
-                if !found.iter().any(|h| beside(h) && !h.cross) {
-                    found.retain(|h| !(beside(h) && h.cross));
+                if !found.iter().any(|h| beside(h) && !letters(h, &head)) {
+                    found.retain(|h| !letters(h, &head));
                     self.merge(&mut found, head);
                 }
             }
@@ -1014,9 +1017,11 @@ impl<'a> StaffFinder<'a> {
             let measure = |x: f32| self.bars.iter().filter(|b| b.u0 < x).count();
             let lost: Vec<NoteHead> = stems.iter().filter_map(|m| self.palest_half(m)).collect();
             for head in lost {
-                let near = |h: &NoteHead| h.cross && (h.x - head.x).abs() < 2.0 * self.s;
-                if !found.iter().any(|h| measure(h.x) == measure(head.x) && !near(h)) {
-                    found.retain(|h| !near(h));
+                if !found
+                    .iter()
+                    .any(|h| measure(h.x) == measure(head.x) && !letters(h, &head))
+                {
+                    found.retain(|h| !letters(h, &head));
                     self.merge(&mut found, head);
                 }
             }
@@ -2164,6 +2169,32 @@ impl<'a> StaffFinder<'a> {
         Some(out)
     }
 
+    /// Blurred heads a third apart look like a single one in between that both voices share, but they are higher.
+    fn third_not_unison(&self, up: &Stem, down: &Stem, only: &NoteHead) -> Option<[NoteHead; 2]> {
+        const MIN_SCORE: f32 = 0.8;
+        if self.known.old || self.coarse || only.size < 1.0 || only.kind[0].value != HeadKind::Filled {
+            return None;
+        }
+        let best = |step: i32| {
+            let ways = [&self.normal, &self.wide, &self.steep].into_iter().flat_map(|t| {
+                let offset = 0.55 * t.width * self.s * self.staff.head_size;
+                [(t, up.x - offset, true), (t, down.x + offset, false)]
+            });
+            let hits = ways.map(|(t, x, left)| (self.match_step(t, step, x, left), t));
+            let hits = hits.filter(|(h, t)| h.score >= MIN_SCORE && self.white(h, t) <= 0.05 && self.has_ledgers(h, t));
+            hits.max_by(|a, b| a.0.score.total_cmp(&b.0.score))
+        };
+        let (upper, lower) = (best(only.step + 1)?.0, best(only.step - 1)?.0);
+        let head = |h: Hit, direction: StemDirection, tip: (f32, f32)| NoteHead {
+            tip: Some(tip),
+            ..self.note(&h, &self.normal, Some(direction))
+        };
+        Some([
+            head(upper, StemDirection::Up, (up.x, up.top)),
+            head(lower, StemDirection::Down, (down.x, down.bottom)),
+        ])
+    }
+
     /// Where two voices sing together, the stem of the upper voice also touches the head of the lower one and the
     /// other way round. The upper heads belong to the stem that goes up.
     fn divide_voices(&self, chords: &mut [Chord]) {
@@ -2190,11 +2221,15 @@ impl<'a> StaffFinder<'a> {
                     .cloned(),
             );
             all.sort_by(|a, b| a.y.total_cmp(&b.y));
-            if all.len() < 2 {
+            let (up, down) = (chords[i].0, chords[k].0);
+            if let [only] = all.as_slice() {
+                if let Some([upper, lower]) = self.third_not_unison(&up, &down, only) {
+                    chords[i].1 = vec![upper];
+                    chords[k].1 = vec![lower];
+                }
                 continue;
             }
             // Both stems start at the heads of their own voice.
-            let (up, down) = (chords[i].0, chords[k].0);
             let distance = |cut: usize| (up.bottom - all[cut - 1].y).abs() + (down.top - all[cut].y).abs();
             let gap = |cut: usize| all[cut].y - all[cut - 1].y;
             // A stem fills the corners that the ovals leave free next to it.
@@ -3461,11 +3496,21 @@ impl<'a> StaffFinder<'a> {
         const MIN_BOTH: f32 = 0.86;
         let up = direction == StemDirection::Up;
         let side = if up { -1.0 } else { 1.0 };
-        let x = stem.x + side * 0.55 * self.steep.width * self.s * self.staff.head_size;
-        let both = [step - 1, step + 1].map(|k| self.match_step(&self.steep, k, x, up));
-        let sure =
-            |h: &Hit| h.score >= MIN_BOTH && self.white(h, &self.steep) < 0.2 && self.has_ledgers(h, &self.steep);
-        both.iter().all(sure).then_some(both)
+        let best = |k: i32| {
+            let shapes: &[&Template] = match self.known.old || self.coarse {
+                true => &[&self.steep],
+                false => &[&self.steep, &self.normal, &self.wide],
+            };
+            let hits = shapes.iter().map(|t| {
+                let x = stem.x + side * 0.55 * t.width * self.s * self.staff.head_size;
+                (self.match_step(t, k, x, up), *t)
+            });
+            let sure =
+                |(h, t): &(Hit, &Template)| h.score >= MIN_BOTH && self.white(h, t) < 0.2 && self.has_ledgers(h, t);
+            let hits = hits.filter(sure).map(|h| h.0);
+            hits.max_by(|a, b| a.score.total_cmp(&b.score))
+        };
+        Some([best(step - 1)?, best(step + 1)?])
     }
 
     /// Between the heads of a chord of steep half notes, the usual shape finds others that do not exist.
@@ -3911,7 +3956,11 @@ impl<'a> StaffFinder<'a> {
             let fades = self.coarse && t.size == 1.0 && h.score >= 0.75;
             // There the lyrics can touch it.
             let touches = fades && up && h.score >= 0.8 && h.step < -3;
-            let tolerance = match (sure || touches, thick || fades) {
+            // An accent right above a half note looks like the rest of its stem.
+            let accent = !self.known.old && !self.coarse && t.size == 1.0 && h.score >= 0.8 && white(h) >= 0.6;
+            let accent =
+                accent && (h.y - free).abs() >= SURE_LENGTH * s && (1.1 * s..1.45 * s).contains(&(h.y - end).abs());
+            let tolerance = match (sure || touches || accent, thick || fades) {
                 (true, _) => SURE_TOLERANCE,
                 (_, true) => THICK_TOLERANCE,
                 // One pixel of the photo is a lot here.
@@ -3959,6 +4008,22 @@ impl<'a> StaffFinder<'a> {
             if main.iter().any(|m| (m.step - h.step).abs() == 1 && alike(m)) && !main.iter().any(|m| m.step == h.step) {
                 hits.push(h);
             }
+        }
+        // The other head of a second between half notes can be printed wider.
+        if !self.known.old
+            && !self.coarse
+            && t.size == 1.0
+            && main.iter().all(|h| white(h) >= 0.6)
+            && hits.len() == main.len()
+        {
+            const MIN_SECOND: f32 = 0.78;
+            let x = if up { 1.0 } else { -1.0 } * 0.55 * self.wide.width * s * self.staff.head_size + stem.x;
+            let next = main.iter().flat_map(|m| [m.step - 1, m.step + 1]);
+            let next = next.filter(|k| !main.iter().any(|m| m.step == *k));
+            let second = next.map(|k| self.match_step(&self.wide, k, x, !up)).filter(|h| {
+                h.score >= MIN_SECOND && self.white(h, &self.wide) >= 0.6 && self.has_ledgers(h, &self.wide)
+            });
+            hits.extend(second.max_by(|a, b| a.score.total_cmp(&b.score)));
         }
         let last = hits
             .iter()
