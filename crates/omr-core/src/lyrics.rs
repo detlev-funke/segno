@@ -1086,3 +1086,75 @@ fn chunks(strip: &Strip, baseline: f32, x: f32, gap: f32, events: &[Sung], s: f3
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pieces of 10 pixels width side by side, with their distances from the baseline to the top and the bottom edge
+    fn strip(edges: &[(i32, i32)]) -> Strip {
+        let piece = |(i, &(top, bottom)): (usize, &(i32, i32))| Piece {
+            x0: 15 * i,
+            x1: 15 * i + 10,
+            y0: (50 - top) as usize,
+            y1: (50 - bottom) as usize,
+            id: i as u32 + 1,
+        };
+        Strip {
+            staff: 0,
+            top: 0.0,
+            width: 15 * edges.len(),
+            height: 60,
+            ink: Vec::new(),
+            owner: Vec::new(),
+            pieces: edges.iter().enumerate().map(piece).collect(),
+        }
+    }
+
+    #[test]
+    fn small_letters_give_the_size_even_if_tall_ones_are_more_frequent() {
+        // As in "la la la" above figures
+        let short_words = [(30, 0), (30, 0), (21, 0)].repeat(8);
+        assert!((x_height(&[strip(&short_words)], 20.0) - 21.0).abs() < 1.5);
+        let words = [(21, 0), (21, 0), (30, 0)].repeat(8);
+        assert!((x_height(&[strip(&words)], 20.0) - 21.0).abs() < 1.5);
+        // A few stray parts below the size of the small letters do not count.
+        let torn = [[(21, 0)].repeat(20), [(14, 0)].repeat(4)].concat();
+        assert!((x_height(&[strip(&torn)], 20.0) - 21.0).abs() < 1.5);
+    }
+
+    #[test]
+    fn apostrophe_is_a_small_high_piece_behind_the_letters() {
+        let ends = |edges: &[(i32, i32)]| {
+            let strip = strip(edges);
+            let chunk = Chunk {
+                x0: 0.0,
+                x1: strip.width as f32,
+                pieces: strip.pieces.iter().map(|p| p.id).collect(),
+                line: no_line(),
+                hits: Vec::new(),
+                text: String::new(),
+                gain: 0.0,
+                score: 0.0,
+                sure: 0.0,
+                hyphen: false,
+            };
+            chunk.ends_with_apostrophe(&strip, 50.0, 21.0)
+        };
+        assert!(ends(&[(21, 0), (21, 0), (30, 18)]));
+        // A letter, a comma and a hyphen
+        assert!(!ends(&[(21, 0), (21, 0)]));
+        assert!(!ends(&[(21, 0), (4, -6)]));
+        assert!(!ends(&[(21, 0), (12, 8)]));
+    }
+
+    fn no_line() -> Line {
+        Line {
+            width: 0,
+            height: 0,
+            baseline: 0,
+            dy: 0,
+            ink: Vec::new(),
+        }
+    }
+}
