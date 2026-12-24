@@ -62,6 +62,8 @@ const MIN_SCORE: f32 = 0.6;
 const MAX_SLOPE: f32 = 0.45;
 /// Distance of both lines at the closed and at the open end.
 const CLOSED: f32 = 0.4;
+/// The same if they go on as a single line from there.
+const LINE_CLOSED: f32 = 0.6;
 /// The same, drawn by hand with a thick pen.
 const WIDE_CLOSED: f32 = 0.7;
 const OPEN: std::ops::Range<f32> = 0.45..2.6;
@@ -306,20 +308,7 @@ fn pairs(view: &CleanStaff, staff: usize, lines: &[Line]) -> Vec<Hairpin> {
             };
             let (tilt, spread) = ((up.slope + down.slope).abs(), (up.slope - down.slope).abs());
             let loose = if view.written { 1.6 } else { 1.0 };
-            if !(-0.35..if view.written { WIDE_CLOSED } else { CLOSED }).contains(&closed)
-                || !(OPEN.start..if view.written { WIDE_OPEN } else { OPEN.end }).contains(&open)
-                || ends > 0.6 * loose * s
-                || tilt > 0.5 * loose * spread
-            {
-                continue;
-            }
             let middle = |x: f32| (up.at(x) + down.at(x)) / 2.0;
-            let off = up.off.max(down.off) / s;
-            let score = 1.0 - 2.0 * off - 0.3 * ends / s - 0.3 * tilt / spread - 0.3 * (1.0 - common / (x1 - x0));
-            if score < MIN_SCORE {
-                continue;
-            }
-            // Close to the end where they meet, both lines are one, which is too thick or too short to be traced.
             let ink = |x: f32| {
                 let y = middle(x) as i32;
                 (y - 2..=y + 2).any(|y| {
@@ -328,6 +317,33 @@ fn pairs(view: &CleanStaff, staff: usize, lines: &[Line]) -> Vec<Hairpin> {
                     inside && view.cover.at(x as usize, y as usize) >= INK
                 })
             };
+            // Very flat hairpins are a single line for long, which is not traced.
+            let single = |d: i32| match kind {
+                HairpinKind::Crescendo => ink(x0 - d as f32),
+                HairpinKind::Diminuendo => ink(x1 + d as f32),
+            };
+            let max_closed = if view.written {
+                WIDE_CLOSED
+            } else if (0..(1.5 * s) as i32).all(single) {
+                LINE_CLOSED
+            } else {
+                CLOSED
+            };
+            // A long hairpin can be turned a little.
+            let turned = tilt > 0.5 * loose * spread && tilt / 2.0 * (x1 - x0) > 0.25 * s;
+            if !(-0.35..max_closed).contains(&closed)
+                || !(OPEN.start..if view.written { WIDE_OPEN } else { OPEN.end }).contains(&open)
+                || ends > 0.6 * loose * s
+                || turned
+            {
+                continue;
+            }
+            let off = up.off.max(down.off) / s;
+            let score = 1.0 - 2.0 * off - 0.3 * ends / s - 0.3 * tilt / spread - 0.3 * (1.0 - common / (x1 - x0));
+            if score < MIN_SCORE {
+                continue;
+            }
+            // Close to the end where they meet, both lines are one, which is too thick or too short to be traced.
             let meet = closed.max(0.0) * s / (down.slope - up.slope).abs().max(0.01) + 0.5 * s;
             let steps = (0..meet as i32).map(|d| d as f32);
             let (x0, x1) = match kind {
