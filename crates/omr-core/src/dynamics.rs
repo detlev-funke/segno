@@ -268,39 +268,56 @@ fn on_staff(staff: &CleanStaff, ink: &BinaryImage, letters: &[Letter], index: us
         // Stems that are cut off at the edge of the view or by a line are too short to be removed from the ink.
         parts.retain(|b| b.x1 - b.x0 > 0.3 * s || b.y1 - b.y0 < 1.0 * s);
     }
-    clusters(parts, s)
-        .iter()
-        .filter_map(|blob| {
-            let (w, h) = ((blob.x1 - blob.x0) / s, (blob.y1 - blob.y0) / s);
-            // Cut off at the edge of the view; the neighboring staff sees it completely.
-            let whole = blob.y0 > 0.0 && blob.y1 < staff.ink.height() as f32;
-            if !whole || !(0.9..6.5).contains(&w) || !(1.0..4.2).contains(&h) {
-                return None;
-            }
-            // To the left of the staff there are the names of the instruments, and above the clef measure numbers.
-            if (blob.x0 + blob.x1) / 2.0 < (DewarpOptions::default().margin_x + CLEF_WIDTH) * s {
-                return None;
-            }
-            let hits: Vec<Hit> = letters.iter().flat_map(|l| find(&staff.cover, blob, l, s)).collect();
-            let (mark, score) = best_mark(&hits, blob, s)?;
-            if mark == "p" && is_abbreviation(blob, &all, s) {
-                return None;
-            }
-            let (x, y) = staff
-                .geometry
-                .to_page((blob.x0 + blob.x1) / 2.0, (blob.y0 + blob.y1) / 2.0);
-            let zoom = staff.staff.spacing_at(x) / 2.0;
-            Some(Dynamic {
-                mark,
-                staff: index,
-                x,
-                y,
-                half_width: w * zoom,
-                half_height: h * zoom,
-                score,
-            })
+    let read = |blob: &Blob| {
+        let (w, h) = ((blob.x1 - blob.x0) / s, (blob.y1 - blob.y0) / s);
+        // Cut off at the edge of the view; the neighboring staff sees it completely.
+        let whole = blob.y0 > 0.0 && blob.y1 < staff.ink.height() as f32;
+        if !whole || !(0.9..6.5).contains(&w) || !(1.0..4.2).contains(&h) {
+            return None;
+        }
+        // To the left of the staff there are the names of the instruments, and above the clef measure numbers.
+        if (blob.x0 + blob.x1) / 2.0 < (DewarpOptions::default().margin_x + CLEF_WIDTH) * s {
+            return None;
+        }
+        let hits: Vec<Hit> = letters.iter().flat_map(|l| find(&staff.cover, blob, l, s)).collect();
+        let (mark, score) = best_mark(&hits, blob, s)?;
+        if mark == "p" && is_abbreviation(blob, &all, s) {
+            return None;
+        }
+        let (x, y) = staff
+            .geometry
+            .to_page((blob.x0 + blob.x1) / 2.0, (blob.y0 + blob.y1) / 2.0);
+        let zoom = staff.staff.spacing_at(x) / 2.0;
+        Some(Dynamic {
+            mark,
+            staff: index,
+            x,
+            y,
+            half_width: w * zoom,
+            half_height: h * zoom,
+            score,
         })
-        .collect()
+    };
+    let first_part = |word: &Blob| {
+        let inside = |b: &&Blob| b.x0 >= word.x0 && b.x1 <= word.x1 && b.y0 >= word.y0 && b.y1 <= word.y1;
+        let mut own: Vec<&Blob> = parts.iter().filter(inside).collect();
+        own.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+        // An f alone can also be the first letter of a word.
+        let accent = |b: &Blob| {
+            let (w, h) = (b.x1 - b.x0, b.y1 - b.y0);
+            w > 1.2 * h && w > 0.9 * s && h < 1.2 * s
+        };
+        // The letters of a mark can be connected.
+        (1..own.len().min(3)).find_map(|n| {
+            let mut mark = own[0].clone();
+            own[1..n].iter().for_each(|b| mark.add(b));
+            let lone = own.len() == n + 1 && accent(own[n]);
+            read(&mark).filter(|d| d.score >= MIN_SINGLE && d.mark.ends_with('f') && (d.mark.len() > 1 || lone))
+        })
+    };
+    // A word or an accent can stand close behind a mark.
+    let find = |word: &Blob| read(word).or_else(|| if stemless { None } else { first_part(word) });
+    clusters(parts.clone(), s).iter().filter_map(find).collect()
 }
 
 /// Connected ink with its bounding box, `x1` and `y1` exclusive.
@@ -311,6 +328,14 @@ struct Blob {
     x1: f32,
     y1: f32,
     pixels: Vec<(u32, u32)>,
+}
+
+impl Blob {
+    fn add(&mut self, other: &Blob) {
+        (self.x0, self.x1) = (self.x0.min(other.x0), self.x1.max(other.x1));
+        (self.y0, self.y1) = (self.y0.min(other.y0), self.y1.max(other.y1));
+        self.pixels.extend_from_slice(&other.pixels);
+    }
 }
 
 /// Connected ink outside the staff, without specks and long symbols.
@@ -377,10 +402,7 @@ fn clusters(mut blobs: Vec<Blob>, s: f32) -> Vec<Blob> {
         match (i + 1..blobs.len()).find(|&j| near(&blobs[i], &blobs[j])) {
             Some(j) => {
                 let b = blobs.swap_remove(j);
-                let a = &mut blobs[i];
-                (a.x0, a.x1) = (a.x0.min(b.x0), a.x1.max(b.x1));
-                (a.y0, a.y1) = (a.y0.min(b.y0), a.y1.max(b.y1));
-                a.pixels.extend(b.pixels);
+                blobs[i].add(&b);
                 // The larger box may reach earlier blobs now.
                 i = 0;
             }
