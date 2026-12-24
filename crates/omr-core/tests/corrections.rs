@@ -695,14 +695,14 @@ fn ties_and_slurs() {
     );
     assert_eq!(errors(&truth, &drawn), (0, 0));
 
-    // Only correcting what is wrong does as well.
+    // Only correcting what is wrong does as well. Nothing may be wrong, so the first curve is always replaced.
     let mut by_hand = Corrections::default();
     let mut missing = known.clone();
-    for c in &first.curves {
+    for (i, c) in first.curves.iter().enumerate() {
         let same = |k: &(bool, usize, usize, Option<bool>)| {
             k.0 == (c.kind == CurveKind::Tie) && near(k.1, c.from) && near(k.2, c.to) && (!k.0 || k.1 == c.from)
         };
-        match missing.iter().position(same) {
+        match missing.iter().position(same).filter(|_| i > 0) {
             Some(i) => drop(missing.remove(i)),
             None => by_hand.curves.push(Change {
                 at: Some(c.middle()),
