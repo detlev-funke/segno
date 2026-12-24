@@ -7,7 +7,7 @@
 #[path = "handwriting.rs"]
 mod handwriting;
 
-use crate::accidentals::{Accidental, AccidentalKind};
+use crate::accidentals::{Accidental, AccidentalKind, CERTAIN};
 use crate::barlines::{Barline, measure_index};
 use crate::dewarp::DewarpOptions;
 use crate::dynamics::Dynamic;
@@ -919,6 +919,23 @@ impl<'a> StaffFinder<'a> {
             self.move_from_second(&mut found);
             let all = found.clone();
             found.retain(|h| !self.is_letter_o(h, &all));
+        }
+        if !known.old && !self.coarse {
+            let measure = |x: f32| self.bars.iter().filter(|b| b.u0 < x).count();
+            let lost: Vec<NoteHead> = stems.iter().filter_map(|m| self.palest_half(m)).collect();
+            for head in lost {
+                if !found.iter().any(|h| measure(h.x) == measure(head.x)) {
+                    self.merge(&mut found, head);
+                }
+            }
+            let clear = |h: &&NoteHead| h.kind[0].value == HeadKind::Hollow && h.size == 1.0;
+            let more = found
+                .iter()
+                .filter(clear)
+                .filter_map(|h| self.pale_head_above(h, &found));
+            for head in more.collect::<Vec<_>>() {
+                self.merge(&mut found, head);
+            }
         }
         found.retain(|h| !self.on_barline(h.x));
         found.retain(|h| h.score >= 0.9 || h.kind[0].value != HeadKind::Hollow || !self.inside_sign(h.x, h.y));
@@ -2581,10 +2598,9 @@ impl<'a> StaffFinder<'a> {
 
     /// Does an accidental end right before the head at this place?
     fn behind_sign(&self, x: f32, y: f32) -> bool {
-        const MIN_SIGN: f32 = 0.45;
         let s = self.s;
         let own = self.known.accidentals.iter().filter(|a| a.staff == self.index);
-        own.filter(|a| a.score >= MIN_SIGN || a.manual).any(|a| {
+        own.filter(|a| a.score >= CERTAIN || a.manual).any(|a| {
             let [_, top, right, bottom] = a.view;
             (x - 1.2 * s..x - 0.4 * s).contains(&right) && top < y + 0.5 * s && bottom > y - 0.5 * s
         })
@@ -2794,10 +2810,13 @@ impl<'a> StaffFinder<'a> {
 
     fn heads_on(&self, stem: &Stem) -> Vec<NoteHead> {
         const SURE: f32 = 0.88;
+        const VAGUE: f32 = 0.76;
         let mut best: (f32, Vec<NoteHead>) = (0.0, Vec::new());
         // Flags look like steep hollow heads, so the usual shape comes first in both directions.
         for shapes in [[&self.normal, &self.cue], [&self.wide, &self.steep]] {
-            if best.0 > 0.0 {
+            // A blurred black one can be the edge of the next head below a hollow one.
+            let vague = !self.known.old && !self.coarse && best.1.len() == 1 && best.0 < VAGUE;
+            if best.0 > 0.0 && !vague {
                 self.complete_with_steep(stem, &mut best);
                 break;
             }
@@ -3327,6 +3346,41 @@ impl<'a> StaffFinder<'a> {
         hits
     }
 
+    /// A hollow head in a blurred print, whose rim is too pale for [`Self::match_step`], but with white all around.
+    fn pale_ring(&self, step: i32, stem_x: f32, up: bool, min_rim: f32) -> Option<(Hit, &Template)> {
+        const MIN_HOLE: f32 = 0.6;
+        /// The rim closes the hole, unlike the space between a head and a stem.
+        const MIN_CLOSED: f32 = 0.67;
+        const MAX_FAR: f32 = 0.2;
+        const MAX_CORNERS: f32 = 0.32;
+        let cover = &self.staff.cover;
+        let (jx, jy) = ((0.2 * self.s) as i32, (0.15 * self.s) as i32);
+        let mut best: Option<(Hit, &Template)> = None;
+        for t in [&self.normal, &self.steep] {
+            let offset = 0.55 * t.width * self.s * self.staff.head_size;
+            let x0 = stem_x + if up { -offset } else { offset };
+            let (far, corners) = if up {
+                (&t.left, &t.left_corners)
+            } else {
+                (&t.right, &t.right_corners)
+            };
+            for (dy, dx) in (-jy..=jy).flat_map(|dy| (-jx..=jx).map(move |dx| (dy, dx))) {
+                let (x, y) = (x0 + dx as f32, self.staff.step_y(step) + dy as f32);
+                let rim = cover.mean(x, y, &t.rim).max(cover.mean(x, y, &t.wide_rim));
+                let closed = self.staff.cover_solid.mean(x, y, &t.inside) >= MIN_CLOSED;
+                if rim < min_rim || !closed || 1.0 - cover.mean(x, y, &t.core) < MIN_HOLE {
+                    continue;
+                }
+                let (far, corners) = (cover.mean(x, y, far), cover.mean(x, y, corners));
+                let score = rim - 0.3 * far - 0.3 * corners;
+                if far <= MAX_FAR && corners <= MAX_CORNERS && best.as_ref().is_none_or(|(b, _)| score > b.score) {
+                    best = Some((Hit { step, x, y, score }, t));
+                }
+            }
+        }
+        best.filter(|(h, t)| h.x >= self.first_x && self.has_ledgers(h, t))
+    }
+
     /// The hollow head with a pale rim at the end of a lonely stem in a blurred print.
     fn pale_half(&self, stem: &Stem) -> Option<NoteHead> {
         const MIN_LENGTH: f32 = 2.8;
@@ -3363,6 +3417,55 @@ impl<'a> StaffFinder<'a> {
         Some(NoteHead {
             tip: Some((stem.x, tip)),
             ..self.note(&hit, t, Some(direction))
+        })
+    }
+
+    /// The same as [`Self::pale_half`] in a measure where nothing else was found: there the rim can be paler still.
+    fn palest_half(&self, stem: &Stem) -> Option<NoteHead> {
+        const MIN_LENGTH: f32 = 2.8;
+        const MAX_LENGTH: f32 = 5.6;
+        const MIN_RIM: f32 = 0.5;
+        const MAX_DISTANCE: f32 = 0.6;
+        if !(MIN_LENGTH * self.s..MAX_LENGTH * self.s).contains(&(stem.bottom - stem.top)) {
+            return None;
+        }
+        let ways = [
+            (StemDirection::Up, stem.bottom, stem.top),
+            (StemDirection::Down, stem.top, stem.bottom),
+        ];
+        let hits = ways.into_iter().flat_map(|(direction, end, tip)| {
+            let near = move |k: &i32| (self.staff.step_y(*k) - end).abs() <= MAX_DISTANCE * self.s;
+            let up = direction == StemDirection::Up;
+            let hits = self.steps.clone().filter(near);
+            hits.filter_map(move |k| Some((self.pale_ring(k, stem.x, up, MIN_RIM)?, direction, tip)))
+        });
+        let ((hit, t), direction, tip) = hits.max_by(|a, b| a.0.0.score.total_cmp(&b.0.0.score))?;
+        Some(NoteHead {
+            tip: Some((stem.x, tip)),
+            ..self.note(&hit, t, Some(direction))
+        })
+    }
+
+    /// Another head with a pale rim on the stem of a half note.
+    fn pale_head_above(&self, h: &NoteHead, found: &[NoteHead]) -> Option<NoteHead> {
+        const MIN_RIM: f32 = 0.55;
+        const MIN_FREE: f32 = 2.2;
+        let ((x, tip), direction) = (h.tip?, h.stem?);
+        let up = direction == StemDirection::Up;
+        let beyond = |k: i32| if up { k - h.step } else { h.step - k };
+        let free = |k: &i32| beyond(*k) >= 2 && (self.staff.step_y(*k) - tip).abs() >= MIN_FREE * self.s;
+        let taken = |k: &i32| {
+            let near = |o: &NoteHead| (o.x - h.x).abs() < 1.3 * self.s && (o.step - k).abs() < 2;
+            found.iter().any(near)
+        };
+        // Not beyond the free end
+        let along = |k: &i32| (self.staff.step_y(*k) - tip) * (h.y - tip) > 0.0;
+        let steps = self.steps.clone().filter(|k| free(k) && along(k) && !taken(k));
+        let hits = steps.filter_map(|k| self.pale_ring(k, x, up, MIN_RIM));
+        let (hit, t) = hits.max_by(|a, b| a.0.score.total_cmp(&b.0.score))?;
+        Some(NoteHead {
+            tip: h.tip,
+            ..self.note(&hit, t, h.stem)
         })
     }
 

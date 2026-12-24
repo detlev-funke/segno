@@ -22,7 +22,7 @@ use crate::heads::{
 };
 use crate::lyrics::{Syllable, Text, assign_lyrics, read_text};
 use crate::musicxml::sounds;
-use crate::rests::{Rest, detect_rests, free_doubtful, without_dashes};
+use crate::rests::{Rest, detect_rests, free_doubtful, rests_in_empty_measures, without_dashes};
 use crate::rhythm::{Printed, Rhythm, check_rhythm};
 use crate::signatures::{Clef, Meter, detect_clef_changes, detect_clefs, detect_keys, detect_meter};
 use crate::staff::Staff;
@@ -286,7 +286,7 @@ impl Recognizer {
             add_expected(&heads, views, &mut signs);
         }
         known.accidentals = assign_accidentals(&mut heads, signs, views);
-        known.accidentals.extend(key_signs);
+        known.accidentals.extend(key_signs.iter().copied());
         detect_durations(views, &mut known, &mut heads);
         cross_staves(views, &mut systems, !by_hand.joints.is_empty(), &mut known, &mut heads);
         mark_brackets(views, &mut heads);
@@ -297,6 +297,19 @@ impl Recognizer {
         });
         let doubtful = free_doubtful(doubtful, &heads, &known, views);
         known.rests.extend(doubtful);
+        if !old {
+            // Where the music of each staff begins
+            let signs = known
+                .accidentals
+                .iter()
+                .filter(|a| key_signs.iter().any(|k| k.staff == a.staff && k.x == a.x));
+            let mut starts: Vec<f32> = clefs.iter().map(|c| c.end).collect();
+            for sign in signs {
+                starts[sign.staff] = starts[sign.staff].max(sign.view[2]);
+            }
+            let lost = rests_in_empty_measures(views, &known.barlines, &starts, &heads, &known.rests);
+            known.rests.extend(lost);
+        }
         let rhythm = check_rhythm(staves, &systems, &known.barlines, &mut heads, &mut known.rests, printed);
         known.rests.retain(|r| !r.doubtful);
         known

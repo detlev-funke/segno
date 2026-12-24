@@ -237,6 +237,83 @@ fn is_alone(staff: &CleanStaff, m: &Match) -> bool {
     mean(-far, -near) <= MAX_INK && mean(near, far) <= MAX_INK
 }
 
+/// Whole rests in measures where nothing else was found. There even a pale one with blurred corners is certain: it is the
+/// only dark place between the lines, close to the middle of the measure, and hangs from the second line.
+pub(crate) fn rests_in_empty_measures(
+    staves: &[CleanStaff],
+    barlines: &[Barline],
+    starts: &[f32],
+    heads: &[NoteHead],
+    rests: &[Rest],
+) -> Vec<Rest> {
+    const WIDTH: Range<f32> = 0.8..1.9;
+    const MIN_DARK: f32 = 0.35;
+    const MIN_FILLED: f32 = 0.55;
+    const MAX_OTHER: f32 = 0.17;
+    /// Distance from the middle of the measure, compared to its width.
+    const MAX_ASIDE: f32 = 0.2;
+    const MIN_MEASURE: f32 = 4.0;
+    let mut out = Vec::new();
+    for (i, staff) in staves.iter().enumerate().filter(|(_, v)| !v.written && !v.is_coarse()) {
+        let (s, cover) = (staff.spacing, &staff.cover);
+        let mut from = starts[i];
+        for (measure, bar) in barlines.iter().filter(|b| b.staff == i).enumerate() {
+            let (left, right) = (from + 0.4 * s, bar.u0 - 0.4 * s);
+            from = bar.u1;
+            let used = heads.iter().any(|h| h.staff == i && h.measure == measure)
+                || rests.iter().any(|r| r.staff == i && r.measure == measure);
+            if used || right - left < MIN_MEASURE * s {
+                continue;
+            }
+            let line = staff.step_y(2);
+            let block = (line + 0.1 * s) as i32..(line + 0.45 * s) as i32;
+            let dark: Vec<i32> = (left as i32..right as i32)
+                .filter(|&x| cover.mean_in(x..x + 1, block.clone()) >= MIN_DARK)
+                .collect();
+            // The dots of a repeat, specks and the ends of ties are narrower.
+            let mut runs = dark
+                .chunk_by(|a, b| b - a <= 2)
+                .map(|run| (run[0], run[run.len() - 1]))
+                .filter(|(a, b)| (b - a) as f32 >= 0.55 * s)
+                // The time signature
+                .filter(|(_, b)| measure > 0 || *b as f32 > left + 0.25 * (right - left));
+            let (Some((x0, x1)), None) = (runs.next(), runs.next()) else {
+                continue;
+            };
+            let (width, x) = ((x1 + 1 - x0) as f32, (x0 + x1 + 1) as f32 / 2.0);
+            let shaped = WIDTH.contains(&(width / s)) && cover.mean_in(x0..x1 + 1, block.clone()) >= MIN_FILLED;
+            let central = (x - (left + right) / 2.0).abs() <= MAX_ASIDE * (right - left);
+            // Nothing above and below it within the staff
+            let other = [(-0.9, -0.2), (0.75, 1.85), (2.15, 2.9)]
+                .map(|(a, b)| cover.mean_in(x0..x1 + 1, (line + a * s) as i32..(line + b * s) as i32));
+            if !shaped || !central || other.iter().any(|&o| o > MAX_OTHER) {
+                continue;
+            }
+            let view = (x, line + 0.25 * s);
+            let page = staff.geometry.to_page(view.0, view.1);
+            let zoom = staff.staff.spacing_at(page.0) / s;
+            out.push(Rest {
+                staff: i,
+                measure,
+                step: 2,
+                value: 1,
+                dots: 0,
+                triplet: false,
+                x: page.0,
+                y: page.1,
+                half_width: width / 2.0 * zoom,
+                half_height: 0.25 * s * zoom,
+                view,
+                view_half_width: width / 2.0,
+                score: MIN_BLOCK,
+                doubtful: false,
+                manual: false,
+            });
+        }
+    }
+    out
+}
+
 /// Moves the doubtful rests out of `rests` if nothing else is printed there.
 pub(crate) fn free_doubtful(
     doubtful: Vec<Rest>,

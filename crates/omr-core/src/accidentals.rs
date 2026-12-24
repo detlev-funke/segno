@@ -49,13 +49,13 @@ impl Accidental {
 /// `old`: the page is an old print.
 pub fn detect_accidentals(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> Vec<Accidental> {
     let mut all: Vec<Accidental> = Vec::new();
-    let mut shapes = shapes();
+    let mut shapes = with_ends(true, if old { MIN_SCORE } else { MIN_PALE });
     shapes.slurs = !old;
     for (i, staff) in staves.iter().enumerate() {
         let bars: Vec<Barline> = barlines.iter().filter(|b| b.staff == i).copied().collect();
         let mut found = on_staff(staff, &shapes, i, &bars);
         if !old {
-            found.iter_mut().for_each(|a| tell_natural(a, staff));
+            found.retain_mut(|a| tell_natural(a, staff) || a.score >= MIN_SCORE);
         }
         all.extend(found);
     }
@@ -98,7 +98,7 @@ pub(crate) fn add_expected(heads: &[NoteHead], staves: &[CleanStaff], signs: &mu
     const MIN: [(AccidentalKind, f32); 2] = [(AccidentalKind::Flat, 0.2), (AccidentalKind::Sharp, 0.4)];
     let mut flats = shapes();
     flats.slurs = true;
-    let sharps = with_ends(false);
+    let sharps = with_ends(false, MIN_SCORE);
     for h in heads.iter().filter(|h| !h.manual) {
         let (staff, s) = (&staves[h.staff], staves[h.staff].spacing);
         let near =
@@ -136,11 +136,13 @@ pub(crate) fn add_expected(heads: &[NoteHead], staves: &[CleanStaff], signs: &mu
 }
 
 /// Brackets around a natural blur its shape until it looks like a sharp. But only its left stroke goes on above the upper
-/// bar and only the right one below the lower bar.
-fn tell_natural(sign: &mut Accidental, view: &CleanStaff) {
+/// bar and only the right one below the lower bar. Is it certainly one?
+fn tell_natural(sign: &mut Accidental, view: &CleanStaff) -> bool {
     const BAR: f32 = 0.7;
-    const GOES_ON: f32 = 0.4;
-    const ENDS: f32 = 0.2;
+    const GOES_ON: f32 = 0.25;
+    /// The other two ends; the slanted bars reach a little into them.
+    const ENDS: f32 = 0.3;
+    const MIN_RATIO: f32 = 1.7;
     let (s, cover) = (view.spacing, &view.cover);
     let [left, top, right, bottom] = sign.view;
     let x = ((left + right) / 2.0) as i32;
@@ -148,7 +150,7 @@ fn tell_natural(sign: &mut Accidental, view: &CleanStaff) {
     let bar = |y: &i32| known(y) && cover.mean_in(x - (0.2 * s) as i32..x + (0.2 * s) as i32, *y..*y + 1) >= BAR;
     let rows = top as i32..bottom as i32 + 1;
     let (Some(first), Some(last)) = (rows.clone().find(bar), rows.rev().find(bar)) else {
-        return;
+        return false;
     };
     let (near, far) = ((0.15 * s) as i32, (0.55 * s) as i32);
     let stroke = |side: i32, rows: Range<i32>| {
@@ -158,13 +160,15 @@ fn tell_natural(sign: &mut Accidental, view: &CleanStaff) {
     };
     let (above, below) = (first - far..first - near, last + near + 1..last + far + 1);
     let ends = [(-1, &above), (1, &above), (-1, &below), (1, &below)].map(|(side, rows)| stroke(side, rows.clone()));
-    if let [Some(a), Some(b), Some(c), Some(d)] = ends
-        && sign.kind == AccidentalKind::Sharp
-        && a.min(d) >= GOES_ON
-        && b.max(c) <= ENDS
-    {
+    let [Some(a), Some(b), Some(c), Some(d)] = ends else {
+        return false;
+    };
+    let natural = a.min(d) >= GOES_ON && b.max(c) <= ENDS && a >= MIN_RATIO * b && d >= MIN_RATIO * c;
+    if natural && sign.kind != AccidentalKind::Flat {
         sign.kind = AccidentalKind::Natural;
+        sign.score = sign.score.max(CERTAIN);
     }
+    natural && sign.kind == AccidentalKind::Natural
 }
 
 /// Is this flat the stem of a note followed by its dot? Then a head touches the stroke from the left, and the bowl does
@@ -187,16 +191,22 @@ pub(crate) fn is_dotted_note(sign: &Accidental, view: &CleanStaff) -> bool {
 const KINDS: [AccidentalKind; 3] = [AccidentalKind::Flat, AccidentalKind::Natural, AccidentalKind::Sharp];
 
 /// Shapes of flat, natural and sharp.
+/// Minimum quality of a sign, and of one that is certain for another reason.
+const MIN_SCORE: f32 = 0.312;
+const MIN_PALE: f32 = 0.24;
+/// Signs with this quality explain ink beside a head.
+pub(crate) const CERTAIN: f32 = 0.45;
+
 pub(crate) fn shapes() -> Shapes {
-    with_ends(true)
+    with_ends(true, MIN_SCORE)
 }
 
 /// `ends`: the strokes may not go on above and below.
-fn with_ends(ends: bool) -> Shapes {
-    Shapes::new(&symbols(ends))
+fn with_ends(ends: bool, min: f32) -> Shapes {
+    Shapes::new(&symbols(ends, min))
 }
 
-fn symbols(ends: bool) -> [Symbol; 3] {
+fn symbols(ends: bool, min: f32) -> [Symbol; 3] {
     KINDS.map(|k| {
         let (origin, rows) = match k {
             AccidentalKind::Flat => (glyphs::FLAT.0, &glyphs::FLAT.1[..]),
@@ -209,7 +219,7 @@ fn symbols(ends: bool) -> [Symbol; 3] {
             rows,
             open: true,
             ends,
-            min: 0.312,
+            min,
             bonus: 0.0,
             floats: false,
         }
@@ -231,8 +241,8 @@ pub(crate) fn complete_at_graces(staves: &[CleanStaff], signs: &mut Vec<Accident
     if !heads.iter().any(is_small) {
         return;
     }
-    let small = Shapes::with_sizes(&symbols(true), 0.75, &SIZES);
-    let usual = Shapes::new(&symbols(false));
+    let small = Shapes::with_sizes(&symbols(true, MIN_SCORE), 0.75, &SIZES);
+    let usual = Shapes::new(&symbols(false, MIN_SCORE));
     for (i, staff) in staves.iter().enumerate() {
         let s = staff.spacing;
         let mut own: Vec<&NoteHead> = heads.iter().filter(|h| h.staff == i).collect();
