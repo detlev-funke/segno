@@ -25,7 +25,7 @@ const TOOLS = [
   ['curves', 'Tie or slur'],
   ['barlines', 'Barline'],
   ['dynamics', 'Dynamics, breath'],
-  ['articulations', 'Accent, staccato, fermata'],
+  ['articulations', 'Articulation'],
   ['hairpins', 'Crescendo'],
   ['lyrics', 'Lyrics'],
   ['chords', 'Chord symbol'],
