@@ -663,9 +663,11 @@ fn arcs(view: &CleanStaff, taken: &Taken) -> Vec<Stroke> {
     for _ in 0..if max_gap > GAP { 6 } else { 3 } {
         let mut pairs = Vec::new();
         for i in 0..all.len() {
+            // The slurs of grace notes are short.
+            let gap = if at_grace(&all[i], taken, s) { GAP } else { max_gap };
             for j in 0..all.len() {
                 if i != j
-                    && let Some(cost) = joint(view, &all[i], &all[j], max_gap, taken.old)
+                    && let Some(cost) = joint(view, &all[i], &all[j], gap, taken.old)
                     && !(max_gap > GAP && taken.head_between(all[i].last(), all[j].first(), s))
                 {
                     pairs.push((cost, i, j));
@@ -1039,7 +1041,10 @@ pub fn detect_curves(
         };
         let mut own: Vec<Found> = arcs(view, &taken)
             .into_iter()
-            .filter_map(|a| connect(view, staff, &all[staff], a, known.old))
+            .filter_map(|a| {
+                let whole = known.old || at_grace(&a, &taken, view.spacing);
+                connect(view, staff, &all[staff], a, known.old, whole)
+            })
             .filter(|f| f.cost <= MAX_COST || view.written || f.arc.arch().abs() > 0.4 * view.spacing || is_tie(f))
             .filter(|f| !is_flat(&f.arc, view.spacing) || taken.over_beam(&f.arc, view.spacing) || is_tie(f))
             .collect();
@@ -1060,7 +1065,7 @@ pub fn detect_curves(
             });
         }
         if !view.written && !known.old {
-            own.retain(|f| !is_text(&f.arc, view.spacing));
+            own.retain(|f| at_grace(&f.arc, &taken, view.spacing) || !is_text(&f.arc, view.spacing));
         }
         found.extend(own);
     }
@@ -1326,7 +1331,8 @@ fn hidden_ends(view: &CleanStaff, arc: &Stroke, side: f32) -> Vec<(f32, f32)> {
 }
 
 /// Notes at both ends of an arc.
-fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke, old: bool) -> Option<Found> {
+/// `whole`: no staff line hides an end of the arc.
+fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke, old: bool, whole: bool) -> Option<Found> {
     let s = view.spacing;
     let above = arc.arch() < 0.0;
     let other = |i: usize| {
@@ -1337,7 +1343,7 @@ fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke, old: 
         }
     };
     let nearest = |p: (f32, f32), side: f32| {
-        let ends = if old { vec![p] } else { hidden_ends(view, &arc, -side) };
+        let ends = if whole { vec![p] } else { hidden_ends(view, &arc, -side) };
         let cost = |c: &Chord| {
             let hidden = |q: (f32, f32)| 0.3 * (q.0 - p.0).abs() / s;
             let all = ends.iter().map(|&q| distance(c, q, above, side, s) + hidden(q));

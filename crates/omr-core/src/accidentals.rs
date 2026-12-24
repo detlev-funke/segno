@@ -55,7 +55,7 @@ pub fn detect_accidentals(staves: &[CleanStaff], barlines: &[Barline], old: bool
         let bars: Vec<Barline> = barlines.iter().filter(|b| b.staff == i).copied().collect();
         let mut found = on_staff(staff, &shapes, i, &bars);
         if !old {
-            found.retain_mut(|a| tell_natural(a, staff) || a.score >= MIN_SCORE);
+            found.retain_mut(|a| (tell_natural(a, staff) || a.score >= MIN_SCORE) && !is_flag(a, staff));
         }
         all.extend(found);
     }
@@ -174,6 +174,19 @@ fn tell_natural(sign: &mut Accidental, view: &CleanStaff) -> bool {
     natural && sign.kind == AccidentalKind::Natural
 }
 
+/// Is this flat the stem of a note with a flag below it? Then a head touches the upper end of the stroke from the right.
+fn is_flag(sign: &Accidental, view: &CleanStaff) -> bool {
+    const MIN_HEAD: f32 = 0.7;
+    let (s, cover) = (view.spacing, &view.cover);
+    let [left, top, ..] = sign.view;
+    let beside = (left + 0.35 * s) as i32..(left + 0.95 * s) as i32;
+    let head = (0..9).any(|k| {
+        let y = top - (1.1 - 0.15 * k as f32) * s;
+        cover.mean_in(beside.clone(), y as i32..(y + 0.5 * s) as i32) >= MIN_HEAD
+    });
+    sign.kind == AccidentalKind::Flat && head
+}
+
 /// Is this flat the stem of a note followed by its dot? Then a head touches the stroke from the left, and the bowl does
 /// not touch it.
 pub(crate) fn is_dotted_note(sign: &Accidental, view: &CleanStaff) -> bool {
@@ -273,18 +286,18 @@ pub(crate) fn complete_at_graces(staves: &[CleanStaff], signs: &mut Vec<Accident
             let near = |a: &Accidental| {
                 a.staff == i && a.step == h.step && (0.7 * s..3.0 * s).contains(&(x - (a.view[0] + a.view[2]) / 2.0))
             };
-            if to <= from || signs.iter().any(near) {
+            // A slur that touches a sharp makes it look like a natural.
+            if to <= from || signs.iter().any(|a| near(a) && (a.manual || a.score >= MIN_SURE)) {
                 continue;
             }
             let columns = from as i32..to as i32;
             let found = KINDS
                 .iter()
                 .filter_map(|&k| best_sign(staff, shapes, k, h.step, MIN_SURE, columns.clone()));
-            signs.extend(
-                found
-                    .max_by(|a, b| a.score.total_cmp(&b.score))
-                    .map(|a| Accidental { staff: i, ..a }),
-            );
+            if let Some(best) = found.max_by(|a, b| a.score.total_cmp(&b.score)) {
+                signs.retain(|a| !near(a));
+                signs.push(Accidental { staff: i, ..best });
+            }
         }
     }
 }

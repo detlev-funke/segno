@@ -288,12 +288,14 @@ fn marks(view: &CleanStaff, all: &[Component], staff: usize, heads: &[&NoteHead]
             ArticulationKind::Staccato => heads
                 .iter()
                 .any(|h| h.dots > 0 && (0.7 * s..2.0 * s).contains(&(x - h.view.0)) && (y - h.view.1).abs() < 0.75 * s),
-            // A ledger line of a head further outwards
-            ArticulationKind::Tenuto => heads.iter().any(|h| {
-                let near = (x - h.view.0).abs() < 0.9 * s;
-                let above = y < view.step_y(5) && h.view.1 < y + 0.2 * s;
-                near && (above || y > view.step_y(-5) && h.view.1 > y - 0.2 * s)
-            }),
+            // A ledger line of a head further outwards, or the lowest part of a slur right below a staff line
+            ArticulationKind::Tenuto => {
+                heads.iter().any(|h| {
+                    let near = (x - h.view.0).abs() < 0.9 * s;
+                    let above = y < view.step_y(5) && h.view.1 < y + 0.2 * s;
+                    near && (above || y > view.step_y(-5) && h.view.1 > y - 0.2 * s)
+                }) || (-2..=2).any(|k| (view.step_y(2 * k) - y).abs() < 0.3 * s)
+            }
             _ => false,
         };
         if other {

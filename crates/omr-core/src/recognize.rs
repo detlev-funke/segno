@@ -18,7 +18,7 @@ use crate::faint::find_staves;
 use crate::graces::mark_graces;
 use crate::hairpins::{Hairpin, assign_hairpins, detect_hairpins};
 use crate::heads::{
-    Known, NoteHead, StemDirection, add_written_signs, heads_on_staff, merge_heads, move_to_heads,
+    Known, NoteHead, StemDirection, add_written_signs, heads_on_staff, merge_heads, move_to_heads, without_sign_stems,
     without_written_heads, without_written_lyrics, without_written_meter, without_written_stems,
 };
 use crate::lyrics::{Syllable, Text, assign_lyrics, read_text};
@@ -314,6 +314,7 @@ impl Recognizer {
         move_to_heads(views, &mut signs, &heads);
         if !old {
             complete_at_graces(views, &mut signs, &heads);
+            without_sign_stems(&mut heads, &signs, views);
             add_expected(&heads, views, &known.barlines, &mut signs);
             let reach = |a: &Accidental| 0.45 * staves[a.staff].spacing_at(a.x);
             signs.retain(|a| a.manual || !corrections::is_removed(&by_hand.accidentals, (a.x, a.y), reach(a)));

@@ -532,6 +532,27 @@ pub(crate) fn unison(a: &NoteHead, b: &NoteHead, spacing: f32) -> bool {
     voices && a.step == b.step && a.size == b.size && (a.x - b.x).abs() < 0.3 * spacing
 }
 
+/// The stroke of a sign that was not known before can look like the stem of a second voice.
+pub(crate) fn without_sign_stems(heads: &mut Vec<NoteHead>, signs: &[Accidental], staves: &[CleanStaff]) {
+    let in_sign = |h: &NoteHead| {
+        let k = staves[h.staff].spacing;
+        let within = |a: &Accidental, (x, y): (f32, f32)| {
+            let v = a.view;
+            a.staff == h.staff
+                && (v[0] - 0.2 * k..v[2] + 0.1 * k).contains(&x)
+                && (v[1] - 0.4 * k..v[3] + 0.6 * k).contains(&y)
+        };
+        !h.manual && h.tip.is_some_and(|tip| signs.iter().any(|a| within(a, tip)))
+    };
+    let all = heads.clone();
+    let twin = |h: &NoteHead| {
+        let spacing = staves[h.staff].staff.spacing_at(h.x);
+        all.iter()
+            .any(|o| o.staff == h.staff && unison(o, h, spacing) && !in_sign(o))
+    };
+    heads.retain(|h| !(in_sign(h) && twin(h)));
+}
+
 /// Notes between two staves show up in both staff images; the one with fewer ledger lines wins.
 fn resolve_neighbours(mut heads: Vec<NoteHead>, staves: &[CleanStaff]) -> Vec<NoteHead> {
     heads.sort_by_key(|h| h.step.abs());

@@ -8,6 +8,7 @@ use crate::components::{Component, components};
 use crate::dewarp::DewarpOptions;
 use crate::glyphs;
 use crate::symbols::{CleanStaff, Cover, Span};
+use std::collections::HashSet;
 
 /// Dynamic mark, e.g. "mf".
 #[derive(Clone, Debug, PartialEq)]
@@ -456,6 +457,15 @@ fn is_slanted(blob: &Blob, s: f32) -> bool {
         && (1.8..2.6).contains(&(w / s))
         && top - bottom > 0.35
         && (0.35..0.65).contains(&middle)
+        && !has_head(blob, s)
+}
+
+/// A solid spot wider than the strokes of a letter: a grace note with a slash is as slanted as an f.
+fn has_head(blob: &Blob, s: f32) -> bool {
+    let size = (0.5 * s) as u32;
+    let ink: HashSet<(u32, u32)> = blob.pixels.iter().copied().collect();
+    let solid = |&(x, y): &(u32, u32)| (0..size).all(|dy| (0..size).all(|dx| ink.contains(&(x + dx, y + dy))));
+    blob.pixels.iter().any(solid)
 }
 
 /// The mark that explains the ink best, with its quality.
