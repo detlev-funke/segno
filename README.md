@@ -7,13 +7,16 @@ Turns printed (and, to some extent, handwritten) sheet music into MusicXML with 
 to two voices per staff, ties, slurs, hairpins, articulations and fermatas (the last two not on pages written by hand). The length of the measures is used to check and correct the note values.
 Printed lyrics are read by comparing them with the letters of some free book fonts and assigned to the notes; expect wrong
 letters in small or worn print. Chord symbols above the staves are read in the same way, with English or German names of the
-notes, and written as harmonies. Grace notes are found with and without a slash.
-Still missing: handwritten lyrics and chord symbols, and changes of key in the middle of a line.
+notes, and written as harmonies. Grace notes are found with and without a slash. Repeats are read with their first and second
+endings, segno, coda, D.C., D.S. and Fine, and so are new clefs, keys and time signatures in the middle of a line. Several
+pages become one score: the measures and instruments go on, also if some instruments are not printed in every line, and ties,
+slurs and endings may reach over the end of a line or page. Still missing: handwritten lyrics, chord symbols and words.
 
 ## Correcting a page
 
 On the test page, every step of the recognition can be corrected by hand: staves, barlines, clefs, key and time
-signatures, accidentals, rests, dynamics, breath marks, notes, ties, slurs, hairpins, lyrics and chord symbols. Symbols
+signatures, accidentals, rests, dynamics, breath marks, notes, ties, slurs, hairpins, lyrics, chord symbols,
+clef and key changes, endings, and the signs and words for repeats. Symbols
 are moved by drag and drop, on the page as well as in the new engraving of the result. Colors can show how sure the recognition is about every symbol, see
 `crates/omr-core/src/confidence.rs`: what the shape says, and above all whether the measure adds up. A correction
 refers to a place on the page and is applied right after the step it belongs to, so the later steps build on it and
@@ -40,8 +43,15 @@ fermatas cannot be corrected yet.
 cargo run --release --bin segno -- page.jpg out
 ```
 
-Images and PDF files work; each page of a PDF gets its own folder. Writes the notes to `out/score.musicxml`, and the binary image, the detected lines as an overlay and each straightened
-staff as debug images.
+Images and PDF files work. Writes the notes to `out/score.musicxml`, and the binary image, the detected lines as an overlay and
+each straightened staff as debug images. Several images, or the pages of a PDF, are the pages of one piece: each gets its own
+folder, and `out/score.musicxml` contains all of them.
+
+```bash
+cargo run --release --bin segno -- page-1.jpg page-2.jpg out
+```
+
+The test page does the same: open several images at once or a PDF, correct each page, and download them as one score.
 
 ```bash
 cargo test --workspace
