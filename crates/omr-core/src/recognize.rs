@@ -511,9 +511,10 @@ impl Recognizer {
             let (dx, dy) = ((a.x - l.x).abs(), (a.y - l.y).abs());
             !l.added && l.is_certain() && dx < l.half_width && dy < l.half_height
         };
-        known
-            .articulations
-            .retain(|a| a.manual || a.kind == ArticulationKind::Fermata || !lyrics.iter().any(|l| in_text(a, l)));
+        known.articulations.retain(|a| {
+            let large = matches!(a.kind, ArticulationKind::Fermata | ArticulationKind::Arpeggio);
+            a.manual || large || !lyrics.iter().any(|l| in_text(a, l))
+        });
         let mut page = Page {
             rhythm,
             curves,
