@@ -313,6 +313,13 @@ impl Taken {
         self.boxes.iter().any(inside)
     }
 
+    /// Well inside a head other than `a` and `b`
+    fn on_head(&self, x: f32, y: f32, a: (f32, f32), b: (f32, f32)) -> bool {
+        let same = |h: &[f32; 4], p: (f32, f32)| (h[0] - p.0).abs() < 0.3 * h[2] && (h[1] - p.1).abs() < 0.3 * h[3];
+        let head = |h: &[f32; 4]| ((x - h[0]) / h[2]).powi(2) + ((y - h[1]) / h[3]).powi(2) < 0.7;
+        self.heads.iter().any(|h| head(h) && !same(h, a) && !same(h, b))
+    }
+
     fn contains(&self, (x, y): (f32, f32)) -> bool {
         let head = |h: &[f32; 4]| ((x - h[0]) / h[2]).powi(2) + ((y - h[1]) / h[3]).powi(2) < 1.0;
         let tie = |t: &Stroke| {
@@ -828,6 +835,11 @@ fn arcs(view: &CleanStaff, taken: &Taken) -> Vec<Stroke> {
     for a in &mut all {
         let short = a.clone();
         extend(view, taken, a);
+        // The ends of slurs in old prints are bent most, what follows them is a line.
+        let length = |a: &Stroke| a.last().0 - a.first().0;
+        if taken.old && a.arch().abs() < 0.7 * short.arch().abs() && length(a) < 1.08 * length(&short) {
+            *a = short.clone();
+        }
         // In small photos, broken lines can lead away from the curve.
         if view.is_coarse() && short.one_sided() > MIN_ONE_SIDED && a.one_sided() <= MIN_ONE_SIDED {
             *a = short;
@@ -1037,7 +1049,7 @@ fn tie_between(view: &CleanStaff, taken: &Taken, a: (f32, f32), b: (f32, f32)) -
             let to = b.0 - (0.4 + 0.22 * (i / 5 % 5) as f32) * s;
             let start = 0.15 * (i / 25 % 6) as f32 * s;
             let belly = (0.22 + 0.11 * (i / 150) as f32) * s;
-            if to - from < 0.5 * s || start < 0.4 * s && from < a.0 + 0.6 * s {
+            if to - from < 0.7 * s || start < 0.4 * s && from < a.0 + 0.6 * s {
                 continue;
             }
             let n = (to - from) as usize;
@@ -1056,12 +1068,14 @@ fn tie_between(view: &CleanStaff, taken: &Taken, a: (f32, f32), b: (f32, f32)) -
                 if seen - dark > max_white {
                     break;
                 }
-                // The head of a grace note between them
-                let on_grace = |g: &(f32, f32)| (x - g.0).abs() < 0.5 * s && (y - g.1).abs() < 0.45 * s;
-                if !visible(y) || taken.in_box(x, y) || taken.graces.iter().any(on_grace) {
+                if !visible(y) || taken.in_box(x, y) {
                     continue;
                 }
                 seen += 1.0;
+                // Heads between them and those of the same chords are dark as well.
+                if taken.on_head(x, y, a, b) {
+                    continue;
+                }
                 dark += ink(x, y).max(ink(x, y - 1.0).min(ink(x, y + 1.0)));
                 // Paper on both sides tells a tie from a blob.
                 let clear = |d: f32| if visible(y + d) { ink(x, y + d) } else { 0.0 };
