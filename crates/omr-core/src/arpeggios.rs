@@ -36,6 +36,8 @@ const MAX_BESIDE: f32 = 0.1;
 const MIN_REGULAR: f32 = 0.55;
 /// Distance of the chord to the right, from the middle of the line to that of the heads.
 const DISTANCE: std::ops::Range<f32> = 0.7..4.0;
+/// Stems are closer to the middle of their head than this. A wave does not fit in between.
+const BESIDE_HEAD: f32 = 0.9;
 /// The line can end so far above or below the outer heads.
 const BEYOND: f32 = 1.6;
 
@@ -70,7 +72,7 @@ pub(crate) fn detect_arpeggios(views: &[CleanStaff], heads: &[NoteHead]) -> Vec<
             // The chord right behind it
             let chord: Vec<_> = own.iter().filter(|h| h.1.view.0 < first + 1.3 * s).collect();
             // Flags and stems hang from a head. Noise can make a stem look wavy.
-            let hangs = |h: &NoteHead| h.staff == i && (h.view.0 - wave.x).abs() < 0.7 * s;
+            let hangs = |h: &NoteHead| h.staff == i && (h.view.0 - wave.x).abs() < BESIDE_HEAD * s;
             let near = |h: &NoteHead| (wave.top - 1.5 * s..wave.bottom + 1.5 * s).contains(&h.view.1);
             let wide = 2.0 * wave.half_width > SHORT_WIDTH * s;
             if heads.iter().any(|h| hangs(h) && near(h)) || !clear && (wide || chord.len() < 2) {
