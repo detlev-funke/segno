@@ -1053,18 +1053,20 @@ fn common(ink: &[f32], line: &Line, letter: &Letter, x: usize) -> f32 {
     sum
 }
 
-/// Share of the ink of a letter that is above the small letters.
-pub fn rise(line: &Line, font: &Font, hit: &Hit) -> f32 {
+/// Share of the ink of a letter that is above the small letters. `right`: only that in the right half counts, because the
+/// letter before reaches over the left one.
+pub fn rise(line: &Line, font: &Font, hit: &Hit, right: bool) -> f32 {
     let l = &font.letters[hit.letter];
     let columns = hit.x + HALO..(hit.x + l.width - HALO).min(line.width);
     // The first row above them, with some room for blur
     let end = line.baseline + line.dy - X_HEIGHT as i32 - 2;
     let (mut above, mut all) = (0.0, 0.0);
+    let half = if right { columns.len() / 2 } else { 0 };
+    let sum = |row: &[f32]| row.iter().map(|v| v.max(0.0)).sum::<f32>();
     for y in 0..line.height {
-        let row = &line.ink[y * line.width..][..line.width];
-        let ink: f32 = row[columns.clone()].iter().map(|v| v.max(0.0)).sum();
-        all += ink;
-        above += if (y as i32) < end { ink } else { 0.0 };
+        let row = &line.ink[y * line.width..][..line.width][columns.clone()];
+        all += sum(row);
+        above += if (y as i32) < end { sum(&row[half..]) } else { 0.0 };
     }
     above / all.max(0.01)
 }

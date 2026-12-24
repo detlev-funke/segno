@@ -210,13 +210,16 @@ fn by_height(line: &Line, font: &Font, hits: &[Hit]) -> Option<String> {
     let mut correct = |(i, h): (usize, &Hit)| {
         let old = font.letters[h.letter].char;
         let small = old.to_ascii_lowercase();
-        let rise = rise(line, font, h);
-        let new = if i == 0 && SAME_SHAPE.contains(small) && rise > 0.06 {
+        let share = rise(line, font, h, false);
+        let new = if i == 0 && SAME_SHAPE.contains(small) && share > 0.06 {
             small.to_ascii_uppercase()
-        } else if SAME_SHAPE.contains(small) && rise < 0.03 {
+        } else if SAME_SHAPE.contains(small) && share < 0.03 {
             small
-        } else if let Some(d) = DOTS.iter().filter(|_| !beside(i)).find(|d| d.0 == old || d.1 == old) {
-            match rise {
+        } else if let Some(d) = DOTS.iter().find(|d| d.0 == old || d.1 == old) {
+            // There, only the second dot can be seen, and that only if the print is good.
+            match share {
+                _ if beside(i) && 2.0 * rise(line, font, h, true) > 0.07 => d.1,
+                _ if beside(i) => old,
                 ..0.02 => d.0,
                 0.07.. => d.1,
                 _ => old,
