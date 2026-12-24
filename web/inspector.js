@@ -218,7 +218,8 @@ export function inspector(page, selection, act) {
         (above) => {
           // To the other side of the staff
           const other = ([x, y]) => [x, 2 * centerY(page.staves[item.staff], x) - y];
-          change({ above, from: other(item.from), to: other(item.to) });
+          const y = other([item.x, item.y])[1];
+          change({ above, from: other(item.from), to: other(item.to), y });
         },
       ),
       row(button('Delete octave line', remove, 'delete')),

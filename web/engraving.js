@@ -257,11 +257,11 @@ export function hitEngraved(root, page, x, y, reach) {
     return index < 0 ? null : { layer: 'chords', index, box };
   }
   if (g.matches('.hairpin')) {
-    const index = lineAt(root, page, g, page.hairpins);
+    const index = spanAt(root, page, g, page.hairpins);
     return index < 0 ? null : { layer: 'hairpins', index, box };
   }
   if (g.matches('.octave')) {
-    const index = lineAt(root, page, g, page.octaves);
+    const index = spanAt(root, page, g, page.octaves);
     return index < 0 ? null : { layer: 'octaves', index, box };
   }
   return { layer: 'staves', index: line.staff, measure: m.index, box };
@@ -293,10 +293,13 @@ function articulationOf(page, g) {
 }
 
 /** The hairpin or octave line of the page that an engraved one stands for. Over a line break, it has one element in each line. */
-function lineAt(root, page, g, all) {
+function spanAt(root, page, g, all) {
   const r = g.getBoundingClientRect();
-  const m = measure(page, g.closest('.measure'));
-  if (!m.staves.length) return -1;
+  // The part after a line break is not in a measure, only in the system.
+  const inside = (e) => e.getBoundingClientRect().right > r.left + 1;
+  const bar = g.closest('.measure') ?? [...(g.closest('.system')?.querySelectorAll('.measure[id^="bar-"]') ?? [])].find(inside);
+  const m = bar && measure(page, bar);
+  if (!m?.staves.length) return -1;
   // It belongs to the measure in which it starts, but can go on beyond it.
   const px = interpolate(anchors(root, page, m), r.left);
   let best = [Infinity, -1];
@@ -369,11 +372,11 @@ export function* elements(root, page) {
     if (i >= 0) yield ['articulations', i, g];
   }
   for (const g of root.querySelectorAll('.hairpin')) {
-    const i = lineAt(root, page, g, page.hairpins);
+    const i = spanAt(root, page, g, page.hairpins);
     if (i >= 0) yield ['hairpins', i, g];
   }
   for (const g of root.querySelectorAll('.octave')) {
-    const i = lineAt(root, page, g, page.octaves);
+    const i = spanAt(root, page, g, page.octaves);
     if (i >= 0) yield ['octaves', i, g];
   }
 }
