@@ -782,6 +782,7 @@ impl<'a> StaffFinder<'a> {
         }
         if !known.old {
             self.without_heads_in_flags(&mut chords);
+            self.without_dots_as_stems(&mut chords);
         }
         self.divide_voices(&mut chords);
         let mut wholes = wholes;
@@ -1630,6 +1631,22 @@ impl<'a> StaffFinder<'a> {
                 chord.iter().for_each(|&i| found[i].tip = end);
             }
         }
+    }
+
+    /// The dots of a chord are one below the other, like a short stem on the other side of its heads.
+    fn without_dots_as_stems(&self, chords: &mut Vec<Chord>) {
+        const SHORT: f32 = 2.2;
+        const LONG: f32 = 3.0;
+        let length = |c: &Chord| (c.0.bottom - c.0.top) / self.s;
+        let of_other = |c: &Chord, all: &[Chord]| {
+            let held = |h: &NoteHead| {
+                let same = |o: &NoteHead| o.step == h.step && o.stem != h.stem && (o.x - h.x).abs() < 0.3 * self.s;
+                all.iter().any(|o| length(o) > LONG && o.1.iter().any(same))
+            };
+            length(c) < SHORT && !c.1.is_empty() && c.1.iter().all(held)
+        };
+        let all = chords.clone();
+        chords.retain(|c| !of_other(c, &all));
     }
 
     /// A flag at a stem down encloses white areas, and its outer side looks like the stem of another chord there.
