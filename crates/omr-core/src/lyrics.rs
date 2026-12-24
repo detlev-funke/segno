@@ -911,7 +911,12 @@ fn x_height(strips: &[Strip], s: f32) -> f32 {
             .sum::<f32>()
     };
     let candidates = (9..36).map(|i| 0.05 * s * i as f32);
-    candidates.max_by(|&a, &b| near(a).total_cmp(&near(b))).unwrap_or(s)
+    let most = candidates.max_by(|&a, &b| near(a).total_cmp(&near(b))).unwrap_or(s);
+    // In short words, and next to figures, tall letters can be more frequent than small ones.
+    let ratios = (0..16).map(|i| 1.25 + 0.03 * i as f32);
+    let ratio = ratios.max_by(|&a, &b| near(most / a).total_cmp(&near(most / b)));
+    let small = ratio.filter(|r| *r > 1.4 && near(most / r) >= 0.4 * near(most));
+    small.map_or(most, |r| most / r)
 }
 
 /// The baselines of the text lines of a strip from top to bottom.
