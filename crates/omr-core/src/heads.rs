@@ -982,6 +982,15 @@ impl<'a> StaffFinder<'a> {
                 }
             }
         }
+        if !known.old {
+            // One side of a marcato right above a half note looks like the stem of a second voice.
+            const SHORT: f32 = 1.8;
+            const LONG: f32 = 2.9;
+            let length = |h: &NoteHead| h.tip.map_or(0.0, |t| (t.1 - h.view.1).abs() / self.s);
+            let all = found.clone();
+            let twin = |h: &NoteHead| all.iter().any(|o| unison(o, h, self.s) && length(o) >= LONG);
+            found.retain(|h| !(hollow(h) && length(h) < SHORT && twin(h)));
+        }
         // Letters above a pale half note look like a cross at the other end of its stem.
         let letters = |h: &NoteHead, half: &NoteHead| {
             h.cross && (h.x - half.x).abs() < 2.0 * self.s && (h.y - half.y).abs() > 1.5 * self.s
