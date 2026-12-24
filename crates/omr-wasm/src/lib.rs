@@ -241,7 +241,7 @@ pub fn to_json(page: &Page) -> String {
             let point = |p: &(f32, f32)| [round(p.0), round(p.1)];
             let parts: Vec<Vec<[f64; 2]>> = c.parts.iter().map(|p| p.iter().map(point).collect()).collect();
             json!({"sure": percent(sure), "manual": c.manual, "staff": c.staff, "x": round(x), "y": round(y), "s": round(spacing(c.staff, x)),
-                "tie": c.kind == CurveKind::Tie, "above": c.above, "from": c.from, "to": c.to, "parts": parts})
+                "tie": c.kind == CurveKind::Tie, "dashed": c.dashed, "above": c.above, "from": c.from, "to": c.to, "parts": parts})
         })
         .collect();
     let articulations: Vec<Value> = page

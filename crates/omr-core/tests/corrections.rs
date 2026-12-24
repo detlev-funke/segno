@@ -685,7 +685,13 @@ fn ties_and_slurs() {
         let (from, to) = (center(from), center(to));
         by_hand.curves.push(Change {
             at: None,
-            new: Some(CurveAt { kind, above, from, to }),
+            new: Some(CurveAt {
+                kind,
+                dashed: false,
+                above,
+                from,
+                to,
+            }),
         });
     }
     let drawn = recognizer.run(&by_hand);
@@ -715,7 +721,13 @@ fn ties_and_slurs() {
         let (from, to) = (center(from), center(to));
         by_hand.curves.push(Change {
             at: None,
-            new: Some(CurveAt { kind, above, from, to }),
+            new: Some(CurveAt {
+                kind,
+                dashed: false,
+                above,
+                from,
+                to,
+            }),
         });
     }
     println!("{} changes", by_hand.curves.len());
@@ -737,6 +749,7 @@ fn ties_and_slurs() {
         at: Some(slur.middle()),
         new: Some(CurveAt {
             kind: CurveKind::Tie,
+            dashed: false,
             above: Some(slur.above),
             from: center(slur.to),
             to: center(slur.from),

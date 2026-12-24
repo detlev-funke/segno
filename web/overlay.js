@@ -44,7 +44,8 @@ export const SHAPES = {
   measures: ({ from: [x0, a, b], to: [x1, c, d] }) => el('polygon', { points: `${x0},${a} ${x1},${c} ${x1},${d} ${x0},${b}`, 'fill-opacity': 0.35 }),
   barlines: (b) => el('line', { x1: b.x, x2: b.x, y1: b.y - 2.2 * b.s, y2: b.y + 2.2 * b.s, 'stroke-width': b.s * 0.4 }),
   curves: (c) => {
-    const g = el('g', { fill: 'none', 'stroke-width': Math.max(2, c.s * 0.26), 'stroke-linecap': 'round' });
+    const dashes = c.dashed ? { 'stroke-dasharray': `${0.6 * c.s} ${0.7 * c.s}` } : {};
+    const g = el('g', { fill: 'none', 'stroke-width': Math.max(2, c.s * 0.26), 'stroke-linecap': 'round', ...dashes });
     g.append(...c.parts.map((p) => el('polyline', { points: p.join(' ') })));
     return g;
   },

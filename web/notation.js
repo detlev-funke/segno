@@ -122,7 +122,7 @@ export function notation(page) {
     else text('repeats', j.x, j.y - 1.4 * j.h, 2.4 * j.h, j.kind, 'text-anchor="middle" font-style="italic" font-weight="700"');
   }
   for (const h of page.hairpins) groups.hairpins.push(`<polyline points="${wedge(h).join(' ')}" stroke-width="${(0.16 * h.s).toFixed(1)}"/>`);
-  for (const c of page.curves) for (const p of c.parts) groups.curves.push(`<polyline points="${p.join(' ')}" stroke-width="${(0.22 * c.s).toFixed(1)}"/>`);
+  for (const c of page.curves) for (const p of c.parts) groups.curves.push(`<polyline points="${p.join(' ')}" stroke-width="${(0.22 * c.s).toFixed(1)}"${c.dashed ? ` stroke-dasharray="${(0.6 * c.s).toFixed(1)}"` : ''}/>`);
 
   for (const c of page.opencurves) groups.curves.push(`<polyline points="${c.points.join(' ')}" stroke-width="${(0.22 * page.staves[c.staff].s).toFixed(1)}"/>`);
 

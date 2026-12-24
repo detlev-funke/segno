@@ -107,6 +107,7 @@ pub struct NoteAt {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CurveAt {
     pub kind: CurveKind,
+    pub dashed: bool,
     /// `None`: on the side away from the stem.
     pub above: Option<bool>,
     /// Centers of the first and the last head.
@@ -889,6 +890,7 @@ pub(crate) fn curves(
             parts: printed.map_or_else(|| drawn(views, a, b, above), |o| o.parts.clone()),
             score: 1.0,
             manual: true,
+            dashed: new.dashed,
         })
     };
     let same = |a: &Curve, b: &Curve| (a.from, a.to) == (b.from, b.to);

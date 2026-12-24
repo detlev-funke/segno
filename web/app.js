@@ -460,7 +460,7 @@ const NEW = {
   jumps: (j) => ({ on: on(page, j.staff, j.x), y: j.y, kind: j.kind }),
   keychanges: (k) => ({ on: on(page, k.staff, k.x), key: k.key }),
   // The recognition knows notes by their place.
-  curves: (c) => ({ tie: c.tie, above: c.above ?? null, from: center(c.from), to: center(c.to) }),
+  curves: (c) => ({ tie: c.tie, dashed: c.dashed ?? false, above: c.above ?? null, from: center(c.from), to: center(c.to) }),
   lyrics: (l) => {
     const { staff, x } = page.notes[l.note] ?? l;
     return { on: on(page, staff, x), verse: l.verse, text: l.text, hyphen: l.hyphen };

@@ -781,11 +781,12 @@ impl<'a> Writer<'a> {
                     (true, true) => " placement=\"above\"".into(),
                     (true, false) => " placement=\"below\"".into(),
                 };
+                let line = if start && c.dashed { " line-type=\"dashed\"" } else { "" };
                 if c.kind == CurveKind::Tie && at == head {
                     let _ = write!(tie, "<tie type=\"{kind}\"/>");
-                    let _ = write!(out, "<tied type=\"{kind}\"{side}/>");
+                    let _ = write!(out, "<tied type=\"{kind}\"{line}{side}/>");
                 } else if c.kind == CurveKind::Slur && chord.contains(&at) {
-                    let _ = write!(out, "<slur type=\"{kind}\" number=\"{number}\"{side}/>");
+                    let _ = write!(out, "<slur type=\"{kind}\" number=\"{number}\"{line}{side}/>");
                 }
             }
         }

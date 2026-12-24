@@ -230,6 +230,8 @@ pub struct Note {
 #[derive(Deserialize)]
 pub struct Curve {
     tie: bool,
+    #[serde(default)]
+    dashed: bool,
     above: Option<bool>,
     from: Point,
     to: Point,
@@ -385,6 +387,7 @@ pub fn corrections(edits: Vec<Edit>) -> Corrections {
             })),
             Edit::Curves { at, new } => out.curves.push(change(at, new, |c| CurveAt {
                 kind: if c.tie { CurveKind::Tie } else { CurveKind::Slur },
+                dashed: c.dashed,
                 above: c.above,
                 from: c.from,
                 to: c.to,

@@ -296,6 +296,7 @@ export function inspector(page, selection, act) {
         heading(`${item.tie ? 'Tie' : 'Slur'} from ${from.name} to ${to.name}`, `${place(item)}. Drag an end to another note to move it.`),
         from.pitch === to.pitch && from.alter === to.alter && choice('Kind', kinds, item.tie, (tie) => change({ tie })),
         choice('Side', sides, item.above, (above) => change({ above })),
+        choice('Line', [[false, 'Solid'], [true, 'Dashed']], item.dashed, (dashed) => change({ dashed })),
         row(button('Start earlier', () => act.shift('from', -1)), button('Start later', () => act.shift('from', 1))),
         row(button('End earlier', () => act.shift('to', -1)), button('End later', () => act.shift('to', 1))),
         row(button(`Delete ${item.tie ? 'tie' : 'slur'}`, remove, 'delete')),
