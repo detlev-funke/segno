@@ -449,6 +449,14 @@ impl Recognizer {
             .get_or_insert_with(|| read_text(&self.level, views, &systems, &heads, &known, &curves, &labels));
         corrections::chords(&mut chords, &by_hand.chords, views);
         let lyrics = assign_lyrics(text, views, &systems, &heads, &curves, &by_hand.lyrics);
+        // The top of a letter is no staccato dot.
+        let in_text = |a: &Articulation, l: &Syllable| {
+            let (dx, dy) = ((a.x - l.x).abs(), (a.y - l.y).abs());
+            !l.added && l.is_certain() && dx < l.half_width && dy < l.half_height
+        };
+        known
+            .articulations
+            .retain(|a| a.manual || a.kind == ArticulationKind::Fermata || !lyrics.iter().any(|l| in_text(a, l)));
         let mut page = Page {
             rhythm,
             curves,
