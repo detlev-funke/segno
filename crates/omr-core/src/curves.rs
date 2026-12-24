@@ -1147,7 +1147,17 @@ fn ties(
             let Some(&o) = chords[j].heads.iter().find(|&&o| heads[o].step == step) else {
                 continue;
             };
-            if let Some((score, above, arc)) = tie_between(view, taken, heads[h].view, heads[o].view) {
+            // The lower edge of the beam of two short stems is no tie between their heads.
+            let on_beam = |arc: &Stroke| {
+                let top = arc.points.iter().map(|p| p.1).fold(f32::MAX, f32::min);
+                let near = |c: &Chord, y: f32| {
+                    let up = c.stem == Some(StemDirection::Up);
+                    c.tip.is_some_and(|tip| up && y - top > 0.4 * (y - tip.1))
+                };
+                near(a, heads[h].view.1) && near(&chords[j], heads[o].view.1)
+            };
+            let tie = tie_between(view, taken, heads[h].view, heads[o].view);
+            if let Some((score, above, arc)) = tie.filter(|t| !t.1 || !on_beam(&t.2)) {
                 let found = Found {
                     staff,
                     arc,
