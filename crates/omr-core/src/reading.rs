@@ -3,8 +3,8 @@
 //! prints decide together.
 
 use crate::letters::{
-    Font, Hit, Letter, Line, Shapes, explained, fonts, known_syllables, printed, read, read_as, read_level, rise,
-    similar, stretched,
+    Fits, Font, Hit, Letter, Line, Shapes, Texts, explained, fonts, known_syllables, printed, read, read_as,
+    read_level, rise, similar, stretched,
 };
 use crate::lyrics::{Chunk, Row, Strip};
 use std::collections::{BTreeSet, HashMap};
@@ -30,22 +30,27 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
         .step_by(long.len().div_ceil(SAMPLES).max(1))
         .copied()
         .collect();
-    let all = fonts(); // How far the samples are above or below their baselines is the same for all fonts.
+    let all = fonts();
+    // The lines of the last size
+    let mut lines: (f32, Vec<Line>) = (0.0, Vec::new());
+    // How far the samples are above or below their baselines is the same for all fonts.
     let mut heights: Vec<Option<i32>> = vec![None; sample.len()];
     let mut explained = |font: &Font, x: f32| {
-        let one = |(&(r, c), dy): (&(&Row, &Chunk), &mut Option<i32>)| {
-            let line = cut(r, c, x);
+        if lines.0 != x {
+            lines = (x, sample.iter().map(|(r, c)| cut(r, c, x)).collect());
+        }
+        let one = |(line, dy): (&Line, &mut Option<i32>)| {
             let gain = match *dy {
-                Some(dy) => read(&line, font, dy).0,
+                Some(dy) => read(line, font, &Fits::new(line, font, dy)).0,
                 None => {
-                    let (gain, found, _) = read_level(&line, font);
+                    let (gain, found, _) = read_level(line, font);
                     *dy = Some(found);
                     gain
                 }
             };
             gain / line.energy().max(1.0)
         };
-        sample.iter().zip(&mut heights).map(one).sum::<f32>()
+        lines.1.iter().zip(&mut heights).map(one).sum::<f32>()
     };
     // The width matters more than the font.
     let make = |f: usize, width: f32, edge: f32, bold: f32| printed(&stretched(&all[f], width), edge, bold);
@@ -87,6 +92,7 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
     }
     let (f, width, edge, bold, x) = now;
     let mut shapes = Shapes::new(&all, f, |l| printed(&stretched(l, width), edge, bold));
+    let level = Font::new(small(make(f, width, edge, bold)));
     let mut font = Font::new(shapes.letters.clone());
     let lines: Vec<Vec<Line>> = rows
         .iter()
@@ -98,16 +104,23 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
         }
     }
     let known = Known::new();
+    let mut equal = None;
     for round in 0..ROUNDS {
+        let mut fits: Vec<Fits> = Vec::new();
         for c in rows.iter_mut().flat_map(|r| &mut r.chunks) {
             if round == 0 {
-                c.line.dy = read_level(&c.line, &font).1;
+                c.line.dy = read_level(&c.line, &level).1;
             }
-            let (gain, hits) = read(&c.line, &font, c.line.dy);
+            let mut own = Fits::new(&c.line, &font, c.line.dy);
+            let (gain, hits) = read(&c.line, &font, &own);
             c.set(gain, hits, &font);
+            // Another text can hardly explain more.
+            own.limit((c.score + 0.1).min(1.0));
+            fits.push(own);
         }
         let typical = typical(rows);
-        decide(strips, rows, &font, &known, system, x);
+        let equal = equal.get_or_insert_with(|| equal_prints(strips, rows, system, x));
+        decide(rows, &font, &fits, &known, equal, round + 1 == ROUNDS);
         if round + 1 < ROUNDS {
             let good = rows.iter().flat_map(|r| &r.chunks).filter(|c| c.score > 0.75 * typical);
             let good: Vec<(&Line, &[Hit])> = good.map(|c| (&c.line, c.hits.as_slice())).collect();
@@ -149,9 +162,12 @@ impl Known {
         Known(all)
     }
 
+    fn contains(&self, text: &str) -> bool {
+        self.0.contains(text.trim_end_matches(|c| MARKS.contains(c)))
+    }
+
     fn bonus(&self, text: &str) -> f32 {
-        let text = text.trim_end_matches(|c| MARKS.contains(c));
-        if self.0.contains(text) {
+        if self.contains(text) {
             Known::BONUS
         } else if possible(text) {
             0.0
@@ -223,6 +239,9 @@ const ALIKE: [(&str, &str); 16] = [
     ("le", "k"),
 ];
 
+/// The own print may speak against the text that equal prints have in common by so much.
+const MAX_LOSS: f32 = 4.0;
+
 /// Possible text of a syllable.
 struct Reading {
     text: String,
@@ -233,25 +252,31 @@ struct Reading {
 }
 
 /// The possible texts of one chunk, the best one first.
-fn readings(c: &Chunk, font: &Font, known: &Known, texts: &[Vec<usize>], index: &HashMap<char, usize>) -> Vec<Reading> {
+fn readings(
+    c: &Chunk,
+    font: &Font,
+    fits: &Fits,
+    known: &Known,
+    texts: &Texts,
+    index: &HashMap<char, usize>,
+    last_round: bool,
+) -> Vec<Reading> {
     const KNOWN: usize = 6;
     const SIMILAR: usize = 3;
     const KEPT: usize = 10;
     let letter = |h: &Hit| font.letters[h.letter].char;
-    // The same text with and without the punctuation that was read
-    let end = c.hits.last().filter(|h| MARKS.contains(letter(h))).map(|h| h.letter);
-    let all: Vec<Vec<usize>> = texts
-        .iter()
-        .flat_map(|t| {
-            let longer = end.map(|end| t.iter().copied().chain([end]).collect());
-            [Some(t.clone()), longer].into_iter().flatten()
-        })
-        .collect();
-    let all = all.iter().map(|t| (t.as_slice(), Known::BONUS));
     let mut found: Vec<Vec<Hit>> = vec![c.hits.clone()];
-    found.extend(read_as(&c.line, font, all, KNOWN).into_iter().map(|r| r.1));
+    // Texts that explain much less are not worth a comparison.
+    let least = c.gain - MAX_LOSS - Known::BONUS;
+    // The punctuation that was read can follow all known texts.
+    let end = c.hits.last().map(|h| h.letter);
+    let end = end.filter(|&l| MARKS.contains(font.letters[l].char));
+    if last_round || !known.contains(&c.text) {
+        let all = read_as(&c.line, font, fits, texts, end, KNOWN, least);
+        found.extend(all.into_iter().map(|r| r.1));
+    }
     for i in 0..found.len().min(2) {
-        for (k, others) in similar(&c.line, font, &found[i], SIMILAR).into_iter().enumerate() {
+        for (k, others) in similar(font, fits, &found[i], SIMILAR).into_iter().enumerate() {
             for other in others {
                 let mut hits = found[i].clone();
                 hits[k] = other;
@@ -272,9 +297,9 @@ fn readings(c: &Chunk, font: &Font, known: &Known, texts: &[Vec<usize>], index: 
     other.sort();
     other.dedup();
     let other: Vec<Vec<usize>> = other.iter().filter_map(|t| spelled(t, index)).collect();
-    for t in &other {
+    for t in other {
         found.extend(
-            read_as(&c.line, font, std::iter::once((t.as_slice(), 0.0)), 1)
+            read_as(&c.line, font, fits, &Texts::one(t), None, 1, 0.0)
                 .into_iter()
                 .map(|r| r.1),
         );
@@ -282,7 +307,7 @@ fn readings(c: &Chunk, font: &Font, known: &Known, texts: &[Vec<usize>], index: 
     for hits in &mut found {
         if let Some(text) = by_height(&c.line, font, hits)
             && let Some(t) = spelled(&text, index)
-            && let Some((_, other)) = read_as(&c.line, font, std::iter::once((t.as_slice(), 0.0)), 1).pop()
+            && let Some((_, other)) = read_as(&c.line, font, fits, &Texts::one(t), None, 1, 0.0).pop()
         {
             *hits = other;
         }
@@ -357,35 +382,14 @@ impl Evidence {
     }
 }
 
-/// Chooses the text of each chunk, together with the chunks that look the same. `system`: the one of each staff.
-fn decide(strips: &[Strip], rows: &mut [Row], font: &Font, known: &Known, system: &[usize], x: f32) {
+/// The chunks with (almost) the same print as each one, and how much they count. `system`: the one of each staff.
+fn equal_prints(strips: &[Strip], rows: &[Row], system: &[usize], x: f32) -> Vec<Vec<(f32, usize)>> {
     /// So many equal prints have a say.
     const VOTERS: usize = 6;
-    /// No equal print has a veto.
-    const MAX_AGAINST: f32 = 6.0;
-    /// The own print may speak against the common text by so much.
-    const MAX_LOSS: f32 = 4.0;
-    let mut index: HashMap<char, usize> = HashMap::new();
-    for (i, l) in font.letters.iter().enumerate() {
-        index.entry(l.char).or_insert(i);
+    let mut chunks: Vec<(usize, usize, &Chunk)> = Vec::new();
+    for (k, r) in rows.iter().enumerate() {
+        chunks.extend(r.chunks.iter().map(|c| (system[strips[r.strip].staff], k, c)));
     }
-    let mut texts: Vec<Vec<usize>> = known.0.iter().filter_map(|t| spelled(t, &index)).collect();
-    texts.sort();
-    let mut chunks: Vec<(usize, usize, &mut Chunk)> = Vec::new();
-    for (k, r) in rows.iter_mut().enumerate() {
-        let staff = strips[r.strip].staff;
-        chunks.extend(
-            r.chunks
-                .iter_mut()
-                .filter(|c| !c.hits.is_empty())
-                .map(|c| (system[staff], k, c)),
-        );
-    }
-    let own: Vec<Vec<Reading>> = chunks
-        .iter()
-        .map(|c| readings(c.2, font, known, &texts, &index))
-        .collect();
-    // Which prints are equal, and how much that counts
     let mut voters: Vec<Vec<(f32, usize)>> = vec![Vec::new(); chunks.len()];
     for i in 0..chunks.len() {
         for j in 0..i {
@@ -402,13 +406,38 @@ fn decide(strips: &[Strip], rows: &mut [Row], font: &Font, known: &Known, system
             }
         }
     }
+    for v in &mut voters {
+        v.sort_by(|a, b| b.0.total_cmp(&a.0));
+        v.truncate(VOTERS);
+    }
+    voters
+}
+
+/// Chooses the text of each chunk, together with the chunks that look the same. `system`: the one of each staff.
+/// `equal`: those chunks with their weights.
+fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[Vec<(f32, usize)>], last_round: bool) {
+    /// No equal print has a veto.
+    const MAX_AGAINST: f32 = 6.0;
+    let mut index: HashMap<char, usize> = HashMap::new();
+    for (i, l) in font.letters.iter().enumerate() {
+        index.entry(l.char).or_insert(i);
+    }
+    let texts = Texts::new(known.0.iter().filter_map(|t| spelled(t, &index)).collect());
+    let chunks: Vec<&mut Chunk> = rows.iter_mut().flat_map(|r| &mut r.chunks).collect();
+    let own: Vec<Vec<Reading>> = chunks
+        .iter()
+        .zip(fits)
+        .map(|(c, fits)| match c.hits.is_empty() {
+            true => Vec::new(),
+            false => readings(c, font, fits, known, &texts, &index, last_round),
+        })
+        .collect();
     let mut chosen: Vec<(Vec<Hit>, f32, Evidence)> = Vec::new();
-    for (i, c) in chunks.iter().enumerate() {
-        voters[i].sort_by(|a, b| b.0.total_cmp(&a.0));
-        voters[i].truncate(VOTERS);
+    for i in 0..chunks.len() {
+        let equal = equal[i].iter().filter(|(_, j)| !own[*j].is_empty());
         // Everything that one of them can be
         let mut all: Vec<&str> = own[i].iter().map(|r| r.text.as_str()).collect();
-        for (_, j) in &voters[i] {
+        for (_, j) in equal.clone() {
             all.extend(own[*j].iter().take(4).map(|r| r.text.as_str()));
         }
         all.sort();
@@ -420,8 +449,8 @@ fn decide(strips: &[Strip], rows: &mut [Row], font: &Font, known: &Known, system
             let Some(spelling) = spelled(text, &index) else {
                 return (0.0, Vec::new());
             };
-            let line = &chunks[k].2.line;
-            let found = read_as(line, font, std::iter::once((spelling.as_slice(), 0.0)), 1).pop();
+            let line = &chunks[k].line;
+            let found = read_as(line, font, &fits[k], &Texts::one(spelling), None, 1, 0.0).pop();
             // A small letter where a capital is, or a vowel without its dots
             let found = found.filter(|f| by_height(line, font, &f.1).is_none());
             found.map_or((0.0, Vec::new()), |(_, hits)| (explained(line, font, &hits), hits))
@@ -432,8 +461,8 @@ fn decide(strips: &[Strip], rows: &mut [Row], font: &Font, known: &Known, system
         let mut results: Vec<(f32, f32, &str, Vec<Hit>)> = Vec::new();
         for text in all {
             let (own_gain, hits) = gain(i, text);
-            let votes = voters[i]
-                .iter()
+            let votes = equal
+                .clone()
                 .map(|&(w, j)| w * (gain(j, text).0 - most(j)).max(-MAX_AGAINST));
             let total = own_gain + known.bonus(text) + votes.sum::<f32>();
             if own_gain > best - MAX_LOSS && !hits.is_empty() {
@@ -443,7 +472,7 @@ fn decide(strips: &[Strip], rows: &mut [Row], font: &Font, known: &Known, system
         results.sort_by(|a, b| b.0.total_cmp(&a.0));
         let core = |t: &str| t.trim_end_matches(|c| MARKS.contains(c)).to_string();
         let Some(first) = results.first() else {
-            chosen.push((c.2.hits.clone(), c.2.gain, Evidence::default()));
+            chosen.push((Vec::new(), 0.0, Evidence::default()));
             continue;
         };
         let other = results
@@ -456,12 +485,12 @@ fn decide(strips: &[Strip], rows: &mut [Row], font: &Font, known: &Known, system
         let evidence = Evidence {
             margin: first.0 - other,
             own,
-            known: known.0.contains(core(first.2).as_str()),
+            known: known.contains(first.2),
             worst: worst.fold(f32::MAX, f32::min),
         };
         chosen.push((first.3.clone(), first.1, evidence));
     }
-    for ((_, _, c), (hits, gain, evidence)) in chunks.into_iter().zip(chosen) {
+    for (c, (hits, gain, evidence)) in chunks.into_iter().zip(chosen) {
         c.set(gain, hits, font);
         c.sure = evidence.probability(c.score);
     }
