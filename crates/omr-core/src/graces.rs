@@ -25,7 +25,15 @@ const SAME_TIME: f32 = 0.5;
 
 /// Tells grace notes from cue notes, which are as small, but belong to a voice of their own.
 pub(crate) fn mark_graces(views: &[CleanStaff], heads: &mut [NoteHead], accidentals: &[Accidental], old: bool) {
-    let small = |h: &NoteHead| h.size < 0.9;
+    /// The size of the heads in small photos says little, but their stems are shorter as well.
+    const SHORT_STEM: f32 = 2.9;
+    let small = |h: &NoteHead| {
+        let view = &views[h.staff];
+        let short = h
+            .tip
+            .is_some_and(|t| (t.1 - h.view.1).abs() < SHORT_STEM * view.spacing);
+        h.size < 0.9 || view.is_coarse() && h.small && h.value >= 8 && short
+    };
     for (i, view) in views.iter().enumerate() {
         let s = view.spacing;
         let mut own: Vec<usize> = (0..heads.len()).filter(|&k| heads[k].staff == i).collect();
