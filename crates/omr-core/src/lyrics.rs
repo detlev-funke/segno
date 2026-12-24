@@ -8,7 +8,7 @@ use crate::corrections::{self, Change, SyllableAt};
 use crate::curves::{Curve, CurveKind};
 use crate::heads::{Known, NoteHead, StemDirection};
 use crate::letters::{Font, Hit, Line, X_HEIGHT};
-use crate::reading::{name_strokes, read_rows, split_words, typical};
+use crate::reading::{is_known, name_strokes, read_rows, split_words, typical};
 use crate::staff::LINES;
 use crate::symbols::{CleanStaff, coverage};
 use crate::systems::System;
@@ -249,14 +249,18 @@ impl Strip {
     pub(crate) fn line(&self, pieces: &[u32], x0: f32, x1: f32, baseline: f32, x_height: f32) -> Line {
         let mut own = vec![false; self.pieces.len() + 1];
         pieces.iter().for_each(|&i| own[i as usize] = true);
+        let mut with_gray = own.clone();
+        with_gray[0] = true;
         let zoom = x_height / X_HEIGHT;
         let (above, below) = (24i32, 8i32);
         let (width, height) = (((x1 - x0) / zoom).ceil() as usize, (above + below) as usize);
         let mut ink = vec![0.0; width * height];
+        let mut faint = ink.clone();
         for y in 0..height {
             for x in 0..width {
                 let (u0, v0) = (x0 + x as f32 * zoom, baseline + (y as i32 - above) as f32 * zoom);
                 ink[y * width + x] = self.mean(&own, u0, u0 + zoom, v0, v0 + zoom);
+                faint[y * width + x] = self.mean(&with_gray, u0, u0 + zoom, v0, v0 + zoom);
             }
         }
         Line {
@@ -265,6 +269,7 @@ impl Strip {
             baseline: above,
             dy: 0,
             ink,
+            faint,
         }
     }
 
@@ -398,6 +403,8 @@ pub(crate) struct Chunk {
     pub(crate) sure: f32,
     /// Is there a hyphen before the next one?
     pub(crate) hyphen: bool,
+    /// Is it only a part of a word, judging by the hyphens on both sides?
+    pub(crate) part: bool,
 }
 
 impl Chunk {
@@ -559,7 +566,9 @@ pub(crate) fn read_text(
             let fits = r.is_sung(&near, &sung.above[next], typical);
             // The staff above can have rests.
             let elsewhere = !sung_here && (closer || count(&places) < count(&near));
-            let to_next = |range: Range<usize>| {
+            let to_next = |mut range: Range<usize>| {
+                // The number of the verse or of the measure
+                range.start += usize::from(range.start == 0 && near[0].is_none() && is_label(words[0]));
                 let words = words[range.clone()].iter().zip(&ends[range]).map(|(c, e)| Word {
                     x0: e.0,
                     x1: e.1,
@@ -597,9 +606,7 @@ pub(crate) fn read_text(
             continue;
         }
         // The number of the verse, also in brackets
-        let first = &words[0].text;
-        let label = first.ends_with(')') || first.chars().count() <= 3;
-        let number = usize::from(places[0].is_none() && label);
+        let number = usize::from(places[0].is_none() && is_label(words[0]));
         let words = joined(words[number..].iter().map(word).collect(), 0.7 * x);
         if !words.is_empty() {
             lines.push(TextLine {
@@ -619,6 +626,10 @@ pub(crate) fn read_text(
         lines.push(l);
     }
     Text { x_height: x, lines }
+}
+
+fn is_label(first: &Chunk) -> bool {
+    first.text.ends_with(')') || first.text.chars().count() <= 3
 }
 
 /// The words of a line that belong to the staff above it and to the one below it, if one sings while the other rests.
@@ -920,17 +931,40 @@ impl Row {
     fn is_direction(&self) -> bool {
         const MAX_WORDS: usize = 7;
         const TERMS: &str = " accel cresc decresc dim diminuendo crescendo div espr espress legato marc marcato meno molto \
-            mosso piu più poco rall rit ritard ritardando sempre senza sim simile sost stacc staccato subito tenuto tempo tutti \
+            mosso piu più poco rall rit ritard ritardando sempre senza sim simile sost sotto stacc staccato subito tenuto tempo tutti \
             unis ";
         let word = |c: &Chunk| c.text.trim_matches(|c: char| !c.is_alphabetic()).to_lowercase();
+        // They are often printed in italics, where some letters look like others.
+        let shape = |word: &str| {
+            let parts = word
+                .replace("cl", "d")
+                .replace("ol", "d")
+                .replace("jo", "p")
+                .replace('’', "");
+            parts.replace(['l', 't', 'f', 'j'], "i").replace(['e', 'a', 'c'], "o")
+        };
+        let similar = |w: &str| TERMS.split_whitespace().any(|t| shape(t) == shape(w)) && !is_known(w);
         let term = |c: &Chunk| {
             let word = word(c);
-            word.len() > 2 && TERMS.contains(&format!(" {word} "))
+            word.len() > 2 && (TERMS.contains(&format!(" {word} ")) || similar(&word))
         };
+        // As in "to Coda (p. 12)"
+        let page = |c: &[Chunk]| {
+            matches!(c[0].text.to_lowercase().as_str(), "p." | "(p.")
+                && c[1].text.starts_with(|c: char| c.is_ascii_digit())
+        };
+        let whole: String = self.words().map(word).collect();
+        if self.chunks.windows(2).any(page) || whole == "slowly" {
+            return true;
+        }
         let count = self.words().count();
         // Dashes can follow, as in "cresc. - - -".
         let one_word = self.words().all(term);
-        count <= MAX_WORDS && (one_word || !self.words().any(|c| c.hyphen)) && self.words().any(term)
+        // Specks between the words can look like hyphens.
+        let whole_term = |c: &Chunk| term(c) && !c.part && word(c).len() > 3;
+        count <= MAX_WORDS
+            && (one_word || !self.words().any(|c| c.hyphen) || self.words().any(whole_term))
+            && self.words().any(term)
     }
 
     /// Lyrics stand below the notes and can be read; other text and symbols do not.
@@ -1174,6 +1208,7 @@ fn chunks(strip: &Strip, baseline: f32, x: f32, gap: f32, events: &[Sung], s: f3
                 score: 0.0,
                 sure: 0.0,
                 hyphen,
+                part: hyphen,
             }
         })
         .collect()
@@ -1235,6 +1270,7 @@ mod tests {
         let is_direction = |texts: &[&str], hyphen: bool| {
             let place = |(i, t): (usize, &&str)| Chunk {
                 hyphen,
+                part: hyphen,
                 ..chunk(t, 50.0 * i as f32, 50.0 * i as f32 + 40.0)
             };
             let row = Row {
@@ -1247,6 +1283,9 @@ mod tests {
         assert!(is_direction(&["sempre", "cresc."], false));
         assert!(is_direction(&["poco", "a", "poco", "rit."], false));
         assert!(is_direction(&["cresc."], true));
+        // Italics that were misread, and a page
+        assert!(is_direction(&["olim."], false));
+        assert!(is_direction(&["cut", "to", "(p.", "12)"], false));
         assert!(!is_direction(&["la", "la", "la"], false));
         // "in tem-po-re"
         assert!(!is_direction(&["in", "tempo", "re"], true));
@@ -1305,6 +1344,7 @@ mod tests {
             score: 0.0,
             sure: 0.0,
             hyphen: false,
+            part: false,
         }
     }
 
@@ -1315,6 +1355,7 @@ mod tests {
             baseline: 0,
             dy: 0,
             ink: Vec::new(),
+            faint: Vec::new(),
         }
     }
 }

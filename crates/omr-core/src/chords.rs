@@ -690,6 +690,7 @@ fn cut(strip: &Strip, g: &Group, baseline: f32, zoom: f32) -> Line {
         }
     }
     let mut line = Line {
+        faint: Vec::new(),
         width,
         height,
         baseline: ABOVE as i32,
@@ -1413,6 +1414,7 @@ mod tests {
             baseline: 0.0,
             hits: hits.collect(),
             line: Line {
+                faint: Vec::new(),
                 width,
                 height,
                 baseline: 10,

@@ -202,6 +202,12 @@ fn learn(
             }
             equal = None;
         }
+        for r in rows.iter_mut() {
+            let mut before = false;
+            for c in &mut r.chunks {
+                c.part = c.hyphen || std::mem::replace(&mut before, c.hyphen);
+            }
+        }
         let mut fits: Vec<Fits> = Vec::new();
         for c in rows.iter_mut().flat_map(|r| &mut r.chunks) {
             if round == 0 {
@@ -249,30 +255,51 @@ pub(crate) fn typical(rows: &[Row]) -> f32 {
     scores.get(scores.len() / 2).copied().unwrap_or(0.0)
 }
 
+/// Is it a word or a syllable, in small letters?
+pub(crate) fn is_known(text: &str) -> bool {
+    known_syllables().any(|s| s.text == text)
+}
+
 /// Syllables that occur in many songs are more likely than others.
-struct Known(BTreeMap<String, bool>);
+struct Known(BTreeMap<String, Kind>);
+
+#[derive(Clone, Copy, Default)]
+struct Kind {
+    common: bool,
+    word: bool,
+    last: bool,
+}
 
 const MARKS: &str = ",.!;:?";
 
 impl Known {
-    /// They may explain so much less ink.
+    /// Common ones may explain so much less ink.
     const BONUS: f32 = 2.5;
-    /// The same for syllables that are only parts of words.
-    const PART: f32 = 1.5;
+    /// The same for beginnings and endings of words where no hyphen can be seen
+    const BEGINNING: f32 = 2.2;
+    const ENDING: f32 = 2.35;
+    /// The same for less common words and their syllables, so that they only decide between letters that look nearly alike.
+    const VOCABULARY: f32 = 0.85;
+    const PART: f32 = 0.3;
     /// Periods and commas have hardly more ink than any letter has to explain.
     const MARK: f32 = 0.3;
     /// Price of a syllable that no word has.
     const IMPOSSIBLE: f32 = 3.0;
 
     fn new() -> Known {
-        let mut all: BTreeMap<String, bool> = BTreeMap::new();
-        for (t, word) in known_syllables() {
-            let t = t.replace('\'', "’");
+        let mut all: BTreeMap<String, Kind> = BTreeMap::new();
+        for s in known_syllables() {
+            let t = s.text.replace('\'', "’");
             let mut chars = t.chars();
             let Some(first) = chars.next() else { continue };
-            *all.entry(first.to_lowercase().chain(chars.clone()).collect())
-                .or_default() |= word;
-            *all.entry(first.to_uppercase().chain(chars).collect()).or_default() |= word;
+            let small: String = first.to_lowercase().chain(chars.clone()).collect();
+            let capital: String = first.to_uppercase().chain(chars).collect();
+            for t in [small, capital] {
+                let kind = all.entry(t).or_default();
+                kind.common |= s.common;
+                kind.word |= s.word;
+                kind.last |= s.last;
+            }
         }
         Known(all)
     }
@@ -281,21 +308,30 @@ impl Known {
         self.0.contains_key(text.trim_end_matches(|c| MARKS.contains(c)))
     }
 
-    fn bonus(&self, text: &str) -> f32 {
+    /// `part`: it has a hyphen, so that it is no word of its own.
+    fn bonus(&self, text: &str, part: bool) -> f32 {
         let mark = if text.ends_with(['.', ',']) { Known::MARK } else { 0.0 };
-        mark + if let Some(word) = self.0.get(text.trim_end_matches(|c| MARKS.contains(c))) {
-            if *word { Known::BONUS } else { Known::PART }
-        } else if possible(text) {
-            0.0
-        } else {
-            -Known::IMPOSSIBLE
+        let kind = self.0.get(text.trim_end_matches(|c| MARKS.contains(c)));
+        mark + match kind {
+            Some(kind) if kind.common && !kind.last && !part => Known::BEGINNING,
+            Some(kind) if kind.common && !kind.word && !part => Known::ENDING,
+            Some(kind) if kind.common => Known::BONUS,
+            Some(kind) if kind.word && !part => Known::VOCABULARY,
+            Some(_) => Known::PART,
+            None if possible(text) => 0.0,
+            None => -Known::IMPOSSIBLE,
         }
     }
 }
 
-/// Known words that differ from an unknown one only in letters that look alike in print.
-fn look_alikes(text: &str, known: &Known) -> Vec<String> {
-    const ALIKE: [(&str, &str); 14] = [
+/// Known words that differ from an unknown one only in letters that look alike in print. `part`: it has a hyphen. Without
+/// one, syllables that are no words are unknown, too.
+fn look_alikes(text: &str, part: bool, known: &Known) -> Vec<String> {
+    const ALIKE: [(&str, &str); 18] = [
+        ("lm", "hn"),
+        ("im", "hn"),
+        ("a", "s"),
+        ("hn", "lm"),
         ("rn", "m"),
         ("ni", "m"),
         ("in", "m"),
@@ -312,9 +348,12 @@ fn look_alikes(text: &str, known: &Known) -> Vec<String> {
         ("c", "e"),
     ];
     const MAX_CHANGES: usize = 2;
-    if known.contains(text) {
+    let bare = |text: &str| text.trim_end_matches(|c| MARKS.contains(c)).to_string();
+    let is_word = |text: &str| known.0.get(&bare(text)).is_some_and(|kind| kind.word);
+    if known.contains(text) && (part || is_word(text)) {
         return Vec::new();
     }
+    let is_part = known.contains(text);
     let mut all = vec![text.to_string()];
     let mut from = 0;
     for _ in 0..MAX_CHANGES {
@@ -332,7 +371,7 @@ fn look_alikes(text: &str, known: &Known) -> Vec<String> {
         }
         from = to;
     }
-    all.retain(|t| known.contains(t));
+    all.retain(|t| known.contains(t) && (!is_part || is_word(t)));
     all
 }
 
@@ -348,7 +387,7 @@ fn possible(text: &str) -> bool {
 
 /// The text with those letters corrected that differ only in the ink above the small letters: capitals of the same shape
 /// and vowels with dots.
-fn by_height(line: &Line, font: &Font, hits: &[Hit], known: &Known) -> Option<String> {
+fn by_height(line: &Line, font: &Font, hits: &[Hit]) -> Option<String> {
     const SAME_SHAPE: &str = "cosvwxz";
     const DOTS: [(char, char); 3] = [('a', 'ä'), ('o', 'ö'), ('u', 'ü')];
     // Their arms and serifs reach over the next letter.
@@ -366,12 +405,20 @@ fn by_height(line: &Line, font: &Font, hits: &[Hit], known: &Known) -> Option<St
         } else if SAME_SHAPE.contains(small) && share < 0.03 {
             small
         } else if let Some(d) = DOTS.iter().find(|d| d.0 == old || d.1 == old) {
-            // There, only the second dot can be seen, and that only if the print is good.
+            // Beside such a letter, only the second dot can be seen for sure, and that only if the print is good.
             match share {
-                _ if beside(i) && 2.0 * rise(line, font, h, true) > 0.07 => d.1,
-                _ if beside(i) => old,
+                // Ink on one side only belongs to something else.
+                0.02.. if beside(i) => {
+                    let second = rise(line, font, h, true);
+                    if second > 0.035 && second < 0.8 * share {
+                        d.1
+                    } else {
+                        old
+                    }
+                }
                 ..0.02 => d.0,
-                0.07.. => d.1,
+                // Both dots, and not the end of a letter of the line above
+                0.07.. if rise(line, font, h, true) > 0.2 * share => d.1,
                 _ => old,
             }
         } else {
@@ -381,9 +428,7 @@ fn by_height(line: &Line, font: &Font, hits: &[Hit], known: &Known) -> Option<St
         new
     };
     let text: String = hits.iter().enumerate().map(&mut correct).collect();
-    // Letters of the line above can look like dots, so that no known word becomes an unknown one.
-    let old: String = hits.iter().map(|h| font.letters[h.letter].char).collect();
-    (changed && (known.contains(&text) || !known.contains(&old))).then_some(text)
+    changed.then_some(text)
 }
 
 /// Letters that look like others together.
@@ -466,7 +511,9 @@ pub(crate) fn name_strokes(strips: &[Strip], rows: &mut [Row], sung: &[Vec<Sung>
                 c.text = format!("{word}!");
             }
             let part = chunks.last().is_some_and(|last| last.hyphen) || c.hyphen;
-            if !stroke(&c) || part {
+            // Not the number of a verse
+            let one = c.text == "1" && i > 0;
+            if !(stroke(&c) || one) || part {
                 chunks.push(c);
                 continue;
             }
@@ -695,7 +742,7 @@ fn readings(
         );
     }
     for hits in &mut found {
-        if let Some(text) = by_height(&c.line, font, hits, known)
+        if let Some(text) = by_height(&c.line, font, hits)
             && let Some(t) = spelled(&text, index)
             && let Some((_, other)) = read_as(&c.line, font, fits, &Texts::one(t), None, 1, 0.0).pop()
         {
@@ -706,7 +753,7 @@ fn readings(
     for hits in found.into_iter().filter(|h| !h.is_empty()) {
         let text: String = hits.iter().map(letter).collect();
         if out.iter().all(|r| r.text != text) {
-            let (gain, bonus) = (explained(&c.line, font, &hits), known.bonus(&text));
+            let (gain, bonus) = (explained(&c.line, font, &hits), known.bonus(&text, c.part));
             out.push(Reading {
                 text,
                 hits,
@@ -798,7 +845,7 @@ fn equal_prints(strips: &[Strip], rows: &[Row], system: &[usize], x: f32) -> Vec
                 continue;
             }
             let aligned = s == t && r != q && (a.x0 + a.x1 - b.x0 - b.x1).abs() < 1.5 * x;
-            let (low, high) = if aligned { (0.5, 0.75) } else { (0.7, 0.9) };
+            let (low, high) = if aligned { (0.5, 0.75) } else { (0.72, 0.91) };
             let weight = ((likeness(&a.line, &b.line) - low) / (high - low)).clamp(0.0, 1.0);
             if weight > 0.0 {
                 let voter = |chunk: usize| Voter { chunk, weight, aligned };
@@ -820,6 +867,8 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
     const MAX_AGAINST: f32 = 6.0;
     /// Known words may explain so much less ink than unknown ones that look alike, besides the bonus.
     const ALIKE: f32 = 2.0;
+    /// Smaller than any real difference
+    const TIE: f32 = 0.3;
     let mut index: HashMap<char, usize> = HashMap::new();
     for (i, l) in font.letters.iter().enumerate() {
         index.entry(l.char).or_insert(i);
@@ -838,7 +887,10 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
     for i in 0..chunks.len() {
         let equal = equal[i].iter().filter(|v| !own[v.chunk].is_empty());
         // Everything that one of them can be
-        let alike = own[i].first().map(|r| look_alikes(&r.text, known)).unwrap_or_default();
+        let alike = own[i]
+            .first()
+            .map(|r| look_alikes(&r.text, chunks[i].part, known))
+            .unwrap_or_default();
         let mut all: Vec<&str> = own[i].iter().map(|r| r.text.as_str()).collect();
         all.extend(alike.iter().map(String::as_str));
         for v in equal.clone() {
@@ -856,7 +908,7 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
             let line = &chunks[k].line;
             let found = read_as(line, font, &fits[k], &Texts::one(spelling), None, 1, 0.0).pop();
             // A small letter where a capital is, or a vowel without its dots
-            let found = found.filter(|f| by_height(line, font, &f.1, known).is_none());
+            let found = found.filter(|f| by_height(line, font, &f.1).is_none());
             found.map_or((0.0, Vec::new()), |(_, hits)| (explained(line, font, &hits), hits))
         };
         let core = |t: &str| t.trim_end_matches(|c| MARKS.contains(c)).to_string();
@@ -874,7 +926,7 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
                 same.map(|r| r.gain).fold(gain(j, text).0, f32::max) - most(j)
             };
             let votes = equal.clone().map(|v| v.weight * vote(v).max(-MAX_AGAINST));
-            let mut total = own_gain + known.bonus(text) + votes.sum::<f32>();
+            let mut total = own_gain + known.bonus(text, chunks[i].part) + votes.sum::<f32>();
             if alike.iter().any(|t| t == text) {
                 total += ALIKE;
             }
@@ -883,11 +935,20 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
             }
         }
         results.sort_by(|a, b| b.0.total_cmp(&a.0));
+        // An "l" fits as well as an "L" only if its shape was learned from one, because the "L" has a foot.
+        let capital = results
+            .first()
+            .and_then(|r| Some((r.0, format!("L{}", r.2.strip_prefix('l')?))));
+        if let Some((total, text)) = capital
+            && let Some(i) = results.iter().position(|r| r.2 == text && r.0 > total - TIE)
+        {
+            results.swap(0, i);
+        }
         // The mark behind it is so small that measuring is better than comparing.
         if last_round && let Some((total, own_gain, text, hits)) = results.first() {
             let end = text.chars().last().filter(|c| MARKS.contains(*c));
             let word = &hits[..hits.len() - usize::from(end.is_some())];
-            let mark = mark_behind(&chunks[i].line, font, word);
+            let mark = mark_behind(&chunks[i].line, font, word, hits.get(word.len()));
             if let Some(mark) = mark.filter(|m| *m != end && !end.is_some_and(|e| !".,;:".contains(e))) {
                 let better: String = core(text).chars().chain(mark).collect();
                 let hits = gain(i, &better).1;
@@ -929,11 +990,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn clear_print_beats_less_common_words() {
+        let known = Known::new();
+        let bonus = |text: &str, part: bool| known.bonus(text, part);
+        // "the", and "ther" as in "fa-ther" with and without its hyphen
+        assert_eq!(bonus("the", false), Known::BONUS);
+        assert_eq!(bonus("ther", true), Known::BONUS);
+        assert_eq!(bonus("ther", false), Known::ENDING);
+        // Less common words only decide between letters that look nearly alike.
+        let rare = known.0.iter().filter(|(_, kind)| !kind.common);
+        assert!(rare.clone().count() > 1000);
+        assert!(rare.map(|(text, _)| bonus(text, false)).all(|b| b <= Known::VOCABULARY));
+        assert!(bonus("xqz", false) < 0.0);
+    }
+
+    #[test]
     fn known_words_can_look_like_unknown_ones() {
         let known = Known::new();
-        assert!(look_alikes("seern", &known).contains(&"seem".to_string()));
-        assert!(look_alikes("Ghrist", &known).contains(&"Christ".to_string()));
-        assert!(look_alikes("konirnst", &known).contains(&"kommst".to_string()));
-        assert!(look_alikes("seem", &known).is_empty());
+        assert!(look_alikes("seern", false, &known).contains(&"seem".to_string()));
+        assert!(look_alikes("Ghrist", false, &known).contains(&"Christ".to_string()));
+        assert!(look_alikes("konirnst", false, &known).contains(&"kommst".to_string()));
+        assert!(look_alikes("seem", false, &known).is_empty());
+        // "an-dern" has a hyphen.
+        assert_eq!(look_alikes("dern", false, &known), ["dem"]);
+        assert!(look_alikes("dern", true, &known).is_empty());
     }
 }

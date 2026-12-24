@@ -295,6 +295,7 @@ fn cut(m: &Margin, words: &Words, size: Size) -> Line {
         *value = sum / (zoom * step);
     }
     Line {
+        faint: Vec::new(),
         width,
         height,
         baseline: ABOVE,

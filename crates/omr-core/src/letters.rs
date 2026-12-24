@@ -151,6 +151,8 @@ pub struct Line {
     /// Correction of the baseline, see [`read_level`].
     pub dy: i32,
     pub ink: Vec<f32>,
+    /// Also the gray around the strokes, which is too faint for them, like the tails of commas
+    pub faint: Vec<f32>,
 }
 
 /// Compares ink with its surroundings, so that white gaps count as much as strokes and bold print does not matter.
@@ -181,7 +183,7 @@ pub(crate) const HALO: usize = 2;
 impl Line {
     /// Removes the ink of these columns.
     pub(crate) fn clear(&mut self, columns: std::ops::Range<usize>) {
-        for row in self.ink.chunks_mut(self.width) {
+        for row in self.ink.chunks_mut(self.width).chain(self.faint.chunks_mut(self.width)) {
             row[columns.start.min(self.width)..columns.end.min(self.width)].fill(0.0);
         }
     }
@@ -1084,44 +1086,118 @@ pub fn rise(line: &Line, font: &Font, hit: &Hit, right: bool) -> f32 {
     above / all.max(0.01)
 }
 
-/// The period, comma, colon or semicolon behind a word, judging by the ink there. `word`: its letters without the mark. Nothing if the ink
-/// is something else or too faint to tell.
-pub fn mark_behind(line: &Line, font: &Font, word: &[Hit]) -> Option<Option<char>> {
-    /// Ink of a mark, and that of no mark at all, in pixels.
-    const MARK: f32 = 2.5;
-    const NONE: f32 = 0.8;
-    /// Share of the ink that is below the baseline, measured on scans and photos: periods have none, and commas at least
-    /// 0.11.
+/// The faintest row between the stroke of a letter like "!" or "i" and its dot, compared with the stroke, or 1 if nothing is
+/// above it. `stroke` and `between` are rows above the baseline.
+fn gap(line: &Line, font: &Font, hit: &Hit, stroke: std::ops::Range<i32>, between: std::ops::Range<i32>) -> f32 {
+    let columns = hit.x + HALO..(hit.x + font.letters[hit.letter].width - HALO).min(line.width);
+    let base = line.baseline + line.dy;
+    let row = |up: i32| {
+        let y = usize::try_from(base - up).ok().filter(|y| *y < line.height);
+        y.map_or(0.0, |y| {
+            line.ink[y * line.width..][columns.clone()]
+                .iter()
+                .map(|v| v.max(0.0))
+                .sum::<f32>()
+        })
+    };
+    let mean = (stroke.clone().map(row).sum::<f32>() / stroke.len() as f32).max(0.01);
+    let shares: Vec<f32> = between.map(|up| row(up) / mean).collect();
+    // Letters differ in height, and white above them is no gap.
+    let top = shares.iter().rposition(|s| *s > 0.5).unwrap_or(0);
+    shares[..top].iter().copied().fold(1.0, f32::min)
+}
+
+/// Unexplained ink where the dots of a letter are, compared with the mean of its columns, or nothing if it goes on farther
+/// up, as in the line above. `left`: the ink that the letters do not explain.
+fn dots(line: &Line, left: &[f32], font: &Font, hit: &Hit) -> f32 {
+    let l = &font.letters[hit.letter];
+    let columns = hit.x + HALO..(hit.x + l.width - HALO).min(line.width);
+    let end = line.baseline + line.dy - X_HEIGHT as i32 - 2;
+    let top = end - (0.7 * X_HEIGHT) as i32;
+    let sum = |ink: &[f32], rows: std::ops::Range<i32>| {
+        let rows = rows.start.max(0) as usize..rows.end.clamp(0, line.height as i32) as usize;
+        let rows = rows.map(|y| &ink[y * line.width..][..line.width][columns.clone()]);
+        rows.flatten().map(|v| v.max(0.0)).sum::<f32>()
+    };
+    let (above, higher, all) = (
+        sum(left, top..end),
+        sum(left, 0..top),
+        sum(&line.ink, 0..line.height as i32),
+    );
+    if higher > 0.2 * above {
+        0.0
+    } else {
+        above * columns.len() as f32 / all.max(0.01)
+    }
+}
+
+/// The period, comma, colon or semicolon behind a word, judging by the ink there. `word`: its letters without the mark;
+/// `mark`: the mark that was read. Nothing if the ink is something else or cannot tell.
+pub fn mark_behind(line: &Line, font: &Font, word: &[Hit], mark: Option<&Hit>) -> Option<Option<char>> {
+    /// Ink of a mark, and that of no mark at all, in pixels. Specks can be nearly as large as marks.
+    const MARK: f32 = 4.0;
+    const UNREAD: f32 = 5.0;
+    const NONE: f32 = 1.2;
+    /// Share of the ink that is below the baseline, measured on scans and photos: up to 0.07 for periods and at least
+    /// 0.1 for commas, except for photos of curved paper.
     const COMMA: f32 = 0.13;
-    const PERIOD: f32 = 0.05;
+    const PERIOD: f32 = 0.08;
+    /// Paper is not quite white.
+    const PAPER: f32 = 0.04;
     let last = word.last()?;
-    let begin = last.x + font.letters[last.letter].width - HALO;
+    let end = last.x + font.letters[last.letter].width - HALO;
+    // It can stand below the arm of the last letter.
+    let begin = mark.map_or(end, |m| end.min(m.x + HALO));
     if begin >= line.width {
         return None;
     }
     let base = line.baseline + line.dy;
     let row = |y: i32| {
         let y = usize::try_from(y).ok().filter(|y| *y < line.height)?;
-        Some(&line.ink[y * line.width..][begin..line.width])
+        line.faint.get(y * line.width + begin..(y + 1) * line.width)
     };
-    let ink = |rows: std::ops::Range<i32>| rows.filter_map(row).flatten().map(|v| v.max(0.0)).sum::<f32>();
+    let dark = |x: &usize| (base - 4..base + 6).filter_map(row).any(|r| r[*x] > 0.3);
+    let columns: Vec<usize> = (0..line.width - begin).filter(dark).collect();
+    // Tails reach a little farther to the left than dots.
+    let tail = columns.first().map_or(0, |x| x.saturating_sub(3))..columns.last().map_or(0, |x| x + 2);
+    let ink_in = |rows: std::ops::Range<i32>, columns: std::ops::Range<usize>| {
+        let columns = columns.start..columns.end.min(line.width - begin);
+        let rows = rows.filter_map(row).flat_map(|r| &r[columns.clone()]);
+        rows.map(|v| (v - PAPER).max(0.0)).sum::<f32>()
+    };
+    let ink = |rows: std::ops::Range<i32>| ink_in(rows, 0..line.width - begin);
+    // The arms of letters like "r" reach over it.
+    let ink_high = |rows: std::ops::Range<i32>| ink_in(rows, end.saturating_sub(begin)..line.width - begin);
     let (high, low, below) = (
-        ink(base - 12..base - 5),
+        ink_high(base - 12..base - 5),
         ink(base - 4..base + 1),
-        ink(base + 1..base + 6),
+        ink_in(base + 1..base + 6, tail),
     );
     // Colons and semicolons have a gap between their dots, unlike exclamation marks.
-    let two = high > 0.5 * low && ink(base - 6..base - 4) < 0.15 * high && ink(base - 16..base - 12) < 0.15 * high;
-    let dark = |x: &usize| (base - 4..base + 6).filter_map(row).any(|r| r[*x] > 0.3);
-    let width = (0..line.width - begin).filter(dark).count();
-    if high > 1.0 && !two || width as f32 > 0.5 * X_HEIGHT {
+    let two =
+        high > 0.35 * low && ink_high(base - 7..base - 5) < 0.15 * high && ink_high(base - 17..base - 13) < 0.15 * high;
+    if high > (0.25 * low).max(1.0) && !two || columns.len() as f32 > 0.8 * X_HEIGHT {
         return None;
     }
+    // The line behind long syllables goes on, and it belongs to no word.
+    let last = (base - 4..base + 1).filter_map(|y| row(y)?.last());
+    if last.fold(0.0, |a: f32, v| a.max(*v)) > 0.2 {
+        return None;
+    }
+    let own = |y: i32| {
+        line.ink
+            .get(y as usize * line.width + begin..(y as usize + 1) * line.width)
+    };
+    let own = (base - 4..base + 1).filter_map(own).flatten().any(|v| *v > 0.3);
     let share = below / (low + below).max(0.01);
-    match low + below {
-        ..NONE => Some(None),
+    match low {
+        ..NONE if below < NONE => Some(None),
+        MARK.. if mark.is_none() && low < UNREAD => None,
+        // Dots can be too pale to belong to the word.
+        MARK.. if !own && columns.len() as f32 > 0.5 * X_HEIGHT => None,
         MARK.. if share > COMMA => Some(Some(if two { ';' } else { ',' })),
-        MARK.. if share < PERIOD => Some(Some(if two { ':' } else { '.' })),
+        // Periods are more frequent.
+        MARK.. if share < PERIOD || mark.is_none() => Some(Some(if two { ':' } else { '.' })),
         _ => None,
     }
 }
@@ -1134,6 +1210,11 @@ pub fn explained(line: &Line, font: &Font, hits: &[Hit]) -> f32 {
     /// Price of each letter, so that few letters are better than many.
     const LETTER: f32 = 0.8;
     const STEPS: usize = 4;
+    /// Price of a letter that is wider or narrower than usual.
+    const WIDTH: f32 = 0.5;
+    /// Price of a dot above a letter that has none, and how much ink it has compared with the mean of a column.
+    const DOT: f32 = 3.0;
+    const MIN_DOT: f32 = 0.5;
     let mut left = line.ink.clone();
     // Each letter is a mixture of its shapes at two columns.
     let put = |left: &mut Vec<f32>, l: &Letter, at: [(usize, f32); 2], sign: f32| {
@@ -1148,68 +1229,193 @@ pub fn explained(line: &Line, font: &Font, hits: &[Hit]) -> f32 {
             });
         }
     };
-    let mut places: Vec<[(usize, f32); 2]> = hits.iter().map(|h| [(h.x, 1.0), (h.x, 0.0)]).collect();
-    for (h, at) in hits.iter().zip(&places) {
-        put(&mut left, &font.letters[h.letter], *at, -1.0);
+    // Wide letters differ most in their width from one font to the other.
+    let wide = |h: &Hit| {
+        let l = &font.letters[h.letter];
+        let others = if "mwMW".contains(l.char) {
+            &[0.92, 1.08][..]
+        } else {
+            &[]
+        };
+        let mut all = vec![l.clone()];
+        all.extend(others.iter().map(|f| l.stretched(*f)));
+        all
+    };
+    let shapes: Vec<Vec<Letter>> = hits.iter().map(wide).collect();
+    let mut places: Vec<(usize, [(usize, f32); 2])> = hits.iter().map(|h| (0, [(h.x, 1.0), (h.x, 0.0)])).collect();
+    for (l, at) in shapes.iter().zip(&places) {
+        put(&mut left, &l[0], at.1, -1.0);
     }
     for _ in 0..2 {
-        for (h, place) in hits.iter().zip(&mut places) {
-            let l = &font.letters[h.letter];
-            put(&mut left, l, *place, 1.0);
-            let energy = l.energy();
-            let beside: f32 = l
-                .ink
-                .chunks(l.width)
-                .map(|r| r.windows(2).map(|p| p[0] * p[1]).sum::<f32>())
-                .sum();
-            let from = h.x.saturating_sub(1);
-            let columns: Vec<f32> = (from..=(h.x + 1).min(line.width - 1))
-                .map(|x| common(&left, line, l, x))
-                .collect();
+        for ((h, shapes), place) in hits.iter().zip(&shapes).zip(&mut places) {
+            put(&mut left, &shapes[place.0], place.1, 1.0);
             let mut best = (f32::MIN, *place);
-            for k in 0..=(columns.len() - 1) * STEPS {
-                let (i, part) = (k / STEPS, (k % STEPS) as f32 / STEPS as f32);
-                let next = if part > 0.0 { columns[i + 1] } else { 0.0 };
-                let shared = (1.0 - part) * columns[i] + part * next;
-                let energy = energy - 2.0 * part * (1.0 - part) * (energy - beside);
-                let dark = (shared / energy.max(0.01)).clamp(DARK.0, DARK.1);
-                let gain = dark * (2.0 * shared - dark * energy);
-                if gain > best.0 {
-                    let x = from + i;
-                    best = (gain, [(x, dark * (1.0 - part)), (x + 1, dark * part)]);
+            for (n, l) in shapes.iter().enumerate() {
+                let energy = l.energy();
+                let beside: f32 = l
+                    .ink
+                    .chunks(l.width)
+                    .map(|r| r.windows(2).map(|p| p[0] * p[1]).sum::<f32>())
+                    .sum();
+                let from = h.x.saturating_sub(1);
+                let columns: Vec<f32> = (from..=(h.x + 1).min(line.width - 1))
+                    .map(|x| common(&left, line, l, x))
+                    .collect();
+                for k in 0..=(columns.len() - 1) * STEPS {
+                    let (i, part) = (k / STEPS, (k % STEPS) as f32 / STEPS as f32);
+                    let next = if part > 0.0 { columns[i + 1] } else { 0.0 };
+                    let shared = (1.0 - part) * columns[i] + part * next;
+                    let energy = energy - 2.0 * part * (1.0 - part) * (energy - beside);
+                    let dark = (shared / energy.max(0.01)).clamp(DARK.0, DARK.1);
+                    let gain = dark * (2.0 * shared - dark * energy);
+                    let gain = gain - if n > 0 { WIDTH } else { 0.0 };
+                    if gain > best.0 {
+                        let x = from + i;
+                        best = (gain, (n, [(x, dark * (1.0 - part)), (x + 1, dark * part)]));
+                    }
                 }
             }
             *place = best.1;
-            put(&mut left, l, *place, -1.0);
+            put(&mut left, &shapes[place.0], place.1, -1.0);
         }
     }
     let n = font.letters.len();
-    let mut price =
-        hits.first().map_or(0.0, |h| font.first[h.letter]) + hits.last().map_or(0.0, |h| font.last[h.letter]);
+    let mut price = WIDTH * places.iter().filter(|p| p.0 > 0).count() as f32;
+    price += hits.first().map_or(0.0, |h| font.first[h.letter]) + hits.last().map_or(0.0, |h| font.last[h.letter]);
     price += LETTER * hits.len() as f32;
     price += hits
         .windows(2)
         .map(|p| font.follows[p[0].letter * n + p[1].letter])
         .sum::<f32>();
+    let char = |h: &Hit| font.letters[h.letter].char;
+    // A dot above a letter that has none. The arms of some capitals and of "f" can reach over the next letter.
+    let dotted = |p: &&[Hit]| {
+        let arm = "FKPTVWYfrt".contains(char(&p[0]));
+        "acemnorsuvwxz".contains(char(&p[1])) && !arm && dots(line, &left, font, &p[1]) > MIN_DOT
+    };
+    price += DOT * hits.windows(2).filter(dotted).count() as f32;
+    // An exclamation mark without a gap above its dot is an "l" or a "t", and an "l" with one is an "i".
+    let solid = |h: &&Hit| match char(h) {
+        '!' => gap(line, font, h, 9..15, 3..9) > 0.6,
+        'l' => gap(line, font, h, 3..10, 11..17) < 0.3,
+        _ => false,
+    };
+    price += DOT * hits.iter().filter(solid).count() as f32;
     line.energy() - left.iter().map(|v| v * v).sum::<f32>() - price
 }
 
 /// Verses of old songs and the most frequent words in German, English and Latin, split into syllables.
 const SYLLABLES: [&str; 2] = [include_str!("syllables.txt"), include_str!("words.txt")];
 
-/// All known syllables, without punctuation, and whether each of them is a word.
-pub fn known_syllables() -> impl Iterator<Item = (&'static str, bool)> {
-    let words = SYLLABLES
-        .iter()
-        .flat_map(|t| t.split(|c: char| !(c.is_alphabetic() || c == '\'' || c == '-')));
-    words.flat_map(|w| {
-        w.split('-')
-            .filter(|t| !t.is_empty())
-            .map(move |t| (t, !w.contains('-')))
+/// Less common words. The frequencies of letters do not count them, because each one occurs only once.
+const VOCABULARY: &str = include_str!("vocabulary.txt");
+
+/// A syllable that is known, and where from
+pub struct KnownSyllable {
+    pub text: &'static str,
+    /// In songs and other common words
+    pub common: bool,
+    /// It is a word of its own.
+    pub word: bool,
+    /// Words end with it.
+    pub last: bool,
+}
+
+/// The syllables of songs and common words, and then those of less common ones.
+pub fn known_syllables() -> impl Iterator<Item = KnownSyllable> {
+    let lists = SYLLABLES.iter().map(|t| (*t, true)).chain([(VOCABULARY, false)]);
+    let words = lists.flat_map(|(t, common)| {
+        let words = t.split(|c: char| !(c.is_alphabetic() || c == '\'' || c == '-'));
+        words.map(move |w| (w, common))
+    });
+    words.flat_map(|(w, common)| {
+        let word = !w.contains('-');
+        let syllables = w.split('-').filter(|t| !t.is_empty());
+        let end = w.rsplit('-').next();
+        syllables.map(move |text| KnownSyllable {
+            text,
+            common,
+            word,
+            last: end == Some(text),
+        })
     })
 }
 
 /// Wider or narrower letters.
 pub fn stretched(letters: &[Letter], factor: f32) -> Vec<Letter> {
     letters.iter().map(|l| l.stretched(factor)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ops::Range;
+
+    const BASE: i32 = 24;
+    const WIDTH: usize = 24;
+
+    /// Ink in columns and in rows above the baseline, on white paper
+    fn line(blocks: &[(Range<usize>, Range<i32>)]) -> Line {
+        let mut ink = vec![0.0; WIDTH * 32];
+        for (columns, rows) in blocks {
+            for up in rows.clone() {
+                let row = (BASE - up) as usize * WIDTH;
+                ink[row + columns.start..row + columns.end].fill(1.0);
+            }
+        }
+        Line {
+            width: WIDTH,
+            height: 32,
+            baseline: BASE,
+            dy: 0,
+            faint: ink.clone(),
+            ink,
+        }
+    }
+
+    /// An "l" that is two columns wide, in columns 6 to 7
+    fn stroke() -> (Font, Hit) {
+        let (width, height) = (2 + 2 * HALO, 17);
+        let letter = Letter {
+            char: 'l',
+            top: 16,
+            width,
+            height,
+            ink: vec![1.0; width * height],
+            font: 0,
+            initial: false,
+            dots: 0,
+        };
+        let hit = Hit {
+            letter: 0,
+            x: 6 - HALO,
+            gain: 0.0,
+        };
+        (Font::without_prices(vec![letter]), hit)
+    }
+
+    #[test]
+    fn dots_have_a_gap() {
+        let (font, hit) = stroke();
+        let gap = |blocks: &[(Range<usize>, Range<i32>)]| gap(&line(blocks), &font, &hit, 3..10, 11..17);
+        assert!(gap(&[(6..8, 0..17)]) > 0.9, "l");
+        assert!(gap(&[(6..8, 0..12), (6..8, 15..17)]) < 0.1, "i");
+        assert!(gap(&[(6..8, 0..13)]) > 0.9, "a short l");
+    }
+
+    #[test]
+    fn marks_are_measured() {
+        let (font, hit) = stroke();
+        let mark = |blocks: &[(Range<usize>, Range<i32>)]| {
+            let word = [&[(6..8, 0..17)][..], blocks].concat();
+            mark_behind(&line(&word), &font, &[hit], None)
+        };
+        let dot = |y: i32| (12..15, y..y + 3);
+        assert_eq!(mark(&[]), Some(None));
+        assert_eq!(mark(&[dot(0)]), Some(Some('.')));
+        assert_eq!(mark(&[dot(0), (13..15, -3..0)]), Some(Some(',')));
+        assert_eq!(mark(&[dot(0), dot(8)]), Some(Some(':')));
+        // Lines behind long syllables go on.
+        assert_eq!(mark(&[(12..WIDTH, 0..2)]), None);
+    }
 }
