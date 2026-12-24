@@ -77,6 +77,7 @@ pub fn recognize(image: &GrayImage) -> Page {
 
 /// Recognizes the same page again and again while it is being corrected. Steps whose input did not change are not
 /// repeated.
+#[derive(Clone)]
 pub struct Recognizer {
     level: GrayImage,
     detected: Vec<Staff>,
@@ -92,7 +93,7 @@ pub struct Recognizer {
 }
 
 /// Results that depend on the staves and the input they are stored with.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Cache {
     barlines: Memo<(), Vec<Barline>>,
     dynamics: Memo<(), Vec<Dynamic>>,
@@ -114,6 +115,7 @@ struct Cache {
 type MeterInput = (Vec<System>, Vec<Clef>, Vec<Accidental>, Vec<Barline>);
 
 /// Last result of a step together with its input.
+#[derive(Clone)]
 struct Memo<K, V>(Option<(K, V)>);
 
 impl<K, V> Default for Memo<K, V> {

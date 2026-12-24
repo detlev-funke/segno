@@ -9,6 +9,7 @@ use image::GrayImage;
 use std::ops::Range;
 
 /// Straightened staff. All dimensions are relative to [`CleanStaff::spacing`].
+#[derive(Clone)]
 pub struct CleanStaff {
     pub staff: Staff,
     pub geometry: StaffImage,
@@ -33,6 +34,7 @@ pub struct CleanStaff {
 ///
 /// Rows at the height of staff and ledger lines count as unknown: it is always dark there, whether or not a
 /// symbol lies on top.
+#[derive(Clone)]
 pub struct Cover {
     width: usize,
     height: usize,

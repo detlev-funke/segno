@@ -10,10 +10,32 @@ use omr_core::{
 };
 use omr_testkit::score::{chord_symbols, curves, difference, lyrics, notes};
 use omr_testkit::{CASES, Page as Truth, TruthCurveKind, TruthSign, load};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 fn page(name: &str, case: &str) -> Truth {
     let distort = CASES.iter().find(|c| c.0 == case).expect("known case").1;
     distort(load(name))
+}
+
+/// The page and a recognizer that has read it once without corrections. Several tests correct the same pages, so each
+/// page is read only once.
+fn start(name: &str, case: &str) -> (Truth, Recognizer) {
+    type Known = HashMap<(String, String), Arc<OnceLock<Recognizer>>>;
+    static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
+    let truth = page(name, case);
+    let known = {
+        let mut all = KNOWN.lock().unwrap();
+        let key = (name.to_owned(), case.to_owned());
+        all.get_or_insert_default().entry(key).or_default().clone()
+    };
+    let read = || {
+        let mut recognizer = Recognizer::new(&truth.image);
+        recognizer.run(&Corrections::default());
+        recognizer
+    };
+    let recognizer = known.get_or_init(read).clone();
+    (truth, recognizer)
 }
 
 /// Missing and additional notes and rests of the result.
@@ -132,8 +154,7 @@ fn repair(truth: &Truth, page: &Page, by_hand: &mut Corrections) {
 
 /// Repairs a page, twice at most: a correction can bring up something new.
 fn repaired(name: &str, case: &str) {
-    let truth = page(name, case);
-    let mut recognizer = Recognizer::new(&truth.image);
+    let (truth, mut recognizer) = start(name, case);
     let mut by_hand = Corrections::default();
     let mut result = recognizer.run(&by_hand);
     let before = errors(&truth, &result);
@@ -180,8 +201,15 @@ fn repaired_trio() {
 /// How sure the recognition is about each wrong note, and the share of doubtful notes on the page.
 fn wrong_notes(name: &str, cases: &[&str]) -> (Vec<f32>, f32) {
     let distort = |p, c: &&str| CASES.iter().find(|k| k.0 == *c).expect("known case").1(p);
-    let truth = cases.iter().fold(load(name), distort);
-    let result = Recognizer::new(&truth.image).run(&Corrections::default());
+    let (truth, mut recognizer) = match cases {
+        [case] => start(name, case),
+        _ => {
+            let truth = cases.iter().fold(load(name), distort);
+            let recognizer = Recognizer::new(&truth.image);
+            (truth, recognizer)
+        }
+    };
+    let result = recognizer.run(&Corrections::default());
     let sure = confidence(&result).notes;
     let right = |h: &NoteHead| {
         truth.heads.iter().any(|t| {
@@ -236,8 +264,7 @@ fn confidence_on_poor_images() {
 
 #[test]
 fn staves_can_be_removed_and_drawn_roughly() {
-    let truth = page("trio", "rotation+2");
-    let mut recognizer = Recognizer::new(&truth.image);
+    let (truth, mut recognizer) = start("trio", "rotation+2");
     let first = recognizer.run(&Corrections::default());
     let staff = &first.staves[4];
     let middle = on(staff, (staff.x0 + staff.x1) / 2.0);
@@ -283,8 +310,7 @@ fn staves_can_be_removed_and_drawn_roughly() {
 
 #[test]
 fn barlines_go_through_the_whole_system() {
-    let truth = page("trio", "rotation+5");
-    let mut recognizer = Recognizer::new(&truth.image);
+    let (_, mut recognizer) = start("trio", "rotation+5");
     let first = recognizer.run(&Corrections::default());
     let bars: Vec<_> = first.barlines.iter().filter(|b| b.staff == 4).copied().collect();
     let mut by_hand = Corrections::default();
@@ -319,8 +345,7 @@ fn barlines_go_through_the_whole_system() {
 
 #[test]
 fn clef_changes() {
-    let truth = page("melody", "clean");
-    let mut recognizer = Recognizer::new(&truth.image);
+    let (_, mut recognizer) = start("melody", "clean");
     let first = recognizer.run(&Corrections::default());
     assert!(first.clef_changes.is_empty());
     let staff = &first.staves[0];
@@ -357,8 +382,7 @@ fn clef_changes() {
 
 #[test]
 fn signatures_joints_and_texts() {
-    let truth = page("piano", "clean");
-    let mut recognizer = Recognizer::new(&truth.image);
+    let (_, mut recognizer) = start("piano", "clean");
     let first = recognizer.run(&Corrections::default());
     let place = |i: usize| on(&first.staves[i], first.staves[i].x0 + 50.0);
     let mut by_hand = Corrections::default();
@@ -392,8 +416,7 @@ fn signatures_joints_and_texts() {
 
 #[test]
 fn rests_and_dynamics() {
-    let truth = page("rhythm", "clean");
-    let mut recognizer = Recognizer::new(&truth.image);
+    let (truth, mut recognizer) = start("rhythm", "clean");
     let first = recognizer.run(&Corrections::default());
     let rest = first.rests.iter().find(|r| r.value == 4).unwrap();
     let staff = &first.staves[rest.staff];
@@ -436,8 +459,7 @@ fn rests_and_dynamics() {
 
 #[test]
 fn hairpins() {
-    let truth = page("slurs", "clean");
-    let mut recognizer = Recognizer::new(&truth.image);
+    let (_, mut recognizer) = start("slurs", "clean");
     let first = recognizer.run(&Corrections::default());
     let wedges = |p: &Page, kind: &str| to_musicxml(p).matches(&format!("<wedge type=\"{kind}\"")).count();
     let counts = |p: &Page| ["crescendo", "diminuendo", "stop"].map(|k| wedges(p, k));
@@ -468,8 +490,7 @@ fn hairpins() {
 
 #[test]
 fn breath_marks() {
-    let truth = page("melody", "clean");
-    let mut recognizer = Recognizer::new(&truth.image);
+    let (_, mut recognizer) = start("melody", "clean");
     let first = recognizer.run(&Corrections::default());
     let count = |r: &Page| r.dynamics.iter().filter(|d| d.mark == BREATH).count();
     let in_xml = |r: &Page| to_musicxml(r).matches("<breath-mark").count();
@@ -503,8 +524,7 @@ fn breath_marks() {
 /// Corrections neither lose grace notes nor give them time.
 #[test]
 fn grace_notes() {
-    let truth = page("graces", "clean");
-    let mut recognizer = Recognizer::new(&truth.image);
+    let (_, mut recognizer) = start("graces", "clean");
     let first = recognizer.run(&Corrections::default());
     let counts = |p: &Page| {
         let xml = to_musicxml(p);
@@ -550,11 +570,10 @@ fn grace_notes() {
 
 #[test]
 fn ties_and_slurs() {
-    let truth = page("slurs", "clean");
+    let (truth, mut recognizer) = start("slurs", "clean");
     let measures = truth.barlines.len() / truth.signature.clefs.len();
     let mut original = curves(&truth.musicxml);
     original.retain(|c| c.to.0 < measures);
-    let mut recognizer = Recognizer::new(&truth.image);
     let first = recognizer.run(&Corrections::default());
     let head = |i: usize| {
         let t = &truth.heads[i];
@@ -686,8 +705,7 @@ fn verse(page: &Page, staff: usize, verse: usize) -> Vec<String> {
 
 #[test]
 fn lyrics_text_and_hyphens() {
-    let truth = page("lyrics", "clean");
-    let mut recognizer = Recognizer::new(&truth.image);
+    let (truth, mut recognizer) = start("lyrics", "clean");
     let first = recognizer.run(&Corrections::default());
     let words = verse(&first, 0, 0);
     let own: Vec<&Syllable> = first.lyrics.iter().filter(|s| s.staff == 0 && s.verse == 0).collect();
@@ -736,8 +754,7 @@ fn lyrics_text_and_hyphens() {
 
 #[test]
 fn lyrics_at_other_notes() {
-    let truth = page("lyrics", "clean");
-    let mut recognizer = Recognizer::new(&truth.image);
+    let (_, mut recognizer) = start("lyrics", "clean");
     let first = recognizer.run(&Corrections::default());
     let xml = to_musicxml(&first);
     let before = lyrics(&xml);
@@ -831,8 +848,7 @@ fn lyrics_at_other_notes() {
 
 #[test]
 fn lyrics_on_a_page_without_text() {
-    let truth = page("melody", "clean");
-    let mut recognizer = Recognizer::new(&truth.image);
+    let (truth, mut recognizer) = start("melody", "clean");
     let first = recognizer.run(&Corrections::default());
     assert!(first.lyrics.is_empty());
     let mut by_hand = Corrections::default();
@@ -860,8 +876,7 @@ fn chord(old: Option<&ChordSymbol>, on: (f32, f32), text: &str) -> Change<ChordA
 
 #[test]
 fn chord_symbols_by_hand() {
-    let truth = page("chords", "clean");
-    let mut recognizer = Recognizer::new(&truth.image);
+    let (truth, mut recognizer) = start("chords", "clean");
     let first = recognizer.run(&Corrections::default());
     let xml = to_musicxml(&first);
     let before = chord_symbols(&xml);
@@ -920,8 +935,7 @@ fn chord_symbols_by_hand() {
 /// Moved to another note, and typed on a page without any.
 #[test]
 fn chord_symbols_at_other_notes() {
-    let truth = page("chords", "clean");
-    let mut recognizer = Recognizer::new(&truth.image);
+    let (truth, mut recognizer) = start("chords", "clean");
     let first = recognizer.run(&Corrections::default());
     let places = chord_places(&first);
     let c = &first.chords[0];
@@ -942,8 +956,7 @@ fn chord_symbols_at_other_notes() {
     // The notes below it are still there.
     assert_eq!(errors(&truth, &moved), errors(&truth, &first));
 
-    let truth = page("piano", "clean");
-    let mut recognizer = Recognizer::new(&truth.image);
+    let (_, mut recognizer) = start("piano", "clean");
     let first = recognizer.run(&Corrections::default());
     assert!(first.chords.is_empty());
     let mut by_hand = Corrections::default();

@@ -25,6 +25,7 @@ impl Default for DewarpOptions {
 }
 
 /// Normalized image of a staff. Line k (0 = top) lies exactly at [`StaffImage::line_y`].
+#[derive(Clone)]
 pub struct StaffImage {
     pub image: GrayImage,
     pub spacing: f32,
