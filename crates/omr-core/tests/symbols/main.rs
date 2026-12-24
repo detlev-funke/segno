@@ -642,6 +642,18 @@ fn marks() {
     check("marks");
 }
 
+/// Photos sent by messenger are small. Marks and accidentals are only a few pixels large there.
+#[test]
+fn marks_in_a_small_photo() {
+    let (_, distortion) = HARDER.iter().find(|c| c.0 == "messenger").expect("known case");
+    let page = distortion(load("marks"));
+    let result = recognize(&page.image);
+    let r = evaluate("marks/messenger", &page, result);
+    assert!(r.articulation_errors.0 as f32 <= 0.25 * page.articulations.len() as f32);
+    assert_eq!(r.articulation_errors.1, 0, "spurious articulations");
+    assert_eq!(r.accidental_errors, 0);
+}
+
 #[test]
 fn real_pages() {
     let pages = load_real();
