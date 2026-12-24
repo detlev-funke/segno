@@ -196,6 +196,7 @@ fn articulation_name(kind: ArticulationKind) -> &'static str {
         ArticulationKind::Accent => "accent",
         ArticulationKind::Marcato => "marcato",
         ArticulationKind::Fermata => "fermata",
+        ArticulationKind::Arpeggio => "arpeggio",
     }
 }
 

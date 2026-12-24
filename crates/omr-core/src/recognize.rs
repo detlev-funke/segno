@@ -3,6 +3,7 @@
 use crate::accidentals::{
     Accidental, add_expected, assign_accidentals, complete_at_graces, detect_accidentals, is_dotted_note,
 };
+use crate::arpeggios::detect_arpeggios;
 use crate::articulations::{Articulation, ArticulationKind, detect_articulations};
 use crate::barlines::{Barline, detect_barlines};
 use crate::binarize::{Binarization, BinaryImage, fill_dots, level};
@@ -437,7 +438,11 @@ impl Recognizer {
                 beside && (a.y - y).abs() <= h.opening / 2.0 + 0.2 * s
             };
             let found = &mut known.articulations;
-            found.retain(|a| a.kind == ArticulationKind::Fermata || !hairpins.iter().any(|h| inside(a, h)));
+            found.extend(detect_arpeggios(views, &heads));
+            found.retain(|a| {
+                matches!(a.kind, ArticulationKind::Fermata | ArticulationKind::Arpeggio)
+                    || !hairpins.iter().any(|h| inside(a, h))
+            });
         }
         let marks = &mut known.articulations;
         corrections::articulations(marks, &by_hand.articulations, views, &heads, &known.rests);

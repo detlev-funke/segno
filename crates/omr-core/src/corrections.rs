@@ -643,7 +643,30 @@ pub(crate) fn articulations(
             ArticulationKind::Accent => (0.8, 0.45),
             ArticulationKind::Marcato => (0.5, 0.55),
             ArticulationKind::Fermata => (1.2, 0.7),
+            ArticulationKind::Arpeggio => (0.3, 2.0),
         };
+        if new.kind == ArticulationKind::Arpeggio {
+            // In front of the whole chord, wherever it was put.
+            let chord = heads
+                .iter()
+                .filter(|h| h.staff == staff && (h.x - place.0).abs() < 1.3 * s);
+            let ends = chord.fold((f32::MAX, f32::MAX, f32::MIN), |a, h| {
+                (a.0.min(h.x), a.1.min(h.y), a.2.max(h.y))
+            });
+            return head.map(|_| Articulation {
+                staff,
+                kind: new.kind,
+                x: ends.0 - 1.4 * s,
+                y: (ends.1 + ends.2) / 2.0,
+                half_width: usual.0 * s,
+                half_height: ((ends.2 - ends.1) / 2.0 + 0.6 * s).max(1.5 * s),
+                above: true,
+                head,
+                rest: None,
+                score: 1.0,
+                manual: true,
+            });
+        }
         let kept = old.filter(|o| o.kind == new.kind);
         Some(Articulation {
             staff,

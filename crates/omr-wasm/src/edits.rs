@@ -173,6 +173,7 @@ pub enum ArticulationName {
     Accent,
     Marcato,
     Fermata,
+    Arpeggio,
 }
 
 /// Crescendo if it opens to the right.
@@ -340,6 +341,7 @@ pub fn corrections(edits: Vec<Edit>) -> Corrections {
                     ArticulationName::Accent => ArticulationKind::Accent,
                     ArticulationName::Marcato => ArticulationKind::Marcato,
                     ArticulationName::Fermata => ArticulationKind::Fermata,
+                    ArticulationName::Arpeggio => ArticulationKind::Arpeggio,
                 },
             })),
             Edit::Hairpins { at, new } => out.hairpins.push(change(at, new, |h| HairpinAt {

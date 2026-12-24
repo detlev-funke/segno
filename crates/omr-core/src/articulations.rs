@@ -18,6 +18,8 @@ pub enum ArticulationKind {
     /// `^`, or `v` below the note
     Marcato,
     Fermata,
+    /// Wavy line in front of a chord, see [`crate::arpeggios`]
+    Arpeggio,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -75,6 +77,7 @@ impl Mark {
             ArticulationKind::Staccato => 1.8,
             ArticulationKind::Tenuto => 2.1,
             ArticulationKind::Accent | ArticulationKind::Marcato => 3.4,
+            ArticulationKind::Arpeggio => 0.0,
             ArticulationKind::Fermata => f32::MAX,
         }
     }

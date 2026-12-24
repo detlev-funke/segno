@@ -255,6 +255,7 @@ pub fn to_json(page: &Page) -> String {
                 ArticulationKind::Accent => "accent",
                 ArticulationKind::Marcato => "marcato",
                 ArticulationKind::Fermata => "fermata",
+                ArticulationKind::Arpeggio => "arpeggio",
             };
             json!({"sure": percent(c), "manual": a.manual, "staff": a.staff, "kind": kind, "x": round(a.x), "y": round(a.y),
                 "w": round(a.half_width), "h": round(a.half_height), "above": a.above, "note": a.head, "rest": a.rest})

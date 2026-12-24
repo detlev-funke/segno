@@ -34,6 +34,13 @@ function articulation({ kind, x, y, w, h, above }) {
   const shape = {
     staccato: () => `<circle cx="${x}" cy="${y}" r="${w.toFixed(1)}">`,
     tenuto: () => `<path d="M${l} ${y}H${r}" ${width(2 * h)}>`,
+    arpeggio: () => {
+      // Each half wave is as long as the line is wide.
+      const n = Math.max(2, Math.round(h / w));
+      const step = (b - t) / n;
+      const waves = Array.from({ length: n }, (_, i) => `Q${i % 2 ? l : r} ${(t + (i + 0.5) * step).toFixed(1)} ${x} ${(t + (i + 1) * step).toFixed(1)}`);
+      return `<path d="M${x} ${t}${waves.join('')}" ${width(0.5 * w)}>`;
+    },
     accent: () => `<path d="M${l} ${t}L${r} ${y}L${l} ${b}" ${width(0.24 * w)}>`,
     marcato: () => `<path d="M${l} ${open}L${x} ${tip}L${r} ${open}" ${width(0.36 * w)}>`,
     fermata: () => `<path d="M${l} ${open}C${l} ${2 * tip - open + (open - tip) * 0.66} ${r} ${2 * tip - open + (open - tip) * 0.66} ${r} ${open}M${x - 0.14 * w} ${open - (open - tip) * 0.15}h${(0.28 * w).toFixed(1)}" ${width(0.24 * w)}>`,

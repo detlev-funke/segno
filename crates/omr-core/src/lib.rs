@@ -5,6 +5,7 @@
 //! The overall concept is in `docs/OMR-DESIGN.md`.
 
 pub mod accidentals;
+mod arpeggios;
 pub mod articulations;
 pub mod barlines;
 pub mod binarize;

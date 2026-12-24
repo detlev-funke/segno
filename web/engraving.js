@@ -206,7 +206,7 @@ export function hitEngraved(root, page, x, y, reach) {
     if (d <= reach && (!best || c < best.c)) best = { layer: g.id.startsWith('note') ? 'notes' : 'rests', index: Number(g.id.split('-')[1]), box, c };
   }
   // Marks are small and close to their note, sometimes inside of its box.
-  const mark = near.map((n) => n.closest('.artic, .fermata')).find(Boolean);
+  const mark = near.map((n) => n.closest('.artic, .fermata, .arpeg')).find(Boolean);
   if (mark && !(best && best.c < 4)) {
     const index = articulationOf(page, mark);
     if (index >= 0) return { layer: 'articulations', index, box: mark.getBoundingClientRect() };
@@ -270,10 +270,12 @@ const keyChangeOf = (page, m) => page.keychanges.findIndex((k) => !k.announced &
 const ARTICULATIONS = { stacc: 'staccato', ten: 'tenuto', acc: 'accent', marc: 'marcato' };
 function articulationOf(page, g) {
   // Its start is a note, a rest or a whole chord.
-  const start = g.dataset.startid ? g.closest('svg').querySelector(g.dataset.startid) : g.closest('.note, .chord, .rest');
+  // An arpeggio names all notes or chords that it is in front of.
+  const first = g.dataset.startid ?? g.dataset.plist?.split(' ')[0];
+  const start = first ? g.closest('svg').querySelector(first) : g.closest('.note, .chord, .rest');
   const id = (start?.matches('.chord') ? start.querySelector('[id^="note-"]') : start)?.id;
   const [layer, index] = id?.split('-') ?? [];
-  const kind = g.matches('.fermata') ? 'fermata' : ARTICULATIONS[g.dataset.artic];
+  const kind = g.matches('.arpeg') ? 'arpeggio' : g.matches('.fermata') ? 'fermata' : ARTICULATIONS[g.dataset.artic];
   const chord = layer === 'note' && page.notes[index]?.chord;
   const own = page.articulations.flatMap((a, i) => {
     const here = layer === 'rest' ? a.rest === Number(index) : page.notes[a.note]?.chord === chord;
@@ -358,7 +360,7 @@ export function* elements(root, page) {
     const i = dynamicAt(root, page, g);
     if (i >= 0) yield ['dynamics', i, g];
   }
-  for (const g of root.querySelectorAll('.artic, .fermata')) {
+  for (const g of root.querySelectorAll('.artic, .fermata, .arpeg')) {
     const i = articulationOf(page, g);
     if (i >= 0) yield ['articulations', i, g];
   }

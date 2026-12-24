@@ -12,7 +12,7 @@ export const LAYERS = [
   ['keychanges', 'Key changes'],
   ['accidentals', 'Accidentals'],
   ['dynamics', 'Dynamics'],
-  ['articulations', 'Articulations, fermatas'],
+  ['articulations', 'Articulations, arpeggios'],
   ['hairpins', 'Crescendo and diminuendo'],
   ['chords', 'Chord symbols'],
   ['endings', 'Endings of repeats'],
