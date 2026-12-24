@@ -271,6 +271,33 @@ pub(crate) fn split_words(strips: &[Strip], rows: &mut [Row], sung: &[Vec<Sung>]
     }
 }
 
+/// Old prints have a space in front of an exclamation mark, which then looks like a lone l.
+pub(crate) fn join_marks(rows: &mut [Row], near: f32) {
+    let known = Known::new();
+    let stroke = |c: &Chunk| matches!(c.text.as_str(), "l" | "I" | "!");
+    for row in rows {
+        let mut chunks: Vec<Chunk> = Vec::new();
+        for c in std::mem::take(&mut row.chunks) {
+            match chunks.last_mut() {
+                Some(last)
+                    if stroke(&c)
+                        && !last.hyphen
+                        && c.x0 - last.x1 < near
+                        && last.text.ends_with(char::is_alphabetic)
+                        && known.contains(&last.text)
+                        && !known.contains(&format!("{}l", last.text)) =>
+                {
+                    last.text.push('!');
+                    last.x1 = c.x1;
+                    last.pieces.extend(c.pieces);
+                }
+                _ => chunks.push(c),
+            }
+        }
+        row.chunks = chunks;
+    }
+}
+
 /// Removes the first word from a chunk with several ones and returns the others.
 fn split(
     c: &mut Chunk,

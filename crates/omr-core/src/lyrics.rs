@@ -8,7 +8,7 @@ use crate::corrections::{self, Change, SyllableAt};
 use crate::curves::{Curve, CurveKind};
 use crate::heads::{Known, NoteHead, StemDirection};
 use crate::letters::{Font, Hit, Line, X_HEIGHT};
-use crate::reading::{read_rows, split_words, typical};
+use crate::reading::{join_marks, read_rows, split_words, typical};
 use crate::staff::LINES;
 use crate::symbols::{CleanStaff, coverage};
 use crate::systems::System;
@@ -488,6 +488,7 @@ pub(crate) fn read_text(
         .collect();
     read_rows(&strips, &mut rows, x, &system);
     split_words(&strips, &mut rows, &sung.below, s);
+    join_marks(&mut rows, 0.7 * x);
     for r in &mut rows {
         for c in &mut r.chunks {
             if c.text.ends_with(char::is_alphabetic) && c.ends_with_apostrophe(&strips[r.strip], r.baseline, x) {
@@ -496,6 +497,8 @@ pub(crate) fn read_text(
         }
     }
     let typical = typical(&rows);
+    /// From the staff to its first verse, in staff spacings.
+    const MAX_DISTANCE: f32 = 10.5;
     let mut verses = vec![0; views.len()];
     // Staves where the verses end, because text that is not sung follows
     let mut ended: HashSet<usize> = HashSet::new();
@@ -558,6 +561,10 @@ pub(crate) fn read_text(
             }
             continue;
         }
+        // The first verse stands close to its staff, unlike the imprint of the page.
+        if verses[staff] == 0 && y - views[staff].geometry.line_y(LINES - 1) > MAX_DISTANCE * s {
+            continue;
+        }
         if ended.contains(&staff) {
             continue;
         }
@@ -598,13 +605,16 @@ fn line_pitch(rows: &[Row], x: f32) -> f32 {
     all.get(all.len() / 2).copied().unwrap_or(2.7 * x)
 }
 
+fn is_vowel(c: char) -> bool {
+    "aeiouyäöüáàâéèêíìóòúùœæ".contains(c.to_ascii_lowercase()) || "ÄÖÜ".contains(c)
+}
+
 /// Adds single consonants to the syllable that they were torn from, and removes them if there is none.
 fn joined(words: Vec<Word>, near: f32) -> Vec<Word> {
     let torn = |w: &Word| {
-        let vowel = |c: char| "aeiouyäöüáàâéèêíìóòúùœæ".contains(c.to_ascii_lowercase()) || "ÄÖÜ".contains(c);
         let short = w.text.chars().filter(|c| c.is_alphabetic()).count() <= 2;
         let single = w.text.trim_matches(|c: char| !c.is_alphabetic()) == "i";
-        short && !w.text.contains('’') && (single || !w.text.chars().any(vowel))
+        short && !w.text.contains('’') && (single || !w.text.chars().any(is_vowel))
     };
     let mut out: Vec<Word> = Vec::new();
     for w in words {
@@ -867,7 +877,7 @@ impl Row {
         // Of a few clear words, one note may be missing.
         let few = (3..=4).contains(&places.len()) && near + 1 == places.len() && self.is_text(1.25 * typical);
         // Figures and stray signs look a bit like letters, but none of them clearly.
-        let clear = self.words().any(|c| c.sure >= 0.7);
+        let clear = self.words().any(|c| c.sure >= 0.7 && c.text.chars().any(is_vowel));
         clear && self.is_text(typical) && (4 * near >= 3 * places.len() || few) && places.len() <= most
     }
 
@@ -1127,18 +1137,8 @@ mod tests {
     fn apostrophe_is_a_small_high_piece_behind_the_letters() {
         let ends = |edges: &[(i32, i32)]| {
             let strip = strip(edges);
-            let chunk = Chunk {
-                x0: 0.0,
-                x1: strip.width as f32,
-                pieces: strip.pieces.iter().map(|p| p.id).collect(),
-                line: no_line(),
-                hits: Vec::new(),
-                text: String::new(),
-                gain: 0.0,
-                score: 0.0,
-                sure: 0.0,
-                hyphen: false,
-            };
+            let mut chunk = chunk("", 0.0, strip.width as f32);
+            chunk.pieces = strip.pieces.iter().map(|p| p.id).collect();
             chunk.ends_with_apostrophe(&strip, 50.0, 21.0)
         };
         assert!(ends(&[(21, 0), (21, 0), (30, 18)]));
@@ -1146,6 +1146,39 @@ mod tests {
         assert!(!ends(&[(21, 0), (21, 0)]));
         assert!(!ends(&[(21, 0), (4, -6)]));
         assert!(!ends(&[(21, 0), (12, 8)]));
+    }
+
+    #[test]
+    fn lone_stroke_behind_a_word_is_an_exclamation_mark() {
+        let joined = |texts: &[&str]| {
+            let place = |(i, t): (usize, &&str)| chunk(t, 50.0 * i as f32, 50.0 * i as f32 + 40.0);
+            let chunks = texts.iter().enumerate().map(place).collect();
+            let mut rows = [Row {
+                strip: 0,
+                baseline: 0.0,
+                chunks,
+            }];
+            join_marks(&mut rows, 15.0);
+            rows[0].chunks.iter().map(|c| c.text.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(joined(&["night", "l", "when"]), ["night!", "when"]);
+        // Part of a torn word
+        assert_eq!(joined(&["wil", "l"]), ["wil", "l"]);
+    }
+
+    fn chunk(text: &str, x0: f32, x1: f32) -> Chunk {
+        Chunk {
+            x0,
+            x1,
+            pieces: Vec::new(),
+            line: no_line(),
+            hits: Vec::new(),
+            text: text.to_string(),
+            gain: 0.0,
+            score: 0.0,
+            sure: 0.0,
+            hyphen: false,
+        }
     }
 
     fn no_line() -> Line {
