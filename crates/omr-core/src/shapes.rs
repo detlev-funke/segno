@@ -51,6 +51,8 @@ pub(crate) struct Match {
     pub above: f32,
     pub below: f32,
     pub score: f32,
+    /// Of the size of small notes.
+    pub small: bool,
 }
 
 impl Match {
@@ -135,6 +137,7 @@ impl Shapes {
                             above: f.above,
                             below: f.below,
                             score,
+                            small: false,
                         });
                     }
                 }
@@ -197,6 +200,7 @@ pub(crate) fn find(
                                 above: f.above,
                                 below: f.below,
                                 score,
+                                small: false,
                             });
                         }
                     }

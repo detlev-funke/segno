@@ -77,6 +77,13 @@ impl Sample {
         self
     }
 
+    /// Does the symbol at this place look like the sample?
+    pub fn is_at(&self, staff: &CleanStaff, (x, y): (f32, f32), min: f32) -> bool {
+        let near = (-3..=3).flat_map(|dy| (-3..=3).map(move |dx| (x as i32 + dx, y as i32 + dy)));
+        let alike = |(x, y)| self.sizes.iter().any(|size| size.likeness(staff, x, y, 1) >= min);
+        near.into_iter().any(alike)
+    }
+
     /// Places behind `from` that look like the sample.
     pub fn find(&self, staff: &CleanStaff, step: i32, from: f32, min: f32, bars: &[Barline]) -> Vec<Match> {
         const MIN_COARSE: f32 = 0.45;
@@ -103,6 +110,7 @@ impl Sample {
                         above: size.above,
                         below: size.below,
                         score,
+                        small: false,
                     });
                 }
             }

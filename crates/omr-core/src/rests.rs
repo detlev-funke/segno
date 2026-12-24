@@ -36,6 +36,8 @@ pub struct Rest {
     pub score: f32,
     /// Too vague to count, unless the measure needs exactly this rest.
     pub(crate) doubtful: bool,
+    /// Of the size of small notes.
+    pub cue: bool,
     /// Set by hand, see [`crate::corrections`].
     pub manual: bool,
 }
@@ -71,6 +73,10 @@ fn find_alike(staves: &[CleanStaff], bars: &dyn Fn(usize) -> Vec<Barline>, old: 
     const LEANING: [f32; 3] = [-0.12, 0.12, 0.24];
     /// Without the clef.
     const START: f32 = 2.6;
+    /// Small ones reach 0.92, letters 0.88.
+    const MIN_SMALL: f32 = 0.9;
+    const SMALL: [f32; 6] = [0.55, 0.6, 0.65, 0.7, 0.75, 0.8];
+    const MIN_OUTSIDE: i32 = 5;
     let usual = if old { MIN_OLD } else { MIN_LIKENESS };
     // An eighth rest of an old print is part of its sixteenth rest.
     for symbol in if old { [2, 4] } else { [2, 3] } {
@@ -78,8 +84,20 @@ fn find_alike(staves: &[CleanStaff], bars: &dyn Fn(usize) -> Vec<Barline>, old: 
             .iter()
             .enumerate()
             .flat_map(|(i, f)| f.iter().map(move |m| (i, *m)));
-        let own = all.filter(|(_, m)| m.symbol == symbol && m.step.abs() <= 4 && m.score >= MIN_SAMPLE);
-        let Some((i, best)) = own.max_by(|a, b| a.1.score.total_cmp(&b.1.score)) else {
+        let own = all.filter(|(_, m)| m.symbol == symbol && m.step.abs() <= 4 && m.score >= MIN_SHAPE);
+        let mut own: Vec<(usize, Match)> = own.collect();
+        own.sort_by(|a, b| b.1.score.total_cmp(&a.1.score));
+        // Without a clear one, at least two have to look alike.
+        let has_twin = |(i, m): &(usize, Match)| {
+            let sample = Sample::new(&staves[*i], (m.x, m.step), m.half_width, m.above, m.below, &[1.0]);
+            let same = |(k, o): &&(usize, Match)| (k, o.x) != (i, m.x);
+            own.iter()
+                .filter(same)
+                .any(|(k, o)| sample.is_at(&staves[*k], (o.x, o.y), MIN_LIKENESS))
+        };
+        let clear =
+            |(i, m): &&(usize, Match)| m.score >= MIN_SAMPLE || !old && !staves[*i].written && has_twin(&(*i, *m));
+        let Some(&(i, best)) = own.iter().find(clear) else {
             continue;
         };
         let half = best.half_width;
@@ -97,8 +115,28 @@ fn find_alike(staves: &[CleanStaff], bars: &dyn Fn(usize) -> Vec<Barline>, old: 
         } else {
             sample
         };
+        let small = Sample::new(&staves[i], (best.x, best.step), half, best.above, best.below, &SMALL);
         for (i, staff) in staves.iter().enumerate() {
             let from = staff.geometry.from_page(staff.staff.x0, 0.0).0 + START * staff.spacing;
+            // Some prints also move them by half a spacing. Small ones outside the staff belong to small notes.
+            let clean = !old && !staff.written && !staff.is_coarse();
+            let odd = (1 - REACH..REACH).step_by(2).filter(|_| clean);
+            let odd = odd.flat_map(|step| sample.find(staff, step, from, usual, &bars(i)));
+            let outside = (-REACH..=REACH).filter(|step| clean && step.abs() >= MIN_OUTSIDE);
+            let outside = outside.flat_map(|step| small.find(staff, step, from, MIN_SMALL, &bars(i)));
+            let mut more: Vec<Match> = odd.chain(outside.map(|m| Match { small: true, ..m })).collect();
+            more.sort_by(|a, b| b.score.total_cmp(&a.score));
+            for m in more {
+                let clash = |o: &Match| {
+                    let apart = (o.x - m.x).abs() >= 0.8 * (o.half_width + m.half_width);
+                    !apart && o.y - o.above < m.y + m.below && o.y + o.below > m.y - m.above
+                };
+                if !found[i].iter().any(|o| clash(o) && o.score >= MIN_SHAPE) {
+                    found[i].retain(|o| !clash(o));
+                    let score = MIN_SHAPE + 2.0 * (m.score - usual).max(0.0);
+                    found[i].push(Match { symbol, score, ..m });
+                }
+            }
             for step in (-REACH..=REACH).step_by(2) {
                 let min = if staff.is_coarse() && step == 0 {
                     MIN_COARSE_LIKENESS
@@ -307,6 +345,7 @@ pub(crate) fn rests_in_empty_measures(
                 view,
                 view_half_width: width / 2.0,
                 score: MIN_BLOCK,
+                cue: false,
                 doubtful: false,
                 manual: false,
             });
@@ -399,6 +438,7 @@ fn written_blocks(staff: &CleanStaff) -> impl Iterator<Item = Rest> {
             view: (x, y),
             view_half_width: c.width() / 2.0,
             score: 1.0,
+            cue: false,
             doubtful: false,
             manual: false,
         })
@@ -499,6 +539,7 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
                 view,
                 view_half_width: m.half_width,
                 score: m.score,
+                cue: m.small,
                 doubtful: value > 2 && m.score < min_shape || value == 2 && m.score < MIN_CLEAR_BLOCK,
                 manual: false,
             });

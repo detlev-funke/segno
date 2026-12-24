@@ -575,6 +575,7 @@ pub(crate) fn rests(rests: &mut Vec<Rest>, changes: &[Change<RestAt>], views: &[
             view: view.geometry.from_page(x, y),
             view_half_width: w * view.spacing,
             score: 1.0,
+            cue: false,
             doubtful: false,
             manual: true,
         })

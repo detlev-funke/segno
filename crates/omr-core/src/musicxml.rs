@@ -841,7 +841,7 @@ impl<'a> Writer<'a> {
                 ("<rest measure=\"yes\"/>", String::new())
             } else {
                 let triplet = if rest.triplet { TRIPLET } else { "" };
-                ("<rest/>", kind(rest.value, rest.dots, false) + triplet)
+                ("<rest/>", kind(rest.value, rest.dots, rest.cue) + triplet)
             };
             let marks = page
                 .articulations

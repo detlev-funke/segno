@@ -600,7 +600,7 @@ pub(crate) fn events(staff: &Staff, index: usize, measure: usize, heads: &[NoteH
                 false => duration(r.value, r.dots) * if r.triplet { 2 } else { 3 } / 3,
             },
             full_rest: r.value == 1,
-            cue: false,
+            cue: r.cue,
             grace: false,
             joined: false,
             unison: None,
@@ -1155,7 +1155,10 @@ fn splits(events: &[Event], length: u32) -> Vec<Vec<bool>> {
     if rests == 1 && events.len() > 1 && others == length {
         return vec![events.iter().map(|e| e.full_rest).collect()];
     }
-    if !events.iter().any(|e| e.together) && events.iter().map(|e| e.duration).sum::<u32>() == length {
+    // Without the cue notes, the notes they stand above can be a single voice.
+    let both = [StemDirection::Up, StemDirection::Down].map(|d| events.iter().any(|e| e.stem == Some(d))) == [true; 2];
+    let together = both && events.iter().any(|e| e.together);
+    if !together && events.iter().map(|e| e.duration).sum::<u32>() == length {
         return vec![vec![false; events.len()]];
     }
     let sum = |d: StemDirection| -> u32 { events.iter().filter(|e| e.stem == Some(d)).map(|e| e.duration).sum() };
@@ -1542,6 +1545,7 @@ mod tests {
                     view: (0.0, 0.0),
                     view_half_width: 1.0,
                     score: 1.0,
+                    cue: false,
                     doubtful: false,
                     manual: false,
                 }));
