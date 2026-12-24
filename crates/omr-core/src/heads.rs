@@ -881,6 +881,10 @@ impl<'a> StaffFinder<'a> {
             let sure = found.clone();
             found.retain(|w| w.stem.is_some() || !sure.iter().any(|h| between(w, h) && !(is_ring(w) && apart(w, h))));
             self.complete_whole_stacks(&mut found);
+            found
+                .iter_mut()
+                .filter(|h| h.kind[0].value == HeadKind::Filled)
+                .for_each(|h| self.reach_beam(h));
             // Those beside others are searched less strictly.
             for min_score in [0.8, 0.72] {
                 let small = self.small_with_broken_stem(&found, min_score);
@@ -903,6 +907,7 @@ impl<'a> StaffFinder<'a> {
             }
         }
         if known.old {
+            self.move_from_second(&mut found);
             let all = found.clone();
             found.retain(|h| !self.is_letter_o(h, &all));
         }
@@ -1230,6 +1235,52 @@ impl<'a> StaffFinder<'a> {
             }
         }
         out
+    }
+
+    /// Stems of old prints have gaps. If the pieces beyond the end lead to a beam, the stem ends there.
+    fn reach_beam(&self, head: &mut NoteHead) {
+        const MAX_LENGTH: f32 = 8.5;
+        const MAX_GAP: f32 = 1.2;
+        const MIN_SHARE: f32 = 0.5;
+        const BEAM: f32 = 0.3;
+        let (Some((x, tip)), Some(direction)) = (head.tip, head.stem) else {
+            return;
+        };
+        let (s, cover) = (self.s, &self.staff.cover);
+        let sign = if direction == StemDirection::Up { -1.0 } else { 1.0 };
+        let dark = |x: f32, y: f32| {
+            let inside = x >= 0.0 && (x as usize) < cover.width();
+            inside && cover.at(x as usize, y as usize) >= MIN_INK
+        };
+        let (mut seen, mut ink, mut gap, mut thick) = (0, 0, 0, 0);
+        for d in 1..(MAX_LENGTH * s) as i32 {
+            let y = tip + sign * d as f32;
+            if y < 0.0 || y as usize >= cover.height() || (y - head.y).abs() > MAX_LENGTH * s {
+                return;
+            }
+            // Behind the staff lines, a beam goes on, but nothing can be said about a stem.
+            let beside = [-1.0, 1.0]
+                .iter()
+                .any(|side| (4..=12).all(|k| dark(x + side * k as f32 * s / 20.0, y)));
+            if cover.known(y as usize) {
+                seen += 1;
+                let on_stem = (-2..=2).any(|k| dark(x + k as f32, y));
+                ink += on_stem as i32;
+                gap = if on_stem { 0 } else { gap + 1 };
+                thick = if beside { thick + 1 } else { 0 };
+            } else if beside && thick > 0 {
+                thick += 1;
+            }
+            if gap as f32 > MAX_GAP * s {
+                return;
+            }
+            if thick as f32 >= BEAM * s {
+                if ink as f32 >= MIN_SHARE * seen as f32 {
+                    head.tip = Some((x, y));
+                }
+                return;
+            }
+        }
     }
 
     fn follow_stroke(&self, head: &mut NoteHead, strokes: &[Stem]) {
@@ -2600,6 +2651,36 @@ impl<'a> StaffFinder<'a> {
             }
         }
         out
+    }
+
+    /// A half note next to one of the other voice can seem to be a step closer to it, because the ink of that one
+    /// counts for it. The step further away is right if it fits as well.
+    fn move_from_second(&self, found: &mut [NoteHead]) {
+        const MAX_LOSS: f32 = 0.1;
+        let half = |h: &NoteHead| h.kind[0].value == HeadKind::Hollow && h.stem.is_some();
+        for i in 0..found.len() {
+            let h = &found[i];
+            let beside = |o: &&NoteHead| {
+                let apart = (0.5 * self.s..1.3 * self.s).contains(&(o.x - h.x).abs());
+                half(o) && o.stem != h.stem && (o.step - h.step).abs() == 1 && apart
+            };
+            let Some(step) = found.iter().find(beside).map(|o| 2 * h.step - o.step) else {
+                continue;
+            };
+            let taken =
+                |o: &NoteHead| (o.x - h.x).abs() < 1.3 * self.s && (o.step - step).abs() <= 1 && o.stem == h.stem;
+            if !half(h) || found.iter().enumerate().any(|(k, o)| k != i && taken(o)) {
+                continue;
+            }
+            let up = h.stem == Some(StemDirection::Up);
+            let best = [&self.normal, &self.wide]
+                .map(|t| self.match_step(t, step, h.x, up))
+                .into_iter()
+                .max_by(|a, b| a.score.total_cmp(&b.score));
+            if let Some(hit) = best.filter(|b| b.score >= h.score - MAX_LOSS) {
+                (found[i].step, found[i].x, found[i].y) = (hit.step, hit.x, hit.y);
+            }
+        }
     }
 
     fn match_step(&self, t: &Template, step: i32, x: f32, far_left: bool) -> Hit {

@@ -57,6 +57,13 @@ const EXTEND_FIT: f32 = 4.0;
 const MIN_LENGTH: f32 = 0.7;
 /// Smallest height of the arch over the line between its ends, absolute and relative to the length.
 const MIN_ARCH: (f32, f32) = (0.12, 0.025);
+/// Long curves are straight in their middle. They do not have to be higher than this.
+const FLAT: f32 = 0.5;
+/// Ties of old prints, and their slurs from the first to the last note under a beam: they are often hidden by a staff line
+/// in part.
+const FLAT_ARCH: (f32, f32) = (0.09, 0.012);
+/// Farthest place of the first note of a line, after clef, key and meter.
+const FIRST: f32 = 16.0;
 /// Slurs from a grace note to its main note are short and thus flatter.
 const GRACE_ARCH: (f32, f32) = (0.07, 0.025);
 /// Least share of the points that bend to the same side.
@@ -184,6 +191,10 @@ struct Taken {
     /// The lines of the hairpins
     hairpins: Vec<Stroke>,
     reach: f32,
+    /// Known from [`Known::old`].
+    old: bool,
+    /// Free ends of the stems at both ends of a beam, left and right.
+    beams: Vec<[(f32, f32); 2]>,
 }
 
 impl Taken {
@@ -239,7 +250,19 @@ impl Taken {
             graces: own.iter().filter(|h| h.grace.is_some()).map(|h| h.view).collect(),
             hairpins: hairpins.collect(),
             reach: 0.2 * s,
+            old: known.old,
+            beams: Vec::new(),
         }
+    }
+
+    /// Whether the arc reaches from one end of a beam to the other, right beside the free ends of the stems.
+    fn over_beam(&self, a: &Stroke, s: f32) -> bool {
+        let (p, q) = (a.first(), a.last());
+        let height = |p: (f32, f32), y: f32| (y - p.1) * -a.arch().signum() / s;
+        self.beams.iter().any(|[l, r]| {
+            let ends = (p.0 - l.0).abs() < 2.4 * s && (q.0 - r.0).abs() < 2.4 * s;
+            ends && (-0.4..2.2).contains(&height(p, l.1)) && (-0.4..2.2).contains(&height(q, r.1))
+        })
     }
 
     fn in_box(&self, x: f32, y: f32) -> bool {
@@ -260,7 +283,11 @@ impl Taken {
 /// Thin strokes of the straightened staff.
 fn strokes(view: &CleanStaff, taken: &Taken) -> Vec<Stroke> {
     let s = view.spacing;
-    let thick = if view.written { WRITTEN_THICK } else { THICK };
+    let thick = if view.written || taken.old {
+        WRITTEN_THICK
+    } else {
+        THICK
+    };
     let (w, h) = (view.cover.width(), view.cover.height());
     let (top, bottom) = (view.geometry.line_y(0), view.geometry.line_y(LINES - 1));
     let on_line: Vec<bool> = (0..h)
@@ -391,8 +418,45 @@ fn smooth(stroke: &Stroke) -> f32 {
     parabola(&stroke.points, stroke.first().0).1
 }
 
+/// Two pieces of one slur, one from the beginning of a beam and one to its end.
+fn join_over_beams(all: &mut Vec<Stroke>, taken: &Taken, s: f32) {
+    let above = |p: (f32, f32), tip: (f32, f32), up: f32| {
+        (p.0 - tip.0).abs() < 1.2 * s && (-0.4..2.2).contains(&((tip.1 - p.1) * up / s))
+    };
+    for [l, r] in &taken.beams {
+        for up in [1.0, -1.0] {
+            let first = all
+                .iter()
+                .position(|a| above(a.first(), *l, up) && a.last().0 < r.0 - 1.2 * s);
+            let last = all
+                .iter()
+                .position(|a| above(a.last(), *r, up) && a.first().0 > l.0 + 1.2 * s);
+            if let (Some(i), Some(j)) = (first, last)
+                && i != j
+                && (-0.2 * s..1.2 * s).contains(&(all[j].first().0 - all[i].last().0))
+                && (all[j].first().1 - all[i].last().1).abs() < 0.35 * s
+            {
+                let mut points = all[i].points.clone();
+                let end = all[i].last().0;
+                points.extend(all[j].points.iter().filter(|p| p.0 > end));
+                all[i] = Stroke { points };
+                all.remove(j);
+            }
+        }
+    }
+}
+
+/// Whether the arc begins below a grace note.
+fn at_grace(a: &Stroke, taken: &Taken, s: f32) -> bool {
+    let below = |g: &(f32, f32)| {
+        let (dx, dy) = ((a.first().0 - g.0) / s, (a.first().1 - g.1) / s);
+        (-1.2..1.0).contains(&dx) && (0.4..2.0).contains(&dy)
+    };
+    a.arch() > 0.0 && taken.graces.iter().any(below)
+}
+
 /// Cost of joining two strokes, or `None` if they are not one curve.
-fn joint(view: &CleanStaff, a: &Stroke, b: &Stroke) -> Option<f32> {
+fn joint(view: &CleanStaff, a: &Stroke, b: &Stroke, old: bool) -> Option<f32> {
     let s = view.spacing;
     let (end, start) = (a.last(), b.first());
     let gap = start.0 - end.0;
@@ -413,7 +477,8 @@ fn joint(view: &CleanStaff, a: &Stroke, b: &Stroke) -> Option<f32> {
         !(y - 1..=y + 1).any(dark)
     });
     let empty = empty.count() as f32;
-    if empty > 0.12 * s + 0.1 * gap {
+    // Old prints have gaps.
+    if empty > if old { 0.6 } else { 0.12 } * s + 0.1 * gap {
         return None;
     }
     // Both have to bend in the same direction.
@@ -541,7 +606,7 @@ fn arcs(view: &CleanStaff, taken: &Taken) -> Vec<Stroke> {
         for i in 0..all.len() {
             for j in 0..all.len() {
                 if i != j
-                    && let Some(cost) = joint(view, &all[i], &all[j])
+                    && let Some(cost) = joint(view, &all[i], &all[j], taken.old)
                 {
                     pairs.push((cost, i, j));
                 }
@@ -584,24 +649,27 @@ fn arcs(view: &CleanStaff, taken: &Taken) -> Vec<Stroke> {
         }
     }
     let mut all = kept;
-    let at_grace = |a: &Stroke| {
-        let below = |g: &(f32, f32)| {
-            let (dx, dy) = ((a.first().0 - g.0) / s, (a.first().1 - g.1) / s);
-            (-0.4..1.0).contains(&dx) && (0.4..2.0).contains(&dy)
+    if taken.old {
+        join_over_beams(&mut all, taken, s);
+        // What is left of a staff line
+        let line = |a: &Stroke| {
+            let near = |p: &&(f32, f32)| (0..LINES).any(|i| (view.geometry.line_y(i) - p.1).abs() < 0.35 * s);
+            a.points.iter().filter(near).count() as f32 > 0.7 * a.points.len() as f32
         };
-        a.arch() > 0.0 && taken.graces.iter().any(below)
-    };
+        all.retain(|a| a.arch().abs() > 0.6 * s || taken.over_beam(a, s) || at_grace(a, taken, s) || !line(a));
+    }
     all.retain(|a| {
         let length = a.last().0 - a.first().0;
         let arch = a.arch().abs();
         let min_arch = match view.written {
             true => WRITTEN_ARCH,
-            false if at_grace(a) => GRACE_ARCH,
+            false if at_grace(a, taken, s) => GRACE_ARCH,
+            false if taken.old => FLAT_ARCH,
             false => MIN_ARCH,
         };
         length >= MIN_LENGTH * s
             && !ledger_line(view, a)
-            && arch >= (min_arch.0 * s).max(min_arch.1 * length)
+            && arch >= (min_arch.0 * s).max((min_arch.1 * length).min(FLAT * s))
             && a.one_sided() > MIN_ONE_SIDED
             && smooth(a) < 0.2 * s
     });
@@ -675,6 +743,47 @@ fn chords(view: &CleanStaff, staff: usize, heads: &[NoteHead], rests: &[Rest], l
         }
     }
     out.sort_by(|a, b| a.x.total_cmp(&b.x));
+    reach_beams(&mut out, view.spacing);
+    out
+}
+
+/// Stems that are broken in the image end at the height of the others under the same beam.
+fn reach_beams(chords: &mut [Chord], s: f32) {
+    for group in groups(chords) {
+        let up = chords[group[0]].stem == Some(StemDirection::Up);
+        let ends = group.iter().filter_map(|&k| chords[k].tip.map(|t| t.1));
+        let end = ends.fold(None, |a: Option<f32>, y| {
+            Some(a.map_or(y, |a| if up { a.min(y) } else { a.max(y) }))
+        });
+        for k in group {
+            if let (Some(tip), Some(end)) = (&mut chords[k].tip, end)
+                && (tip.1 - end).abs() > 1.5 * s
+            {
+                tip.1 = end;
+            }
+        }
+    }
+}
+
+/// The chords under each beam
+fn groups(chords: &[Chord]) -> Vec<Vec<usize>> {
+    let mut out = Vec::new();
+    let mut used = vec![false; chords.len()];
+    for start in 0..chords.len() {
+        if used[start] || !chords[start].beam {
+            continue;
+        }
+        let same = |c: &Chord| c.voice == chords[start].voice && c.stem == chords[start].stem;
+        let mut group = vec![start];
+        while let Some(&last) = group.last()
+            && chords[last].beam
+            && let Some(next) = (last + 1..chords.len()).find(|&k| same(&chords[k]))
+        {
+            group.push(next);
+        }
+        group.iter().for_each(|&k| used[k] = true);
+        out.push(group);
+    }
     out
 }
 
@@ -785,7 +894,11 @@ fn ties(
     for (i, a) in chords.iter().enumerate().filter(|c| !c.1.grace) {
         for &h in &a.heads {
             let step = heads[h].step;
-            let own = |c: &&Chord| !c.grace && (c.voice == a.voice || c.heads.iter().any(|&o| heads[o].step == step));
+            // Beside each other, notes of two voices begin at the same time.
+            let beside = |c: &Chord| c.voice != a.voice && c.x - a.x < 2.4 * view.spacing;
+            let own = |c: &&Chord| {
+                !c.grace && !beside(c) && (c.voice == a.voice || c.heads.iter().any(|&o| heads[o].step == step))
+            };
             let Some(j) = (i + 1..chords.len()).find(|&j| own(&&chords[j])) else {
                 continue;
             };
@@ -839,15 +952,32 @@ pub fn detect_curves(
         .collect();
     let beams: Vec<Beam> = all.iter().zip(views).flat_map(|(c, v)| beams(c, v)).collect();
     let mut found = Vec::new();
-    let mut tied = Vec::new();
+    let mut short = Vec::new();
     for (staff, view) in views.iter().enumerate() {
         let mut taken = Taken::new(views, staff, heads, known, hairpins);
+        taken.beams = groups(&all[staff])
+            .iter()
+            .filter_map(|g| all[staff][g[0]].tip.zip(all[staff][g[g.len() - 1]].tip))
+            .map(|(a, b)| [a, b])
+            .collect();
         let ties = ties(view, &taken, staff, &all[staff], heads);
         taken.ties.extend(ties.iter().map(|t| t.0.arc.clone()));
-        tied.extend(ties);
+        short.extend(ties);
+        let is_tie = |f: &Found| match (f.from, f.to) {
+            (End::Chord(i), End::Chord(j)) => tied(views, heads, &all, f, f, (i, j), known.old).is_some(),
+            _ => false,
+        };
+        let is_flat = |a: &Stroke, s: f32| {
+            let length = a.last().0 - a.first().0;
+            known.old
+                && !at_grace(a, &taken, s)
+                && a.arch().abs() < (MIN_ARCH.0 * s).max((MIN_ARCH.1 * length).min(FLAT * s))
+        };
         let mut own: Vec<Found> = arcs(view, &taken)
             .into_iter()
-            .filter_map(|a| connect(view, staff, &all[staff], a))
+            .filter_map(|a| connect(view, staff, &all[staff], a, known.old))
+            .filter(|f| f.cost <= MAX_COST || view.written || f.arc.arch().abs() > 0.4 * view.spacing || is_tie(f))
+            .filter(|f| !is_flat(&f.arc, view.spacing) || taken.over_beam(&f.arc, view.spacing) || is_tie(f))
             .collect();
         if view.written {
             let short = short_slurs(view, &taken, staff, &all[staff]);
@@ -855,8 +985,10 @@ pub fn detect_curves(
             let short: Vec<Found> = short.into_iter().filter(new).collect();
             own.extend(short);
         }
-        if view.written || view.is_coarse() {
-            own.retain(|f| !on_beam(&f.arc, view, &beams));
+        if view.written || view.is_coarse() || known.old {
+            // Slurs of old prints can lie right on a beam, but the beam is straight.
+            let bent = |a: &Stroke| known.old && a.arch().abs() > 0.35 * view.spacing;
+            own.retain(|f| bent(&f.arc) || !on_beam(&f.arc, view, &beams));
         }
         if view.is_coarse() {
             own.retain(|f| {
@@ -887,8 +1019,8 @@ pub fn detect_curves(
             kept.push(f);
         }
     }
-    let mut out = finish(views, systems, heads, &all, kept);
-    for (f, from, to) in tied {
+    let mut out = finish(views, systems, heads, &all, kept, known.old);
+    for (f, from, to) in short {
         out.push(Curve {
             staff: f.staff,
             kind: CurveKind::Tie,
@@ -1101,7 +1233,7 @@ fn is_tie_pair(a: &Found, b: &Found, s: f32) -> bool {
 }
 
 /// Notes at both ends of an arc.
-fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke) -> Option<Found> {
+fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke, old: bool) -> Option<Found> {
     let s = view.spacing;
     let above = arc.arch() < 0.0;
     let other = |i: usize| {
@@ -1129,7 +1261,7 @@ fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke) -> Op
         from = (0.3, End::Open);
     }
     let mut to = nearest(b, -1.0)?;
-    if b.0 > last.x + 0.8 * s && b.0 > edge - 2.0 * s {
+    if b.0 > last.x + 0.8 * s && b.0 > edge - 3.5 * s {
         to = (0.3, End::Open);
     }
     // A slur from a grace note leads to its main note, even if it ends beside the stem of that note.
@@ -1143,13 +1275,33 @@ fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke) -> Op
     {
         to = (to.0.min(1.0), End::Chord(main));
     }
+    // Slurs of old prints often end a little before the last note of the beam that they belong to.
+    if old && b.0 - a.0 > 3.0 * s {
+        let near = |k: usize, x: f32, side: f32| {
+            let tip = chords[k]
+                .tip
+                .filter(|_| above == (chords[k].stem == Some(StemDirection::Up)));
+            tip.is_some_and(|t| (-0.5 * s..2.4 * s).contains(&(side * (x - t.0))))
+        };
+        let spans = |g: &&Vec<usize>| near(g[0], a.0, 1.0) && near(g[g.len() - 1], b.0, -1.0);
+        if let Some(group) = groups(chords).iter().find(spans) {
+            from = (from.0.min(1.0), End::Chord(group[0]));
+            to = (to.0.min(1.0), End::Chord(group[group.len() - 1]));
+        }
+    }
     let cost = from.0 + to.0;
     let forward = match (from.1, to.1) {
         (End::Chord(i), End::Chord(j)) => i < j,
         (End::Open, End::Open) => false,
         _ => true,
     };
-    let max_cost = if view.written { WRITTEN_COST } else { MAX_COST };
+    let max_cost = match view.written {
+        true => WRITTEN_COST,
+        // Letters have short arcs, too.
+        false if b.0 - a.0 < 1.5 * s => 0.6 * MAX_COST,
+        false if old && b.0 - a.0 > 6.0 * s => MAX_COST + 1.0,
+        false => MAX_COST,
+    };
     (forward && cost <= max_cost).then_some(Found {
         staff,
         arc,
@@ -1174,6 +1326,7 @@ fn finish(
     heads: &[NoteHead],
     chords: &[Vec<Chord>],
     found: Vec<Found>,
+    old: bool,
 ) -> Vec<Curve> {
     let (open, closed): (Vec<Found>, Vec<Found>) = found
         .into_iter()
@@ -1191,6 +1344,26 @@ fn finish(
         let same = |b: &Found| Some(b.staff) == next && b.above == a.above;
         if let Some(k) = ends.iter().position(same) {
             pairs.push((a, Some(ends.swap_remove(k))));
+        } else if a.arc.last().0 - a.arc.first().0 > 4.0 * views[a.staff].spacing
+            && a.arc.arch().abs() > 0.3 * views[a.staff].spacing
+            && let Some(next) = next
+            && let Some(first) = chords[next].iter().position(|c| !c.grace)
+            && chords[next][first].x < views[next].geometry.left_edge() + FIRST * views[next].spacing
+        {
+            // The rest was not found, but the curve goes on at least to the first chord of the next line.
+            let height = a.arc.first().1 - views[a.staff].step_y(0) + views[next].step_y(0);
+            let arc = Stroke {
+                points: vec![(chords[next][first].x, height)],
+            };
+            let rest = Found {
+                staff: next,
+                arc,
+                from: End::Open,
+                to: End::Chord(first),
+                cost: 1.0,
+                above: a.above,
+            };
+            pairs.push((a, Some(rest)));
         }
     }
     let page = |f: &Found| on_page(&views[f.staff], &f.arc);
@@ -1201,7 +1374,7 @@ fn finish(
             continue;
         };
         let (from, to) = (&chords[a.staff][i], &chords[last.staff][j]);
-        let tie = tied(views, heads, chords, &a, last, i, j);
+        let tie = tied(views, heads, chords, &a, last, (i, j), old);
         let outer = |c: &Chord| {
             if a.above {
                 c.heads[c.heads.len() - 1]
@@ -1213,9 +1386,14 @@ fn finish(
             Some(pair) => (CurveKind::Tie, pair),
             None => (CurveKind::Slur, (outer(from), outer(to))),
         };
+        // Without its other part, a slur to a distant note is not certain enough.
+        let steps = (heads[from].step - heads[to].step).abs();
+        if tie.is_none() && steps > 5 && b.as_ref().is_some_and(|b| b.arc.points.len() == 1) {
+            continue;
+        }
         let cost = b.as_ref().map_or(a.cost, |b| a.cost.max(b.cost));
         let mut parts = vec![page(&a)];
-        parts.extend(b.as_ref().map(page));
+        parts.extend(b.as_ref().filter(|b| b.arc.points.len() > 1).map(page));
         out.push(Curve {
             staff: a.staff,
             kind,
@@ -1237,8 +1415,8 @@ fn tied(
     chords: &[Vec<Chord>],
     a: &Found,
     b: &Found,
-    i: usize,
-    j: usize,
+    (i, j): (usize, usize),
+    old: bool,
 ) -> Option<(usize, usize)> {
     let (first, last) = (&chords[a.staff][i], &chords[b.staff][j]);
     let between = if a.staff == b.staff {
@@ -1247,7 +1425,8 @@ fn tied(
             .filter(|c| c.voice == first.voice)
             .count()
     } else {
-        chords[a.staff].len() - 1 - i + j
+        let own = |c: &[Chord], voice: usize| c.iter().filter(|c| c.voice == voice).count();
+        own(&chords[a.staff][i + 1..], first.voice) + own(&chords[b.staff][..j], last.voice)
     };
     if between > 0 {
         return None;
@@ -1264,6 +1443,11 @@ fn tied(
         Some((off(step), h, *other))
     });
     let best = same.min_by(|a, b| a.0.total_cmp(&b.0))?;
-    let max = if views[a.staff].is_small() { 3.6 } else { 3.0 };
+    let max = match () {
+        // The ends of the curve are often missing.
+        () if old => 4.0,
+        () if views[a.staff].is_small() => 3.6,
+        () => 3.0,
+    };
     (best.0 < max).then_some((best.1, best.2))
 }
