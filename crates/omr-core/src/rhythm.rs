@@ -434,6 +434,10 @@ pub fn check_rhythm(
     let checks = measures.into_iter().zip(joined).map(|(m, joined)| {
         let fit = match length_of(&m.check) {
             _ if joined.is_some() => joined.unwrap_or(Fit::Wrong),
+            Some(n) if let Some(chosen) = printed_triplets(&m.events, n) => {
+                mark_triplets(&m.events, &chosen, heads, rests);
+                Fit::Corrected
+            }
             // By chance, triplets can add up as normal notes, but then they do not stand below the other staves.
             Some(n) if fits(&m.events, n) && contradictions(&m, &m.events, n) > 0 => {
                 match choose_triplets(&m.events, n) {
@@ -495,11 +499,11 @@ pub fn check_rhythm(
     });
     let mut checks: Vec<MeasureCheck> = checks.collect();
     for system in systems {
-        aligned_triplets(staves, system, &mut checks, &length_at, heads, rests);
+        aligned_triplets(staves, system, &mut checks, &length_of, heads, rests);
     }
     // A whole note that fills the measure has no dot, that is the end of a slur.
     for h in heads.iter_mut().filter(|h| h.value == 1 && h.dots > 0 && !h.manual) {
-        if length_at(h.staff) == Some(WHOLE) {
+        if length_at(&pieces, h.staff) == Some(WHOLE) {
             h.dots = 0;
         }
     }
@@ -874,6 +878,27 @@ fn triplets(events: &[Event], length: u32, heads: &mut [NoteHead], rests: &mut [
     true
 }
 
+/// Triplets below printed brackets, if their voice fills the measure only with them.
+fn printed_triplets(events: &[Event], length: u32) -> Option<Vec<(usize, u32)>> {
+    let mut groups = triplet_groups(events);
+    groups.retain(|(g, _)| events[g[0]].bracket > 0 && g.iter().all(|&i| !events[i].triplet));
+    let chosen = |(g, duration): &(Vec<usize>, u32)| g.iter().map(|&i| (i, *duration)).collect::<Vec<_>>();
+    let chosen: Vec<(usize, u32)> = groups.iter().flat_map(chosen).collect();
+    let voice = |events: &[Event], d: Option<StemDirection>| -> u32 {
+        events
+            .iter()
+            .filter(|e| !e.cue && e.stem == d)
+            .map(|e| e.duration)
+            .sum()
+    };
+    let changed = with_triplets(events, &chosen);
+    let filled = |(g, _): &(Vec<usize>, u32)| {
+        let stem = events[g[0]].stem;
+        voice(events, stem) > length && voice(&changed, stem) == length
+    };
+    (!groups.is_empty() && groups.iter().all(filled)).then_some(chosen)
+}
+
 /// `chosen`: indices of the events and their durations as normal notes
 fn mark_triplets(events: &[Event], chosen: &[(usize, u32)], heads: &mut [NoteHead], rests: &mut [Rest]) {
     for &(i, normal) in chosen {
@@ -897,7 +922,7 @@ fn aligned_triplets(
     staves: &[Staff],
     system: &System,
     checks: &mut [MeasureCheck],
-    length_at: &impl Fn(usize) -> Option<u32>,
+    length_of: &impl Fn(&MeasureCheck) -> Option<u32>,
     heads: &mut [NoteHead],
     rests: &mut [Rest],
 ) {
@@ -914,7 +939,7 @@ fn aligned_triplets(
         for k in 0..checks.len() {
             let own = &checks[k];
             let (i, m) = (own.staff, own.measure);
-            let Some(n) = length_at(i).filter(|_| system.staves.contains(&i) && own.fit == Fit::Partial) else {
+            let Some(n) = length_of(own).filter(|_| system.staves.contains(&i) && own.fit == Fit::Partial) else {
                 continue;
             };
             let e = plain(i, m, heads, rests);

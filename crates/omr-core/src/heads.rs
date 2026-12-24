@@ -4032,6 +4032,7 @@ impl<'a> StaffFinder<'a> {
         let min_whole = if self.known.old { MIN_OLD_WHOLE } else { MIN_WHOLE };
         // A whole note of the other voice can be right below the stem of a chord.
         let beyond = if self.known.old { 0.1 * s } else { 0.5 * s };
+        let middle = spans((0.4 * s) as i32, |x, y| (x / 0.35).hypot(y / 0.25) <= s);
         let mut hits: Vec<(Hit, f32)> = Vec::new();
         for step in self.steps.clone() {
             let y = self.staff.step_y(step);
@@ -4072,9 +4073,13 @@ impl<'a> StaffFinder<'a> {
                     continue;
                 }
                 // A tie can begin right at an open one.
+                let ring = !self.known.old && !self.coarse && inside >= 0.94 && mean(&t.rim) >= 0.85;
                 let alone = inside
                     - if open {
                         0.4 * free + 0.2 * crowded
+                    } else if ring && free < 0.05 && corners[0].max(corners[1]) < 0.12 {
+                        // An accidental right before it
+                        0.25 * crowded
                     } else {
                         0.6 * crowded
                     };
@@ -4098,7 +4103,21 @@ impl<'a> StaffFinder<'a> {
                 let below = |m: &Stem| open && (m.x - x).abs() < 0.4 * s && (m.bottom - y).abs() < 0.7 * s;
                 let on_stroke =
                     |m: &Stem| !below(m) && (m.x - x).abs() < 1.1 * s && m.top - beyond < y && m.bottom + beyond > y;
-                if !strokes.iter().any(on_stroke) && self.has_ledgers(&h, t) {
+                // The stem of a black head or a rest right above or below a clear one can include its edge.
+                let clear = !self.known.old && !self.coarse && alone >= 0.85 && mean(&t.rim) >= 0.8;
+                let touches = |m: &Stem| {
+                    let side = if m.bottom - y > y - m.top { 1.0 } else { -1.0 };
+                    let reaches = |edge: f32| (edge - y).abs() < 0.7 * s;
+                    let black = || self.staff.cover.mean(x, y + side * s, &middle) >= 0.85;
+                    let rest = || {
+                        self.known.rests.iter().any(|r| {
+                            let (u, v) = self.staff.geometry.from_page(r.x, r.y);
+                            (u - m.x).abs() < s && (m.top..m.bottom).contains(&v)
+                        })
+                    };
+                    clear && (reaches(m.top) || reaches(m.bottom)) && (black() || rest())
+                };
+                if !strokes.iter().any(|m| on_stroke(m) && !touches(m)) && self.has_ledgers(&h, t) {
                     hits.push((h, alone));
                 }
             }
