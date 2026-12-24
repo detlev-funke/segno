@@ -1281,6 +1281,7 @@ pub fn detect_curves(
         }
         if !view.written && !known.old {
             own.retain(|f| at_grace(&f.arc, &taken, view.spacing) || !is_text(&f.arc, view.spacing));
+            own.retain(|f| !has_corner(&f.arc, view.spacing));
         }
         let graces = grace_slurs(view, &taken, staff, &all[staff], &mut own);
         // A slur from a grace note to a main note of the same pitch as the note before is no tie between these two.
@@ -1667,6 +1668,28 @@ fn on_page(view: &CleanStaff, arc: &Stroke) -> Vec<(f32, f32)> {
     let step = (arc.points.len() / 24).max(1);
     let some = arc.points.iter().step_by(step).chain(arc.points.last());
     some.map(|p| view.geometry.to_page(p.0, p.1)).collect()
+}
+
+/// Two straight lines with a corner between them: the line of a glissando with the ledger line that it leads to.
+fn has_corner(arc: &Stroke, s: f32) -> bool {
+    const MIN_BOW: f32 = 0.5;
+    /// The sides of a curve are about a quarter as high as the whole curve.
+    const MAX_SIDES: f32 = 0.12;
+    let bow = |a: (f32, f32), b: (f32, f32), p: (f32, f32)| {
+        let length = (b.0 - a.0).hypot(b.1 - a.1).max(1.0);
+        ((p.0 - a.0) * (b.1 - a.1) - (p.1 - a.1) * (b.0 - a.0)).abs() / length
+    };
+    let (Some(&a), Some(&b)) = (arc.points.first(), arc.points.last()) else {
+        return false;
+    };
+    let highest = |points: &[(f32, f32)], a, b| {
+        let all = points.iter().map(|&p| bow(a, b, p)).enumerate();
+        all.fold((0, 0.0), |m, p| if p.1 > m.1 { p } else { m })
+    };
+    let (corner, height) = highest(&arc.points, a, b);
+    let c = arc.points[corner];
+    let sides = [(&arc.points[..=corner], a, c), (&arc.points[corner..], c, b)];
+    height >= MIN_BOW * s && sides.iter().all(|&(p, a, b)| highest(p, a, b).1 <= MAX_SIDES * height)
 }
 
 /// Flat and wavy: the upper or lower edges of the letters of a word.
