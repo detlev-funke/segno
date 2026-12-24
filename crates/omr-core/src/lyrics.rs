@@ -933,9 +933,10 @@ impl Row {
         // Of a few clear words, one note may be missing.
         let few = (3..=4).contains(&count) && near + 1 == count && self.is_text(1.25 * typical);
         // Figures and stray signs look a bit like letters, but none of them clearly.
+        let letters = |c: &Chunk| 2 * c.text.chars().filter(|c| c.is_alphabetic()).count() > c.text.chars().count();
         let clear = self
             .words()
-            .any(|c| c.sure >= 0.7 && c.text.chars().any(is_vowel) && !c.is_stroke());
+            .any(|c| c.sure >= 0.7 && c.text.chars().any(is_vowel) && letters(c) && !c.is_stroke());
         clear && self.is_text(typical) && (4 * near >= 3 * count || few) && count <= most
     }
 

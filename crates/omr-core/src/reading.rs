@@ -293,6 +293,48 @@ impl Known {
     }
 }
 
+/// Known words that differ from an unknown one only in letters that look alike in print.
+fn look_alikes(text: &str, known: &Known) -> Vec<String> {
+    const ALIKE: [(&str, &str); 13] = [
+        ("rn", "m"),
+        ("ni", "m"),
+        ("in", "m"),
+        ("iii", "m"),
+        ("m", "rn"),
+        ("ii", "n"),
+        ("ii", "u"),
+        ("cl", "d"),
+        ("li", "h"),
+        ("G", "C"),
+        ("C", "G"),
+        ("e", "c"),
+        ("c", "e"),
+    ];
+    const MAX_CHANGES: usize = 2;
+    if known.contains(text) {
+        return Vec::new();
+    }
+    let mut all = vec![text.to_string()];
+    let mut from = 0;
+    for _ in 0..MAX_CHANGES {
+        let to = all.len();
+        for k in from..to {
+            for (a, b) in ALIKE {
+                let places: Vec<usize> = all[k].match_indices(a).map(|(i, _)| i).collect();
+                for i in places {
+                    let other = format!("{}{b}{}", &all[k][..i], &all[k][i + a.len()..]);
+                    if !all.contains(&other) {
+                        all.push(other);
+                    }
+                }
+            }
+        }
+        from = to;
+    }
+    all.retain(|t| known.contains(t));
+    all
+}
+
 /// Can a syllable begin like that in German, English or Latin?
 fn possible(text: &str) -> bool {
     const BEGINNINGS: &str = "bl br ch cl cr dr dw fl fr gh gl gn gr kl kn kr pf ph pl pr ps rh sc sh sk sl sm sn sp sq \
@@ -775,6 +817,8 @@ fn equal_prints(strips: &[Strip], rows: &[Row], system: &[usize], x: f32) -> Vec
 fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[Vec<Voter>], last_round: bool) {
     /// No equal print has a veto.
     const MAX_AGAINST: f32 = 6.0;
+    /// Known words may explain so much less ink than unknown ones that look alike, besides the bonus.
+    const ALIKE: f32 = 2.0;
     let mut index: HashMap<char, usize> = HashMap::new();
     for (i, l) in font.letters.iter().enumerate() {
         index.entry(l.char).or_insert(i);
@@ -793,7 +837,9 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
     for i in 0..chunks.len() {
         let equal = equal[i].iter().filter(|v| !own[v.chunk].is_empty());
         // Everything that one of them can be
+        let alike = own[i].first().map(|r| look_alikes(&r.text, known)).unwrap_or_default();
         let mut all: Vec<&str> = own[i].iter().map(|r| r.text.as_str()).collect();
+        all.extend(alike.iter().map(String::as_str));
         for v in equal.clone() {
             all.extend(own[v.chunk].iter().take(4).map(|r| r.text.as_str()));
         }
@@ -827,7 +873,10 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
                 same.map(|r| r.gain).fold(gain(j, text).0, f32::max) - most(j)
             };
             let votes = equal.clone().map(|v| v.weight * vote(v).max(-MAX_AGAINST));
-            let total = own_gain + known.bonus(text) + votes.sum::<f32>();
+            let mut total = own_gain + known.bonus(text) + votes.sum::<f32>();
+            if alike.iter().any(|t| t == text) {
+                total += ALIKE;
+            }
             if own_gain > best - MAX_LOSS && !hits.is_empty() {
                 results.push((total, own_gain, text, hits));
             }
@@ -871,5 +920,19 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
     for (c, (hits, gain, evidence)) in chunks.into_iter().zip(chosen) {
         c.set(gain, hits, font);
         c.sure = evidence.probability(c.score);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn known_words_can_look_like_unknown_ones() {
+        let known = Known::new();
+        assert!(look_alikes("seern", &known).contains(&"seem".to_string()));
+        assert!(look_alikes("Ghrist", &known).contains(&"Christ".to_string()));
+        assert!(look_alikes("konirnst", &known).contains(&"kommst".to_string()));
+        assert!(look_alikes("seem", &known).is_empty());
     }
 }
