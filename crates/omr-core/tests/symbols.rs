@@ -2,8 +2,8 @@
 
 use omr_core::corrections::Change;
 use omr_core::{
-    Accidental, AccidentalKind, Barline, BarlineKind, ClefKind, Corrections, Curve, CurveKind, Dynamic, Fit, Grace,
-    Hairpin, HairpinKind, HeadKind, NoteHead, Recognizer, Rest, Staff, to_musicxml,
+    Accidental, AccidentalKind, Articulation, ArticulationKind, Barline, BarlineKind, ClefKind, Corrections, Curve,
+    CurveKind, Dynamic, Fit, Grace, Hairpin, HairpinKind, HeadKind, NoteHead, Recognizer, Rest, Staff, to_musicxml,
 };
 use omr_testkit::score::{self, difference, notes};
 use omr_testkit::{
@@ -28,6 +28,8 @@ struct Score {
     barline_errors: usize,
     dynamics_errors: usize,
     hairpin_errors: usize,
+    /// Missing articulations, and those that are spurious or at the wrong note.
+    articulation_errors: (usize, usize),
     /// Length of the measures in 768ths of a whole note, and measures reported as wrong.
     length: Option<u32>,
     wrong_measures: usize,
@@ -180,6 +182,77 @@ fn hairpin_errors(label: &str, page: &Page, result: &omr_core::Page, s: f32) -> 
     missed.iter().for_each(|t| println!("   no hairpin  {t:?}"));
     found.iter().for_each(|h| println!("   bad hairpin {h:?}"));
     missing + spurious
+}
+
+fn articulation_name(kind: ArticulationKind) -> &'static str {
+    match kind {
+        ArticulationKind::Staccato => "staccato",
+        ArticulationKind::Tenuto => "tenuto",
+        ArticulationKind::Accent => "accent",
+        ArticulationKind::Marcato => "marcato",
+        ArticulationKind::Fermata => "fermata",
+    }
+}
+
+/// The articulations and fermatas of a score, each with the lowest pitch and the staff of its chord, in a fixed order.
+fn marked_notes(musicxml: &str) -> Vec<String> {
+    const TAGS: [&str; 5] = ["staccato", "tenuto", "accent", "strong-accent", "fermata"];
+    let inner = |note: &str, tag: &str| -> String {
+        let from = note.split(&format!("<{tag}>")).nth(1);
+        from.and_then(|t| t.split('<').next()).unwrap_or("").to_string()
+    };
+    let has = |note: &str, tag: &str| {
+        let open = format!("<{tag}");
+        let mut rest = note.split(&open).skip(1);
+        rest.any(|r| r.starts_with([' ', '/', '>']))
+    };
+    let mut out: Vec<String> = Vec::new();
+    for note in musicxml.split("<note").skip(1) {
+        let place = ["step", "octave", "staff"].map(|f| inner(note, f)).join(" ");
+        out.extend(TAGS.iter().filter(|t| has(note, t)).map(|t| format!("{t} {place}")));
+    }
+    out.sort();
+    out
+}
+
+/// Missing and spurious articulations and fermatas.
+fn articulation_errors(label: &str, page: &Page, result: &omr_core::Page, s: f32) -> (usize, usize) {
+    let mut found = result.articulations.clone();
+    if !page.exact {
+        // On real pages, only the fermatas are part of the transcription, and only their order is known.
+        let count = |xml: &str| xml.matches("<fermata").count();
+        let (truth, output) = (count(&page.musicxml), count(&to_musicxml(result)));
+        println!("{label:32} {truth} fermatas, {output} found");
+        return (truth.saturating_sub(output), output.saturating_sub(truth));
+    }
+    let mut missed = Vec::new();
+    for t in &page.articulations {
+        let near = |a: &Articulation| (a.x - t.x).abs() < 0.5 * s && (a.y - t.y).abs() < 0.5 * s;
+        match found
+            .iter()
+            .position(|a| articulation_name(a.kind) == t.kind && near(a))
+        {
+            Some(i) => drop(found.swap_remove(i)),
+            None => missed.push(t),
+        }
+    }
+    let (n, missing, spurious) = (page.articulations.len(), missed.len(), found.len());
+    println!("{label:32} {n} articulations: {missing} missing, {spurious} spurious");
+    missed.iter().for_each(|t| println!("   no mark  {t:?}"));
+    found.iter().for_each(|a| println!("   bad mark {a:?}"));
+    // Every mark that was found has to be at the right note.
+    let same = {
+        let mut truth = marked_notes(&page.musicxml);
+        let output = marked_notes(&to_musicxml(result));
+        let taken = output
+            .iter()
+            .filter_map(|o| truth.iter().position(|t| t == o).map(|i| truth.swap_remove(i)));
+        spurious > 0 || taken.count() == output.len()
+    };
+    if !same {
+        println!("{label:32} articulations at wrong notes");
+    }
+    (missing, spurious + !same as usize)
 }
 
 /// Missing and spurious accidentals.
@@ -377,6 +450,7 @@ fn evaluate(label: &str, page: &Page) -> Score {
     let score_missing = score_missing(label, page, &result);
     let curve_errors = curve_errors(label, page, &result);
     let hairpin_errors = hairpin_errors(label, page, &result, result.staves[0].spacing_at(0.0));
+    let articulation_errors = articulation_errors(label, page, &result, result.staves[0].spacing_at(0.0));
     let staves = &result.staves;
     let mut found: Vec<NoteHead> = result.heads;
     let mut score = Score {
@@ -386,6 +460,7 @@ fn evaluate(label: &str, page: &Page) -> Score {
         score_missing,
         curve_errors,
         hairpin_errors,
+        articulation_errors,
         accidental_errors: accidental_errors(
             label,
             page,
@@ -515,6 +590,8 @@ fn check(name: &str) {
             || r.barline_errors > 0
             || r.dynamics_errors > 0
             || r.hairpin_errors > 0
+            || r.articulation_errors.0 as f32 > 0.05 * page.articulations.len() as f32
+            || r.articulation_errors.1 > 0
             || r.signature_errors > 0
             || r.curve_errors.0 as f32 > limits.curves * page.curves.len() as f32
             || r.curve_errors.1 > 2
@@ -573,6 +650,11 @@ fn graces() {
 }
 
 #[test]
+fn marks() {
+    check("marks");
+}
+
+#[test]
 fn real_pages() {
     let pages = load_real();
     if pages.is_empty() {
@@ -590,6 +672,7 @@ fn real_pages() {
                 && r.barline_errors == 0
                 && r.dynamics_errors == 0
                 && r.hairpin_errors == 0
+                && r.articulation_errors == (0, 0)
                 && r.signature_errors == 0
                 && r.curve_errors == (0, 0)
                 && r.score_missing == 0.0

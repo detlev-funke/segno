@@ -330,7 +330,9 @@ fn is_text(c: &Component, o: &Component, kind: ArticulationKind, heads: &[&NoteH
     if o.height() > 2.6 * s || !(0.12 * s..widest * s).contains(&o.width()) || heads.iter().any(head) {
         return false;
     }
-    let same = self::kind(o, s).is_some_and(|k| k.0 == kind);
+    let other = self::kind(o, s).map(|k| k.0);
+    let same = other == Some(kind);
+    let below = below && other.is_none();
     below || !same && gap < 0.7 * s && gap > -0.2 * s && level < 0.1 * s
 }
 
@@ -380,8 +382,11 @@ fn kind(c: &Component, s: f32) -> Option<(ArticulationKind, Option<bool>)> {
         let rows = c.rows.iter().filter(|r| (r.0 as f32 + 0.5 - y).abs() <= 0.04 * s);
         rows.clone().all(|r| x < r.1 as f32 || x >= r.2 as f32)
     };
-    if c.filled() <= 0.62 {
-        if (1.0..2.5).contains(&w)
+    // The right stroke of a marcato sign can be much thicker.
+    let open = |y: f32| [0.33, 0.4, 0.5].iter().any(|&x| hollow(x, y));
+    if c.filled() <= 0.7 {
+        if c.filled() <= 0.62
+            && (1.0..2.5).contains(&w)
             && (0.55..1.35).contains(&h)
             && w >= 1.1 * h
             && hollow(0.1, 0.5)
@@ -391,10 +396,10 @@ fn kind(c: &Component, s: f32) -> Option<(ArticulationKind, Option<bool>)> {
             return Some((ArticulationKind::Accent, None));
         }
         if (0.6..1.5).contains(&w) && (0.75..1.7).contains(&h) {
-            if hollow(0.5, 0.65) && hollow(0.5, 0.9) && wedge(along(0.8, 0.99), along(0.45, 0.55), along(0.0, 0.1)) {
+            if open(0.65) && open(0.9) && wedge(along(0.8, 0.99), along(0.45, 0.55), along(0.0, 0.1)) {
                 return Some((ArticulationKind::Marcato, Some(true)));
             }
-            if hollow(0.5, 0.35) && hollow(0.5, 0.1) && wedge(along(0.0, 0.2), along(0.45, 0.55), along(0.9, 0.99)) {
+            if open(0.35) && open(0.1) && wedge(along(0.0, 0.2), along(0.45, 0.55), along(0.9, 0.99)) {
                 return Some((ArticulationKind::Marcato, Some(false)));
             }
         }

@@ -82,7 +82,12 @@ Goal: recognize printed sheet music directly in the browser and in an app, **wit
 - Read early, so that their letters are not taken for accidentals, dynamics, notes or lyrics
 - `H` or small letters on a page mean German names: `H` is B, `B` is B flat, `a` is A minor
 
-### 11. Output
+### 11. Articulations and fermatas
+- Searched when the notes are known: small shapes that stand alone, directly above or below a head or the end of its stem
+- The shape alone is not enough: dots of an i, hyphens, single letters, ledger lines and the dots of dotted notes have to
+  be told apart by what is around them
+
+### 12. Output
 - Generate MusicXML
 - Mark uncertain places so that the UI can highlight them
 

@@ -1,5 +1,5 @@
 // MusicXML -> Verovio (SVG) -> PNG + ground truth for staff lines, barlines, notes, rests, accidentals and dynamics.
-// Usage: npm run generate   (writes to testdata/fixtures)
+// Usage: npm run generate   (writes to testdata/fixtures; `-- <name>...` for some of the pages)
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -123,6 +123,17 @@ const SCORES = [
     fifths: 1,
     parts: [{ name: 'Piano', staves: [{ ...treble, graces: 0.3 }, { ...bass, graces: 0.15 }] }],
   },
+  {
+    name: 'marks',
+    title: 'Articulations',
+    seed: 9,
+    measures: 28,
+    dynamics: { 3: 'p', 12: 'f', 20: 'mf' },
+    beats: 4,
+    beatType: 4,
+    fifths: 1,
+    parts: [{ name: 'Piano', staves: [{ ...treble, chords: true, marks: 0.4 }, { ...bass, marks: 0.4 }] }],
+  },
 ];
 
 /** Minimal SVG parser, sufficient for the regular output of Verovio. */
@@ -184,6 +195,7 @@ function pageTruth(svg, pxWidth) {
     rests: restTruth(root, margin, staves).map((r) => ({ ...r, x: round((r.x + tx) * k), y: round((r.y + ty) * k) })),
     heads: headTruth(margin, staves).map(({ id, ...h }) => ({ ...h, x: round((h.x + tx) * k), y: round((h.y + ty) * k) })),
     curves: curveTruth(margin, headTruth(margin, staves)),
+    articulations: articulationTruth(root, margin).map((a) => ({ ...a, x: round((a.x + tx) * k), y: round((a.y + ty) * k) })),
   };
 }
 
@@ -246,6 +258,20 @@ function dynamicTruth(root, margin) {
     const { code, x, y } = center(n.children.find((c) => c.tag === 'use'));
     return { mark: DYNAMICS[code], x, y };
   });
+}
+
+const ARTICULATIONS = { E4A0: 'accent', E4A1: 'accent', E4A2: 'staccato', E4A3: 'staccato', E4A4: 'tenuto', E4A5: 'tenuto', E4AC: 'marcato', E4AD: 'marcato', E4C0: 'fermata', E4C1: 'fermata' };
+
+/** Center of each articulation and fermata. */
+function articulationTruth(root, margin) {
+  const center = glyphCenters(root);
+  return [...walk(margin)].filter((n) => hasClass(n, 'artic') || hasClass(n, 'fermata')).flatMap((n) =>
+    [...walk(n)].filter((c) => c.tag === 'use').map((use) => {
+      const { code, x, y } = center(use);
+      if (!ARTICULATIONS[code]) throw new Error(`Unknown articulation ${code}`);
+      return { kind: ARTICULATIONS[code], x, y };
+    }),
+  );
 }
 
 const RESTS = { E4E3: 1, E4E4: 2, E4E5: 4, E4E6: 8, E4E7: 16 };
@@ -345,7 +371,8 @@ function curveTruth(margin, heads) {
 
 const tk = new VerovioToolkit(await createVerovioModule());
 mkdirSync(OUT, { recursive: true });
-for (const score of SCORES) {
+const names = process.argv.slice(2);
+for (const score of SCORES.filter((s) => !names.length || names.includes(s.name))) {
   const xml = makeScore(score);
   tk.setOptions({ pageWidth: PAGE.width, pageHeight: PAGE.height, scale: 100, header: 'none', footer: 'none', staffLineWidth: 0.26, xmlIdSeed: score.seed, svgAdditionalAttribute: ['note@dur', 'note@dots', 'note@grace', 'chord@dur', 'chord@dots', 'rest@dur', 'rest@dots', 'slur@startid', 'slur@endid', 'tie@startid', 'tie@endid'] });
   // Verovio prints them although they are hidden.
@@ -363,6 +390,8 @@ for (const score of SCORES) {
   }).render();
   const signature = { clefs: score.parts.flatMap((p) => p.staves.map((s) => s.clef)), fifths: score.fifths, beats: score.beats, beat_type: score.beatType };
   const truth = { signature, ...pageTruth(svg, png.width) };
+  // Only one page has them.
+  if (!truth.articulations.length) delete truth.articulations;
   writeFileSync(join(OUT, `${score.name}.musicxml`), xml);
   writeFileSync(join(OUT, `${score.name}.png`), png.asPng());
   writeFileSync(

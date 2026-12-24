@@ -1,4 +1,4 @@
-:root{--paper:.55;--ink:.8;--zoom:1;--notes:#0b57d0;--rests:#b3261e;--accidentals:#8e24aa;--curves:#00796b;--barlines:#c43e00;--signatures:#5d4037;--dynamics:#ad1457;--hairpins:#6a1b9a;--lyrics:#b3401a;--chords:#1b5e20;--measures:#f9ab00;--staves:#00838f}
+:root{--paper:.55;--ink:.8;--zoom:1;--notes:#0b57d0;--rests:#b3261e;--accidentals:#8e24aa;--curves:#00796b;--barlines:#c43e00;--signatures:#5d4037;--dynamics:#ad1457;--hairpins:#6a1b9a;--articulations:#00695c;--lyrics:#b3401a;--chords:#1b5e20;--measures:#f9ab00;--staves:#00838f}
 *{box-sizing:border-box}
 body{margin:0;background:#e8eaed;color:#1f1f1f;font:15px/1.45 system-ui,sans-serif}
 header{position:sticky;top:0;z-index:2;display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;padding:8px 14px;background:#fff;border-bottom:1px solid #c4c7c5}
@@ -12,7 +12,7 @@ button:disabled{opacity:.45;cursor:default}
 details{position:relative}
 details div{position:absolute;top:calc(100% + 6px);left:0;display:grid;gap:6px;width:max-content;padding:12px;background:#fff;border:1px solid #c4c7c5;border-radius:8px;box-shadow:0 4px 12px #0003}
 i{width:14px;height:14px;border-radius:3px}
-i.notes{background:var(--notes)}i.rests{background:var(--rests)}i.accidentals{background:var(--accidentals)}i.curves{background:var(--curves)}i.hairpins{background:var(--hairpins)}i.barlines{background:var(--barlines)}i.signatures{background:var(--signatures)}i.dynamics{background:var(--dynamics)}i.lyrics{background:var(--lyrics)}i.measures{background:var(--measures)}i.staves{background:var(--staves)}
+i.notes{background:var(--notes)}i.rests{background:var(--rests)}i.accidentals{background:var(--accidentals)}i.curves{background:var(--curves)}i.hairpins{background:var(--hairpins)}i.barlines{background:var(--barlines)}i.signatures{background:var(--signatures)}i.articulations{background:var(--articulations)}i.dynamics{background:var(--dynamics)}i.lyrics{background:var(--lyrics)}i.measures{background:var(--measures)}i.staves{background:var(--staves)}
 .help{margin:0;padding:8px 14px;color:#444746}
 main{overflow-x:auto;padding:0 14px 40px}
 h2{display:flex;flex-wrap:wrap;gap:2px 12px;align-items:baseline;margin:20px 0 6px;font-size:16px}
@@ -28,6 +28,7 @@ g[data-layer=notes]{fill:var(--notes);stroke:var(--notes)}
 g[data-layer=rests]{fill:var(--rests)}
 g[data-layer=accidentals]{fill:var(--accidentals)}
 g[data-layer=curves]{stroke:var(--curves)}
+g[data-layer=articulations]{fill:var(--articulations);stroke:var(--articulations)}
 g[data-layer=hairpins]{stroke:var(--hairpins)}
 g[data-layer=barlines]{fill:var(--barlines);stroke:var(--barlines)}
 g[data-layer=signatures]{fill:var(--signatures)}
@@ -37,7 +38,7 @@ g[data-layer=chords]{fill:var(--chords)}
 g[data-layer=lyrics] .doubtful{opacity:.45}
 g[data-layer=measures]{fill:var(--measures);opacity:.28}
 g[data-layer=staves]{stroke:var(--staves)}
-g[data-layer] path,g[data-layer] circle,g[data-layer] text{stroke:none}
+g[data-layer]:not([data-layer=articulations]) :is(path,circle,text),g[data-layer=articulations] circle{stroke:none}
 text{font-family:Georgia,"Times New Roman",serif}
 .marks g{cursor:pointer}
 .marks circle{fill:#ff000022;stroke:#d50000;stroke-width:3}

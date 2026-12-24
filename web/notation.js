@@ -21,6 +21,21 @@ export function wedge({ from, to, opening, opens }) {
   return [[open[0], open[1] - opening / 2], tip, [open[0], open[1] + opening / 2]];
 }
 
+/** Articulation or fermata that fills its box. */
+function articulation({ kind, x, y, w, h, above }) {
+  const [l, t, r, b] = [x - w / 2, y - h / 2, x + w / 2, y + h / 2].map((v) => Number(v.toFixed(1)));
+  const [tip, open] = above ? [t, b] : [b, t];
+  const width = (k) => `fill="none" stroke-width="${Math.max(1, k).toFixed(1)}"`;
+  const shape = {
+    staccato: () => `<circle cx="${x}" cy="${y}" r="${(w / 2).toFixed(1)}">`,
+    tenuto: () => `<path d="M${l} ${y}H${r}" ${width(h)}>`,
+    accent: () => `<path d="M${l} ${t}L${r} ${y}L${l} ${b}" ${width(0.12 * w)}>`,
+    marcato: () => `<path d="M${l} ${open}L${x} ${tip}L${r} ${open}" ${width(0.18 * w)}>`,
+    fermata: () => `<path d="M${l} ${open}C${l} ${2 * tip - open + (open - tip) * 0.66} ${r} ${2 * tip - open + (open - tip) * 0.66} ${r} ${open}M${x - 0.07 * w} ${open - (open - tip) * 0.15}h${(0.14 * w).toFixed(1)}" ${width(0.12 * w)}>`,
+  }[kind]();
+  return `${shape}<title>${kind[0].toUpperCase()}${kind.slice(1)}</title></${shape.startsWith('<circle') ? 'circle' : 'path'}>`;
+}
+
 /** SVG markup of a page, in groups by layer. */
 export function notation(page) {
   const spacing = (staff, x) => {
@@ -28,7 +43,7 @@ export function notation(page) {
     const at = (line) => line.reduce((a, b) => (Math.abs(b[0] - x) < Math.abs(a[0] - x) ? b : a))[1];
     return (at(lines[4]) - at(lines[0])) / 4;
   };
-  const groups = { staves: [], barlines: [], signatures: [], rests: [], accidentals: [], notes: [], curves: [], dynamics: [], hairpins: [], chords: [], lyrics: [], measures: [] };
+  const groups = { staves: [], barlines: [], signatures: [], rests: [], accidentals: [], notes: [], curves: [], dynamics: [], articulations: [], hairpins: [], chords: [], lyrics: [], measures: [] };
   const glyph = (layer, name, x, y, s, title) => {
     const k = s / UNITS;
     groups[layer].push(`<path transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${k.toFixed(4)} ${(-k).toFixed(4)})" d="${OUTLINES[name]}"><title>${title}</title></path>`);
@@ -90,6 +105,7 @@ export function notation(page) {
     if (d.mark === BREATH) groups.dynamics.push(`<path d="${comma(d)}"><title>Breath mark</title></path>`);
     else text('dynamics', d.x, d.y + 0.5 * d.h, 2 * d.h, d.mark, 'text-anchor="middle" font-style="italic" font-weight="700"');
   }
+  for (const a of page.articulations) groups.articulations.push(articulation(a));
   for (const h of page.hairpins) groups.hairpins.push(`<polyline points="${wedge(h).join(' ')}" stroke-width="${(0.16 * h.s).toFixed(1)}"/>`);
   for (const c of page.curves) for (const p of c.parts) groups.curves.push(`<polyline points="${p.join(' ')}" stroke-width="${(0.22 * c.s).toFixed(1)}"/>`);
 

@@ -116,6 +116,14 @@ function withCurves(xml, struck, c) {
   });
 }
 
+/** Articulations of one note, some more often than others. */
+const MARKS = [['staccato'], ['staccato'], ['accent'], ['accent'], ['tenuto'], ['strong-accent'], ['fermata'], ['staccato', 'accent']];
+
+function articulations(marks) {
+  const inner = marks.filter((m) => m !== 'fermata').map((m) => `<${m}/>`).join('');
+  return `<notations>${inner ? `<articulations>${inner}</articulations>` : '<fermata/>'}</notations>`;
+}
+
 /** Kinds of the endings of chord symbols in MusicXML, with the notes that are added to them. */
 const KINDS = {
   '': ['major'],
@@ -141,7 +149,7 @@ function harmonyXml(symbol) {
 
 /**
  * With `curves`, a staff has ties and slurs, with `symbols`, a part has these chord symbols above it. `wedges` are hairpins of one measure each.
- * opts: { title, seed, measures, bars: { measure: 'double' | 'repeat-start' | 'repeat-end' }, dynamics: { measure: 'mf' }, wedges: { measure: 'crescendo' | 'diminuendo' }, beats, beatType, fifths, parts: [{ name, staves: [{ clef, low, high, style, chords, curves, rests: probability, breaths: probability, graces: probability }], lyrics, symbols }] }
+ * opts: { title, seed, measures, bars: { measure: 'double' | 'repeat-start' | 'repeat-end' }, dynamics: { measure: 'mf' }, wedges: { measure: 'crescendo' | 'diminuendo' }, beats, beatType, fifths, parts: [{ name, staves: [{ clef, low, high, style, chords, curves, rests: probability, breaths: probability, graces: probability, marks: probability }], lyrics, symbols }] }
  * low/high are diatonic steps (octave * 7 + step).
  */
 export function makeScore(opts) {
@@ -151,6 +159,7 @@ export function makeScore(opts) {
   // Separate, so that the notes do not depend on the curves.
   const c = rng(opts.seed + 100);
   const b = rng(opts.seed + 200);
+  const marked = rng(opts.seed + 400);
   const h = rng(opts.seed + 300);
   const g = rng(opts.seed + 300);
   const measureLen = (opts.beats * 4 * DIVISIONS) / opts.beatType;
@@ -235,6 +244,7 @@ export function makeScore(opts) {
             const steps = again ? previous.steps : [pos[si], ...others];
             // Places for ties and slurs, which are only known at the end.
             const breath = s.breaths && b.chance(s.breaths) ? '<notations><articulations><breath-mark>comma</breath-mark></articulations></notations>' : '';
+            const marks = s.marks && marked.chance(s.marks) ? articulations(marked.pick(MARKS)) : '';
             const id = ids++;
             const place = (what, k) => (s.curves ? `{${what}${id}.${k}}` : '');
             const graces = s.graces && g.chance(s.graces) ? graceNotes(steps[0], si) : null;
@@ -243,7 +253,7 @@ export function makeScore(opts) {
             steps.forEach((d, k) => {
               const own = timed.replace('{}', place('t', k));
               const first = k === 0;
-              xml += `<note>${first ? '' : '<chord/>'}${pitch(d)}${own}${first ? accidental : ''}<staff>${si + 1}</staff>${first ? beamTags(cell, i) : ''}${place('n', k)}${first ? (graces ? GRACE_SLUR.stop : '') + breath + lyric : ''}</note>`;
+              xml += `<note>${first ? '' : '<chord/>'}${pitch(d)}${own}${first ? accidental : ''}<staff>${si + 1}</staff>${first ? beamTags(cell, i) : ''}${place('n', k)}${first ? (graces ? GRACE_SLUR.stop : '') + breath + marks + lyric : ''}</note>`;
             });
             if (again) previous.tied = steps.length;
             struck[si].push({ id, steps, alters: steps.map(sounding), tied: 0, stop: again ? steps.length : 0 });

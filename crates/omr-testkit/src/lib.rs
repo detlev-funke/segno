@@ -7,8 +7,8 @@ use image::{GrayImage, Luma, imageops};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
-pub const FIXTURES: [&str; 9] = [
-    "melody", "lyrics", "chords", "piano", "ledger", "rhythm", "trio", "slurs", "graces",
+pub const FIXTURES: [&str; 10] = [
+    "melody", "lyrics", "chords", "piano", "ledger", "rhythm", "trio", "slurs", "graces", "marks",
 ];
 
 pub type Distortion = fn(Page) -> Page;
@@ -48,6 +48,7 @@ pub struct Page {
     pub dynamics: Vec<TruthDynamic>,
     pub hairpins: Vec<TruthHairpin>,
     pub curves: Vec<TruthCurve>,
+    pub articulations: Vec<TruthArticulation>,
     pub signature: Signature,
     /// The original score as MusicXML; it can go on after the page.
     pub musicxml: String,
@@ -119,6 +120,14 @@ pub struct TruthHairpin {
     pub opens: bool,
     pub from: (f32, f32),
     pub to: (f32, f32),
+}
+
+/// Center of an accent, a staccato dot and the like. `kind`: "accent", "staccato", "tenuto", "marcato" or "fermata".
+#[derive(Clone, Debug, Deserialize)]
+pub struct TruthArticulation {
+    pub kind: String,
+    pub x: f32,
+    pub y: f32,
 }
 
 /// Center of a dynamic mark such as "mf".
@@ -197,6 +206,9 @@ struct Json {
     dynamics: Vec<TruthDynamic>,
     hairpins: Vec<TruthHairpin>,
     curves: Vec<TruthCurve>,
+    /// Only on pages that have some.
+    #[serde(default)]
+    articulations: Vec<TruthArticulation>,
 }
 
 #[derive(Deserialize)]
@@ -302,6 +314,7 @@ pub fn load(name: &str) -> Page {
         dynamics: truth.dynamics,
         hairpins: truth.hairpins,
         curves: truth.curves,
+        articulations: truth.articulations,
         signature: truth.signature,
         musicxml: std::fs::read_to_string(fixture_path(name, "musicxml")).expect("fixture MusicXML"),
         exact: true,
@@ -391,6 +404,7 @@ fn load_private(lines: impl Fn(&Path) -> Option<PathBuf>) -> Vec<(String, Page)>
                     dynamics: positions.dynamics,
                     hairpins: Vec::new(),
                     curves: positions.curves,
+                    articulations: Vec::new(),
                     signature: positions.signature,
                     musicxml: read("truth.musicxml"),
                     exact: false,
@@ -495,6 +509,18 @@ impl Page {
             dynamics,
             hairpins,
             curves: self.curves.clone(),
+            articulations: self
+                .articulations
+                .iter()
+                .map(|a| {
+                    let (x, y) = map(&(a.x, a.y));
+                    TruthArticulation {
+                        x,
+                        y,
+                        kind: a.kind.clone(),
+                    }
+                })
+                .collect(),
             signature: self.signature.clone(),
             musicxml: self.musicxml.clone(),
             exact: self.exact,

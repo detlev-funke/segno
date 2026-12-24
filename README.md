@@ -4,11 +4,11 @@ Turns printed (and, to some extent, handwritten) sheet music into MusicXML with 
 (WASM) and later in an app. [Try it](https://detlev-funke.github.io/segno/) with your own scan, photo or PDF. The concept is described in [docs/OMR-DESIGN.md](docs/OMR-DESIGN.md).
 
 **Status:** staves and systems, clefs, key and time signatures, barlines, accidentals, dynamics, breath marks, rests, notes in up
-to two voices per staff, ties, slurs and hairpins. The length of the measures is used to check and correct the note values.
+to two voices per staff, ties, slurs, hairpins, articulations and fermatas (the last two not on pages written by hand). The length of the measures is used to check and correct the note values.
 Printed lyrics are read by comparing them with the letters of some free book fonts and assigned to the notes; expect wrong
 letters in small or worn print. Chord symbols above the staves are read in the same way, with English or German names of the
 notes, and written as harmonies. Grace notes are found with and without a slash.
-Still missing: handwritten lyrics and chord symbols, and changes of key or time in the middle of a line.
+Still missing: handwritten lyrics and chord symbols, and changes of key in the middle of a line.
 
 ## Correcting a page
 
@@ -17,7 +17,8 @@ signatures, accidentals, rests, dynamics, breath marks, notes, ties, slurs, hair
 are moved by drag and drop, on the page as well as in the new engraving of the result. Colors can show how sure the recognition is about every symbol, see
 `crates/omr-core/src/confidence.rs`: what the shape says, and above all whether the measure adds up. A correction
 refers to a place on the page and is applied right after the step it belongs to, so the later steps build on it and
-earlier corrections stay valid, see `crates/omr-core/src/corrections.rs`. They are kept in the browser.
+earlier corrections stay valid, see `crates/omr-core/src/corrections.rs`. They are kept in the browser. Articulations and
+fermatas cannot be corrected yet.
 
 ## Layout
 
