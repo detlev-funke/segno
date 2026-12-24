@@ -428,6 +428,122 @@ fn ledger_line(view: &CleanStaff, stroke: &Stroke) -> bool {
     on as f32 > 0.7 * stroke.points.len() as f32 && bottom - top < 0.25 * view.spacing
 }
 
+/// Slurs from the first grace note to the main note that are too pale or too close to a staff line to be followed as a
+/// stroke: a curve is moved to all places where they can be.
+fn grace_slurs(view: &CleanStaff, taken: &Taken, staff: usize, chords: &[Chord], known: &mut [Found]) -> Vec<Found> {
+    let s = view.spacing;
+    let mut out = Vec::new();
+    for (i, a) in chords.iter().enumerate() {
+        let first = !chords[..i]
+            .iter()
+            .rev()
+            .find(|c| c.voice == a.voice)
+            .is_some_and(|c| c.grace);
+        if !a.grace || !first {
+            continue;
+        }
+        let main = (i + 1..chords.len()).find(|&j| !chords[j].grace && chords[j].voice == a.voice);
+        let Some(j) = main.filter(|&j| chords[j].x - a.x < 8.0 * s) else {
+            continue;
+        };
+        // It never begins at the second one.
+        let inside = |f: &&mut Found| f.to == End::Chord(j) && matches!(f.from, End::Chord(k) if (i..j).contains(&k));
+        if let Some(f) = known.iter_mut().find(inside) {
+            f.from = End::Chord(i);
+        }
+        if known.iter().any(|f| f.from == End::Chord(i)) {
+            continue;
+        }
+        // Below the notes, away from the stems of the grace notes
+        let b = &chords[j];
+        if let Some((score, arc)) = slur_between(view, taken, (a.x, a.bottom), (b.x, b.bottom)) {
+            // The same one, taken for a tie of the notes before and after
+            if let Some(f) = known.iter_mut().find(|f| !f.above && overlap(&f.arc, &arc, s)) {
+                let near = |p: (f32, f32), q: (f32, f32)| (p.0 - q.0).abs() < 0.8 * s;
+                if near(f.arc.first(), arc.first()) && near(f.arc.last(), arc.last()) {
+                    (f.from, f.to) = (End::Chord(i), End::Chord(j));
+                }
+                continue;
+            }
+            out.push(Found {
+                staff,
+                arc,
+                from: End::Chord(i),
+                to: End::Chord(j),
+                cost: 1.0 - score,
+                above: false,
+            });
+        }
+    }
+    out
+}
+
+/// The best place for a slur below two notes, and how clear it is there.
+fn slur_between(view: &CleanStaff, taken: &Taken, a: (f32, f32), b: (f32, f32)) -> Option<(f32, Stroke)> {
+    /// Least darkness along the curve, and the least share of it that is not hidden by staff lines.
+    const MIN_DARK: f32 = 0.6;
+    const MIN_SEEN: f32 = 0.45;
+    /// Largest darkness beside it.
+    const MAX_BESIDE: f32 = 0.35;
+    let s = view.spacing;
+    let ink = |x: f32, y: f32| {
+        let (x, y) = (x as i32, y as i32);
+        let inside = x >= 0 && y >= 0 && x < view.cover.width() as i32 && y < view.cover.height() as i32;
+        (inside && view.cover.known(y as usize)).then(|| view.cover.at(x as usize, y as usize))
+    };
+    let mut best: Option<(f32, Stroke)> = None;
+    let starts = (0..5 * 6).map(|i| {
+        (
+            a.0 + (-0.3 + 0.2 * (i % 5) as f32) * s,
+            a.1 + (0.6 + 0.15 * (i / 5) as f32) * s,
+        )
+    });
+    let ends = (0..6 * 6).map(|i| {
+        (
+            b.0 - (0.2 * (i % 6) as f32) * s,
+            b.1 + (0.5 + 0.17 * (i / 6) as f32) * s,
+        )
+    });
+    let ends: Vec<(f32, f32)> = ends.collect();
+    for (from, to) in starts.flat_map(|p| ends.iter().map(move |&q| (p, q))) {
+        if to.0 - from.0 < 0.8 * s {
+            continue;
+        }
+        let n = (to.0 - from.0) as usize;
+        for belly in [0.2, 0.32, 0.44, 0.56].map(|k| k * s) {
+            let point = |k: usize| {
+                let t = (k as f32 + 0.5) / n as f32;
+                let bend = belly * 4.0 * t * (1.0 - t);
+                (from.0 + t * (to.0 - from.0), from.1 + t * (to.1 - from.1) + bend)
+            };
+            let max_white = (1.0 - MIN_DARK) * n as f32 + 0.01;
+            let (mut seen, mut dark, mut beside) = (0.0, 0.0, 0.0);
+            for (x, y) in (0..n).map(point) {
+                if seen - dark > max_white {
+                    break;
+                }
+                let Some(c) = ink(x, y).filter(|_| !taken.contains((x, y))) else {
+                    continue;
+                };
+                seen += 1.0;
+                dark += c.max(ink(x, y - 1.0).unwrap_or(c).min(ink(x, y + 1.0).unwrap_or(c)));
+                let clear = |d: f32| ink(x, y + d).filter(|_| !taken.contains((x, y + d))).unwrap_or(0.0);
+                beside += clear(-0.35 * s).max(clear(0.35 * s));
+            }
+            if seen - dark > max_white || seen < MIN_SEEN * n as f32 || seen < 0.6 * s {
+                continue;
+            }
+            let score = dark / seen - 0.5 * beside / seen + 0.1 * seen / n as f32;
+            let clear = dark / seen >= MIN_DARK && beside / seen < MAX_BESIDE;
+            if clear && best.as_ref().is_none_or(|b| score > b.0) {
+                let points = (0..n).map(point).collect();
+                best = Some((score, Stroke { points }));
+            }
+        }
+    }
+    best
+}
+
 /// Divides a stroke where one curve ends and the next one begins: both bend to the same side, but the slope jumps
 /// back at the note between them.
 fn split(stroke: Stroke, s: f32) -> Vec<Stroke> {
@@ -940,7 +1056,9 @@ fn tie_between(view: &CleanStaff, taken: &Taken, a: (f32, f32), b: (f32, f32)) -
                 if seen - dark > max_white {
                     break;
                 }
-                if !visible(y) || taken.in_box(x, y) {
+                // The head of a grace note between them
+                let on_grace = |g: &(f32, f32)| (x - g.0).abs() < 0.5 * s && (y - g.1).abs() < 0.45 * s;
+                if !visible(y) || taken.in_box(x, y) || taken.graces.iter().any(on_grace) {
                     continue;
                 }
                 seen += 1.0;
@@ -1082,7 +1200,15 @@ pub fn detect_curves(
         if !view.written && !known.old {
             own.retain(|f| at_grace(&f.arc, &taken, view.spacing) || !is_text(&f.arc, view.spacing));
         }
+        let graces = grace_slurs(view, &taken, staff, &all[staff], &mut own);
+        // A slur from a grace note to a main note of the same pitch as the note before is no tie between these two.
+        let slurs = own.iter().chain(&graces);
+        let slurs: Vec<&Found> = slurs
+            .filter(|f| matches!(f.from, End::Chord(i) if all[staff][i].grace))
+            .collect();
+        short.retain(|t| t.0.staff != staff || !slurs.iter().any(|f| overlap(&t.0.arc, &f.arc, view.spacing)));
         found.extend(own);
+        found.extend(graces);
     }
     // Between two staves, a curve is visible in both views: it belongs to the closer notes.
     found.sort_by(|a, b| a.cost.total_cmp(&b.cost));
