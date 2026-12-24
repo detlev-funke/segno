@@ -400,6 +400,11 @@ pub(crate) struct Chunk {
 }
 
 impl Chunk {
+    /// The word "I", an exclamation mark or no letter at all
+    pub(crate) fn is_stroke(&self) -> bool {
+        matches!(self.text.trim_matches(|c: char| !c.is_alphabetic()), "l" | "I")
+    }
+
     pub(crate) fn set(&mut self, gain: f32, hits: Vec<Hit>, font: &Font) {
         self.gain = gain;
         self.score = gain / self.line.energy().max(1.0);
@@ -615,7 +620,8 @@ fn turns(above: &[Option<usize>], below: &[Option<usize>]) -> Option<(Range<usiz
     let clear = |here: &Range<usize>, there: &Range<usize>| {
         let sung = own(above, here) + own(below, there);
         let resting = there.len() - own(above, there);
-        sung + n / 10 >= n && 4 * resting >= 3 * there.len()
+        // Otherwise all of it can belong to the staff below.
+        sung + n / 10 >= n && sung >= own(below, &(0..n)) && 4 * resting >= 3 * there.len()
     };
     let splits = (MIN_WORDS..(n + 1).saturating_sub(MIN_WORDS)).flat_map(|k| [(0..k, k..n), (k..n, 0..k)]);
     splits
@@ -902,13 +908,18 @@ impl Row {
     /// Lyrics stand below the notes and can be read; other text and symbols do not.
     fn is_sung(&self, places: &[Option<usize>], events: &[Sung], typical: f32) -> bool {
         let near = places.iter().filter(|p| p.is_some()).count();
+        // Single strokes without a note, like stems, are no words.
+        let stray = |(c, p): &(&Chunk, &Option<usize>)| p.is_none() && c.is_stroke();
+        let count = places.len() - self.words().zip(places).filter(stray).count();
         // Some words are torn.
-        let most = events.len() + 2 + places.len() / 10;
+        let most = events.len() + 2 + count / 10;
         // Of a few clear words, one note may be missing.
-        let few = (3..=4).contains(&places.len()) && near + 1 == places.len() && self.is_text(1.25 * typical);
+        let few = (3..=4).contains(&count) && near + 1 == count && self.is_text(1.25 * typical);
         // Figures and stray signs look a bit like letters, but none of them clearly.
-        let clear = self.words().any(|c| c.sure >= 0.7 && c.text.chars().any(is_vowel));
-        clear && self.is_text(typical) && (4 * near >= 3 * places.len() || few) && places.len() <= most
+        let clear = self
+            .words()
+            .any(|c| c.sure >= 0.7 && c.text.chars().any(is_vowel) && !c.is_stroke());
+        clear && self.is_text(typical) && (4 * near >= 3 * count || few) && count <= most
     }
 
     /// Can it be read about as well as the other lines?

@@ -280,7 +280,7 @@ pub(crate) fn name_strokes(strips: &[Strip], rows: &mut [Row], sung: &[Vec<Sung>
     /// From the word to its note, in staff spacings.
     const NEAR_NOTE: f32 = 1.0;
     let known = Known::new();
-    let stroke = |c: &Chunk| matches!(c.text.trim_end_matches(|c| MARKS.contains(c)), "l" | "I") || c.text == "!";
+    let stroke = |c: &Chunk| c.is_stroke() || c.text == "!";
     for row in rows {
         let events = &sung[strips[row.strip].staff];
         let note =
@@ -291,6 +291,14 @@ pub(crate) fn name_strokes(strips: &[Strip], rows: &mut [Row], sung: &[Vec<Sung>
             // Contractions like "I'll" and "I'm"
             if ["l’m", "l’ll", "l’ve", "l’d"].contains(&c.text.trim_end_matches(|c| MARKS.contains(c))) {
                 c.text.replace_range(..1, "I");
+            }
+            // Hardly any word ends with these letters.
+            if let Some(word) = c.text.strip_suffix('l')
+                && word.ends_with(|c: char| "bcdfgkmnpstz".contains(c))
+                && known.contains(word)
+                && !known.contains(&c.text)
+            {
+                c.text = format!("{word}!");
             }
             let part = chunks.last().is_some_and(|last| last.hyphen) || c.hyphen;
             if !stroke(&c) || part {
@@ -337,8 +345,11 @@ fn split(
     (start, zoom): (f32, f32),
     s: f32,
 ) -> Option<Chunk> {
-    /// Compared with the other gaps.
+    /// Compared with the other gaps, and in x-heights.
     const CLEAR: f32 = 1.6;
+    const WIDE: f32 = 0.2;
+    /// From words that touch each other to their notes, in staff spacings.
+    const AT_NOTE: f32 = 1.0;
     let letters: Vec<char> = c.text.chars().collect();
     if known.contains(&c.text) || letters.len() != c.hits.len() || letters.len() < 3 {
         return None;
@@ -367,7 +378,7 @@ fn split(
         .map(|g| g.1 - g.0)
         .filter(|g| *g < widest)
         .fold(0.0, f32::max);
-    let clear = widest > CLEAR * second && gaps.len() > 1;
+    let clear = widest > CLEAR * second && gaps.len() > 1 && widest > WIDE * X_HEIGHT * zoom;
     let syllable = |text: &[char]| text.iter().any(|&c| is_vowel(c));
     // Otherwise, all words have to be known.
     let mut rest = vec![false; letters.len() + 1];
@@ -375,15 +386,27 @@ fn split(
     for k in (0..letters.len()).rev() {
         rest[k] = (k + 1..=letters.len()).any(|n| rest[n] && word(&letters[k..n]));
     }
-    let good = |&k: &usize| {
+    let good = |&k: &usize, guess: bool| {
         let x = place(&c.hits[k]);
         let gap = gaps.iter().find(|g| (g.1 - x).abs() < 3.0 * zoom)?;
         let apart = note(c.x0, gap.0) != note(gap.1, c.x1.min(gap.1 + s));
         let known = rest[k] && word(&letters[..k]) && gap.1 - gap.0 >= 0.7 * widest;
         let wide = clear && gap.1 - gap.0 == widest && syllable(&letters[..k]) && syllable(&letters[k..]);
-        ((known || wide) && apart).then_some((k, *gap))
+        ((!guess && known || guess && wide) && apart).then_some((k, *gap))
     };
-    let (k, gap) = (1..letters.len()).find_map(|k| good(&k))?;
+    // Without any gap, each of them stands exactly at its note.
+    let touching = |&k: &usize| {
+        let x = place(&c.hits[k]);
+        let at = |x0: f32, x1: f32| note(x0, x1).filter(|&e| events[e].distance(x0, x1, s) < AT_NOTE);
+        let last = (k + 1..=letters.len()).rfind(|&n| word(&letters[k..n]) && rest[n])?;
+        let end = c.hits.get(last).map_or(c.x1, &place);
+        let (a, b) = (at(c.x0, x)?, at(x, end)?);
+        (word(&letters[..k]) && a != b && k > 1 && last > k + 1).then_some((k, (x, x)))
+    };
+    let (k, gap) = (1..letters.len())
+        .find_map(|k| good(&k, false))
+        .or_else(|| (1..letters.len()).find_map(|k| touching(&k)))
+        .or_else(|| (2..letters.len() - 1).find_map(|k| good(&k, true)))?;
     let first = |p: &Piece| ((p.x0 + p.x1) as f32) < gap.0 + gap.1;
     let (before, after): (Vec<Piece>, Vec<Piece>) = pieces.into_iter().partition(first);
     let ids = |pieces: Vec<Piece>| pieces.iter().map(|p| p.id).collect();
