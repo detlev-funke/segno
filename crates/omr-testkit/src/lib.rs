@@ -37,6 +37,37 @@ pub const CASES: [(&str, Distortion); 12] = [
     }),
 ];
 
+/// Harder ones, to see where the recognition breaks down first. The accuracy tests do not use them.
+pub const HARDER: [(&str, Distortion); 10] = [
+    ("100dpi", |p| p.scale(0.5)),
+    ("blur-2", |p| p.blur(2)),
+    ("blur-3", |p| p.blur(3)),
+    ("dim", |p| p.blur(1).shadow(150.0, 40.0).noise(4.0, 0.0, 5)),
+    ("cast-shadow", |p| p.blur(1).cast_shadow(0.45, 0.02).noise(4.0, 0.0, 5)),
+    ("curl+90", |p| p.curl(90.0)),
+    ("tilted", |p| p.scale(1.2).rotate(3.0).perspective(0.35, 0.25, 90)),
+    ("jpeg", |p| p.scale(0.75).jpeg(25)),
+    ("messenger", |p| {
+        p.curl(25.0)
+            .perspective(0.12, 0.08, 80)
+            .scale(0.65)
+            .shadow(225.0, 110.0)
+            .noise(4.0, 0.0, 9)
+            .jpeg(50)
+    }),
+    ("bad-messenger", |p| {
+        p.rotate(-1.5)
+            .curl(-40.0)
+            .perspective(0.2, -0.1, 60)
+            .blur(1)
+            .scale(0.6)
+            .cast_shadow(0.5, 0.05)
+            .shadow(220.0, 100.0)
+            .noise(5.0, 0.0, 9)
+            .jpeg(40)
+    }),
+];
+
 /// Page with its true staff lines, notes, rests, barlines, accidentals and dynamics.
 #[derive(Clone)]
 pub struct Page {
@@ -627,6 +658,29 @@ impl Page {
             p[0] = (light * (0.25 + 0.75 * p[0] as f32 / 255.0)) as u8;
         }
         out
+    }
+
+    /// The shadow of a hand or a phone lies across the page. `light`: what is left of the light within it, `edge`: width
+    /// of its soft edge in relation to the page.
+    pub fn cast_shadow(&self, light: f32, edge: f32) -> Page {
+        let (w, h) = (self.image.width() as f32, self.image.height() as f32);
+        let mut out = self.clone();
+        for (x, y, p) in out.image.enumerate_pixels_mut() {
+            let (u, v) = (x as f32 / w, y as f32 / h);
+            let across = v - 0.35 - 0.3 * u + 0.03 * (9.0 * u).sin();
+            let inside = (across / edge).clamp(0.0, 1.0) * ((0.4 - across) / edge).clamp(0.0, 1.0);
+            p[0] = (p[0] as f32 * (1.0 - (1.0 - light) * inside)) as u8;
+        }
+        out
+    }
+
+    /// Saved with losses, as messengers do.
+    pub fn jpeg(&self, quality: u8) -> Page {
+        let mut file = Vec::new();
+        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, quality);
+        self.image.write_with_encoder(encoder).expect("encode");
+        let image = image::load_from_memory(&file).expect("decode").to_luma8();
+        Page { image, ..self.clone() }
     }
 }
 

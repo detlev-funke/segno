@@ -13,8 +13,8 @@ use omr_core::{
 use omr_testkit::parallel::parallel;
 use omr_testkit::score::{self, difference, notes};
 use omr_testkit::{
-    CASES, FIXTURES, Page, TruthBar, TruthBarline, TruthCurve, TruthCurveKind, TruthGrace, TruthHead, TruthKind,
-    TruthSign, load, load_drafts, load_real, println,
+    CASES, FIXTURES, HARDER, Page, TruthBar, TruthBarline, TruthCurve, TruthCurveKind, TruthGrace, TruthHead,
+    TruthKind, TruthSign, load, load_drafts, load_real, println,
 };
 
 #[derive(Default)]
@@ -671,14 +671,18 @@ fn real_pages() {
 }
 
 /// Only prints: `cargo test --test symbols -- --ignored --nocapture drafts`. With `OMR_CASES=clean,photo` also the
-/// verified pages and these variants of the synthetic ones, to compare settings quickly.
+/// verified pages and these variants of the synthetic ones, also of [`HARDER`], to compare settings quickly.
 #[test]
 #[ignore]
 fn drafts() {
     let mut pages = load_drafts();
     if let Ok(cases) = std::env::var("OMR_CASES") {
         pages.extend(load_real());
-        for (case, distort) in CASES.iter().filter(|c| cases.split(',').any(|name| name == c.0)) {
+        for (case, distort) in CASES
+            .iter()
+            .chain(&HARDER)
+            .filter(|c| cases.split(',').any(|name| name == c.0))
+        {
             pages.extend(FIXTURES.map(|f| (format!("{f}/{case}"), distort(load(f)))));
         }
     }
