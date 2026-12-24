@@ -1250,6 +1250,9 @@ fn tie_between(view: &CleanStaff, taken: &Taken, a: (f32, f32), b: (f32, f32)) -
         }
     };
     let visible = |y: f32| y >= 0.0 && (y as usize) < view.cover.height() && view.cover.known(y as usize);
+    // Between close heads, the ends alone can be the edges of these heads.
+    const CLOSE: f32 = 1.5;
+    const MIN_MIDDLE: f32 = 0.5;
     let mut best: Option<(f32, bool, Stroke)> = None;
     // Height of the arc at each point, for the lengths that occur.
     let mut arcs: Vec<(usize, Vec<f32>)> = Vec::new();
@@ -1271,6 +1274,13 @@ fn tie_between(view: &CleanStaff, taken: &Taken, a: (f32, f32), b: (f32, f32)) -
             });
             let high = &arcs[arc].1;
             let point = |k: usize| (from + place(k) * (to - from), y + side * (start + belly * high[k]));
+            let middle = n / 3..n - n / 3;
+            if to - from < CLOSE * s {
+                let shown = middle.clone().filter(|&k| visible(point(k).1)).count();
+                if (shown as f32) < MIN_MIDDLE * middle.len() as f32 {
+                    continue;
+                }
+            }
             let (mut seen, mut dark, mut beside) = (0.0, 0.0, 0.0);
             // With more white than this, it cannot become dark enough.
             let max_white = (1.0 - TIE.0) * n as f32 + 0.01;
