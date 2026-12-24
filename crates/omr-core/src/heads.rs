@@ -743,6 +743,7 @@ impl<'a> StaffFinder<'a> {
         }
         if !known.old && !self.coarse {
             self.halves_beside_black(&mut chords);
+            self.lowest_beside_second(&mut chords);
             for (stem, heads) in chords.iter_mut().filter(|(_, heads)| heads.is_empty()) {
                 heads.extend(self.chord_below_voice(stem));
             }
@@ -1574,6 +1575,28 @@ impl<'a> StaffFinder<'a> {
         let flags: Vec<bool> = chords.iter().map(flag).collect();
         let mut flags = flags.into_iter();
         chords.retain(|_| !flags.next().unwrap_or(false));
+        // The right ends of two heads and the flag below them form a stroke that begins at the upper one.
+        let good = |h: &NoteHead| h.kind[0].value == HeadKind::Filled && h.score >= 0.85;
+        let chord = |(_, heads): &&Chord| {
+            heads.len() > 1 && heads.iter().all(|h| h.stem == Some(StemDirection::Down) && good(h))
+        };
+        let down: Vec<(f32, f32, f32)> = chords
+            .iter()
+            .filter(chord)
+            .map(|(stem, heads)| {
+                let top = heads.iter().map(|h| h.y).fold(f32::MAX, f32::min);
+                (stem.x, top, stem.bottom)
+            })
+            .collect();
+        chords.retain(|(stem, heads)| {
+            let within = |&(x, top, bottom): &(f32, f32, f32)| {
+                (0.5 * s..1.2 * s).contains(&(stem.x - x))
+                    && stem.top > top - 1.2 * s
+                    && stem.bottom <= bottom + 0.3 * s
+            };
+            let up = !heads.is_empty() && heads.iter().all(|h| h.stem == Some(StemDirection::Up));
+            !up || !down.iter().any(within)
+        });
     }
 
     /// Between the black head of one voice and the half note of the other one, there seems to be another black head.
@@ -1851,6 +1874,53 @@ impl<'a> StaffFinder<'a> {
         }
     }
 
+    /// The stem of a chord goes on to a lower head that touches a note of the other voice on its left.
+    fn lowest_beside_second(&self, chords: &mut [Chord]) {
+        const MIN_INSIDE: f32 = 0.9;
+        const MAX_CORNERS: f32 = 0.3;
+        let (s, t) = (self.s, &self.normal);
+        let black = |h: &NoteHead| h.kind[0].value == HeadKind::Filled && h.size == 1.0;
+        let lower: Vec<NoteHead> = chords
+            .iter()
+            .flat_map(|c| &c.1)
+            .filter(|h| h.stem == Some(StemDirection::Down) && black(h))
+            .cloned()
+            .collect();
+        for (stem, heads) in chords.iter_mut() {
+            let up = !heads.is_empty() && heads.iter().all(|h| h.stem == Some(StemDirection::Up) && black(h));
+            let last = heads.iter().map(|h| h.y).fold(f32::MIN, f32::max);
+            if !up || stem.bottom - last < 0.8 * s {
+                continue;
+            }
+            let x0 = stem.x - 0.55 * s * self.staff.head_size;
+            let beside = |h: &&NoteHead| (0.9 * s..1.7 * s).contains(&(x0 - h.x)) && h.y > last + 0.8 * s;
+            let Some(step) = lower.iter().filter(beside).map(|h| h.step + 1).max() else {
+                continue;
+            };
+            if (self.staff.step_y(step) - stem.bottom).abs() > 0.6 * s {
+                continue;
+            }
+            let reach = (0.18 * s) as i32;
+            let shifts = (-reach..=reach).flat_map(|dy| (-reach..=reach).map(move |dx| (dx as f32, dy as f32)));
+            let inside = |x: f32, y: f32| self.staff.cover_solid.mean(x, y, &t.inside);
+            let places = shifts.map(|(dx, dy)| (x0 + dx, self.staff.step_y(step) + dy));
+            let Some((x, y)) = places.max_by(|a, b| inside(a.0, a.1).total_cmp(&inside(b.0, b.1))) else {
+                continue;
+            };
+            let corners = self.staff.cover.mean(x, y, &t.left_corners);
+            let score = inside(x, y);
+            let h = Hit { step, x, y, score };
+            if score >= MIN_INSIDE && corners <= MAX_CORNERS && self.white(&h, t) <= MIN_HOLE && self.has_ledgers(&h, t)
+            {
+                let tip = heads[0].tip;
+                heads.push(NoteHead {
+                    tip,
+                    ..self.note(&h, t, Some(StemDirection::Up))
+                });
+            }
+        }
+    }
+
     /// One stroke for two voices: a black head on the left with its stem up, and to the right a chord with its stem
     /// down that begins one step below.
     fn chord_below_voice(&self, stem: &Stem) -> Vec<NoteHead> {
@@ -1891,6 +1961,7 @@ impl<'a> StaffFinder<'a> {
     }
 
     fn second_between_voices(&self, stem: &Stem) -> Option<Vec<NoteHead>> {
+        const MIN_MORE: f32 = 0.85;
         const MIN_FREE: f32 = 2.2;
         let (s, t) = (self.s, &self.normal);
         let offset = 0.55 * s * self.staff.head_size;
@@ -1937,10 +2008,28 @@ impl<'a> StaffFinder<'a> {
             tip: Some((stem.x, tip)),
             ..self.note(h, t, Some(direction))
         };
-        Some(vec![
+        let mut out = vec![
             note(&left, StemDirection::Up, stem.top),
             note(&right, StemDirection::Down, stem.bottom),
-        ])
+        ];
+        // The chords go on away from each other.
+        let black = |h: &Hit| self.white(h, t) <= MIN_HOLE || self.is_dull(h, self.white(h, t));
+        if !self.known.old && !self.coarse && black(&left) && black(&right) {
+            let more = |h: &Hit| h.score >= MIN_MORE && black(h) && self.has_ledgers(h, t);
+            let above = (left.step + 2..=left.step + 8).map(|k| self.match_step(t, k, stem.x - offset, true));
+            let above: Vec<Option<Hit>> = above
+                .map(|h| Some(h).filter(|h| more(h) && h.y - stem.top >= MIN_FREE * s))
+                .collect();
+            let below = (right.step - 8..=right.step - 2).map(|k| self.match_step(t, k, stem.x + offset, false));
+            let below: Vec<Option<Hit>> = below
+                .map(|h| Some(h).filter(|h| more(h) && stem.bottom - h.y >= MIN_FREE * s))
+                .collect();
+            let above = independent(&above).into_iter();
+            out.extend(above.map(|h| note(&h, StemDirection::Up, stem.top)));
+            let below = independent(&below).into_iter();
+            out.extend(below.map(|h| note(&h, StemDirection::Down, stem.bottom)));
+        }
+        Some(out)
     }
 
     /// Where two voices sing together, the stem of the upper voice also touches the head of the lower one and the
@@ -1976,9 +2065,27 @@ impl<'a> StaffFinder<'a> {
             let (up, down) = (chords[i].0, chords[k].0);
             let distance = |cut: usize| (up.bottom - all[cut - 1].y).abs() + (down.top - all[cut].y).abs();
             let gap = |cut: usize| all[cut].y - all[cut - 1].y;
-            let cut = (1..all.len())
-                .min_by(|&a, &b| (distance(a) - 0.5 * gap(a)).total_cmp(&(distance(b) - 0.5 * gap(b))))
-                .unwrap();
+            // A stem fills the corners that the ovals leave free next to it.
+            let corner = |x: f32, k: usize, side: f32| {
+                let y = (all[k - 1].y + all[k].y) / 2.0 + side * 0.25 * s;
+                let (x, y) = (x as i32, y as i32);
+                // Not on a staff line, where nothing is known.
+                let known = |y: &i32| self.staff.cover.known((*y).max(0) as usize);
+                let y = (0..5).flat_map(|d| [y - d, y + d]).find(known).unwrap_or(y);
+                let at = |x: i32| self.staff.cover.mean_in(x..x + 2, y - 1..y + 2).min(1.0);
+                (x - 3..=x + 2).map(at).fold(0.0, f32::max)
+            };
+            let misfit = |cut: usize| -> f32 {
+                if self.known.old || self.coarse {
+                    return 0.0;
+                }
+                let (up, down) = (|k| corner(up.x, k, -1.0), |k| corner(down.x, k, 1.0));
+                let above: f32 = (1..cut).map(|k| 1.0 - up(k)).sum();
+                let below: f32 = (cut + 1..all.len()).map(|k| 1.0 - down(k)).sum();
+                above + below + 0.5 * (up(cut) + down(cut))
+            };
+            let cost = |cut: usize| distance(cut) - 0.5 * gap(cut) + 1.5 * s * misfit(cut);
+            let cut = (1..all.len()).min_by(|&a, &b| cost(a).total_cmp(&cost(b))).unwrap();
             if self.known.old {
                 // The sides of half notes on top of each other look like a stem, but it has no free end.
                 const MIN_FREE: f32 = 1.2;
@@ -2396,6 +2503,13 @@ impl<'a> StaffFinder<'a> {
     }
 
     /// Is the head really the gap between two flags of the note? The curve of the flag passes for its stem.
+    /// A black head with a pale spot, unlike the space between flags.
+    fn is_dull(&self, h: &Hit, white: f32) -> bool {
+        const MIN_DULL: f32 = 0.82;
+        const MAX_WHITE: f32 = 0.2;
+        !self.known.old && !self.coarse && h.score >= MIN_DULL && white <= MAX_WHITE
+    }
+
     fn between_flags(&self, head: &NoteHead, note: &NoteHead) -> bool {
         let (Some((_, own)), Some((x, tip))) = (head.tip, note.tip) else {
             return false;
@@ -2407,7 +2521,12 @@ impl<'a> StaffFinder<'a> {
             y: head.view.1,
             score: head.score,
         };
-        let kinds = self.white(&hit, &self.normal) > MIN_HOLE && note.kind[0].value == HeadKind::Filled;
+        let white = self.white(&hit, &self.normal);
+        // A black head of the same chord that lets a little light through.
+        if self.is_dull(&hit, white) && head.kind[0].value == HeadKind::Filled && head.tip == note.tip {
+            return false;
+        }
+        let kinds = white > MIN_HOLE && note.kind[0].value == HeadKind::Filled;
         let shorter = (own - hy).abs() < (tip - ny).abs();
         let beside = (0.0..1.3 * self.s).contains(&(head.view.0 - x));
         let between = (hy - tip) * (hy - ny) < 0.0 && (hy - ny).abs() > 0.9 * self.s;
@@ -3380,7 +3499,7 @@ impl<'a> StaffFinder<'a> {
         };
         if !self.known.old && candidates.iter().flatten().any(|h| sure(h) || runs_on(h)) {
             for hit in &mut candidates {
-                *hit = hit.filter(black);
+                *hit = hit.filter(|h| black(h) || t.size == 1.0 && self.is_dull(h, self.white(h, t)));
             }
         }
         let mut main = independent(&candidates);
@@ -3411,7 +3530,7 @@ impl<'a> StaffFinder<'a> {
             .iter()
             .min_by(|a, b| far(a).total_cmp(&far(b)))
             .is_some_and(|h| white(h) <= MIN_HOLE);
-        main.retain(|h| !filled || white(h) <= MIN_HOLE);
+        main.retain(|h| !filled || white(h) <= MIN_HOLE || t.size == 1.0 && self.is_dull(h, white(h)));
         // The end of a slur at the head makes the stroke longer, so a head that fits well may be further from its end.
         let at_end = |h: &Hit| {
             let sure = t.size == 1.0 && h.score >= SURE && (h.y - free).abs() >= SURE_LENGTH * s;
