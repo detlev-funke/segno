@@ -14,6 +14,7 @@ export const LAYERS = [
   ['dynamics', 'Dynamics'],
   ['articulations', 'Articulations, arpeggios'],
   ['hairpins', 'Crescendo and diminuendo'],
+  ['octaves', 'Octave lines'],
   ['chords', 'Chord symbols'],
   ['endings', 'Endings of repeats'],
   ['jumps', 'Segno, coda, D.C.'],
@@ -50,6 +51,14 @@ export const SHAPES = {
     return g;
   },
   hairpins: (h) => el('polyline', { points: wedge(h).join(' '), fill: 'none', 'stroke-width': Math.max(2, h.s * 0.26), 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }),
+  octaves: (o) => {
+    const [[x0, y0], [x1, y1]] = [o.from, o.to];
+    const g = el('g', { fill: 'none', 'stroke-width': Math.max(2, o.s * 0.26), 'stroke-linejoin': 'round' });
+    // The hook points to the notes.
+    const points = [[x0 + 1.3 * o.s, y0], [x1, y1], [x1, y1 + (o.above ? 1 : -1) * o.s]];
+    g.append(el('polyline', { points: points.join(' ') }), el('text', { x: x0, y: y0 + 0.7 * o.s, 'font-size': 2 * o.s, class: 'syllable' }, '8'));
+    return g;
+  },
   endings: (e) => {
     const [[x0, y0], [x1, y1]] = [e.from, e.to];
     const points = [e.begins && [x0, y0 + 1.6 * e.s], [x0, y0], [x1, y1], e.closed && [x1, y1 + 1.6 * e.s]].filter(Boolean);
@@ -79,8 +88,8 @@ export function shade(sure) {
 export function draw(svg, page) {
   svg.replaceChildren();
   if (!page) return;
-  for (const name of ['measures', 'staves', 'barlines', 'curves', 'hairpins', 'endings', 'signatures', 'changes', 'keychanges', 'dynamics', 'articulations', 'jumps', 'chords', 'lyrics', 'rests', 'accidentals', 'notes']) {
-    const line = ['staves', 'barlines', 'curves', 'hairpins', 'endings'].includes(name);
+  for (const name of ['measures', 'staves', 'barlines', 'curves', 'hairpins', 'octaves', 'endings', 'signatures', 'changes', 'keychanges', 'dynamics', 'articulations', 'jumps', 'chords', 'lyrics', 'rests', 'accidentals', 'notes']) {
+    const line = ['staves', 'barlines', 'curves', 'hairpins', 'octaves', 'endings'].includes(name);
     const g = el('g', { id: `layer-${name}`, stroke: `var(--${name})`, fill: line ? 'none' : `var(--${name})`, 'stroke-width': 2 });
     for (const item of page[name]) {
       const shape = { lyrics: syllable, chords: chord, endings: ending, jumps: labeled((j) => j.kind), keychanges: labeled((k) => keySigns(k.key)) }[name]?.(item) ?? SHAPES[name](item);
@@ -155,6 +164,7 @@ const DISTANCE = {
   accidentals: (a, x, y) => outside(x, y, a.x - a.w, a.y - a.above, a.x + a.w, a.y + a.below),
   barlines: (b, x, y) => outside(x, y, b.x, b.y - 2.2 * b.s, b.x, b.y + 2.2 * b.s),
   hairpins: (h, x, y) => outside(x, y, h.from[0], h.y - h.opening / 2, h.to[0], h.y + h.opening / 2),
+  octaves: (o, x, y) => Math.min(along([o.from, o.to], x, y), outside(x, y, o.from[0], o.from[1] - 0.8 * o.s, o.from[0] + 1.2 * o.s, o.from[1] + 0.8 * o.s)),
   endings: (e, x, y) => Math.min(along([e.from, e.to], x, y), outside(x, y, e.from[0], e.from[1], e.from[0] + 2 * e.s, e.from[1] + 1.6 * e.s)),
   curves: (c, x, y) => Math.max(0, Math.min(...c.parts.map((p) => along(p, x, y))) - 0.15 * c.s),
 };
@@ -218,7 +228,7 @@ export function drawSelection(svg, page, selection, radius) {
   g.append(shape);
   const note = selection.layer === 'lyrics' && page.notes[item.note];
   if (note) g.append(el('line', { x1: item.x, y1: item.y - item.h, x2: note.x, y2: note.y + 0.6 * note.s, class: 'link' }));
-  if (['curves', 'hairpins', 'endings'].includes(selection.layer)) {
+  if (['curves', 'hairpins', 'octaves', 'endings'].includes(selection.layer)) {
     for (const [cx, cy] of selection.layer === 'curves' ? tips(item) : [item.from, item.to]) g.append(el('circle', { cx, cy, r: radius * 0.6, class: 'handle' }));
   }
   if (selection.layer === 'staves') {
@@ -247,7 +257,7 @@ export function ghost(svg, page, layer, place) {
     g.append(arch(place.from, place.to, place.s));
     return;
   }
-  if (layer === 'hairpins' || layer === 'endings') {
+  if (['hairpins', 'octaves', 'endings'].includes(layer)) {
     g.append(SHAPES[layer](place));
     return;
   }

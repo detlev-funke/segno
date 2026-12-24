@@ -2,7 +2,7 @@
 
 use crate::accidentals::Accidental;
 use crate::barlines::{Barline, measure_index};
-use crate::components::{Component, components};
+use crate::components::{Component, all_components, components};
 use crate::glyphs;
 use crate::heads::{COARSE, Known, NoteHead};
 use crate::samples::Sample;
@@ -266,6 +266,24 @@ fn is_block(staff: &CleanStaff, m: &Match, min_corner: f32) -> bool {
     filled && !head && !beam && !tie && free(-w - 0.6 * s, -w - 0.15 * s) && right
 }
 
+/// Is there another short, thin stroke right beside a block outside of the staff? Then it is a part of a dashed line.
+fn is_dash(m: &Match, all: &[Component], s: f32) -> bool {
+    const WIDTH: Range<f32> = 0.25..1.4;
+    const THICK: Range<f32> = 0.08..0.5;
+    /// The next one, sideways and up or down
+    const GAP: Range<f32> = 0.1..1.0;
+    const STEP: f32 = 0.8;
+    let (left, right) = (m.x - m.half_width, m.x + m.half_width);
+    let y = m.y + (m.below - m.above) / 2.0;
+    all.iter().any(|c| {
+        // Slanted ones are higher than thick.
+        let thick = c.area / c.width() / s;
+        let gap = (c.left - right).max(left - c.right) / s;
+        let near = GAP.contains(&gap) && (c.center().1 - y).abs() < STEP * s;
+        near && WIDTH.contains(&(c.width() / s)) && THICK.contains(&thick) && c.height() < STEP * s
+    })
+}
+
 /// Is there nothing else in this part of the staff? Then even a pale block is a rest for the whole measure.
 fn is_alone(staff: &CleanStaff, m: &Match) -> bool {
     const MAX_INK: f32 = 0.06;
@@ -497,6 +515,7 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
     let mut found: Vec<Vec<Match>> = staves.iter().enumerate().map(find).collect();
     find_alike(staves, &bars, old, &mut found);
     for (i, (staff, found)) in staves.iter().zip(found).enumerate() {
+        let mut all: Option<Vec<Component>> = None;
         // Small photos are blurred, but there nothing else has the right height.
         let at_home = |m: &Match| staff.is_coarse() && m.step == 0 && is_alone(staff, m);
         if staff.written {
@@ -517,7 +536,9 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
                 };
                 let clear = m.score >= MIN_BLOCK && is_block(staff, &m, corner);
                 let pale = VALUES[m.symbol] == 1 && m.step == 2 && is_block(staff, &m, 0.3) && is_alone(staff, &m);
-                if !clear && !pale {
+                if !clear && !pale
+                    || m.step.abs() > 4 && is_dash(&m, all.get_or_insert_with(|| all_components(staff)), staff.spacing)
+                {
                     continue;
                 }
             }

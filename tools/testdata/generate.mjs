@@ -134,6 +134,24 @@ const SCORES = [
     fifths: 1,
     parts: [{ name: 'Piano', staves: [{ ...treble, chords: true, marks: 0.4 }, { ...bass, marks: 0.4 }] }],
   },
+  {
+    name: 'ornaments',
+    title: 'Arpeggios, octave lines and dashed slurs',
+    seed: 12,
+    measures: 26,
+    beats: 4,
+    beatType: 4,
+    fifths: 2,
+    parts: [
+      {
+        name: 'Piano',
+        staves: [
+          { ...treble, chords: true, curves: true, dashed: 0.6, arpeggios: 0.4, octaves: [[3, 3, 1], [8, 10, 1], [17, 18, 1]] },
+          { ...bass, chords: true, arpeggios: 0.4, octaves: [[5, 6, -1], [14, 14, -1], [22, 24, -1]] },
+        ],
+      },
+    ],
+  },
 ];
 
 /** A piece on several pages, in which not every part has a staff in every line. */
@@ -388,7 +406,8 @@ function curveTruth(margin, heads) {
     if (!path || seen.has(key)) return [];
     seen.add(key);
     const [, y0, , y1] = path.attrs.d.match(/-?[\d.]+/g).map(Number);
-    return [{ kind: hasClass(n, 'tie') ? 'tie' : 'slur', from: from < 0 ? null : from, to: to < 0 ? null : to, above: y1 < y0 }];
+    const dashed = path.attrs['stroke-dasharray'] ? { dashed: true } : {};
+    return [{ kind: hasClass(n, 'tie') ? 'tie' : 'slur', ...dashed, from: from < 0 ? null : from, to: to < 0 ? null : to, above: y1 < y0 }];
   });
 }
 

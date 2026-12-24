@@ -55,7 +55,7 @@ export function notation(page) {
     const at = (line) => line.reduce((a, b) => (Math.abs(b[0] - x) < Math.abs(a[0] - x) ? b : a))[1];
     return (at(lines[4]) - at(lines[0])) / 4;
   };
-  const groups = { staves: [], barlines: [], signatures: [], rests: [], accidentals: [], notes: [], curves: [], dynamics: [], articulations: [], hairpins: [], repeats: [], chords: [], lyrics: [], measures: [] };
+  const groups = { staves: [], barlines: [], signatures: [], rests: [], accidentals: [], notes: [], curves: [], dynamics: [], articulations: [], hairpins: [], octaves: [], repeats: [], chords: [], lyrics: [], measures: [] };
   const glyph = (layer, name, x, y, s, title) => {
     const k = s / UNITS;
     groups[layer].push(`<path transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${k.toFixed(4)} ${(-k).toFixed(4)})" d="${OUTLINES[name]}"><title>${title}</title></path>`);
@@ -129,6 +129,13 @@ export function notation(page) {
     else text('repeats', j.x, j.y - 1.4 * j.h, 2.4 * j.h, j.kind, 'text-anchor="middle" font-style="italic" font-weight="700"');
   }
   for (const h of page.hairpins) groups.hairpins.push(`<polyline points="${wedge(h).join(' ')}" stroke-width="${(0.16 * h.s).toFixed(1)}"/>`);
+  for (const o of page.octaves) {
+    const [[x0, y0], [x1, y1]] = [o.from, o.to];
+    const w = (0.16 * o.s).toFixed(1);
+    text('octaves', x0, y0 + 0.7 * o.s, 2 * o.s, '8', 'font-weight="700"');
+    groups.octaves.push(`<polyline points="${x0 + 1.4 * o.s},${y0} ${x1},${y1}" stroke-width="${w}" stroke-dasharray="${(0.5 * o.s).toFixed(1)}"/>`);
+    groups.octaves.push(`<path d="M${x1} ${y1}v${(o.above ? 1 : -1) * o.s}" stroke-width="${w}"/>`);
+  }
   for (const c of page.curves) for (const p of c.parts) groups.curves.push(`<polyline points="${p.join(' ')}" stroke-width="${(0.22 * c.s).toFixed(1)}"${c.dashed ? ` stroke-dasharray="${(0.6 * c.s).toFixed(1)}"` : ''}/>`);
 
   for (const c of page.opencurves) groups.curves.push(`<polyline points="${c.points.join(' ')}" stroke-width="${(0.22 * page.staves[c.staff].s).toFixed(1)}"/>`);

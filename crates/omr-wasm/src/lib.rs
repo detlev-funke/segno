@@ -271,6 +271,16 @@ pub fn to_json(page: &Page) -> String {
                 "to": [round(h.to.0), round(h.to.1)], "opening": round(h.opening), "opens": h.kind == HairpinKind::Crescendo})
         })
         .collect();
+    let octaves: Vec<Value> = page
+        .octaves
+        .iter()
+        .zip(&sure.octaves)
+        .map(|(o, &c)| {
+            let (x, y) = o.middle();
+            json!({"sure": percent(c), "manual": o.manual, "staff": o.staff, "x": round(x), "y": round(y), "s": round(spacing(o.staff, x)), "from": [round(o.from.0), round(o.from.1)],
+                "to": [round(o.to.0), round(o.to.1)], "above": o.above})
+        })
+        .collect();
     let endings: Vec<Value> = page
         .endings
         .iter()
@@ -375,7 +385,7 @@ pub fn to_json(page: &Page) -> String {
         json!({"staff": c.staff, "above": c.above, "leaves": c.leaves, "points": points})
     });
     let open_curves: Vec<Value> = open_curves.collect();
-    json!({"musicxml": to_musicxml(page), "hairpins": hairpins, "articulations": articulations, "endings": endings, "jumps": jumps, "keychanges": key_changes, "signatures": signatures, "changes": changes, "keys": page.keys, "parts": parts, "lyrics": lyrics, "chords": chords, "meter": meter, "measures": measures, "length": page.rhythm.length, "staves": staves, "barlines": barlines, "dynamics": dynamics, "accidentals": accidentals, "rests": rests,
+    json!({"musicxml": to_musicxml(page), "hairpins": hairpins, "articulations": articulations, "octaves": octaves, "endings": endings, "jumps": jumps, "keychanges": key_changes, "signatures": signatures, "changes": changes, "keys": page.keys, "parts": parts, "lyrics": lyrics, "chords": chords, "meter": meter, "measures": measures, "length": page.rhythm.length, "staves": staves, "barlines": barlines, "dynamics": dynamics, "accidentals": accidentals, "rests": rests,
         "notes": notes, "curves": curves, "opencurves": open_curves})
     .to_string()
 }

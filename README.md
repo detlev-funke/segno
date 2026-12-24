@@ -4,7 +4,8 @@ Turns printed (and, to some extent, handwritten) sheet music into MusicXML with 
 (WASM) and later in an app. [Try it](https://detlev-funke.github.io/segno/) with your own scan, photo or PDF. The concept is described in [docs/OMR-DESIGN.md](docs/OMR-DESIGN.md).
 
 **Status:** staves and systems, clefs, key and time signatures, barlines, accidentals, dynamics, breath marks, rests, notes in up
-to two voices per staff, ties, slurs, hairpins, articulations and fermatas (the last two not on pages written by hand). The length of the measures is used to check and correct the note values.
+to two voices per staff, ties, slurs (also dashed ones), hairpins, octave lines (8va), articulations, fermatas and arpeggios (the last four not on
+pages written by hand). The length of the measures is used to check and correct the note values.
 Printed lyrics are read by comparing them with the letters of some free book fonts and assigned to the notes; expect wrong
 letters in small or worn print. Chord symbols above the staves are read in the same way, with English or German names of the
 notes, and written as harmonies. Grace notes are found with and without a slash. Repeats are read with their first and second
@@ -15,7 +16,8 @@ slurs and endings may reach over the end of a line or page. Still missing: handw
 ## Correcting a page
 
 On the test page, every step of the recognition can be corrected by hand: staves, barlines, clefs, key and time
-signatures, accidentals, rests, dynamics, breath marks, notes, articulations, fermatas, ties, slurs, hairpins, lyrics,
+signatures, accidentals, rests, dynamics, breath marks, notes, articulations, arpeggios, fermatas, ties, slurs, hairpins, octave
+lines, lyrics,
 chord symbols, clef and key changes, endings, and the signs and words for repeats. Symbols are moved by drag and drop,
 on the page as well as in the new engraving of the result. Colors can show how sure the recognition is about every
 symbol, see `crates/omr-core/src/confidence.rs`: what the shape says, and above all whether the measure adds up. A

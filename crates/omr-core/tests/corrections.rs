@@ -2,7 +2,7 @@
 
 use omr_core::corrections::{
     AccidentalAt, ArticulationAt, Change, ChordAt, ClefAt, Corrections, CurveAt, DynamicAt, HairpinAt, Joint, NoteAt,
-    RestAt, StaffFrame, SyllableAt,
+    OctaveAt, RestAt, StaffFrame, SyllableAt,
 };
 use omr_core::{
     AccidentalKind, ArticulationKind, BREATH, BarlineKind, ChordSymbol, ClefKind, CurveKind, Fit, Grace, HairpinKind,
@@ -487,6 +487,79 @@ fn hairpins() {
     let without = recognizer.run(&by_hand);
     assert_eq!(counts(&without), [2, 2, 4]);
     assert_eq!(without.curves.len(), first.curves.len());
+}
+
+#[test]
+fn octave_lines() {
+    let (_, mut recognizer) = start("ornaments", "clean");
+    let first = recognizer.run(&Corrections::default());
+    let starts = |p: &Page, kind: &str| {
+        let tag = format!("<octave-shift type=\"{kind}\"");
+        to_musicxml(p).matches(&tag).count()
+    };
+    let counts = |p: &Page| ["down", "up", "stop"].map(|k| starts(p, k));
+    let before = counts(&first);
+    assert!(before[0] > 0 && before[1] > 0);
+
+    let old = first.octaves[0];
+    let mut by_hand = Corrections::default();
+    by_hand.octaves.push(Change {
+        at: Some(old.middle()),
+        new: None,
+    });
+    let without = recognizer.run(&by_hand);
+    let [down, up, stop] = before;
+    let less = if old.above {
+        [down - 1, up, stop - 1]
+    } else {
+        [down, up - 1, stop - 1]
+    };
+    assert_eq!(counts(&without), less);
+    assert_eq!(without.heads.len(), first.heads.len());
+
+    // Setting it by hand gives the same as recognizing it.
+    by_hand.octaves[0].new = Some(OctaveAt {
+        on: on(&first.staves[old.staff], old.from.0),
+        above: old.above,
+        from: old.from,
+        to: old.to,
+    });
+    let again = recognizer.run(&by_hand);
+    assert!(again.octaves.iter().any(|o| o.manual));
+    assert_eq!(to_musicxml(&again), to_musicxml(&first));
+}
+
+#[test]
+fn arpeggios() {
+    let (_, mut recognizer) = start("ornaments", "clean");
+    let first = recognizer.run(&Corrections::default());
+    let count = |p: &Page| {
+        let own = p.articulations.iter();
+        own.filter(|a| a.kind == ArticulationKind::Arpeggio).count()
+    };
+    let old = first
+        .articulations
+        .iter()
+        .find(|a| a.kind == ArticulationKind::Arpeggio);
+    let old = *old.expect("an arpeggio");
+    let mut by_hand = Corrections::default();
+    by_hand.articulations.push(Change {
+        at: Some((old.x, old.y)),
+        new: None,
+    });
+    let without = recognizer.run(&by_hand);
+    assert_eq!(count(&without), count(&first) - 1);
+    let in_xml = |p: &Page| to_musicxml(p).matches("<arpeggiate").count();
+    assert!(in_xml(&without) < in_xml(&first));
+
+    let head = &first.heads[old.head.expect("a chord")];
+    by_hand.articulations[0].new = Some(ArticulationAt {
+        on: on(&first.staves[old.staff], head.x),
+        y: head.y,
+        kind: ArticulationKind::Arpeggio,
+    });
+    let again = recognizer.run(&by_hand);
+    assert_eq!(in_xml(&again), in_xml(&first));
 }
 
 #[test]

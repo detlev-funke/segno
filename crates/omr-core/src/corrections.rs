@@ -18,6 +18,7 @@ use crate::heads::{Candidate, HeadKind, NoteHead, StemDirection};
 use crate::jumps::{Jump, JumpKind};
 use crate::key_changes::KeyChange;
 use crate::lyrics::{Syllabic, Syllable};
+use crate::octaves::OctaveLine;
 use crate::rests::Rest;
 use crate::signatures::{Clef, ClefKind, Meter, MeterSymbol};
 use crate::staff::{LINES, Polyline, Staff, snap_staff};
@@ -124,6 +125,17 @@ pub struct HairpinAt {
     pub to: Point,
 }
 
+/// Line that moves notes by an octave.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OctaveAt {
+    /// Any point on the staff of these notes.
+    pub on: Point,
+    /// Above the notes, for an octave up
+    pub above: bool,
+    pub from: Point,
+    pub to: Point,
+}
+
 /// Bracket above the measures of an ending.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EndingAt {
@@ -210,6 +222,8 @@ pub struct Corrections {
     pub articulations: Vec<Change<ArticulationAt>>,
     /// `at` is the middle, see [`Hairpin::middle`].
     pub hairpins: Vec<Change<HairpinAt>>,
+    /// `at` is the middle, see [`OctaveLine::middle`].
+    pub octaves: Vec<Change<OctaveAt>>,
     pub endings: Vec<Change<EndingAt>>,
     pub jumps: Vec<Change<JumpAt>>,
     pub notes: Vec<Change<NoteAt>>,
@@ -721,6 +735,28 @@ pub(crate) fn hairpins(hairpins: &mut Vec<Hairpin>, changes: &[Change<HairpinAt>
     };
     apply(hairpins, changes, distance, make, same);
     hairpins.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.from.0.total_cmp(&b.from.0)));
+}
+
+pub(crate) fn octaves(lines: &mut Vec<OctaveLine>, changes: &[Change<OctaveAt>], views: &[CleanStaff]) {
+    let distance = |o: &OctaveLine, p: Point| {
+        let middle = o.middle();
+        (middle.0 - p.0).hypot(middle.1 - p.1) / spacing(views, o.staff, middle.0)
+    };
+    let make = |_: Option<&OctaveLine>, new: &OctaveAt, _: &[OctaveLine]| {
+        let staff = on_view(views, new.on)?;
+        let long = new.to.0 - new.from.0 > 0.5 * spacing(views, staff, new.on.0);
+        long.then_some(OctaveLine {
+            staff,
+            above: new.above,
+            from: new.from,
+            to: new.to,
+            score: 1.0,
+            manual: true,
+        })
+    };
+    let same = |a: &OctaveLine, b: &OctaveLine| a.staff == b.staff && a.from.0 < b.to.0 && b.from.0 < a.to.0;
+    apply(lines, changes, distance, make, same);
+    lines.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.from.0.total_cmp(&b.from.0)));
 }
 
 pub(crate) fn endings(

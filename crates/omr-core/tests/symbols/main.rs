@@ -33,6 +33,7 @@ struct Score {
     barline_errors: usize,
     dynamics_errors: usize,
     hairpin_errors: usize,
+    arpeggio_errors: (usize, usize),
     /// Missing articulations, and those that are spurious or at the wrong note.
     articulation_errors: (usize, usize),
     /// Length of the measures in 768ths of a whole note, and measures reported as wrong.
@@ -224,6 +225,8 @@ fn marked_notes(musicxml: &str) -> Vec<String> {
 /// Missing and spurious articulations and fermatas.
 fn articulation_errors(label: &str, page: &Page, result: &omr_core::Page, s: f32) -> (usize, usize) {
     let mut found = result.articulations.clone();
+    // Their place is not part of the truth.
+    found.retain(|a| page.exact && a.kind != ArticulationKind::Arpeggio);
     if !page.exact {
         // On real pages, only the fermatas are part of the transcription, and only their order is known.
         let count = |xml: &str| xml.matches("<fermata").count();
@@ -259,6 +262,44 @@ fn articulation_errors(label: &str, page: &Page, result: &omr_core::Page, s: f32
         println!("{label:32} articulations at wrong notes");
     }
     (missing, spurious + !same as usize)
+}
+
+/// Notes with an arpeggio that are missing or spurious.
+fn arpeggio_errors(label: &str, page: &Page, result: &omr_core::Page) -> (usize, usize) {
+    let mut missed = arpeggios(&page.musicxml);
+    let truth = missed.len();
+    let mut spurious = arpeggios(&to_musicxml(result));
+    spurious.retain(|o| match missed.iter().position(|t| t == o) {
+        Some(i) => {
+            missed.swap_remove(i);
+            false
+        }
+        None => true,
+    });
+    if truth + spurious.len() > 0 {
+        println!(
+            "{label:32} {truth} notes with arpeggios: {} missing, {} spurious",
+            missed.len(),
+            spurious.len()
+        );
+        println!("   missing {missed:?}, spurious {spurious:?}");
+    }
+    (missed.len(), spurious.len())
+}
+
+/// Measure, pitch and staff of all notes with an arpeggio.
+fn arpeggios(musicxml: &str) -> Vec<String> {
+    let inner = |note: &str, tag: &str| -> String {
+        let from = note.split(&format!("<{tag}>")).nth(1);
+        from.and_then(|t| t.split('<').next()).unwrap_or("").to_string()
+    };
+    let mut out = Vec::new();
+    for (m, measure) in musicxml.split("<measure ").skip(1).enumerate() {
+        let own = measure.split("<note").skip(1);
+        let own = own.filter(|n| n.contains("<arpeggiate"));
+        out.extend(own.map(|n| format!("{m} {}", ["step", "octave", "staff"].map(|f| inner(n, f)).join(" "))));
+    }
+    out
 }
 
 /// Missing and spurious accidentals.
@@ -372,6 +413,7 @@ fn curve_errors(label: &str, page: &Page, result: &omr_core::Page) -> (usize, us
         let same = |c: &Curve| {
             (c.kind == CurveKind::Tie) == tie
                 && t.above.is_none_or(|a| a == c.above)
+                && t.dashed == c.dashed
                 && at(t.from.unwrap(), c.from, tie)
                 && at(t.to.unwrap(), c.to, tie)
         };
@@ -451,6 +493,7 @@ fn evaluate(label: &str, page: &Page, result: omr_core::Page) -> Score {
     let signature_errors = signature_errors(label, page, &result);
     let score_missing = score_missing(label, page, &result);
     let curve_errors = curve_errors(label, page, &result);
+    let arpeggio_errors = arpeggio_errors(label, page, &result);
     let hairpin_errors = hairpin_errors(label, page, &result, result.staves[0].spacing_at(0.0));
     let articulation_errors = articulation_errors(label, page, &result, result.staves[0].spacing_at(0.0));
     let staves = &result.staves;
@@ -462,6 +505,7 @@ fn evaluate(label: &str, page: &Page, result: omr_core::Page) -> Score {
         score_missing,
         curve_errors,
         hairpin_errors,
+        arpeggio_errors,
         articulation_errors,
         accidental_errors: accidental_errors(
             label,
@@ -543,6 +587,8 @@ struct Limits {
     curves: f32,
     score: f32,
     accidentals: usize,
+    /// Notes without their arpeggio, the page has 99 with one.
+    arpeggios: usize,
 }
 
 fn limits(label: &str) -> Limits {
@@ -552,10 +598,17 @@ fn limits(label: &str) -> Limits {
         curves: 0.07,
         score: if label.ends_with("/clean") { 0.01 } else { 0.08 },
         accidentals: 4,
+        arpeggios: 0,
     };
     match label {
         // Double flags merge with the stem in the noisy scan.
         "rhythm/scan" => Limits { recall: 0.97, ..usual },
+        // Still missing: a dashed slur with only two dashes in one of its lines, and ties that run along a staff line.
+        _ if label.starts_with("ornaments/") => Limits {
+            curves: 0.11,
+            arpeggios: 6,
+            ..usual
+        },
         _ => usual,
     }
 }
@@ -580,6 +633,8 @@ fn check(name: &str) {
             || r.barline_errors > 0
             || r.dynamics_errors > 0
             || r.hairpin_errors > 0
+            || r.arpeggio_errors.0 > limits.arpeggios
+            || r.arpeggio_errors.1 > 0
             || r.articulation_errors.0 as f32 > 0.05 * page.articulations.len() as f32
             || r.articulation_errors.1 > 0
             || r.signature_errors > 0
@@ -656,6 +711,11 @@ fn marks_in_a_small_photo() {
 }
 
 #[test]
+fn ornaments() {
+    check("ornaments");
+}
+
+#[test]
 fn real_pages() {
     let pages = load_real();
     if pages.is_empty() {
@@ -673,6 +733,7 @@ fn real_pages() {
                 && r.barline_errors == 0
                 && r.dynamics_errors == 0
                 && r.hairpin_errors == 0
+                && r.arpeggio_errors == (0, 0)
                 && r.articulation_errors == (0, 0)
                 && r.signature_errors == 0
                 && r.curve_errors == (0, 0)

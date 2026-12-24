@@ -27,6 +27,7 @@ use crate::jumps::Jump;
 use crate::key_changes::{KeyChange, detect_key_changes, key_at, take_signs};
 use crate::lyrics::{Syllable, Text, assign_lyrics, read_text};
 use crate::musicxml::{sounds, usual_meter};
+use crate::octaves::{OctaveLine, detect_octaves};
 use crate::repeats::Repeats;
 use crate::rests::{Rest, detect_rests, free_doubtful, rests_in_empty_measures, without_dashes};
 use crate::rhythm::{LocalLength, Printed, Rhythm, check_rhythm};
@@ -54,6 +55,7 @@ pub struct Page {
     /// Those that go on at the page before or after this one.
     pub open_curves: Vec<OpenCurve>,
     pub hairpins: Vec<Hairpin>,
+    pub octaves: Vec<OctaveLine>,
     pub articulations: Vec<Articulation>,
     pub rhythm: Rhythm,
     pub systems: Vec<System>,
@@ -116,6 +118,7 @@ struct Cache {
     barlines: Memo<(), Vec<Barline>>,
     dynamics: Memo<(), Vec<Dynamic>>,
     hairpins: Memo<(), Vec<Hairpin>>,
+    octaves: Memo<(Vec<System>, Vec<Clef>), Vec<OctaveLine>>,
     chords: Memo<Vec<System>, Vec<ChordSymbol>>,
     /// Taller views of some staves.
     gaps: Option<Vec<(usize, CleanStaff)>>,
@@ -362,6 +365,33 @@ impl Recognizer {
         without_written_lyrics(&mut heads, views, &systems);
         without_written_meter(&mut heads, views, &systems, &known.barlines);
         corrections::notes(&mut heads, &by_hand.notes, views, &known.barlines);
+        let arpeggios = if old {
+            Vec::new()
+        } else {
+            detect_arpeggios(views, &heads)
+        };
+        // Pieces of the wavy lines look like dots, flags and rests.
+        let erased: Vec<CleanStaff> = if arpeggios.is_empty() {
+            Vec::new()
+        } else {
+            let one = |(i, view): (usize, &CleanStaff)| {
+                let edge = 0.1 * view.spacing;
+                let own = arpeggios.iter().filter(|a| a.0.staff == i).map(|a| a.1);
+                let own: Vec<[f32; 4]> = own
+                    .map(|[left, top, right, bottom]| [left - edge, top - edge, right + edge, bottom + edge])
+                    .collect();
+                if own.is_empty() {
+                    view.clone()
+                } else {
+                    view.without(&own)
+                }
+            };
+            views.iter().enumerate().map(one).collect()
+        };
+        let printed_views = views;
+        let views: &[CleanStaff] = if erased.is_empty() { views } else { &erased };
+        let on_arpeggio = |r: &Rest| arpeggios.iter().any(|a| a.0.contains(r.x, r.y));
+        known.rests.retain(|r| r.manual || !on_arpeggio(r));
         without_dashes(&mut known.rests, &heads, views);
         // On pages written by hand, those far from the staff are ties or letters.
         let far = |r: &Rest| views[r.staff].written && r.step.abs() >= 8 && !r.manual;
@@ -391,7 +421,8 @@ impl Recognizer {
             .iter()
             .map(|c| LocalLength::new(c, printed))
             .collect();
-        let doubtful = free_doubtful(doubtful, &heads, &known, views);
+        let mut doubtful = free_doubtful(doubtful, &heads, &known, views);
+        doubtful.retain(|r| !on_arpeggio(r));
         let mut late = doubtful;
         if !old {
             // Where the music of each staff begins
@@ -429,6 +460,11 @@ impl Recognizer {
         let mut hairpins = cache.hairpins.get((), |_| detect_hairpins(all_views()));
         assign_hairpins(&mut hairpins, views, &systems);
         corrections::hairpins(&mut hairpins, &by_hand.hairpins, views);
+        let input = (systems.clone(), clefs.clone());
+        let mut octaves = cache.octaves.get(input, |(systems, clefs)| {
+            detect_octaves(&self.level, printed_views, systems, clefs)
+        });
+        corrections::octaves(&mut octaves, &by_hand.octaves, views);
         if !old {
             known.articulations = detect_articulations(views, &heads, &known);
             // Pieces of the lines of hairpins are no tenuto lines.
@@ -437,8 +473,22 @@ impl Recognizer {
                 let beside = (a.x - h.from.0).min(h.to.0 - a.x) >= -0.7 * s;
                 beside && (a.y - y).abs() <= h.opening / 2.0 + 0.2 * s
             };
+            // Neither are dashes of octave lines, and their 8 is no wedge.
+            let dash = |a: &Articulation, o: &OctaveLine| {
+                let s = staves[a.staff].spacing_at(a.x);
+                let near = (a.y - o.middle().1).abs() < (o.from.1 - o.to.1).abs() / 2.0 + 0.4 * s;
+                let number = (o.from.0..o.from.0 + 1.5 * s).contains(&a.x) && (a.y - o.from.1).abs() < 2.0 * s;
+                number || near && (o.from.0..o.to.0 + 0.2 * s).contains(&a.x)
+            };
             let found = &mut known.articulations;
-            found.extend(detect_arpeggios(views, &heads));
+            found.retain(|a| a.kind == ArticulationKind::Fermata || !octaves.iter().any(|o| dash(a, o)));
+            // The ends of a wavy line look like small wedges.
+            let end = |a: &Articulation, w: &Articulation| {
+                let (dx, dy) = ((a.x - w.x).abs(), (a.y - w.y).abs());
+                a.staff == w.staff && dx < 2.0 * w.half_width && dy < w.half_height + 2.0 * a.half_height
+            };
+            found.retain(|a| !arpeggios.iter().any(|w| end(a, &w.0)));
+            found.extend(arpeggios.iter().map(|a| a.0));
             found.retain(|a| {
                 matches!(a.kind, ArticulationKind::Fermata | ArticulationKind::Arpeggio)
                     || !hairpins.iter().any(|h| inside(a, h))
@@ -469,6 +519,7 @@ impl Recognizer {
             curves,
             open_curves,
             hairpins,
+            octaves,
             articulations: known.articulations,
             staves: staves.clone(),
             barlines: known.barlines,

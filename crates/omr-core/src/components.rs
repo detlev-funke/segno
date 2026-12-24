@@ -4,6 +4,7 @@ use crate::symbols::CleanStaff;
 use std::ops::Range;
 
 const DARK: f32 = 0.5;
+const PALE: f32 = 0.3;
 
 /// A connected area without the parts that lie on staff lines.
 #[derive(Clone)]
@@ -106,20 +107,25 @@ pub(crate) fn with_hidden_rows(staff: &CleanStaff, mut c: Component) -> Componen
 
 /// All areas that lie completely between the two rows.
 pub(crate) fn components(staff: &CleanStaff, between: Range<f32>) -> Vec<Component> {
-    find(staff, between, false, false)
+    find(staff, between, DARK, false, false)
 }
 
 /// The same, but across a staff line, a thin tip is not connected to something wide below it.
 pub(crate) fn separate_components(staff: &CleanStaff, between: Range<f32>) -> Vec<Component> {
-    find(staff, between, true, false)
+    find(staff, between, DARK, true, false)
 }
 
 /// All areas of the view. Outside the staff, the rows at the height of ledger lines count as well.
 pub(crate) fn all_components(staff: &CleanStaff) -> Vec<Component> {
-    find(staff, 0.0..staff.cover.height() as f32, false, true)
+    find(staff, 0.0..staff.cover.height() as f32, DARK, false, true)
 }
 
-fn find(staff: &CleanStaff, between: Range<f32>, separate: bool, outside: bool) -> Vec<Component> {
+/// The same with pale ink, for very thin lines.
+pub(crate) fn pale_components(staff: &CleanStaff) -> Vec<Component> {
+    find(staff, 0.0..staff.cover.height() as f32, PALE, false, true)
+}
+
+fn find(staff: &CleanStaff, between: Range<f32>, limit: f32, separate: bool, outside: bool) -> Vec<Component> {
     let cover = &staff.cover;
     let known: Vec<usize> = (0..cover.height())
         .filter(|&y| {
@@ -135,12 +141,12 @@ fn find(staff: &CleanStaff, between: Range<f32>, separate: bool, outside: bool) 
         let start = stretches.len();
         let mut x = 0;
         while x < cover.width() {
-            if cover.at(x, y) < DARK {
+            if cover.at(x, y) < limit {
                 x += 1;
                 continue;
             }
             let from = x;
-            while x < cover.width() && cover.at(x, y) >= DARK {
+            while x < cover.width() && cover.at(x, y) >= limit {
                 x += 1;
             }
             stretches.push((y, from, x));

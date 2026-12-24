@@ -28,6 +28,29 @@ pub struct CleanStaff {
     pub written: bool,
 }
 
+impl CleanStaff {
+    /// The same without the ink in some areas: left, top, right and bottom edge each.
+    pub(crate) fn without(&self, areas: &[[f32; 4]]) -> Self {
+        let white = |x: usize, y: usize| {
+            let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+            areas
+                .iter()
+                .any(|a| (a[0]..a[2]).contains(&x) && (a[1]..a[3]).contains(&y))
+        };
+        let copy = |cover: &Cover| {
+            let value = |x: usize, y: usize| if white(x, y) { 0.0 } else { cover.at(x, y) };
+            Cover::new(cover.width, cover.height, cover.known.clone(), value)
+        };
+        let ink = |x: usize, y: usize| self.ink.get(x, y) && !white(x, y);
+        Self {
+            ink: BinaryImage::from_fn(self.ink.width(), self.ink.height(), ink),
+            cover: copy(&self.cover),
+            cover_solid: copy(&self.cover_solid),
+            ..self.clone()
+        }
+    }
+}
+
 /// Share of ink per pixel (0 = paper, 1 = full ink), queried by horizontal spans.
 ///
 /// Rows at the height of staff and ledger lines count as unknown: it is always dark there, whether or not a

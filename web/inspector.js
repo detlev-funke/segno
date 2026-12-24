@@ -1,5 +1,6 @@
 // Panel with everything that can be changed about the selected symbol.
 
+import { centerY } from './geometry.js';
 import { BREATH } from './notation.js';
 
 const VALUES = { 1: 'Whole', 2: 'Half', 4: 'Quarter', 8: 'Eighth', 16: 'Sixteenth', 32: 'Thirty-second', 64: 'Sixty-fourth' };
@@ -204,6 +205,23 @@ export function inspector(page, selection, act) {
         (opens) => change({ opens }),
       ),
       row(button(`Delete ${item.opens ? 'crescendo' : 'diminuendo'}`, remove, 'delete')),
+    ],
+    octaves: () => [
+      heading(item.above ? 'One octave higher' : 'One octave lower', `${place(item)}. Drag an end on the page to move it.`),
+      choice(
+        'Notes sound',
+        [
+          [true, '8va', 'One octave higher, line above the staff'],
+          [false, '8vb', 'One octave lower, line below the staff'],
+        ],
+        item.above,
+        (above) => {
+          // To the other side of the staff
+          const other = ([x, y]) => [x, 2 * centerY(page.staves[item.staff], x) - y];
+          change({ above, from: other(item.from), to: other(item.to) });
+        },
+      ),
+      row(button('Delete octave line', remove, 'delete')),
     ],
     endings: () => {
       const numbers = (text) => (text.match(/\d+/g) ?? []).map(Number);

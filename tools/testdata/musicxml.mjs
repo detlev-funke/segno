@@ -86,8 +86,9 @@ const GRACES = [
   { types: ['16th', '16th', '16th'], slash: false },
 ];
 
-/** Decides on slurs and fills in the places of ties and slurs. */
-function withCurves(xml, struck, c) {
+/** Decides on slurs and fills in the places of ties and slurs. `dashed`: for each staff, how many of them are dashed. */
+function withCurves(xml, struck, c, dashed) {
+  const line = rng(5);
   const slurs = new Map();
   struck.forEach((notes, si) => {
     for (let i = 0; i < notes.length; i++) {
@@ -99,8 +100,8 @@ function withCurves(xml, struck, c) {
       if (end === i) continue;
       // Between two neighbors of the same pitch, it would mean a tie.
       if (end === i + 1 && notes[i].steps.some((d) => notes[end].steps.includes(d))) continue;
-      const add = (note, type) => slurs.set(note.id, `${slurs.get(note.id) ?? ''}<slur type="${type}" number="${si + 1}"/>`);
-      add(notes[i], 'start');
+      const add = (note, type, look = '') => slurs.set(note.id, `${slurs.get(note.id) ?? ''}<slur type="${type}" number="${si + 1}"${look}/>`);
+      add(notes[i], 'start', dashed[si] && line.chance(dashed[si]) ? ' line-type="dashed"' : '');
       add(notes[end], 'stop');
       // The next one can start on the last note of this one.
       i = end - 1;
@@ -113,7 +114,8 @@ function withCurves(xml, struck, c) {
     if (what === 't') return types.map((t) => `<tie type="${t}"/>`).join('');
     const all = types.map((t) => `<tied type="${t}"/>`).join('') + (k === '0' ? (slurs.get(note.id) ?? '') : '');
     return all && `<notations>${all}</notations>`;
-  });
+    // Verovio only reads the first notations of a note.
+  }).replaceAll('</notations><notations><arpeggiate/>', '<arpeggiate/>');
 }
 
 /** Articulations of one note, some more often than others. */
@@ -152,7 +154,7 @@ function harmonyXml(symbol) {
  * measures: [first, last, numbers, 'stop' | 'discontinue'], and `signs` signs and words for jumps.
  * A part is `absent` in some measures, [first, last] each.
  * With `curves`, a staff has ties and slurs, with `symbols`, a part has these chord symbols above it. `wedges` are hairpins of one measure each.
- * opts: { title, seed, measures, bars: { measure: 'double' | 'repeat-start' | 'repeat-end' }, dynamics: { measure: 'mf' }, wedges: { measure: 'crescendo' | 'diminuendo' }, keys: { measure: fifths }, breaks: { measure: 'system' | 'page' }, endings, signs: { measure: 'segno' | 'coda' | 'tocoda' | 'D.S. al Coda' | ... }, beats, beatType, fifths, parts: [{ name, absent, staves: [{ clef, low, high, style, chords, curves, rests: probability, breaths: probability, graces: probability, marks: probability }], lyrics, symbols }] }
+ * opts: { title, seed, measures, bars: { measure: 'double' | 'repeat-start' | 'repeat-end' }, dynamics: { measure: 'mf' }, wedges: { measure: 'crescendo' | 'diminuendo' }, keys: { measure: fifths }, breaks: { measure: 'system' | 'page' }, endings, signs: { measure: 'segno' | 'coda' | 'tocoda' | 'D.S. al Coda' | ... }, beats, beatType, fifths, parts: [{ name, absent, staves: [{ clef, low, high, style, chords, curves, rests: probability, breaths: probability, graces: probability, marks: probability, arpeggios: probability, dashed: probability, octaves: [first measure, last measure, 1 for up or -1 for down][] }], lyrics, symbols }] }
  * low/high are diatonic steps (octave * 7 + step).
  */
 export function makeScore(opts) {
@@ -164,6 +166,7 @@ export function makeScore(opts) {
   const b = rng(opts.seed + 200);
   const marked = rng(opts.seed + 400);
   const h = rng(opts.seed + 300);
+  const w = rng(opts.seed + 500);
   const g = rng(opts.seed + 300);
   const measureLen = (opts.beats * 4 * DIVISIONS) / opts.beatType;
   const parts = opts.parts.map((part, pi) => {
@@ -210,6 +213,10 @@ export function makeScore(opts) {
         const sounding = (d) => altered.get(d) ?? (inKey.includes(STEPS[d % 7]) ? Math.sign(fifths) : 0);
         if (si > 0) xml += `<backup><duration>${measureLen}</duration></backup>`;
         let time = 0;
+        const line = s.octaves?.find(([from, to]) => from <= m && m <= to);
+        const shift = (type) => `<direction placement="${line[2] > 0 ? 'above' : 'below'}"><direction-type><octave-shift type="${type}" size="8" number="${si + 1}"/></direction-type><staff>${si + 1}</staff></direction>`;
+        // The notes are printed lower than they sound, or higher.
+        if (line?.[0] === m) xml += shift(line[2] > 0 ? 'down' : 'up');
         if (part.absent?.some(([from, to]) => from <= m && m <= to)) {
           xml += `<note><rest measure="yes"/><duration>${measureLen}</duration><voice>${si + 1}</voice><staff>${si + 1}</staff></note>`;
           struck[si].push(null);
@@ -245,7 +252,7 @@ export function makeScore(opts) {
               return;
             }
             const previous = struck[si].at(-1);
-            const again = s.curves && previous && c.chance(0.2) && previous.steps.every((d, k) => sounding(d) === previous.alters[k]);
+            const again = s.curves && previous && c.chance(0.2) && previous.line === line && previous.steps.every((d, k) => sounding(d) === previous.alters[k]);
             const next = pos[si] + r.pick([-3, -2, -1, -1, 1, 1, 2, 3]);
             pos[si] = again ? previous.steps[0] : Math.max(s.low, Math.min(s.high, next));
             const altering = r.chance(0.08) ? r.pick([-1, 1]) : null;
@@ -256,7 +263,7 @@ export function makeScore(opts) {
             const accidental = alter === null ? '' : `<accidental>${name}</accidental>`;
             if (alter !== null) altered.set(pos[si], natural ? 0 : alter);
             const pitch = (d) =>
-              `<pitch><step>${STEPS[d % 7]}</step>${sounding(d) ? `<alter>${sounding(d)}</alter>` : ''}<octave>${Math.floor(d / 7)}</octave></pitch>`;
+              `<pitch><step>${STEPS[d % 7]}</step>${sounding(d) ? `<alter>${sounding(d)}</alter>` : ''}<octave>${Math.floor(d / 7) + (line?.[2] ?? 0)}</octave></pitch>`;
             const lyric =
               part.lyrics && si === 0
                 ? `<lyric><syllabic>single</syllabic><text>${r.pick(SYLLABLES)}</text></lyric>`
@@ -268,18 +275,20 @@ export function makeScore(opts) {
             const marks = s.marks && marked.chance(s.marks) ? articulations(marked.pick(MARKS)) : '';
             const id = ids++;
             const place = (what, k) => (s.curves ? `{${what}${id}.${k}}` : '');
+            const arpeggio = steps.length > 1 && s.arpeggios && w.chance(s.arpeggios) && !again ? '<notations><arpeggiate/></notations>' : '';
             const graces = s.graces && g.chance(s.graces) ? graceNotes(steps[0], si) : null;
             if (graces) xml += graces;
             const timed = tail.replace('</duration>', (t) => t + '{}');
             steps.forEach((d, k) => {
               const own = timed.replace('{}', place('t', k));
               const first = k === 0;
-              xml += `<note>${first ? '' : '<chord/>'}${pitch(d)}${own}${first ? accidental : ''}<staff>${si + 1}</staff>${first ? beamTags(cell, i) : ''}${place('n', k)}${first ? (graces ? GRACE_SLUR.stop : '') + breath + marks + lyric : ''}</note>`;
+              xml += `<note>${first ? '' : '<chord/>'}${pitch(d)}${own}${first ? accidental : ''}<staff>${si + 1}</staff>${first ? beamTags(cell, i) : ''}${place('n', k)}${arpeggio}${first ? (graces ? GRACE_SLUR.stop : '') + breath + marks + lyric : ''}</note>`;
             });
             if (again) previous.tied = steps.length;
-            struck[si].push({ id, steps, alters: steps.map(sounding), tied: 0, stop: again ? steps.length : 0 });
+            struck[si].push({ id, steps, alters: steps.map(sounding), tied: 0, stop: again ? steps.length : 0, line });
           });
         }
+        if (line?.[1] === m) xml += shift('stop');
       });
       if (wedge) xml += direction('stop');
       // Words are at the end of the measure.
@@ -290,7 +299,7 @@ export function makeScore(opts) {
       if (end) xml += `<barline location="right">${end}</barline>`;
       xml += '</measure>\n';
     }
-    return { id: `P${pi + 1}`, name: part.name, xml: withCurves(xml, struck, c) };
+    return { id: `P${pi + 1}`, name: part.name, xml: withCurves(xml, struck, c, part.staves.map((s) => s.dashed)) };
   });
   return `<?xml version="1.0" encoding="UTF-8"?>
 <score-partwise version="4.0">

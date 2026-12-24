@@ -8,8 +8,18 @@ use image::{GrayImage, Luma, imageops};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
-pub const FIXTURES: [&str; 10] = [
-    "melody", "lyrics", "chords", "piano", "ledger", "rhythm", "trio", "slurs", "graces", "marks",
+pub const FIXTURES: [&str; 11] = [
+    "melody",
+    "lyrics",
+    "chords",
+    "piano",
+    "ledger",
+    "rhythm",
+    "trio",
+    "slurs",
+    "graces",
+    "marks",
+    "ornaments",
 ];
 
 pub type Distortion = fn(Page) -> Page;
@@ -96,6 +106,8 @@ pub struct TruthCurve {
     pub to: Option<usize>,
     /// `None` if the side is not known.
     pub above: Option<bool>,
+    #[serde(default)]
+    pub dashed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]

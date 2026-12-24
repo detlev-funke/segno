@@ -15,6 +15,7 @@ const EXAMPLES = [
   ['slurs.png', 'Piano with ties and slurs'],
   ['graces.png', 'Piano with grace notes'],
   ['marks.png', 'Piano with articulations'],
+  ['ornaments.png', 'Piano with arpeggios and octave lines'],
   ['duet-1.png duet-2.png', 'Two pages with repeats'],
 ];
 const TOOLS = [
@@ -27,6 +28,7 @@ const TOOLS = [
   ['dynamics', 'Dynamics, breath'],
   ['articulations', 'Articulation'],
   ['hairpins', 'Crescendo'],
+  ['octaves', 'Octave line'],
   ['lyrics', 'Lyrics'],
   ['chords', 'Chord symbol'],
   ['changes', 'Clef change'],
@@ -44,6 +46,7 @@ const HINTS = {
   dynamics: 'Click where the mark belongs. Choose which one it is in the panel.',
   articulations: 'Click above or below the note. Choose which mark it is in the panel.',
   hairpins: 'Click where the middle of the crescendo or diminuendo belongs, then drag its ends.',
+  octaves: 'Click above or below the notes that sound an octave higher or lower, then drag the ends of the line.',
   lyrics: 'Click a note, then type its syllable.',
   chords: 'Click above the note where the chord begins, then type its name.',
   changes: 'Click where the other clef begins to apply.',
@@ -456,6 +459,7 @@ const NEW = {
   barlines: (b) => ({ on: on(page, b.staff, b.x), kind: b.kind }),
   changes: (c) => ({ on: on(page, c.staff, c.x), clef: c.clef }),
   hairpins: (h) => ({ on: on(page, h.staff, h.from[0]), opens: h.opens, from: h.from, to: h.to }),
+  octaves: (o) => ({ on: on(page, o.staff, o.from[0]), above: o.above, from: o.from, to: o.to }),
   endings: (e) => ({ on: on(page, e.staff, (e.from[0] + e.to[0]) / 2), numbers: e.numbers, from: e.from, to: e.to, begins: e.begins, closed: e.closed }),
   jumps: (j) => ({ on: on(page, j.staff, j.x), y: j.y, kind: j.kind }),
   keychanges: (k) => ({ on: on(page, k.staff, k.x), key: k.key }),
@@ -553,7 +557,7 @@ function add(layer, place) {
   }
   if (layer === 'changes') item.clef = clefAt(page.staves[item.staff], item.x) === 'G2' ? 'F4' : 'G2';
   item.y ??= centerY(page.staves[item.staff], item.x);
-  if (layer === 'hairpins') Object.assign(item, spread(item.staff, item.x, item.y));
+  if (layer === 'hairpins' || layer === 'octaves') Object.assign(item, spread(item.staff, item.x, item.y));
   if (layer === 'endings') Object.assign(item, bracket(item.staff, item.x, item.y));
   typing = layer === 'chords';
   commit([{ layer, at: null, new: NEW[layer](item) }], spot(layer, item));
@@ -579,11 +583,13 @@ function beside(place, own) {
 }
 
 /** Symbols that reach from one place to another. */
-const hasEnds = (layer) => layer === 'hairpins' || layer === 'endings';
-/** Shape of a new hairpin around a point. */
+const hasEnds = (layer) => ['hairpins', 'octaves', 'endings'].includes(layer);
+/** An octave line above its staff means higher notes, one below it lower ones. */
+const isAbove = (staff, x, y) => y < centerY(page.staves[staff], x);
+/** Shape of a new hairpin or octave line around a point. */
 function spread(staff, x, y) {
   const s = spacingAt(page.staves[staff], x);
-  return { from: [x - 3 * s, y], to: [x + 3 * s, y], opening: 1.2 * s, opens: last.hairpins.opens, s, y };
+  return { from: [x - 3 * s, y], to: [x + 3 * s, y], opening: 1.2 * s, opens: last.hairpins.opens, above: isAbove(staff, x, y), s, y };
 }
 /** Barlines and the ends of a staff, from left to right. */
 function bounds(staff) {
@@ -606,7 +612,7 @@ function snapped(item) {
   const [from, to] = [item.from, item.to].map(([x, y]) => [all.toSorted((a, b) => Math.abs(a - x) - Math.abs(b - x))[0], y]);
   return { ...item, from, to, x: (from[0] + to[0]) / 2 };
 }
-/** Hairpin or ending with one of its ends, or both of them, at another place. */
+/** Hairpin, octave line or ending with one of its ends, or both of them, at another place. */
 function pulled(item, end, dx, dy) {
   const [from, to] = [item.from, item.to].map(([x, y], i) => (end === undefined ? [x + dx, y + dy] : i === end ? [x + dx, y] : [x, y]));
   return { ...item, from, to, x: (from[0] + to[0]) / 2, y: (from[1] + to[1]) / 2 };
@@ -614,7 +620,8 @@ function pulled(item, end, dx, dy) {
 function reshape(layer, item, shape) {
   const next = layer === 'endings' ? snapped(shape) : shape;
   if (next.to[0] - next.from[0] < next.s) return;
-  commit([replace(layer, item, { from: next.from, to: next.to })], spot(layer, next));
+  const above = isAbove(item.staff, next.x, next.y);
+  commit([replace(layer, item, { from: next.from, to: next.to, ...(layer === 'octaves' && { above }) })], spot(layer, next));
 }
 
 /** Changes that put the selected symbol at another place. */
@@ -1079,7 +1086,7 @@ function markEngraved() {
   frame(target, page, selection);
   if (selection) element(target, selection.layer, selection.index)?.classList.add('on');
   if (selection?.layer === 'curves') curveElements(target, page, selection.index).forEach((e) => e.classList.add('on'));
-  if (['dynamics', 'articulations', 'hairpins', 'lyrics', 'chords', 'endings', 'jumps', 'keychanges'].includes(selection?.layer)) {
+  if (['dynamics', 'articulations', 'hairpins', 'octaves', 'lyrics', 'chords', 'endings', 'jumps', 'keychanges'].includes(selection?.layer)) {
     for (const [layer, i, e] of elements(target, page)) if (layer === selection.layer && i === selection.index) e.classList.add('on');
   }
   if (selection?.layer === 'barlines') {
@@ -1143,7 +1150,7 @@ function nextProblem() {
 const DOUBTFUL = 50;
 /** Symbols that should be checked, the least certain first. */
 function doubtful() {
-  const layers = ['notes', 'rests', 'accidentals', 'curves', 'dynamics', 'articulations', 'hairpins', 'barlines', 'changes', 'keychanges', 'endings', 'jumps', 'lyrics', 'chords'];
+  const layers = ['notes', 'rests', 'accidentals', 'curves', 'dynamics', 'articulations', 'hairpins', 'octaves', 'barlines', 'changes', 'keychanges', 'endings', 'jumps', 'lyrics', 'chords'];
   const all = layers.flatMap((layer) => page[layer].map((item, index) => ({ layer, index, item })));
   const found = all.filter(({ layer, item }) => item.sure <= DOUBTFUL && !(isEngraved() && ['accidentals', 'changes'].includes(layer)));
   return found.sort((a, b) => a.item.sure - b.item.sure || a.item.staff - b.item.staff || a.item.x - b.item.x);
@@ -1191,7 +1198,7 @@ function placeAt(layer, x, y) {
   if (layer === 'jumps') return { staff, x, y, label: last.jumps.kind };
   if (layer === 'dynamics') return { staff, x, y, label: last.dynamics.mark };
   if (layer === 'articulations') return beside({ staff, x, y, label: ARTICULATIONS[last.articulations.kind] });
-  if (layer === 'hairpins') return { staff, x, ...spread(staff, x, y) };
+  if (layer === 'hairpins' || layer === 'octaves') return { staff, x, ...spread(staff, x, y) };
   if (layer === 'chords') return { staff: below(x, y, staff), x, y, label: last.chords.text };
   if (layer === 'rests') return { staff, x, step: Math.abs(step) < 5 ? 0 : 2 * Math.round(step / 2) };
   return { staff, x, step, label: pitchName(pitchAt(s, step, x)) };
@@ -1394,7 +1401,7 @@ const paper = $('engraved');
 const current = () => page && paper.xml === page.musicxml;
 
 /** They have no step on the staff. */
-const FREE = ['dynamics', 'articulations', 'hairpins', 'barlines', 'chords', 'endings', 'jumps', 'keychanges'];
+const FREE = ['dynamics', 'articulations', 'hairpins', 'octaves', 'barlines', 'chords', 'endings', 'jumps', 'keychanges'];
 /** Where the dragged symbol, or a new one, would go: on the screen and on the page. */
 function drop(d, x, y) {
   const { layer, index } = d.target;
@@ -1432,7 +1439,7 @@ function drop(d, x, y) {
     Object.assign(place, { on: still ? item.on : place.x, y: item.y });
     shown.label = item.text;
   }
-  if (['dynamics', 'articulations', 'hairpins', 'endings', 'jumps'].includes(layer) && still && place.staff === item.staff && Math.abs(y - d.y) < place.line.s) place.y = item.y;
+  if (['dynamics', 'articulations', 'hairpins', 'octaves', 'endings', 'jumps'].includes(layer) && still && place.staff === item.staff && Math.abs(y - d.y) < place.line.s) place.y = item.y;
   if (layer === 'articulations') {
     Object.assign(place, beside(place, item));
     shown.label = ARTICULATIONS[item.kind];

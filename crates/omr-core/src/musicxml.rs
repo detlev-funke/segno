@@ -8,9 +8,10 @@ use crate::breaths::{BREATH, before_breaths};
 use crate::chords::{ChordSymbol, Harmony, harmony, is_german};
 use crate::curves::{Curve, CurveKind};
 use crate::graces::Grace;
-use crate::hairpins::{Hairpin, HairpinKind};
+use crate::hairpins::HairpinKind;
 use crate::heads::{NoteHead, StemDirection};
 use crate::lyrics::{Syllabic, Syllable};
+use crate::octaves::{AFTER, BEFORE};
 use crate::recognize::Page;
 use crate::repeats::{self, Bracket};
 use crate::rhythm::{Event, WHOLE, events, voices};
@@ -109,9 +110,13 @@ struct Measure {
     ends: Option<BarlineKind>,
 }
 
-/// A hairpin, seen from a measure where it starts or stops.
+/// A hairpin or an octave line, seen from a measure where it starts or stops.
 struct Wedge {
-    hairpin: Hairpin,
+    /// Both ends on the page
+    from: f32,
+    to: f32,
+    /// Their tags in MusicXML
+    tags: [String; 2],
     spacing: f32,
     above: bool,
     starts: bool,
@@ -124,14 +129,17 @@ struct Wedge {
 impl Wedge {
     /// `places`: the events of the first voice, from left to right.
     fn settle(&mut self, places: &[f32]) {
-        let (from, to) = (self.hairpin.from.0, self.hairpin.to.0);
+        let (from, to) = (self.from, self.to);
         let last = places.len().saturating_sub(1);
         let first = places
             .iter()
-            .position(|&x| x >= from - 1.2 * self.spacing)
+            .position(|&x| x >= from - BEFORE * self.spacing)
             .unwrap_or(last);
         self.start = self.starts.then_some(first);
-        let end = places.iter().rposition(|&x| x <= to + 0.3 * self.spacing).unwrap_or(0);
+        let end = places
+            .iter()
+            .rposition(|&x| x <= to + AFTER * self.spacing)
+            .unwrap_or(0);
         self.stop = self.stops.then_some(self.start.map_or(end, |s| end.max(s)));
     }
 }
@@ -721,17 +729,36 @@ impl<'a> Writer<'a> {
         *cursor = to;
     }
 
-    /// Hairpins that start or stop in a measure.
+    /// Hairpins and octave lines that start or stop in a measure.
     fn wedges(&self, staff: usize, measure: usize) -> Vec<Wedge> {
         let page = self.page;
         let here = |x: f32| measure_index(&page.barlines, staff, x) == measure;
         let own = page.hairpins.iter().filter(|h| h.staff == staff);
-        let all = own.map(|h| Wedge {
-            hairpin: *h,
-            spacing: page.staves[staff].spacing_at(h.from.0),
-            above: h.middle().1 < page.staves[staff].center_y(h.middle().0),
-            starts: here(h.from.0),
-            stops: here(h.to.0),
+        // Those of different staves can overlap.
+        let number = staff + 1;
+        let hairpins = own.map(|h| {
+            let kind = match h.kind {
+                HairpinKind::Crescendo => "crescendo",
+                HairpinKind::Diminuendo => "diminuendo",
+            };
+            let tag = |kind: &str| format!("<wedge type=\"{kind}\" number=\"{number}\"/>");
+            let above = h.middle().1 < page.staves[staff].center_y(h.middle().0);
+            (h.from.0, h.to.0, above, [tag(kind), tag("stop")])
+        });
+        let lines = page.octaves.iter().filter(|o| o.staff == staff).map(|o| {
+            // The notes are printed lower than they sound, or higher.
+            let kind = if o.above { "down" } else { "up" };
+            let tag = |kind: &str| format!("<octave-shift type=\"{kind}\" size=\"8\" number=\"{number}\"/>");
+            (o.from.0, o.to.0, o.above, [tag(kind), tag("stop")])
+        });
+        let all = hairpins.chain(lines).map(|(from, to, above, tags)| Wedge {
+            from,
+            to,
+            tags,
+            spacing: page.staves[staff].spacing_at(from),
+            above,
+            starts: here(from),
+            stops: here(to),
             start: None,
             stop: None,
         });
@@ -740,17 +767,12 @@ impl<'a> Writer<'a> {
 
     fn directions<'w>(&mut self, staff: usize, wedges: impl Iterator<Item = &'w Wedge>, start: bool) {
         for w in wedges {
-            let kind = match (start, w.hairpin.kind) {
-                (false, _) => "stop",
-                (true, HairpinKind::Crescendo) => "crescendo",
-                (true, HairpinKind::Diminuendo) => "diminuendo",
-            };
+            let tag = &w.tags[!start as usize];
             let place = if w.above { "above" } else { "below" };
-            // Those of different staves can overlap.
             let number = staff + 1;
             let _ = writeln!(
                 self.out,
-                "<direction placement=\"{place}\"><direction-type><wedge type=\"{kind}\" number=\"{number}\"/></direction-type><staff>{number}</staff></direction>"
+                "<direction placement=\"{place}\"><direction-type>{tag}</direction-type><staff>{number}</staff></direction>"
             );
         }
     }
@@ -1161,7 +1183,13 @@ fn pitches(page: &Page, events: &[Event], key: i32) -> HashMap<usize, (i32, i32)
             }
             let in_key = key_letters(key).any(|l| l == pitch.rem_euclid(7));
             let alter = altered.get(&pitch).copied();
-            out.insert(h, (pitch, alter.unwrap_or(if in_key { key.signum() } else { 0 })));
+            let s = page.staves[head.staff].spacing_at(head.x);
+            let line = page.octaves.iter().find(|o| o.contains(head, s));
+            let shift = line.map_or(0, |o| 7 * o.shift());
+            out.insert(
+                h,
+                (pitch + shift, alter.unwrap_or(if in_key { key.signum() } else { 0 })),
+            );
         }
     }
     out

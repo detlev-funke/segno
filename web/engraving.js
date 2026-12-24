@@ -222,7 +222,7 @@ export function hitEngraved(root, page, x, y, reach) {
       const r = b.getBoundingClientRect();
       return x > r.left - reach - 2 && x < r.right + reach + 2 && y > r.top && y < r.bottom;
     });
-  const g = near.map((n) => n.closest('[id^="note-"], [id^="rest-"], .barLine, .dynam, .breath, .hairpin, .harm, .dir, .repeatMark, .voltaBracket, .clef, .keySig, .meterSig')).find(Boolean) ?? bar();
+  const g = near.map((n) => n.closest('[id^="note-"], [id^="rest-"], .barLine, .dynam, .breath, .hairpin, .octave, .harm, .dir, .repeatMark, .voltaBracket, .clef, .keySig, .meterSig')).find(Boolean) ?? bar();
   if (!g) return null;
   const box = g.getBoundingClientRect();
   if (g.id.startsWith('note-') || g.id.startsWith('rest-')) {
@@ -257,8 +257,12 @@ export function hitEngraved(root, page, x, y, reach) {
     return index < 0 ? null : { layer: 'chords', index, box };
   }
   if (g.matches('.hairpin')) {
-    const index = hairpinAt(root, page, g);
+    const index = lineAt(root, page, g, page.hairpins);
     return index < 0 ? null : { layer: 'hairpins', index, box };
+  }
+  if (g.matches('.octave')) {
+    const index = lineAt(root, page, g, page.octaves);
+    return index < 0 ? null : { layer: 'octaves', index, box };
   }
   return { layer: 'staves', index: line.staff, measure: m.index, box };
 }
@@ -288,15 +292,15 @@ function articulationOf(page, g) {
   return own.find((i) => page.articulations[i].above === above) ?? own[0];
 }
 
-/** The hairpin of the page that an engraved one stands for. Over a line break, it has one element in each line. */
-function hairpinAt(root, page, g) {
+/** The hairpin or octave line of the page that an engraved one stands for. Over a line break, it has one element in each line. */
+function lineAt(root, page, g, all) {
   const r = g.getBoundingClientRect();
   const m = measure(page, g.closest('.measure'));
   if (!m.staves.length) return -1;
   // It belongs to the measure in which it starts, but can go on beyond it.
   const px = interpolate(anchors(root, page, m), r.left);
   let best = [Infinity, -1];
-  page.hairpins.forEach((h, i) => {
+  all.forEach((h, i) => {
     const line = m.staves.find((l) => l.staff === h.staff);
     if (!line) return;
     const cost = Math.abs(h.from[0] - px) / h.s + 0.5 * Math.max(0, Math.abs(middle(r)[1] - line.y) / line.s - 4);
@@ -365,8 +369,12 @@ export function* elements(root, page) {
     if (i >= 0) yield ['articulations', i, g];
   }
   for (const g of root.querySelectorAll('.hairpin')) {
-    const i = hairpinAt(root, page, g);
+    const i = lineAt(root, page, g, page.hairpins);
     if (i >= 0) yield ['hairpins', i, g];
+  }
+  for (const g of root.querySelectorAll('.octave')) {
+    const i = lineAt(root, page, g, page.octaves);
+    if (i >= 0) yield ['octaves', i, g];
   }
 }
 
@@ -400,7 +408,7 @@ export function preview(layer, root, item) {
       svg.append(el('line', { x1: cx - 1.1 * s, x2: cx + 1.1 * s, y1: ly, y2: ly }));
     }
   } else {
-    const [w, h] = { rests: [0.5 * s, s], hairpins: [3 * s, 0.6 * s], endings: [5 * s, 0.6 * s], keychanges: [s, 2 * s], articulations: [0.8 * s, 0.5 * s] }[layer] ?? [1.2 * s, 0.8 * s];
+    const [w, h] = { rests: [0.5 * s, s], hairpins: [3 * s, 0.6 * s], octaves: [3 * s, 0.6 * s], endings: [5 * s, 0.6 * s], keychanges: [s, 2 * s], articulations: [0.8 * s, 0.5 * s] }[layer] ?? [1.2 * s, 0.8 * s];
     svg.append(el('rect', { x: cx - w, y: cy - h, width: 2 * w, height: 2 * h, rx: 3 }));
   }
   if (label) svg.append(el('text', { x: cx + 1.4 * s, y: cy - s, 'font-size': Math.max(14, 1.6 * s), class: 'label' }, label));
