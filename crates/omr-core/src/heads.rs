@@ -123,6 +123,7 @@ const MIN_HOLE: f32 = 0.1;
 const MIN_BRIGHTER: f32 = 0.2;
 /// Only clearly hollow heads are wide.
 const MIN_WIDE_HOLE: f32 = 0.4;
+const MIN_LEDGER_HOLE: f32 = 0.33;
 /// Clef at the start of the line; no note can come before it.
 const CLEF_WIDTH: f32 = 3.6;
 
@@ -738,6 +739,12 @@ impl<'a> StaffFinder<'a> {
                     *heads = vec![black];
                     wholes.push(whole);
                 }
+            }
+        }
+        if !known.old && !self.coarse {
+            self.halves_beside_black(&mut chords);
+            for (stem, heads) in chords.iter_mut().filter(|(_, heads)| heads.is_empty()) {
+                heads.extend(self.chord_below_voice(stem));
             }
         }
         // Seconds between two voices replace whatever else was seen on their common stem.
@@ -1806,6 +1813,80 @@ impl<'a> StaffFinder<'a> {
         };
         let mut out = vec![note(&black, &self.normal, StemDirection::Up, stem.top)];
         out.extend(halves.iter().map(|h| note(h, t, StemDirection::Down, stem.bottom)));
+        out
+    }
+
+    /// The black head that belongs to another stem hides that this one has hollow heads.
+    fn halves_beside_black(&self, chords: &mut [Chord]) {
+        const MIN_HALF: f32 = 0.8;
+        let black = |h: &NoteHead| h.kind[0].value == HeadKind::Filled;
+        let mut changes = Vec::new();
+        for (k, (stem, heads)) in chords.iter().enumerate() {
+            let [head] = heads.as_slice() else { continue };
+            let Some((direction, tip)) = head.stem.zip(head.tip).filter(|_| black(head)) else {
+                continue;
+            };
+            let other = |o: &NoteHead| {
+                let near = o.step == head.step && (o.x - head.x).abs() < 0.3 * self.s;
+                near && black(o) && o.stem.is_some_and(|d| d != direction) && o.score >= head.score - 0.05
+            };
+            if !chords.iter().any(|c| c.1.iter().any(other)) {
+                continue;
+            }
+            for t in [&self.normal, &self.steep] {
+                let hits = self.chord(stem, direction, t);
+                let good = |h: &Hit| h.score >= MIN_HALF && self.white(h, t) >= 0.3 && h.step != head.step;
+                if hits.len() > 1 && hits.iter().all(good) {
+                    let note = |h: &Hit| NoteHead {
+                        tip: Some(tip),
+                        ..self.note(h, t, Some(direction))
+                    };
+                    changes.push((k, hits.iter().map(note).collect::<Vec<_>>()));
+                    break;
+                }
+            }
+        }
+        for (k, halves) in changes {
+            chords[k].1 = halves;
+        }
+    }
+
+    /// One stroke for two voices: a black head on the left with its stem up, and to the right a chord with its stem
+    /// down that begins one step below.
+    fn chord_below_voice(&self, stem: &Stem) -> Vec<NoteHead> {
+        const MIN_BLACK: f32 = 0.85;
+        const MIN_FREE: f32 = 2.2;
+        let (s, t) = (self.s, &self.normal);
+        let offset = 0.55 * s * self.staff.head_size;
+        if stem.bottom - stem.top < (2.0 * MIN_FREE + 1.0) * s || stem.x - offset < self.first_x {
+            return Vec::new();
+        }
+        let good = |h: &Hit| h.score >= MIN_BLACK && self.white(h, t) <= 0.05 && self.has_ledgers(h, t);
+        let hits = |x: f32, left: bool| -> Vec<Hit> {
+            let steps = self.steps.clone().filter(|&k| {
+                let y = self.staff.step_y(k);
+                y - stem.top >= MIN_FREE * s && y < stem.bottom + 0.5 * s
+            });
+            let all: Vec<Option<Hit>> = steps
+                .map(|k| Some(self.match_step(t, k, x, left)).filter(good))
+                .collect();
+            independent(&all)
+        };
+        let (upper, lower) = (hits(stem.x - offset, true), hits(stem.x + offset, false));
+        let [upper] = upper.as_slice() else {
+            return Vec::new();
+        };
+        let highest = lower.iter().map(|h| h.step).max();
+        let lowest = lower.iter().map(|h| h.y).fold(f32::MIN, f32::max);
+        if highest != Some(upper.step - 1) || lower.len() < 2 || stem.bottom - lowest < 1.4 * s {
+            return Vec::new();
+        }
+        let note = |h: &Hit, direction: StemDirection, tip: f32| NoteHead {
+            tip: Some((stem.x, tip)),
+            ..self.note(h, t, Some(direction))
+        };
+        let mut out = vec![note(upper, StemDirection::Up, stem.top)];
+        out.extend(lower.iter().map(|h| note(h, StemDirection::Down, stem.bottom)));
         out
     }
 
@@ -2878,6 +2959,7 @@ impl<'a> StaffFinder<'a> {
             self.wide_instead(stem, &mut best.1);
             self.add_wide(stem, &mut best.1);
         } else if !self.coarse {
+            self.agree_on_kind(stem, &mut best.1);
             self.add_other_voice(stem, &mut best.1);
         }
         best.1
@@ -2933,6 +3015,20 @@ impl<'a> StaffFinder<'a> {
         if let [head] = heads.as_mut_slice()
             && !hollow(head)
         {
+            // Its ledger line divides the hole.
+            if head.step.abs() >= 6 && head.step % 2 == 0 && head.size == 1.0 {
+                let half = self.chord(stem, direction, &self.steep);
+                let clear = |h: &Hit| h.step == head.step && h.score >= head.score + 0.03;
+                if let [h] = half.as_slice()
+                    && clear(h)
+                {
+                    head.kind = vec![Candidate {
+                        value: HeadKind::Hollow,
+                        p: 1.0,
+                    }];
+                    return;
+                }
+            }
             self.third_for_single(stem, direction, head.step)
                 .into_iter()
                 .for_each(|third| {
@@ -3030,10 +3126,49 @@ impl<'a> StaffFinder<'a> {
     }
 
     /// Small and normal heads can share a stem, for instance if a note is optional.
+    /// The heads on a stem are either all hollow or all black. A ledger line through a hole makes it smaller.
+    fn agree_on_kind(&self, stem: &Stem, heads: &mut Vec<NoteHead>) {
+        const MIN_STEEP: f32 = 0.8;
+        const MIN_CLEAR: f32 = 0.4;
+        const MIN_WHITE: f32 = 0.2;
+        let hollow = |h: &NoteHead| h.kind[0].value == HeadKind::Hollow;
+        let mixed = heads.iter().any(hollow) && !heads.iter().all(hollow);
+        let Some((direction, tip)) = heads.first().and_then(|h| Some((h.stem?, h.tip?))) else {
+            return;
+        };
+        if !mixed || heads.iter().any(|h| h.size < 1.0) {
+            return;
+        }
+        let half = |h: NoteHead| NoteHead {
+            tip: Some(tip),
+            kind: vec![Candidate {
+                value: HeadKind::Hollow,
+                p: 1.0,
+            }],
+            ..h
+        };
+        let steep = self.chord(stem, direction, &self.steep);
+        let clear = |h: &Hit| h.score >= MIN_STEEP && self.white(h, &self.steep) >= MIN_WHITE;
+        let better = |h: &Hit| self.white(h, &self.steep) >= MIN_CLEAR;
+        if steep.len() >= heads.len() && steep.iter().all(clear) && steep.iter().any(better) {
+            *heads = steep
+                .iter()
+                .map(|h| half(self.note(h, &self.steep, Some(direction))))
+                .collect();
+            return;
+        }
+        let white = |h: &NoteHead| 1.0 - self.staff.cover.mean(h.x, h.y, &self.normal.core);
+        let clear = |h: &NoteHead| hollow(h) && h.score >= MIN_STEEP && white(h) >= MIN_CLEAR;
+        if heads.iter().any(clear) && heads.iter().all(|h| white(h) >= MIN_WHITE) {
+            *heads = heads.drain(..).map(half).collect();
+        }
+    }
+
     fn add_other_size(&self, stem: &Stem, heads: &mut Vec<NoteHead>) {
         /// Parts of other symbols often look like a small head.
         const MIN_SMALL: f32 = 0.93;
         const MIN_NORMAL: f32 = 0.8;
+        const MIN_PROVEN: f32 = 0.82;
         /// Free stem beyond the heads.
         const MIN_FREE: f32 = 1.6;
         let s = self.s;
@@ -3054,6 +3189,8 @@ impl<'a> StaffFinder<'a> {
         let up = direction == StemDirection::Up;
         let offset = 0.55 * t.width * t.size * s * self.staff.head_size;
         let x = if up { stem.x - offset } else { stem.x + offset };
+        let end = if up { stem.bottom } else { stem.top };
+        let small_too = !small && !self.coarse;
         for step in self.steps.clone() {
             let y = self.staff.step_y(step);
             let on_stem = y > stem.top - 0.7 * s && y < stem.bottom + 0.7 * s && (y - tip.1).abs() >= MIN_FREE * s;
@@ -3061,6 +3198,10 @@ impl<'a> StaffFinder<'a> {
                 continue;
             }
             let h = self.match_step(t, step, x, up);
+            // The stem goes on beyond the other heads until this one.
+            let at_end = |y: f32| (y - end).abs() < 0.5 * s;
+            let proven = small_too && at_end(h.y) && !heads.iter().any(|o| (o.y - end).abs() < 0.9 * s);
+            let min = if proven { MIN_PROVEN } else { min };
             if h.score >= min && self.white(&h, t) <= MIN_HOLE && self.has_ledgers(&h, t) {
                 heads.push(NoteHead {
                     tip: Some(tip),
@@ -3261,7 +3402,9 @@ impl<'a> StaffFinder<'a> {
         // The gap between two flags looks like a hollow head at the wrong end of the stem.
         let white = |h: &Hit| self.white(h, t);
         if wide {
-            main.retain(|h| white(h) >= MIN_WIDE_HOLE);
+            // A ledger line through the hole makes it smaller.
+            let on_ledger = |h: &Hit| !self.known.old && h.step.abs() >= 6 && h.step % 2 == 0;
+            main.retain(|h| white(h) >= if on_ledger(h) { MIN_LEDGER_HOLE } else { MIN_WIDE_HOLE });
         }
         let far = |h: &&Hit| (h.y - end).abs();
         let filled = main
@@ -3781,7 +3924,14 @@ impl<'a> StaffFinder<'a> {
                 let mean = |area: &[Span]| self.staff.cover.mean(x, y, area);
                 let mut inside = self.staff.cover_solid.mean(x, y, &t.inside);
                 // Between two lines, the hole is open above and below, so it is not filled.
-                let space = step.abs() <= 3 && step % 2 != 0;
+                let further = Hit {
+                    step: step + step.signum(),
+                    x,
+                    y,
+                    score: 0.0,
+                };
+                let ledger = || !self.known.old && !self.coarse && step.abs() == 5 && self.has_ledgers(&further, t);
+                let space = step % 2 != 0 && (step.abs() <= 3 || ledger());
                 let open = inside < min_whole && space && self.has_walls(x, y, t);
                 let (max_white, min_rim) = match (open, self.known.old) {
                     (true, true) => (0.98, 0.5),
@@ -3813,6 +3963,9 @@ impl<'a> StaffFinder<'a> {
                 // Some prints have a large hole.
                 let clear = !self.known.old && inside >= 0.9 && mean(&t.rim) >= 0.65;
                 let max_white = if clear { 0.98 } else { max_white };
+                // The staff line and the ledger line above and below take a part of the rim.
+                let framed = ledger() && inside >= 0.85 && crowded < 0.08 && corners[0].max(corners[1]) < 0.05;
+                let min_rim = if framed { 0.55 } else { min_rim };
                 if alone < min_whole || !(0.12..max_white).contains(&white) || mean(&t.rim) < min_rim {
                     continue;
                 }

@@ -705,7 +705,11 @@ impl Marks<'_> {
                         let run = (start as i32..(2.0 * s) as i32).take_while(|d| inside(d) && dark(d));
                         let end = run.filter(|&d| cover.known(row(d))).last().unwrap_or(0);
                         let hidden = inside(&(end + 1)) && !cover.known(row(end + 1));
-                        end as f32 >= if hidden { 0.88 } else { 0.95 } * stem.size * s
+                        // Two beams would reach beyond a line that begins right below one.
+                        let after = (end + 1..(2.0 * s) as i32).find(|&d| inside(&d) && cover.known(row(d)));
+                        let ends = after.is_some_and(|d| !dark(&d) && (d as f32) < 1.3 * stem.size * s);
+                        let min = if hidden && !ends { 0.88 } else { 0.95 };
+                        end as f32 >= min * stem.size * s
                     };
                     // The thick beams of old prints look like two if the space between them does not have to be visible.
                     let near = (-3..=3)
