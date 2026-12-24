@@ -117,10 +117,11 @@ impl Shapes {
         for f in &self.sizes[symbol].1 {
             for dy in -2..=2 {
                 let blank = f.blank(staff, y + dy, min);
+                let mut ink = f.ink_at(staff, y + dy);
                 for x in columns.clone().filter(|&x| !blank(x)) {
                     let score = {
                         let bound = best.map_or(min, |b| b.score);
-                        f.score(staff, x, y + dy, min, bound, self.slurs)
+                        f.score(staff, (x, y + dy), (min, bound), ink(x), self.slurs)
                     };
                     if score > best.map_or(min, |b| b.score) {
                         best = Some(Match {
@@ -162,8 +163,10 @@ pub(crate) fn find(
             let mut scores = vec![0.0f32; columns.len()];
             for dy in [0, -3].into_iter().take(1 + floats as usize) {
                 let blank = coarse.blank(staff, y + dy, MIN_COARSE);
+                let mut ink = coarse.ink_at(staff, y + dy);
                 for (score, &x) in scores.iter_mut().zip(&columns).filter(|(_, x)| !blank(**x)) {
-                    *score = score.max(coarse.score(staff, x, y + dy, MIN_COARSE, MIN_COARSE, shapes.slurs));
+                    let bounds = (MIN_COARSE, MIN_COARSE);
+                    *score = score.max(coarse.score(staff, (x, y + dy), bounds, ink(x), shapes.slurs));
                 }
             }
             for (i, &x) in columns.iter().enumerate() {
@@ -173,10 +176,15 @@ pub(crate) fn find(
                 }
                 let mut best: Option<Match> = None;
                 for f in fine {
+                    let mut ink = [0.0; BLOCK];
                     for (dy, dx) in (-reach..=reach).flat_map(|dy| (-3i32..=3).map(move |dx| (dy, dx))) {
+                        if dx == -3 {
+                            ink = f.inks(staff, x + dx, y + dy);
+                        }
                         let bound = best.map_or(min, |b| b.score);
                         let offset = 0.004 * (dx.abs() + dy.abs()) as f32;
-                        let score = f.score(staff, x + dx, y + dy, min, bound, shapes.slurs) - offset;
+                        let ink = ink[(dx + 3) as usize];
+                        let score = f.score(staff, (x + dx, y + dy), (min, bound), ink, shapes.slurs) - offset;
                         if score >= best.map_or(min, |b| b.score) {
                             best = Some(Match {
                                 symbol,
@@ -214,6 +222,19 @@ pub(crate) fn find(
         }
     }
     kept
+}
+
+/// Columns that are compared at once.
+const BLOCK: usize = 8;
+
+/// The spans within a view of this height. Signs of very high and low notes are cut off at its edge.
+fn visible(spans: &[Span], y: i32, height: i32) -> Range<usize> {
+    match (spans.first(), spans.last()) {
+        (Some(a), Some(b)) if y + a.dy < 0 || y + b.dy >= height => {
+            spans.partition_point(|s| y + s.dy < 0)..spans.partition_point(|s| y + s.dy < height)
+        }
+        _ => 0..spans.len(),
+    }
 }
 
 /// Shape in one size, relative to its center at the height of the step.
@@ -350,15 +371,31 @@ impl Shape {
         move |x| n == 0 || cover.total(x + x0..x + x1, y0..y1) < min * n as f32 - 0.01
     }
 
+    /// Mean ink within the shape at neighboring columns from `x` on.
+    fn inks(&self, staff: &CleanStaff, x: i32, y: i32) -> [f32; BLOCK] {
+        let all = &self.ink.all;
+        staff
+            .cover
+            .means(x, y, &all[visible(all, y, staff.cover.height() as i32)])
+    }
+
+    /// The same for single columns, to be asked for from left to right.
+    fn ink_at<'a>(&'a self, staff: &'a CleanStaff, y: i32) -> impl FnMut(i32) -> f32 + 'a {
+        let mut block = (i32::MIN / 2, [0.0; BLOCK]);
+        move |x| {
+            if !(block.0..block.0 + BLOCK as i32).contains(&x) {
+                block = (x, self.inks(staff, x, y));
+            }
+            block.1[(x - block.0) as usize]
+        }
+    }
+
     /// Half average, half the worst fields; 0 if below `min`.
-    /// `bound`: lower results do not matter and can be returned as 0.
-    fn score(&self, staff: &CleanStaff, x: i32, y: i32, min: f32, bound: f32, slurs: bool) -> f32 {
+    /// `bound`: lower results do not matter and can be returned as 0. `ink`: see [`Self::inks`].
+    fn score(&self, staff: &CleanStaff, (x, y): (i32, i32), (min, bound): (f32, f32), ink: f32, slurs: bool) -> f32 {
         const SLACK: f32 = 1e-4;
-        // Signs of very high and low notes are cut off at the edge of the view.
-        let h = staff.cover.height() as i32;
-        let visible = |p: &[Span]| p.partition_point(|s| y + s.dy < 0)..p.partition_point(|s| y + s.dy < h);
+        let visible = |p: &[Span]| visible(p, y, staff.cover.height() as i32);
         let mean = |p: &[Span]| staff.cover.mean(x as f32, y as f32, &p[visible(p)]);
-        let ink = mean(&self.ink.all);
         if ink < min {
             return 0.0;
         }

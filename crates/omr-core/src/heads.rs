@@ -16,7 +16,7 @@ use crate::graces::Grace;
 use crate::rests::Rest;
 use crate::rhythm::sections;
 use crate::signatures::{Clef, Meter, MeterChange};
-use crate::symbols::{CleanStaff, Span, spans};
+use crate::symbols::{CleanStaff, Span, floor, spans};
 use crate::systems::System;
 
 /// Possible value with its probability; decisions are left to the rhythm solver.
@@ -153,12 +153,7 @@ pub(crate) fn head_size(staves: &[CleanStaff]) -> (f32, bool) {
         let edges = SIZES.map(|size| Edge::new(size * staff.spacing));
         for stem in without_accidentals(&finder.strokes(), staff.spacing) {
             for h in finder.heads_on(&stem) {
-                let sharpness = |e: &Edge| {
-                    let around = (-2..=2).flat_map(|dy| (-3..=3).map(move |dx| (dx as f32, dy as f32)));
-                    around
-                        .map(|(dx, dy)| e.sharpness(staff, h.x + dx, h.y + dy))
-                        .fold(-1.0, f32::max)
-                };
+                let sharpness = |e: &Edge| (-2..=2).map(|dy| e.sharpness(staff, h.x, h.y, dy)).fold(-1.0, f32::max);
                 sums.iter_mut().zip(&edges).for_each(|(sum, e)| *sum += sharpness(e));
                 heads += 1;
                 if h.kind[0].value == HeadKind::Filled {
@@ -204,8 +199,13 @@ impl Edge {
         }
     }
 
-    fn sharpness(&self, staff: &CleanStaff, x: f32, y: f32) -> f32 {
-        staff.cover.mean(x, y, &self.inside) - staff.cover.mean(x, y, &self.outside)
+    /// The best of a few neighboring columns in row `dy`.
+    fn sharpness(&self, staff: &CleanStaff, x: f32, y: f32, dy: i32) -> f32 {
+        let (x0, y) = (floor(x - 3.0), floor(y + dy as f32));
+        let inside: [f32; 8] = staff.cover.means(x0, y, &self.inside);
+        let outside: [f32; 8] = staff.cover.means(x0, y, &self.outside);
+        let columns = (-3..=3).map(|dx| (floor(x + dx as f32) - x0) as usize);
+        columns.map(|i| inside[i] - outside[i]).fold(-1.0, f32::max)
     }
 }
 
@@ -2927,6 +2927,15 @@ impl<'a> StaffFinder<'a> {
     }
 
     fn match_step(&self, t: &Template, step: i32, x: f32, far_left: bool) -> Hit {
+        if self.coarse {
+            self.match_columns::<16>(t, step, x, far_left)
+        } else {
+            self.match_columns::<8>(t, step, x, far_left)
+        }
+    }
+
+    /// `REACH`: enough columns for all positions that are tried.
+    fn match_columns<const REACH: usize>(&self, t: &Template, step: i32, x: f32, far_left: bool) -> Hit {
         let y0 = self.staff.step_y(step);
         let mut best = Hit {
             step,
@@ -2937,23 +2946,26 @@ impl<'a> StaffFinder<'a> {
         // Heads of small photos are wider and not exactly beside their stem.
         let jx = if self.coarse { 0.3 } else { 0.18 };
         let (jx, jy) = ((jx * self.s) as i32, (0.12 * self.s) as i32);
+        let x0 = floor(x - jx as f32);
         for dy in -jy..=jy {
+            let row = floor(y0 + dy as f32);
+            let all: [f32; REACH] = self.staff.cover_solid.means(x0, row, &t.inside);
+            let cores: [f32; REACH] = self.staff.cover.means(x0, row, &t.core);
+            let mut rims: Option<[[f32; REACH]; 2]> = None;
             for dx in -jx..=jx {
                 let (x, y) = (x + dx as f32, y0 + dy as f32);
-                let mut inside = self.staff.cover_solid.mean(x, y, &t.inside);
+                let i = (floor(x) - x0) as usize;
+                let mut inside = all[i];
                 // Small gaps in the rim let the hole leak, so that it is not filled. Then the rim alone counts.
-                if 1.0 - self.staff.cover.mean(x, y, &t.core) > 0.35 {
-                    let rim = self
-                        .staff
-                        .cover
-                        .mean(x, y, &t.rim)
-                        .max(self.staff.cover.mean(x, y, &t.wide_rim));
+                if 1.0 - cores[i] > 0.35 {
+                    let rims =
+                        rims.get_or_insert_with(|| [&t.rim, &t.wide_rim].map(|r| self.staff.cover.means(x0, row, r)));
+                    let rim = rims[0][i].max(rims[1][i]);
                     inside = inside.max(rim + 0.1);
                     // Gaps between other symbols can be filled as well, but have no rim. The lines cut off the ends of
                     // steep heads.
                     let on_line = step.abs() <= 4 && step % 2 == 0 && inside >= 0.9;
-                    let steep =
-                        t.steep && !self.known.old && (1.0 - self.staff.cover.mean(x, y, &t.core) >= 0.9 || on_line);
+                    let steep = t.steep && !self.known.old && (1.0 - cores[i] >= 0.9 || on_line);
                     let min_rim = match (steep, on_line) {
                         (false, _) => MIN_RIM,
                         (true, false) => MIN_STEEP_RIM,
@@ -2963,7 +2975,9 @@ impl<'a> StaffFinder<'a> {
                         continue;
                     }
                 }
-                if inside < 0.6 {
+                let distance = 0.004 * (dx.abs() + dy.abs()) as f32;
+                // Ink beside the head can only make it worse.
+                if inside < 0.6 || inside - distance <= best.score {
                     continue;
                 }
                 let (far, corners) = if far_left {
@@ -2980,7 +2994,7 @@ impl<'a> StaffFinder<'a> {
                     far = 0.0;
                     corners *= 0.5;
                 }
-                let score = inside - 0.6 * far - 0.7 * corners - 0.004 * (dx.abs() + dy.abs()) as f32;
+                let score = inside - 0.6 * far - 0.7 * corners - distance;
                 if score > best.score {
                     best = Hit { step, x, y, score };
                 }
@@ -3955,8 +3969,12 @@ impl<'a> StaffFinder<'a> {
             if y < s || y > cover.height() as f32 - s {
                 continue;
             }
-            for x in (self.first_x as i32..(cover.width() as f32 - s) as i32).map(|x| x as f32) {
-                let inside = self.staff.cover_solid.mean(x, y, &t.inside);
+            let mut row = [0.0; 8];
+            for (i, x) in (self.first_x as i32..(cover.width() as f32 - s) as i32).enumerate() {
+                if i % row.len() == 0 {
+                    row = self.staff.cover_solid.means(x, floor(y), &t.inside);
+                }
+                let (inside, x) = (row[i % row.len()], x as f32);
                 if inside < MIN_INSIDE {
                     continue;
                 }
@@ -4054,10 +4072,13 @@ impl<'a> StaffFinder<'a> {
             if y < s || y > self.staff.ink.height() as f32 - s {
                 continue;
             }
-            for x in self.first_x as i32..(self.staff.ink.width() as f32 - s) as i32 {
-                let x = x as f32;
+            let mut row = [0.0; 8];
+            for (i, x) in (self.first_x as i32..(self.staff.ink.width() as f32 - s) as i32).enumerate() {
+                if i % row.len() == 0 {
+                    row = self.staff.cover_solid.means(x, floor(y), &t.inside);
+                }
+                let (mut inside, x) = (row[i % row.len()], x as f32);
                 let mean = |area: &[Span]| self.staff.cover.mean(x, y, area);
-                let mut inside = self.staff.cover_solid.mean(x, y, &t.inside);
                 // Between two lines, the hole is open above and below, so it is not filled.
                 let further = Hit {
                     step: step + step.signum(),
@@ -4076,11 +4097,14 @@ impl<'a> StaffFinder<'a> {
                 if open {
                     inside = OPEN_WHOLE;
                 }
+                // A line through the middle leaves less of a thin rim.
+                let pale = self.known.old && step.abs() <= 4 && step % 2 == 0 && inside >= 0.7;
+                if inside < min_whole && !pale {
+                    continue;
+                }
                 let sides = [mean(&t.left), mean(&t.right)];
                 let (free, crowded) = (sides[0].min(sides[1]), sides[0].max(sides[1]));
                 let corners = [&t.left_corners, &t.right_corners].map(|c| self.staff.cover_solid.mean(x, y, c));
-                // A line through the middle leaves less of a thin rim.
-                let pale = self.known.old && step.abs() <= 4 && step % 2 == 0 && inside >= 0.7;
                 if pale && crowded <= 0.15 && corners[0].max(corners[1]) <= 0.15 {
                     inside = inside.max(OPEN_WHOLE);
                 }

@@ -110,14 +110,22 @@ impl Cover {
 
     /// Mean coverage over the known rows; outside the image is paper.
     pub fn mean(&self, x: f32, y: f32, spans: &[Span]) -> f32 {
-        // Rounds down; `floor` is a slow library call on some targets.
-        let floor = |v: f32| v as i32 - (v < v as i32 as f32) as i32;
-        self.sum(floor(x), floor(y), spans, |y| self.known[y])
+        self.sums::<1>(floor(x), floor(y), spans, |y| self.known[y])[0]
+    }
+
+    /// The same at neighboring columns from `x` on, which takes hardly longer than a single one.
+    pub fn means<const N: usize>(&self, x: i32, y: i32, spans: &[Span]) -> [f32; N] {
+        self.sums(x, y, spans, |y| self.known[y])
     }
 
     /// Mean coverage including the rows at line height; outside the image is paper.
     pub fn mean_all(&self, x: i32, y: i32, spans: &[Span]) -> f32 {
-        self.sum(x, y, spans, |_| true)
+        self.sums::<1>(x, y, spans, |_| true)[0]
+    }
+
+    /// The same at neighboring columns from `x` on.
+    pub fn means_all<const N: usize>(&self, x: i32, y: i32, spans: &[Span]) -> [f32; N] {
+        self.sums(x, y, spans, |_| true)
     }
 
     /// Mean coverage of the known rows in a rectangle, ends exclusive; 0 if there are none.
@@ -140,8 +148,8 @@ impl Cover {
     }
 
     #[inline]
-    fn sum(&self, x: i32, y: i32, spans: &[Span], counts: impl Fn(usize) -> bool) -> f32 {
-        let (mut sum, mut n) = (0.0, 0);
+    fn sums<const N: usize>(&self, x: i32, y: i32, spans: &[Span], counts: impl Fn(usize) -> bool) -> [f32; N] {
+        let (mut sums, mut n) = ([0.0; N], 0);
         let (w, h) = (self.width as i32, self.height as i32);
         for s in spans {
             let y = y + s.dy;
@@ -155,10 +163,30 @@ impl Cover {
             n += s.x1 - s.x0;
             let start = y as usize * (self.width + 1);
             let row = &self.sums[start..=start + self.width];
-            sum += row[(x + s.x1).clamp(0, w) as usize] - row[(x + s.x0).clamp(0, w) as usize];
+            let (from, to) = (x + s.x0, x + s.x1);
+            if from >= 0 && to + (N as i32) <= w + 1 {
+                let (from, to) = (&row[from as usize..][..N], &row[to as usize..][..N]);
+                for ((sum, to), from) in sums.iter_mut().zip(to).zip(from) {
+                    *sum += to - from;
+                }
+            } else {
+                for (sum, i) in sums.iter_mut().zip(0..) {
+                    *sum += row[(to + i).clamp(0, w) as usize] - row[(from + i).clamp(0, w) as usize];
+                }
+            }
         }
-        if n == 0 { 0.0 } else { sum / n as f32 }
+        if n == 0 {
+            [0.0; N]
+        } else {
+            sums.map(|sum| sum / n as f32)
+        }
     }
+}
+
+/// Rounds down; `f32::floor` is a slow library call on some targets.
+#[inline]
+pub(crate) fn floor(v: f32) -> i32 {
+    v as i32 - (v < v as i32 as f32) as i32
 }
 
 /// Rows of pixels of an area around the origin, described by `contains`.

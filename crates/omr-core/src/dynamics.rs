@@ -388,8 +388,13 @@ fn find(cover: &Cover, blob: &Blob, l: &Letter, s: f32) -> Vec<Hit> {
     };
     let mut out: Vec<Hit> = Vec::new();
     for y in range(blob.y0, blob.y1, l.half.1) {
-        for x in range(blob.x0, blob.x1, l.half.0) {
-            let ink = cover.mean_all(x, y, &l.ink);
+        let columns = range(blob.x0, blob.x1, l.half.0);
+        let mut inks = [0.0; 8];
+        for (i, x) in columns.enumerate() {
+            if i % inks.len() == 0 {
+                inks = cover.means_all(x, y, &l.ink);
+            }
+            let ink = inks[i % inks.len()];
             if ink < MIN_LETTER {
                 continue;
             }
