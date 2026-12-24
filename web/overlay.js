@@ -12,6 +12,7 @@ export const LAYERS = [
   ['accidentals', 'Accidentals'],
   ['dynamics', 'Dynamics'],
   ['hairpins', 'Crescendo and diminuendo'],
+  ['chords', 'Chord symbols'],
   ['lyrics', 'Lyrics'],
   ['barlines', 'Barlines'],
   ['measures', 'Measures that do not add up'],
@@ -64,11 +65,11 @@ export function shade(sure) {
 export function draw(svg, page) {
   svg.replaceChildren();
   if (!page) return;
-  for (const name of ['measures', 'staves', 'barlines', 'curves', 'hairpins', 'signatures', 'changes', 'dynamics', 'lyrics', 'rests', 'accidentals', 'notes']) {
+  for (const name of ['measures', 'staves', 'barlines', 'curves', 'hairpins', 'signatures', 'changes', 'dynamics', 'chords', 'lyrics', 'rests', 'accidentals', 'notes']) {
     const line = ['staves', 'barlines', 'curves', 'hairpins'].includes(name);
     const g = el('g', { id: `layer-${name}`, stroke: `var(--${name})`, fill: line ? 'none' : `var(--${name})`, 'stroke-width': 2 });
     for (const item of page[name]) {
-      const shape = name === 'lyrics' ? syllable(item) : SHAPES[name](item);
+      const shape = { lyrics: syllable, chords: chord }[name]?.(item) ?? SHAPES[name](item);
       if (item.sure !== undefined) shape.style.setProperty('--sure', shade(item.sure));
       g.append(shape);
     }
@@ -82,6 +83,13 @@ function syllable(item) {
   const g = el('g', {});
   const { x, y, h } = item;
   g.append(centered(item), el('text', { x, y: y + (item.added ? 0.5 : 2.2) * h, 'font-size': 1.35 * h }, `${item.text}${item.hyphen ? '-' : ''}`));
+  return g;
+}
+
+/** The chord symbol that was read, above the printed one. */
+function chord(item) {
+  const g = el('g', {});
+  g.append(centered(item), el('text', { x: item.x, y: item.y - 1.25 * item.h, 'font-size': 2.2 * item.h }, item.text));
   return g;
 }
 

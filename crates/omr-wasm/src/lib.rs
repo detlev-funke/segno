@@ -5,7 +5,7 @@ mod edits;
 use image::GrayImage;
 use omr_core::{
     AccidentalKind, BarlineKind, Clef, ClefKind, Corrections, CurveKind, Fit, HairpinKind, HeadKind, MeterSymbol, Page,
-    Recognizer, Staff, StemDirection, confidence, sounds, to_musicxml, turned, turns,
+    Recognizer, Staff, StemDirection, chord_places, confidence, harmony, is_german, sounds, to_musicxml, turned, turns,
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -243,8 +243,19 @@ pub fn to_json(page: &Page) -> String {
             "syllabic": syllabic, "note": s.head})
     });
     let lyrics: Vec<Value> = lyrics.collect();
+    let german = is_german(&page.chords);
+    let places = chord_places(page);
+    let chords = page.chords.iter().zip(places).zip(&sure.chords);
+    let chords = chords.map(|((c, (measure, onset)), &sure)| {
+        let note = |(letter, alter): (char, i32)| json!({"step": letter.to_string(), "alter": alter});
+        let meaning = harmony(&c.text, german);
+        json!({"sure": percent(sure), "staff": c.staff, "x": round(c.x), "y": round(c.y), "w": round(c.half_width), "h": round(c.half_height),
+            "text": c.text, "measure": measure, "onset": onset, "root": meaning.as_ref().map(|m| note(m.root)),
+            "kind": meaning.as_ref().map(|m| m.kind), "bass": meaning.as_ref().and_then(|m| m.bass).map(note)})
+    });
+    let chords: Vec<Value> = chords.collect();
     let parts = page.systems.iter().map(|s| s.parts.len()).max().unwrap_or(0);
-    json!({"musicxml": to_musicxml(page), "hairpins": hairpins, "signatures": signatures, "changes": changes, "keys": page.keys, "parts": parts, "lyrics": lyrics, "meter": meter, "measures": measures, "length": page.rhythm.length, "staves": staves, "barlines": barlines, "dynamics": dynamics, "accidentals": accidentals, "rests": rests,
+    json!({"musicxml": to_musicxml(page), "hairpins": hairpins, "signatures": signatures, "changes": changes, "keys": page.keys, "parts": parts, "lyrics": lyrics, "chords": chords, "meter": meter, "measures": measures, "length": page.rhythm.length, "staves": staves, "barlines": barlines, "dynamics": dynamics, "accidentals": accidentals, "rests": rests,
         "notes": notes, "curves": curves})
     .to_string()
 }

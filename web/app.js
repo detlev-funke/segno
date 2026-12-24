@@ -8,6 +8,7 @@ const EXAMPLES = [
   ['melody.png', 'Melody'],
   ['rhythm.png', 'Rhythms with rests'],
   ['lyrics.png', 'Song with lyrics'],
+  ['chords.png', 'Song with chord symbols'],
   ['piano.png', 'Piano with chords'],
   ['ledger.png', 'Many ledger lines'],
   ['trio.png', 'Trio with three clefs'],
@@ -928,7 +929,8 @@ const point = (e) => {
   return [((e.clientX - r.left) * size[0]) / r.width, ((e.clientY - r.top) * size[1]) / r.height];
 };
 const reach = (e) => (e.pointerType === 'mouse' ? 6 : 16) * pixel();
-const visible = () => LAYERS.map((l) => l[0]).filter((l) => !settings.hidden.includes(l));
+// Chord symbols are only shown.
+const visible = () => LAYERS.map((l) => l[0]).filter((l) => l !== 'chords' && !settings.hidden.includes(l));
 
 /** Place for a new symbol under the pointer. */
 function placeAt(layer, x, y) {

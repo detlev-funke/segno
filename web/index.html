@@ -7,7 +7,7 @@
 <meta name="description" content="Recognizes printed sheet music in your browser, with classic image processing instead of machine learning.">
 <style>
 :root{color-scheme:light dark;--desk:light-dark(#c9d8e8,#0d1c2e);--cover:light-dark(#1f4e86,#173a66);--on-cover:#fff;--panel:light-dark(#fff,#14283f);--ink:light-dark(#10202f,#e8eff7);--soft:light-dark(#50647a,#a5b7ca);--line:light-dark(#c3cfdc,#2d455f);--hot:#d8432b;
---notes:#0a8f4a;--values:#d8432b;--rests:#a2600a;--accidentals:#c0179f;--dynamics:#087f94;--barlines:#2563eb;--measures:#e11d1d;--staves:#5b8def;--signatures:#6d4bd8;--changes:#6d4bd8;--curves:#6b7d00;--hairpins:#0b6e4f;--lyrics:#7a3db8}
+--notes:#0a8f4a;--values:#d8432b;--rests:#a2600a;--accidentals:#c0179f;--dynamics:#087f94;--barlines:#2563eb;--measures:#e11d1d;--staves:#5b8def;--signatures:#6d4bd8;--changes:#6d4bd8;--curves:#6b7d00;--hairpins:#0b6e4f;--lyrics:#7a3db8;--chords:#b0470e}
 *{box-sizing:border-box;min-width:0}
 html,body{height:100%}
 body{margin:0;background:var(--desk);color:var(--ink);font:16px/1.5 "Avenir Next","Segoe UI",system-ui,sans-serif;display:grid;grid-template:auto minmax(0,1fr)/minmax(0,1fr) 320px}
@@ -36,9 +36,9 @@ main.drag{outline:4px dashed var(--hot);outline-offset:-10px}
 #engraved .dynam,#engraved .breath,#engraved .hairpin,#engraved .barLine,#engraved .clef,#engraved .keySig,#engraved .meterSig{cursor:pointer;pointer-events:bounding-box}
 #engraved .on{touch-action:none;cursor:move}
 .sure #overlay [style*="--sure"]{stroke:var(--sure)}
-.sure #layer-notes>*,.sure #layer-rests>*,.sure #layer-signatures>*,.sure #layer-changes>*,.sure #layer-accidentals>*,.sure #layer-dynamics>*,.sure #layer-lyrics>*{fill:var(--sure)}
-#layer-lyrics rect{fill-opacity:.14}
-#layer-lyrics text{stroke:none;text-anchor:middle;font-family:system-ui,sans-serif;font-weight:600}
+.sure #layer-notes>*,.sure #layer-rests>*,.sure #layer-signatures>*,.sure #layer-changes>*,.sure #layer-accidentals>*,.sure #layer-dynamics>*,.sure #layer-lyrics>*,.sure #layer-chords>*{fill:var(--sure)}
+#layer-lyrics rect,#layer-chords rect{fill-opacity:.14}
+#layer-lyrics text,#layer-chords text{stroke:none;text-anchor:middle;font-family:system-ui,sans-serif;font-weight:600}
 #selection .link{stroke:#ffb400;stroke-width:4;stroke-dasharray:10 8;pointer-events:none}
 .sure #engraved .graded{fill:var(--sure);color:var(--sure)}
 #scale{display:block;height:10px;border-radius:5px;margin:2px 0 4px;background:linear-gradient(90deg,rgb(200 30 30),rgb(217 130 0),rgb(20 105 190))}
@@ -140,7 +140,7 @@ a{color:inherit}
 <button type="button" id="turn" class="wide">Turn the page</button>
 <label class="range"><span>Size of the page</span><output id="zoomOut"></output><input id="zoom" type="range" min="50" max="400" step="10"></label>
 <p class="note">Drag symbols to move them, on your page and in the new engraving. Keys for the selected symbol: arrows up and down change the pitch, left and right go to the next one, 1, 2, 4, 8, 6 and 3 set the value from whole to thirty-second, a period adds a dot, Delete removes it. Enter in the text of a syllable goes on to the next one.</p>
-<p class="note">Test version. Not read yet: handwritten lyrics, grace notes and changes of key or time in the middle of a line.</p>
+<p class="note">Test version. Not read yet: handwritten lyrics and chord symbols, grace notes and changes of key or time in the middle of a line.</p>
 <p class="note">Works with rules and shapes, without machine learning. Engraved with <a href="https://www.verovio.org">Verovio</a> (LGPL). <a href="https://github.com/detlev-funke/segno">Source code</a></p>
 </aside>
 <script src="app.js" type="module"></script>

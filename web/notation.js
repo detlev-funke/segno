@@ -28,7 +28,7 @@ export function notation(page) {
     const at = (line) => line.reduce((a, b) => (Math.abs(b[0] - x) < Math.abs(a[0] - x) ? b : a))[1];
     return (at(lines[4]) - at(lines[0])) / 4;
   };
-  const groups = { staves: [], barlines: [], signatures: [], rests: [], accidentals: [], notes: [], curves: [], dynamics: [], hairpins: [], lyrics: [], measures: [] };
+  const groups = { staves: [], barlines: [], signatures: [], rests: [], accidentals: [], notes: [], curves: [], dynamics: [], hairpins: [], chords: [], lyrics: [], measures: [] };
   const glyph = (layer, name, x, y, s, title) => {
     const k = s / UNITS;
     groups[layer].push(`<path transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${k.toFixed(4)} ${(-k).toFixed(4)})" d="${OUTLINES[name]}"><title>${title}</title></path>`);
@@ -45,6 +45,8 @@ export function notation(page) {
     const content = `${l.text}${l.hyphen ? '-' : ''}`.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
     text('lyrics', l.x, l.y + 2.2 * l.h, 1.35 * l.h, content, `text-anchor="middle"${l.written ? '' : ' class="doubtful"'}`);
   }
+  // The chord symbols, above the printed ones.
+  for (const c of page.chords) text('chords', c.x, c.y - 1.25 * c.h, 2.4 * c.h, c.text, 'text-anchor="middle" font-weight="700"');
   for (const staff of page.staves) for (const l of staff.lines) groups.staves.push(`<polyline points="${l.join(' ')}" stroke-width="${Math.max(1, staff.s * 0.08).toFixed(1)}"/>`);
   for (const m of page.measures) {
     const { from: [x0, a, b], to: [x1, c, d] } = m;
