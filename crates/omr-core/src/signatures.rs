@@ -364,6 +364,8 @@ pub fn detect_keys(
     let supports: Vec<Vec<f32>> = systems.iter().map(support).collect();
     let page = |k: usize| supports.iter().map(|s| s[k]).sum::<f32>() / supports.len().max(1) as f32;
     let mut own = Vec::new();
+    // Signs of the key that seem to be a step too high or too low
+    let mut shifted: Vec<Accidental> = Vec::new();
     let mut previous: Option<i32> = None;
     let keys: Vec<i32> = systems
         .iter()
@@ -389,12 +391,30 @@ pub fn detect_keys(
                 let missed = expected.flatten().filter(|m| !found.iter().any(|a| a.step == m.step));
                 let mut found: Vec<Accidental> = missed.copied().chain(found.iter().copied()).collect();
                 found.extend(alike(i, key, &found));
+                let kind = if key < 0 {
+                    AccidentalKind::Flat
+                } else {
+                    AccidentalKind::Sharp
+                };
+                let off = |(n, a): &(usize, &Accidental)| {
+                    a.kind == kind && (a.step - key_step(&clefs[i], key < 0, *n)).abs() == 1
+                };
+                let near = close[i]
+                    .iter()
+                    .enumerate()
+                    .take(key.unsigned_abs() as usize)
+                    .filter(off);
+                shifted.extend(near.map(|(_, a)| *a));
                 own.extend(found);
             }
             key
         })
         .collect();
-    signs.retain(|a| !own.iter().any(|o: &Accidental| o.staff == a.staff && o.covers(a)));
+    signs.retain(|a| {
+        !own.iter()
+            .chain(&shifted)
+            .any(|o: &Accidental| o.staff == a.staff && o.covers(a))
+    });
     (keys, own)
 }
 
