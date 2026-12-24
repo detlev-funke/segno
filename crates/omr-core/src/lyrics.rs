@@ -383,6 +383,7 @@ pub(crate) struct Row {
 }
 
 /// Ink without larger gaps, usually a syllable or a word.
+#[derive(Clone)]
 pub(crate) struct Chunk {
     pub(crate) x0: f32,
     pub(crate) x1: f32,

@@ -17,23 +17,7 @@ const MARGIN: f32 = 0.35;
 pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[usize], sung: (&[Vec<Sung>], f32)) {
     /// Chunks that decide on the font.
     const SAMPLES: usize = 14;
-    /// The shapes of the letters are learned from the page between them.
-    const ROUNDS: usize = 3;
-    let cut = |r: &Row, c: &Chunk, x: f32| {
-        let strip = &strips[r.strip];
-        let mut line = strip.line(&c.pieces, c.x0 - MARGIN * x, c.x1 + MARGIN * x, r.baseline, x);
-        // Of a piece that belongs to two words, only the own part
-        let pieces = || c.pieces.iter().map(|&i| strip.pieces[i as usize - 1]);
-        let column = |px: f32| ((px - c.x0) / x + MARGIN) * X_HEIGHT;
-        if pieces().any(|p| (p.x0 as f32) < c.x0 - 1.0) {
-            line.clear(0..column(c.x0) as usize);
-        }
-        if pieces().any(|p| p.x1 as f32 > c.x1 + 1.0) {
-            line.clear(column(c.x1).ceil() as usize..line.width);
-        }
-        line.sharpen();
-        line
-    };
+    let cut = |r: &Row, c: &Chunk, x: f32| cut(&strips[r.strip], r, c, x);
     let long: Vec<(&Row, &Chunk)> = rows
         .iter()
         .flat_map(|r| r.chunks.iter().map(move |c| (r, c)))
@@ -110,9 +94,8 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
         }
     }
     let (f, width, edge, bold, x) = now;
-    let mut shapes = Shapes::new(&all, f, |l| printed(&stretched(l, width), edge, bold));
+    let shapes = Shapes::new(&all, f, |l| printed(&stretched(l, width), edge, bold));
     let level = Font::new(small(make(f, width, edge, bold)));
-    let mut font = Font::new(shapes.letters.clone());
     let lines: Vec<Vec<Line>> = rows
         .iter()
         .map(|r| r.chunks.iter().map(|c| cut(r, c, x)).collect())
@@ -123,15 +106,96 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
         }
     }
     let known = Known::new();
+    learn(strips, rows, x, system, (shapes, &level), &known, Some(sung));
+    read_italics(strips, rows, x, system, &all, (f, width), &known);
+}
+
+/// Reads the words again that the font of the page hardly explains if they are printed in italics, like many refrains.
+/// `main`: the font of the page and its width.
+fn read_italics(
+    strips: &[Strip],
+    rows: &mut [Row],
+    x: f32,
+    system: &[usize],
+    all: &[Vec<Letter>],
+    main: (usize, f32),
+    known: &Known,
+) {
+    /// Place in the list of fonts.
+    const ITALIC: usize = 3;
+    const MIN_WORDS: usize = 6;
+    const SAMPLES: usize = 12;
+    /// So much better than the words of the page do others have to be explained by the other font.
+    const BETTER: f32 = 1.25;
+    if main.0 == ITALIC {
+        return;
+    }
+    let typical = typical(rows);
+    let poor = |c: &Chunk| c.score < 0.85 * typical && c.x1 - c.x0 > 1.2 * x;
+    let mut words: Vec<Row> = rows
+        .iter()
+        .map(|r| Row {
+            strip: r.strip,
+            baseline: r.baseline,
+            chunks: r.chunks.iter().filter(|c| poor(c)).cloned().collect(),
+        })
+        .collect();
+    let sample: Vec<&Line> = words.iter().flat_map(|r| &r.chunks).map(|c| &c.line).collect();
+    if sample.len() < MIN_WORDS {
+        return;
+    }
+    let sample: Vec<&Line> = sample.iter().step_by(sample.len().div_ceil(SAMPLES)).copied().collect();
+    let make = |f: usize, width: f32, edge: f32| printed(&stretched(&all[f], width), edge, 1.3);
+    let fit = |f: usize, width: f32, edge: f32| {
+        let font = Font::new(make(f, width, edge));
+        let one = |l: &&Line| read(l, &font, &Fits::new(l, &font, l.dy)).0 / l.energy().max(1.0);
+        sample.iter().map(one).sum::<f32>()
+    };
+    let best = |f: usize, widths: &[f32]| {
+        let all = widths
+            .iter()
+            .flat_map(|w| [0.2, 0.7].map(|edge| (fit(f, *w, edge), *w, edge)));
+        all.max_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or_default()
+    };
+    let own = best(main.0, &[main.1]);
+    let (gain, width, edge) = best(ITALIC, &[0.72, 0.8, 0.88, 0.96, 1.04]);
+    if gain < BETTER * own.0.max(0.0) || gain < 0.1 * sample.len() as f32 {
+        return;
+    }
+    let shapes = Shapes::new(all, ITALIC, |l| printed(&stretched(l, width), edge, 1.3));
+    let level = Font::new(make(ITALIC, width, edge));
+    learn(strips, &mut words, x, system, (shapes, &level), known, None);
+    for (r, words) in rows.iter_mut().zip(words) {
+        for (c, new) in r.chunks.iter_mut().filter(|c| poor(c)).zip(words.chunks) {
+            if new.score > c.score {
+                *c = new;
+            }
+        }
+    }
+}
+
+/// Reads all chunks several times and learns the shapes of the letters from the page in between. `level`: letters that
+/// find the baseline. `sung` splits words that run together.
+fn learn(
+    strips: &[Strip],
+    rows: &mut [Row],
+    x: f32,
+    system: &[usize],
+    (mut shapes, level): (Shapes, &Font),
+    known: &Known,
+    sung: Option<(&[Vec<Sung>], f32)>,
+) {
+    const ROUNDS: usize = 3;
+    let mut font = Font::new(shapes.letters.clone());
     let mut equal = None;
     for round in 0..ROUNDS {
         // Words that run together are read again, each for itself.
-        if round == 1 && split_words(strips, rows, sung, true) {
+        if round == 1 && sung.is_some_and(|sung| split_words(strips, rows, sung, true)) {
             for r in rows.iter_mut() {
                 for i in 0..r.chunks.len() {
                     if r.chunks[i].hits.is_empty() {
-                        let mut line = cut(r, &r.chunks[i], x);
-                        line.dy = read_level(&line, &level).1;
+                        let mut line = cut(&strips[r.strip], r, &r.chunks[i], x);
+                        line.dy = read_level(&line, level).1;
                         r.chunks[i].line = line;
                     }
                 }
@@ -141,7 +205,7 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
         let mut fits: Vec<Fits> = Vec::new();
         for c in rows.iter_mut().flat_map(|r| &mut r.chunks) {
             if round == 0 {
-                c.line.dy = read_level(&c.line, &level).1;
+                c.line.dy = read_level(&c.line, level).1;
             }
             let own = Fits::new(&c.line, &font, c.line.dy);
             let (gain, hits) = read(&c.line, &font, &own);
@@ -150,7 +214,7 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
         }
         let typical = typical(rows);
         let equal = equal.get_or_insert_with(|| equal_prints(strips, rows, system, x));
-        decide(rows, &font, &fits, &known, equal, round + 1 == ROUNDS);
+        decide(rows, &font, &fits, known, equal, round + 1 == ROUNDS);
         if round + 1 < ROUNDS {
             let good = rows.iter().flat_map(|r| &r.chunks).filter(|c| c.score > 0.75 * typical);
             let good: Vec<(&Line, &[Hit])> = good.map(|c| (&c.line, c.hits.as_slice())).collect();
@@ -160,6 +224,22 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
             font = Font::new(letters);
         }
     }
+}
+
+/// The paper of a chunk with the size of the letters.
+fn cut(strip: &Strip, r: &Row, c: &Chunk, x: f32) -> Line {
+    let mut line = strip.line(&c.pieces, c.x0 - MARGIN * x, c.x1 + MARGIN * x, r.baseline, x);
+    // Of a piece that belongs to two words, only the own part
+    let pieces = || c.pieces.iter().map(|&i| strip.pieces[i as usize - 1]);
+    let column = |px: f32| ((px - c.x0) / x + MARGIN) * X_HEIGHT;
+    if pieces().any(|p| (p.x0 as f32) < c.x0 - 1.0) {
+        line.clear(0..column(c.x0) as usize);
+    }
+    if pieces().any(|p| p.x1 as f32 > c.x1 + 1.0) {
+        line.clear(column(c.x1).ceil() as usize..line.width);
+    }
+    line.sharpen();
+    line
 }
 
 /// The median of the scores.
