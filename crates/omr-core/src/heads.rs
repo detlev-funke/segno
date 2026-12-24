@@ -899,7 +899,16 @@ impl<'a> StaffFinder<'a> {
                     self.merge(&mut found, head);
                 }
             }
-            for head in unused.iter().filter_map(|m| self.torn_half(m)) {
+        }
+        if !known.old {
+            let lost = |m: &Stem| {
+                if self.coarse {
+                    self.torn_half(m)
+                } else {
+                    self.pale_half(m)
+                }
+            };
+            for head in unused.iter().filter_map(lost) {
                 let beside = |h: &NoteHead| (h.x - head.x).abs() < 2.0 * self.s && (h.y - head.y).abs() < 5.0 * self.s;
                 if !found.iter().any(beside) {
                     self.merge(&mut found, head);
@@ -2846,8 +2855,36 @@ impl<'a> StaffFinder<'a> {
         if self.known.old {
             self.wide_instead(stem, &mut best.1);
             self.add_wide(stem, &mut best.1);
+        } else if !self.coarse {
+            self.add_other_voice(stem, &mut best.1);
         }
         best.1
+    }
+
+    /// Two voices with heads side by side can share one straight stroke: up from the left head, down from the right one,
+    /// which is hollow.
+    fn add_other_voice(&self, stem: &Stem, heads: &mut Vec<NoteHead>) {
+        const SURE: f32 = 0.9;
+        const MIN_STEM: f32 = 2.2;
+        const MIN_WHITE: f32 = 0.35;
+        // Near an end of the stroke, a flag looks like a hollow head.
+        let long = MIN_STEM * self.s;
+        let inside = |y: f32| (stem.top + long..=stem.bottom - long).contains(&y);
+        let [head] = &heads[..] else {
+            return;
+        };
+        let up = head.stem == Some(StemDirection::Up) && head.kind[0].value == HeadKind::Filled;
+        if !up || head.score < SURE || head.size != 1.0 || !inside(head.y) {
+            return;
+        }
+        let x = stem.x + 0.55 * self.normal.width * self.s * self.staff.head_size;
+        let hits = (head.step - 1..=head.step + 1).map(|k| self.match_step(&self.normal, k, x, false));
+        let fits = |h: &Hit| h.score >= SURE && self.white(h, &self.normal) >= MIN_WHITE && inside(h.y);
+        let best = hits.filter(fits).max_by(|a, b| a.score.total_cmp(&b.score));
+        heads.extend(best.map(|h| NoteHead {
+            tip: Some((stem.x, stem.bottom)),
+            ..self.note(&h, &self.normal, Some(StemDirection::Down))
+        }));
     }
 
     /// Two black heads that touch each other look like a single one between them.
@@ -3288,6 +3325,45 @@ impl<'a> StaffFinder<'a> {
             return Vec::new();
         }
         hits
+    }
+
+    /// The hollow head with a pale rim at the end of a lonely stem in a blurred print.
+    fn pale_half(&self, stem: &Stem) -> Option<NoteHead> {
+        const MIN_LENGTH: f32 = 2.8;
+        const MAX_LENGTH: f32 = 4.6;
+        const MIN_SCORE: f32 = 0.64;
+        const MAX_DISTANCE: f32 = 0.6;
+        if !(MIN_LENGTH * self.s..MAX_LENGTH * self.s).contains(&(stem.bottom - stem.top)) {
+            return None;
+        }
+        let ways = [
+            (StemDirection::Up, stem.bottom, stem.top),
+            (StemDirection::Down, stem.top, stem.bottom),
+        ];
+        let hits = ways.into_iter().flat_map(|(direction, end, tip)| {
+            let up = direction == StemDirection::Up;
+            [&self.normal, &self.wide, &self.steep].into_iter().flat_map(move |t| {
+                let offset = 0.55 * t.width * self.s * self.staff.head_size;
+                let x = stem.x + if up { -offset } else { offset };
+                let near = move |k: &i32| (self.staff.step_y(*k) - end).abs() <= MAX_DISTANCE * self.s;
+                let hits = self
+                    .steps
+                    .clone()
+                    .filter(near)
+                    .map(move |k| self.match_step(t, k, x, up));
+                let hits =
+                    hits.filter(move |h| h.score >= MIN_SCORE && self.white(h, t) >= 0.3 && self.has_ledgers(h, t));
+                hits.map(move |h| (h, t, direction, tip))
+            })
+        });
+        let (hit, t, direction, tip) = hits.max_by(|a, b| a.0.score.total_cmp(&b.0.score))?;
+        if hit.x < self.first_x {
+            return None;
+        }
+        Some(NoteHead {
+            tip: Some((stem.x, tip)),
+            ..self.note(&hit, t, Some(direction))
+        })
     }
 
     /// The hollow head at the end of a stem that has none, in photos that are too small for its usual shape: a wall on the
