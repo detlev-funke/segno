@@ -39,7 +39,18 @@ pub fn detect_systems(level: &GrayImage, staves: &[Staff], barlines: &[Barline])
         let (a, b) = (&staves[i], &staves[i + 1]);
         let s = a.spacing_at(a.x0);
         let (from, to) = ((a.x0, a.center_y(a.x0)), (b.x0, b.center_y(b.x0)));
-        (a.x0 - b.x0).abs() < 2.0 * s && line_between(level, a, b, from, to, 0.8) && !is_dirty(level, a, b, from, to)
+        let line = |from, to, reach| line_between(level, a, b, from, to, reach) && !is_dirty(level, a, b, from, to);
+        // A staff seems to begin farther to the left at a thick bracket: then the line is straight above or below the
+        // beginning of the other one.
+        let slope = (a.center_y(a.x1) - a.center_y(a.x0)) / (a.x1 - a.x0);
+        let x = a.x0.max(b.x0);
+        let height = b.center_y(x) - a.center_y(x);
+        let straight = if b.x0 > a.x0 {
+            ((x + slope * height, a.center_y(x)), (x, b.center_y(x)))
+        } else {
+            ((x, a.center_y(x)), (x - slope * height, b.center_y(x)))
+        };
+        (a.x0 - b.x0).abs() < 2.0 * s && (line(from, to, 0.8) || line(straight.0, straight.1, 0.3))
     };
     let barred: Vec<bool> = (0..gaps)
         .map(|i| barlines_run_through(level, staves, barlines, i))
@@ -226,10 +237,14 @@ fn barlines_run_through(level: &GrayImage, staves: &[Staff], barlines: &[Barline
 /// line the paper is white.
 fn is_dirty(level: &GrayImage, a: &Staff, b: &Staff, from: (f32, f32), to: (f32, f32)) -> bool {
     const MAX_INK: f32 = 0.1;
-    const STRIPS: usize = 4;
+    const CLEF: f32 = 1.8;
     let s = a.spacing_at(from.0);
-    let (y0, y1) = (a.y_at(2.0, from.0) + 0.5 * s, b.y_at(-2.0, to.0) - 0.5 * s);
-    // Signs and braces have white next to them somewhere.
+    // Clefs reach into the gap.
+    let (y0, y1) = (a.y_at(2.0, from.0) + CLEF * s, b.y_at(-2.0, to.0) - CLEF * s);
+    if y1 - y0 < s {
+        return false;
+    }
+    // Braces have white next to them somewhere, and dirt has only small gaps.
     let strip = |k: usize| {
         let (mut n, mut dark) = (0, 0);
         for y in y0 as i32..y1 as i32 {
@@ -243,7 +258,9 @@ fn is_dirty(level: &GrayImage, a: &Staff, b: &Staff, from: (f32, f32), to: (f32,
         }
         dark as f32 / n.max(1) as f32
     };
-    (0..STRIPS).map(strip).fold(1.0, f32::min) > MAX_INK
+    let mut strips = [0, 1, 2, 3].map(strip);
+    strips.sort_by(f32::total_cmp);
+    strips[1] > MAX_INK
 }
 
 fn line_between(level: &GrayImage, a: &Staff, b: &Staff, from: (f32, f32), to: (f32, f32), reach: f32) -> bool {
