@@ -51,6 +51,8 @@ pub(crate) struct Match {
     pub above: f32,
     pub below: f32,
     pub score: f32,
+    /// Mean ink within the shape.
+    pub ink: f32,
     /// Of the size of small notes.
     pub small: bool,
 }
@@ -123,9 +125,10 @@ impl Shapes {
                 let blank = f.blank(staff, y + dy, min);
                 let mut ink = f.ink_at(staff, y + dy);
                 for x in columns.clone().filter(|&x| !blank(x)) {
+                    let ink = ink(x);
                     let score = {
                         let bound = best.map_or(min, |b| b.score);
-                        f.score(staff, (x, y + dy), (min, bound), ink(x), self.slurs)
+                        f.score(staff, (x, y + dy), (min, bound), ink, self.slurs)
                     };
                     if score > best.map_or(min, |b| b.score) {
                         best = Some(Match {
@@ -137,6 +140,7 @@ impl Shapes {
                             above: f.above,
                             below: f.below,
                             score,
+                            ink,
                             small: false,
                         });
                     }
@@ -200,6 +204,7 @@ pub(crate) fn find(
                                 above: f.above,
                                 below: f.below,
                                 score,
+                                ink,
                                 small: false,
                             });
                         }

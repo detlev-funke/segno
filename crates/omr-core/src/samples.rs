@@ -110,6 +110,7 @@ impl Sample {
                         above: size.above,
                         below: size.below,
                         score,
+                        ink: score,
                         small: false,
                     });
                 }

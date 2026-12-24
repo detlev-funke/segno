@@ -111,13 +111,20 @@ pub fn assign_accidentals(heads: &mut [NoteHead], signs: Vec<Accidental>, staves
         .collect()
 }
 
-/// Adds signs where they are expected, just before a note at the same height: flats with a pale stroke, and sharps that
-/// touch something above or below.
+/// Adds signs where they are expected, just before a note at the same height: flats with a pale stroke, sharps that
+/// touch something above or below, and blurred or slanted signs. Thin strokes get pale there, but the shape still fits
+/// well for its own darkness.
 pub(crate) fn add_expected(heads: &[NoteHead], staves: &[CleanStaff], bars: &[Barline], signs: &mut Vec<Accidental>) {
-    const MIN: [(AccidentalKind, f32); 2] = [(AccidentalKind::Flat, 0.2), (AccidentalKind::Sharp, 0.4)];
-    let mut flats = shapes();
-    flats.slurs = true;
-    let sharps = with_ends(false, MIN_SCORE);
+    /// Kind, minimum quality and the same in relation to the ink.
+    const MIN: [(AccidentalKind, f32, f32); 3] = [
+        (AccidentalKind::Flat, 0.2, 0.0),
+        (AccidentalKind::Natural, 0.24, 0.55),
+        (AccidentalKind::Sharp, 0.24, 0.55),
+    ];
+    const MIN_TOUCHED: f32 = 0.4;
+    let mut whole = shapes();
+    whole.slurs = true;
+    let touched = with_ends(false, MIN_SCORE);
     for h in heads.iter().filter(|h| !h.manual) {
         let (staff, s) = (&staves[h.staff], staves[h.staff].spacing);
         let near =
@@ -127,11 +134,20 @@ pub(crate) fn add_expected(heads: &[NoteHead], staves: &[CleanStaff], bars: &[Ba
         }
         let (x, _) = staff.geometry.from_page(h.x, h.y);
         let columns = (x - 2.0 * s) as i32..(x - 0.9 * s) as i32;
-        let find = |(kind, min)| {
-            let shapes = if kind == AccidentalKind::Flat { &flats } else { &sharps };
-            best_sign(staff, shapes, kind, h.step, min, columns.clone())
+        let find = |(kind, min, relative)| {
+            let symbol = KINDS.iter().position(|&k| k == kind)?;
+            let best = whole.best_above(min, staff, symbol, h.step, columns.clone());
+            best.filter(|m| m.score >= relative * m.ink)
         };
-        let Some(sign) = MIN.into_iter().find_map(find) else {
+        let best = MIN
+            .into_iter()
+            .filter_map(find)
+            .max_by(|a, b| a.score.total_cmp(&b.score));
+        let sign = best.map(|m| Accidental::new(m, staff, h.staff)).or_else(|| {
+            let sharp = AccidentalKind::Sharp;
+            best_sign(staff, &touched, sharp, h.step, MIN_TOUCHED, columns.clone())
+        });
+        let Some(sign) = sign else {
             continue;
         };
         // The stroke is no stem of another note.
