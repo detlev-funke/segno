@@ -208,8 +208,9 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             };
             h.dots = find(shape);
             if h.dots == 0 && !old {
-                let other = [DotShape::Usual, DotShape::Large].map(find);
-                blurred.push((h.view, if other[0] > 0 { other[0] } else { other[1] }));
+                let others = [DotShape::Usual, DotShape::Large, DotShape::Pale];
+                let other = others.into_iter().map(find).find(|&n| n > 0);
+                blurred.push((h.view, other.unwrap_or(0)));
             }
         }
         // All notes of a chord are dotted or none is.
@@ -380,6 +381,8 @@ enum DotShape {
     Small,
     /// Larger, as in blurred images and old prints.
     Large,
+    /// Too pale, but with nothing around it. It only counts if the measure needs it.
+    Pale,
 }
 
 /// Boxes (x0, y0, x1, y1) of the known symbols in the straightened staff. No dots are searched there.
@@ -1369,6 +1372,7 @@ impl Marks<'_> {
         let (max_light, reach): (f32, (f32, f32)) = match shape {
             DotShape::Clear => (0.3, (0.25, 1.25)),
             DotShape::BehindFlag => (0.3, (0.25, 1.6)),
+            DotShape::Pale => (0.15, (0.25, 1.25)),
             // Old prints leave more space, at the end of a measure most of all.
             _ if self.old => (0.35, (0.25, 1.9)),
             _ => (0.35, (0.25, 1.6)),
@@ -1429,7 +1433,12 @@ impl Marks<'_> {
                 };
                 let large_enough = !self.staff.written || self.staff.cover.mean(x, y, &core) >= 0.65;
                 large_enough
-                    && dark >= if clear { 0.65 } else { 0.7 }
+                    && dark
+                        >= match shape {
+                            DotShape::Pale => 0.55,
+                            _ if clear => 0.65,
+                            _ => 0.7,
+                        }
                     && (sides[..1 + large as usize].iter().any(ring) || touches())
             })
         };
