@@ -1016,11 +1016,25 @@ impl<'a> StaffFinder<'a> {
         if !known.old && !self.coarse {
             let measure = |x: f32| self.bars.iter().filter(|b| b.u0 < x).count();
             let lost: Vec<NoteHead> = stems.iter().filter_map(|m| self.palest_half(m)).collect();
+            // Another voice begins exactly above or below, with the stem to the other side.
+            let second = |head: &NoteHead, found: &[NoteHead]| {
+                let near = |h: &&NoteHead| (h.x - head.x).abs() < 2.0 * self.s && !letters(h, head);
+                let other = |h: &NoteHead| {
+                    let away = match h.stem {
+                        Some(StemDirection::Up) => h.y < head.y,
+                        Some(StemDirection::Down) => h.y > head.y,
+                        None => false,
+                    };
+                    away && h.stem != head.stem && (h.x - head.x).abs() < 0.4 * self.s
+                };
+                let apart = |h: &NoteHead| (h.y - head.y).abs() > 3.0 * self.s;
+                found.iter().filter(near).all(apart) && found.iter().filter(near).any(other)
+            };
             for head in lost {
-                if !found
+                let first = !found
                     .iter()
-                    .any(|h| measure(h.x) == measure(head.x) && !letters(h, &head))
-                {
+                    .any(|h| measure(h.x) == measure(head.x) && !letters(h, &head));
+                if first || second(&head, &found) {
                     found.retain(|h| !letters(h, &head));
                     self.merge(&mut found, head);
                 }
