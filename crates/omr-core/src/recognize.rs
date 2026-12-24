@@ -31,6 +31,7 @@ use crate::octaves::{OctaveLine, detect_octaves};
 use crate::repeats::Repeats;
 use crate::rests::{Rest, detect_rests, free_doubtful, rests_in_empty_measures, without_dashes};
 use crate::rhythm::{LocalLength, Printed, Rhythm, check_rhythm};
+use crate::sharpen::sharpened;
 use crate::signatures::{
     Clef, Meter, MeterChange, MeterSymbol, WrittenMeter, detect_clef_changes, detect_clefs, detect_keys, detect_meter,
     detect_meter_changes, written_meter,
@@ -209,13 +210,17 @@ fn views_of_gaps(views: &[CleanStaff], level: &GrayImage) -> Vec<(usize, CleanSt
 
 impl Recognizer {
     pub fn new(image: &GrayImage) -> Self {
-        let level = level(image, Binarization::Auto);
-        let detected = find_staves(image, &level);
+        let mut leveled = level(image, Binarization::Auto);
+        let mut detected = find_staves(image, &leveled);
+        if let Some(sharp) = sharpened(image, &detected) {
+            leveled = level(&sharp, Binarization::Auto);
+            detected = find_staves(&sharp, &leveled);
+        }
         Self {
-            views: clean_staves(&level, &detected),
+            views: clean_staves(&leveled, &detected),
             staves: detected.clone(),
             detected,
-            level,
+            level: leveled,
             changes: Vec::new(),
             filled: false,
             taller: false,

@@ -46,6 +46,8 @@ const MIN_SLANTED: f32 = 0.56;
 const MIN_TOUCHING: f32 = 0.6;
 /// A clef takes up at least this much of the start of the line.
 const CLEF_WIDTH: f32 = 2.6;
+/// Stands for something that only looks like a mark.
+const NO_MARK: &str = "";
 
 /// Letter shape in one size, relative to its center.
 struct Letter {
@@ -130,6 +132,7 @@ pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>
             kept.push(d);
         }
     }
+    kept.retain(|d| d.mark != NO_MARK);
     kept.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
     kept
 }
@@ -260,6 +263,45 @@ fn without_stems(ink: &BinaryImage, s: f32) -> BinaryImage {
     out
 }
 
+/// Two heads whose stems are broken look like letters. Do two thin lines go on above or below them?
+fn has_stems(staff: &CleanStaff, blob: &Blob) -> bool {
+    const LENGTH: f32 = 1.6;
+    const MIN_INK: f32 = 0.25;
+    /// The view may end there.
+    const MIN_ROWS: f32 = 0.2;
+    let s = staff.spacing;
+    let cover = &staff.cover;
+    let stems = |from: f32, to: f32| {
+        let rows: Vec<usize> = (from.max(0.0) as usize..(to.max(0.0) as usize).min(cover.height()))
+            .filter(|&y| cover.known(y))
+            .collect();
+        if (rows.len() as f32) < MIN_ROWS * s {
+            return 0;
+        }
+        let ink = |x: i32| {
+            let inside = x >= 0 && (x as usize) < cover.width();
+            let sum: f32 = rows.iter().filter(|_| inside).map(|&y| cover.at(x as usize, y)).sum();
+            sum / rows.len() as f32
+        };
+        let gap = (0.35 * s) as i32;
+        let columns = (blob.x0 - 0.2 * s) as i32..=(blob.x1 + 0.2 * s) as i32;
+        let is_stem = |x: &i32| {
+            let own = ink(*x);
+            own >= MIN_INK && ink(x - gap).max(ink(x + gap)) < 0.4 * own
+        };
+        let (mut count, mut last) = (0, i32::MIN / 2);
+        for x in columns.filter(is_stem) {
+            if x - last > gap {
+                count += 1;
+            }
+            last = x;
+        }
+        count
+    };
+    let (up, down) = (blob.y0 - 0.1 * s, blob.y1 + 0.1 * s);
+    stems(up - LENGTH * s, up) >= 2 || stems(down, down + LENGTH * s) >= 2
+}
+
 fn on_staff(staff: &CleanStaff, ink: &BinaryImage, letters: &[Letter], index: usize, stemless: bool) -> Vec<Dynamic> {
     let s = staff.spacing;
     let all = blobs(staff, ink);
@@ -284,6 +326,12 @@ fn on_staff(staff: &CleanStaff, ink: &BinaryImage, letters: &[Letter], index: us
         if mark == "p" && is_abbreviation(blob, &all, s) {
             return None;
         }
+        // The neighboring view may end right below the heads, so it has to know about them.
+        let (mark, score) = if mark.len() > 1 && !mark.contains('f') && has_stems(staff, blob) {
+            (NO_MARK.to_string(), f32::MAX)
+        } else {
+            (mark, score)
+        };
         let (x, y) = staff
             .geometry
             .to_page((blob.x0 + blob.x1) / 2.0, (blob.y0 + blob.y1) / 2.0);

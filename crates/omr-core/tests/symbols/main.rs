@@ -710,6 +710,23 @@ fn marks_in_a_small_photo() {
     assert_eq!(r.accidental_errors, 0);
 }
 
+/// Out of focus, stems and staff lines get so wide and pale that every value would be wrong.
+#[test]
+fn photos_out_of_focus() {
+    let (_, distortion) = HARDER.iter().find(|c| c.0 == "blur-2").expect("known case");
+    parallel(vec!["rhythm", "trio", "marks"], |name| {
+        let page = distortion(load(name));
+        let r = evaluate(&format!("{name}/blur-2"), &page, recognize(&page.image));
+        assert!(
+            r.recall() == 1.0 && r.precision() == 1.0 && r.values() >= 0.99,
+            "{name}: notes"
+        );
+        assert_eq!(r.barline_errors, 0, "{name}: barlines");
+        assert!(r.accidental_errors <= 1, "{name}: accidentals");
+        assert!(r.score_missing <= 0.02, "{name}: score");
+    });
+}
+
 #[test]
 fn ornaments() {
     check("ornaments");

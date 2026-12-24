@@ -20,6 +20,7 @@ Goal: recognize printed sheet music directly in the browser and in an app, **wit
 
 ### 1. Preprocessing
 - Grayscale, then binarization: Otsu for scans, Sauvola (adaptive) for photos
+- Photos out of focus are sharpened first (Richardson-Lucy, with the blur measured at the symbols on the staves)
 - Optional for photos: detect the page corners and rectify with a homography. Alternatively, the app can use the document scanner of the operating system first (VisionKit / ML Kit Document Scanner).
 
 ### 2. Local staff detection

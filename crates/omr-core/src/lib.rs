@@ -44,6 +44,7 @@ pub mod rhythm;
 pub mod runs;
 mod samples;
 mod shapes;
+mod sharpen;
 pub mod signatures;
 pub mod staff;
 pub mod symbols;
