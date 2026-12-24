@@ -474,6 +474,8 @@ pub(crate) fn read_text(
     read_rows(&strips, &mut rows, x, &system);
     let typical = typical(&rows);
     let mut verses = vec![0; views.len()];
+    // Staves where the verses end, because text that is not sung follows
+    let mut ended: HashSet<usize> = HashSet::new();
     let mut lines = Vec::new();
     for r in &rows {
         let staff = strips[r.strip].staff;
@@ -481,6 +483,12 @@ pub(crate) fn read_text(
         let ends: Vec<(f32, f32)> = words.iter().map(|c| (c.x0, c.x1)).collect();
         let places = assign(&ends, &sung[staff].iter().collect::<Vec<_>>(), s);
         if !r.is_sung(&places, &sung[staff], typical) {
+            if words.len() >= Row::TEXT && r.is_text(typical) {
+                ended.insert(staff);
+            }
+            continue;
+        }
+        if ended.contains(&staff) {
             continue;
         }
         // The number of the verse, also in brackets
@@ -721,20 +729,28 @@ fn assign(words: &[(f32, f32)], events: &[&Sung], s: f32) -> Vec<Option<usize>> 
 
 impl Row {
     /// The chunks without the number of the verse and stray signs.
+    /// Lines with fewer words can also be directions.
+    const TEXT: usize = 6;
+
     fn words(&self) -> impl Iterator<Item = &Chunk> {
         self.chunks.iter().filter(|c| c.text.chars().any(char::is_alphabetic))
     }
 
     /// Lyrics stand below the notes and can be read; other text and symbols do not.
     fn is_sung(&self, places: &[Option<usize>], events: &[Sung], typical: f32) -> bool {
+        let near = places.iter().filter(|p| p.is_some()).count();
+        // Some words are torn.
+        let most = events.len() + 2 + places.len() / 10;
+        self.is_text(typical) && 4 * near >= 3 * places.len() && places.len() <= most
+    }
+
+    /// Can it be read about as well as the other lines?
+    fn is_text(&self, typical: f32) -> bool {
         const MIN_SCORE: f32 = 0.3;
         let mut scores: Vec<f32> = self.words().map(|c| c.score).collect();
         scores.sort_by(f32::total_cmp);
-        let Some(&middle) = scores.get(scores.len() / 2) else {
-            return false;
-        };
-        let near = places.iter().filter(|p| p.is_some()).count();
-        middle > MIN_SCORE.max(0.7 * typical) && 4 * near >= 3 * places.len() && places.len() <= events.len() + 2
+        let middle = scores.get(scores.len() / 2);
+        middle.is_some_and(|&m| m > MIN_SCORE.max(0.7 * typical))
     }
 }
 

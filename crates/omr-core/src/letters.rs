@@ -416,7 +416,9 @@ fn misread(medians: &[Option<Letter>], built_in: &[Letter]) -> Vec<bool> {
     let changed = |a: usize| {
         let Some(m) = &medians[a] else { return false };
         // Capitals that were small letters, or a vowel with dots
-        if (m.upper() - built_in[a].upper()).abs() > (0.5 * built_in[a].upper()).max(0.06) {
+        // The dot of an i can be much lower or paler, but it is there.
+        let share = if built_in[a].char == 'i' { 0.75 } else { 0.4 };
+        if (m.upper() - built_in[a].upper()).abs() > (share * built_in[a].upper()).max(0.06) {
             return true;
         }
         let own = difference(m, &built_in[a]);
