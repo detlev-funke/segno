@@ -25,12 +25,13 @@ use crate::heads::{
 use crate::jumps::Jump;
 use crate::key_changes::{KeyChange, detect_key_changes, key_at, take_signs};
 use crate::lyrics::{Syllable, Text, assign_lyrics, read_text};
-use crate::musicxml::sounds;
+use crate::musicxml::{sounds, usual_meter};
 use crate::repeats::Repeats;
 use crate::rests::{Rest, detect_rests, free_doubtful, rests_in_empty_measures, without_dashes};
 use crate::rhythm::{LocalLength, Printed, Rhythm, check_rhythm};
 use crate::signatures::{
-    Clef, Meter, MeterChange, detect_clef_changes, detect_clefs, detect_keys, detect_meter, detect_meter_changes,
+    Clef, Meter, MeterChange, MeterSymbol, WrittenMeter, detect_clef_changes, detect_clefs, detect_keys, detect_meter,
+    detect_meter_changes, written_meter,
 };
 use crate::staff::Staff;
 use crate::symbols::{CleanStaff, clean_staves};
@@ -455,8 +456,64 @@ impl Recognizer {
         for c in page.curves.iter_mut().filter(|c| pitch(c.from) != pitch(c.to)) {
             c.kind = CurveKind::Slur;
         }
+        add_written_meters(&mut page, views, &key_signs, by_hand.meter.is_none());
         page
     }
+}
+
+/// Time signatures written by hand at the beginning of a piece. They have to agree with the length of its measures.
+fn add_written_meters(page: &mut Page, views: &[CleanStaff], keys: &[Accidental], main: bool) {
+    /// The notes tell which one it is, not only its shape.
+    const SCORE: f32 = 0.55;
+    let taken: Vec<(usize, f32)> = {
+        let rests = page.rests.iter().map(|r| (r.staff, r.x, r.y));
+        let all = page.heads.iter().map(|h| (h.staff, h.x, h.y)).chain(rests);
+        all.map(|(i, x, y)| (i, views[i].geometry.from_page(x, y).0)).collect()
+    };
+    for (staves, length) in page.rhythm.lengths() {
+        let has_notes = |s: &System| page.heads.iter().any(|h| s.staves.contains(&h.staff));
+        let first = |s: &System| staves.contains(&s.staves.start) && has_notes(s);
+        let Some(index) = page.systems.iter().position(first) else {
+            continue;
+        };
+        let system = &page.systems[index];
+        let printed = index == 0 && (page.meter.is_some() || !main);
+        let changes = page.meter_changes.iter().any(|c| c.system == index && c.measure == 0);
+        if printed || changes || !system.staves.clone().all(|i| views[i].written) {
+            continue;
+        }
+        let Some((kind, places)) = written_meter(views, system, &page.clefs, keys, &taken) else {
+            continue;
+        };
+        let (beats, beat_type, symbol) = match kind {
+            WrittenMeter::Numbers => {
+                let (beats, beat_type) = usual_meter(page, length);
+                (beats, beat_type, None)
+            }
+            WrittenMeter::Symbol(MeterSymbol::Cut) => (2, 2, Some(MeterSymbol::Cut)),
+            WrittenMeter::Symbol(MeterSymbol::Common) => (4, 4, Some(MeterSymbol::Common)),
+        };
+        let meter = Meter {
+            beats,
+            beat_type,
+            symbol,
+            places,
+            score: SCORE,
+        };
+        if meter.length() != length {
+            continue;
+        }
+        if index == 0 {
+            page.meter = Some(meter);
+        } else {
+            page.meter_changes.push(MeterChange {
+                system: index,
+                measure: 0,
+                meter,
+            });
+        }
+    }
+    page.meter_changes.sort_by_key(|c| (c.system, c.measure));
 }
 
 /// Text written into an empty staff can look like whole notes. Such a staff has no clef, no barline and no stem.

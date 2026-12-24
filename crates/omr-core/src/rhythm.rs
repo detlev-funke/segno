@@ -106,6 +106,14 @@ impl Rhythm {
     }
 }
 
+impl Rhythm {
+    /// Staves of the pieces whose measures agree, with their length.
+    pub(crate) fn lengths(&self) -> Vec<(Range<usize>, u32)> {
+        let known = |p: &Piece| Some((p.staves.clone(), p.length?));
+        self.pieces.iter().filter_map(known).collect()
+    }
+}
+
 fn length_at(pieces: &[Piece], staff: usize) -> Option<u32> {
     pieces.iter().find(|p| p.staves.contains(&staff))?.length
 }

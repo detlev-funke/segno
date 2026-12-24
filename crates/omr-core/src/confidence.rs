@@ -15,6 +15,7 @@ pub struct Confidence {
     pub clefs: Vec<f32>,
     pub clef_changes: Vec<f32>,
     pub meter: f32,
+    pub meter_changes: Vec<f32>,
     pub accidentals: Vec<f32>,
     pub rests: Vec<f32>,
     pub dynamics: Vec<f32>,
@@ -90,6 +91,11 @@ pub fn confidence(page: &Page) -> Confidence {
         clefs: page.clefs.iter().map(|c| between(c.score, 0.12, 0.45)).collect(),
         clef_changes: page.clef_changes.iter().map(|c| between(c.score, 0.25, 0.6)).collect(),
         meter: page.meter.as_ref().map_or(0.0, |m| between(m.score, 0.33, 0.7)),
+        meter_changes: page
+            .meter_changes
+            .iter()
+            .map(|c| between(c.meter.score, 0.33, 0.7))
+            .collect(),
         accidentals: page.accidentals.iter().map(|a| between(a.score, 0.3, 0.5)).collect(),
         rests: rests.collect(),
         dynamics: page.dynamics.iter().map(|d| between(d.score, 0.5, 0.75)).collect(),

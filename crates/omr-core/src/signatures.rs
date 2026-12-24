@@ -5,6 +5,7 @@
 
 use crate::accidentals::{Accidental, AccidentalKind, best_sign, shapes};
 use crate::barlines::Barline;
+use crate::components::{Component, components};
 use crate::glyphs;
 use crate::samples::Sample;
 use crate::shapes::{Match, Shapes, Symbol, find};
@@ -755,6 +756,66 @@ pub(crate) fn detect_meter_changes(
         }
     }
     out
+}
+
+/// Kind of a time signature written by hand
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum WrittenMeter {
+    /// Two numbers. They look too different from printed ones to tell which.
+    Numbers,
+    Symbol(MeterSymbol),
+}
+
+/// A time signature written by hand between the key signature and the first note of a system, and its places. All staves
+/// have to agree. `taken`: places of notes and rests.
+pub(crate) fn written_meter(
+    staves: &[CleanStaff],
+    system: &System,
+    clefs: &[Clef],
+    keys: &[Accidental],
+    taken: &[(usize, f32)],
+) -> Option<(WrittenMeter, Vec<(usize, [f32; 4])>)> {
+    /// Largest distance from the key signature, in staff spacings
+    const REACH: f32 = 5.0;
+    /// Smallest height of a digit and that of a C with a stroke, in steps
+    const DIGIT: f32 = 2.5;
+    const STROKE: f32 = 5.0;
+    let mut kind = None;
+    let mut places = Vec::new();
+    for i in system.staves.clone() {
+        let staff = &staves[i];
+        let s = staff.spacing;
+        let signs = keys.iter().filter(|a| a.staff == i).map(|a| a.view[2]);
+        let from = signs.fold(clefs[i].end, f32::max) + 0.3 * s;
+        let first = taken.iter().filter(|t| t.0 == i).map(|t| t.1);
+        let to = first.fold(from + REACH * s, f32::min) - 0.7 * s;
+        let step = |y: f32| 2.0 * (staff.step_y(0) - y) / s;
+        let all = components(staff, staff.step_y(6)..staff.step_y(-6));
+        let high = |c: &&Component| step(c.top) - step(c.bottom) >= DIGIT;
+        let own = |c: &&Component| c.left >= from && c.right <= to;
+        let own: Vec<&Component> = all.iter().filter(own).filter(high).collect();
+        let middle = |c: &Component| (step(c.top) + step(c.bottom)) / 2.0;
+        let found = match own[..] {
+            [c] if middle(c).abs() < 1.5 => {
+                let cut = step(c.top) - step(c.bottom) >= STROKE;
+                WrittenMeter::Symbol(if cut { MeterSymbol::Cut } else { MeterSymbol::Common })
+            }
+            [a, b] if a.left < b.right && b.left < a.right => {
+                let (low, high) = (middle(a).min(middle(b)), middle(a).max(middle(b)));
+                (low < -1.5 && high > 0.5).then_some(WrittenMeter::Numbers)?
+            }
+            _ => return None,
+        };
+        if *kind.get_or_insert(found) != found {
+            return None;
+        }
+        let left = own.iter().map(|c| c.left).fold(f32::MAX, f32::min);
+        let right = own.iter().map(|c| c.right).fold(0.0, f32::max);
+        let (x, y) = staff.geometry.to_page((left + right) / 2.0, staff.step_y(0));
+        let zoom = staff.staff.spacing_at(x);
+        places.push((i, [x, y, (right - left) / 2.0 / s * zoom, 2.1 * zoom]));
+    }
+    Some((kind?, places))
 }
 
 fn meter(k: usize) -> (u32, u32, Option<MeterSymbol>) {

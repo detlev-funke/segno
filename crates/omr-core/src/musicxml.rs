@@ -193,6 +193,16 @@ pub(crate) struct Writer<'a> {
     out: String,
 }
 
+/// The usual meter for measures of this length, according to the notes.
+pub(crate) fn usual_meter(page: &Page, length: u32) -> (u32, u32) {
+    let (beats, beat_type, _) = Writer {
+        length,
+        ..Writer::new(page)
+    }
+    .usual_meter();
+    (beats, beat_type)
+}
+
 impl<'a> Writer<'a> {
     fn new(page: &'a Page) -> Self {
         let meter = page.meter.as_ref().map(|m| m.length());
