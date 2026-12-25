@@ -90,12 +90,11 @@ struct Print {
 }
 
 impl Print {
-    fn new(letters: &[Letter], terms: &[String], end: char) -> Print {
-        const EDGE: f32 = 0.35;
+    fn new(letters: &[Letter], terms: &[String], end: char, edge: f32) -> Print {
         const BOLD: f32 = 1.2;
         let used = |l: &&Letter| l.char.is_ascii_alphabetic() || ".,ü".contains(l.char);
         let letters: Vec<Letter> = letters.iter().filter(used).cloned().collect();
-        let letters = printed(&letters, EDGE, BOLD);
+        let letters = printed(&letters, edge, BOLD);
         let needed = |l: &&Letter| l.char == end || terms.iter().any(|t| t.contains(l.char));
         let own: Vec<Letter> = letters.iter().filter(needed).cloned().collect();
         let place = |c: char| own.iter().position(|l| l.char == c);
@@ -260,16 +259,27 @@ struct Reader {
     terms: Vec<String>,
     /// Each font in all styles, prepared when it is needed first
     prints: Vec<OnceCell<Print>>,
+    /// Weight of the neighbors of a pixel, see [`printed`]
+    edge: f32,
+    /// The same with softer letters, for blurred words
+    soft: OnceCell<Box<Reader>>,
 }
 
 impl Reader {
     fn new() -> Reader {
+        const EDGE: f32 = 0.35;
+        Reader::of(EDGE)
+    }
+
+    fn of(edge: f32) -> Reader {
         let all = [TERMS, SMALL, SIMILAR].into_iter().flat_map(str::split_whitespace);
         let fonts = fonts();
         Reader {
             terms: all.flat_map(|t| [t.to_string(), capital(t)]).collect(),
             prints: (0..STYLES * fonts.len()).map(|_| OnceCell::new()).collect(),
             fonts,
+            edge,
+            soft: OnceCell::new(),
         }
     }
 
@@ -283,17 +293,17 @@ impl Reader {
             if style < CAPITALS {
                 let slant = if style == 0 { 0.0 } else { SLANT };
                 let letters: Vec<Letter> = letters.iter().map(|l| slanted(l, slant)).collect();
-                return Print::new(&letters, &self.terms, ',');
+                return Print::new(&letters, &self.terms, ',', self.edge);
             }
             let (voices, between) = (VOICES.split_whitespace(), BETWEEN.split_whitespace());
             let large = letters.iter().filter(|l| !l.char.is_lowercase()).cloned();
             if style == LETTERS {
                 let terms: Vec<String> = INITIALS.split_whitespace().map(str::to_string).collect();
-                return Print::new(&large.collect::<Vec<_>>(), &terms, ',');
+                return Print::new(&large.collect::<Vec<_>>(), &terms, ',', self.edge);
             }
             if style > CAPITALS {
                 let terms: Vec<String> = voices.chain(between).map(str::to_uppercase).collect();
-                return Print::new(&large.collect::<Vec<_>>(), &terms, '.');
+                return Print::new(&large.collect::<Vec<_>>(), &terms, '.', self.edge);
             }
             let small = letters.iter().filter(|l| l.char.is_ascii_uppercase());
             let small = small.map(|l| Letter {
@@ -301,7 +311,7 @@ impl Reader {
                 ..smaller(l, SMALLER)
             });
             let terms: Vec<String> = voices.map(capital).chain(between.map(str::to_string)).collect();
-            Print::new(&large.chain(small).collect::<Vec<_>>(), &terms, '.')
+            Print::new(&large.chain(small).collect::<Vec<_>>(), &terms, '.', self.edge)
         })
     }
 
@@ -336,7 +346,19 @@ impl Reader {
         self.refined(m, words, &best(found)?)
     }
 
+    /// Reads a word. Sharp letters explain nothing of a blurred one. If they do, soft ones are less certain, because they all
+    /// look more alike.
     fn read(&self, m: &Margin, words: &Words) -> Option<Reading> {
+        const SOFT: f32 = 1.0;
+        let own = self.read_with_edge(m, words);
+        if own.as_ref().is_some_and(Reading::is_likely) || !is_blurred(m, words) {
+            return own;
+        }
+        let soft = self.soft.get_or_init(|| Box::new(Reader::of(SOFT)));
+        soft.read_with_edge(m, words).filter(Reading::is_clear).or(own)
+    }
+
+    fn read_with_edge(&self, m: &Margin, words: &Words) -> Option<Reading> {
         /// These are tried first. If they explain nearly nothing, neither do the others.
         const COMMON: [usize; 4] = [1, 9, 3, 11];
         const WORTH_IT: f32 = 0.13;
@@ -479,6 +501,20 @@ impl Reader {
         }
         found
     }
+}
+
+/// Are the edges of the letters so soft that they hardly differ from their surroundings?
+fn is_blurred(m: &Margin, words: &Words) -> bool {
+    const MIN_CONTRAST: f32 = 0.2;
+    let size = Size {
+        capital: 1.25,
+        wide: 1.0,
+        raised: 0.0,
+    };
+    let mut line = cut(m, words, size);
+    let before = line.energy();
+    line.sharpen();
+    line.energy() < MIN_CONTRAST * before
 }
 
 /// A word with its baseline. Letters that touch each other are divided, so that there are enough of them to see its slope.
@@ -1547,6 +1583,46 @@ mod tests {
         for other in ["Chr.", "Oh,", "On.", "both"] {
             assert_eq!(read_line(1, other), Vec::<String>::new(), "{other}");
         }
+    }
+
+    /// Twice the mean of each pixel and its neighbors, and more contrast again
+    fn blurred(mut m: Margin, contrast: f32) -> Margin {
+        for _ in 0..2 {
+            let sharp = m.clone();
+            let pixel = |i: usize| {
+                let (x, y) = ((i % m.width) as i32, (i / m.width) as i32);
+                let around = (-1..=1).flat_map(|v| (-1..=1).map(move |u| (u, v)));
+                around.map(|(u, v)| sharp.at(x + u, y + v)).sum::<f32>() / 9.0
+            };
+            m.ink = (0..m.ink.len()).map(pixel).collect();
+        }
+        m.ink.iter_mut().for_each(|v| *v = (contrast * *v).min(1.0));
+        m
+    }
+
+    #[test]
+    fn reads_blurred_words() {
+        for font in [1, 3] {
+            let word = |m: &Margin| Words::new(&m.blobs()).unwrap();
+            let sharp = print(font, &["cresc."]);
+            assert!(!is_blurred(&sharp, &word(&sharp)));
+            let m = blurred(sharp, 1.5);
+            assert!(is_blurred(&m, &word(&m)));
+            // Sharp letters explain nothing of it.
+            assert!(Reader::new().read_with_edge(&m, &word(&m)).is_none());
+            assert_eq!(read_text(&m), ["cresc."]);
+        }
+    }
+
+    #[test]
+    fn keeps_what_sharp_letters_read() {
+        let m = blurred(print(3, &["cresc."]), 2.0);
+        let words = Words::new(&m.blobs()).unwrap();
+        assert!(is_blurred(&m, &words));
+        let reader = Reader::new();
+        let own = reader.read(&m, &words);
+        assert!(own.is_some_and(|r| r.is_likely() && r.plain() == "cresc."));
+        assert!(reader.soft.get().is_none());
     }
 
     #[test]
