@@ -9,7 +9,7 @@ pages written by hand). The length of the measures is used to check and correct 
 Printed lyrics are read by comparing them with the letters of some free book fonts and assigned to the notes; expect wrong
 letters in small or worn print. Chord symbols above the staves are read in the same way, with English or German names of the
 notes, and written as harmonies. The usual words for tempo and expression, such as "Allegro", "a tempo", "cresc." or "dim. senza rit.",
-are found beside the staves; other words are left out. Grace notes are found with and without a slash. Repeats are read with their first and second
+are found beside the staves, and so are speeds such as "♩ = 60"; other words are left out. Grace notes are found with and without a slash. Repeats are read with their first and second
 endings, segno, coda, D.C., D.S. and Fine, and so are new clefs, keys and time signatures in the middle of a line. Several
 pages become one score: the measures and instruments go on, also if some instruments are not printed in every line, and ties,
 slurs and endings may reach over the end of a line or page. Still missing: handwritten lyrics, chord symbols and words except for "da capo".

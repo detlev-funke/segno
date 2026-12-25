@@ -93,6 +93,9 @@ Goal: recognize printed sheet music directly in the browser and in an app, **wit
 - A term is only right if its letters explain the word nearly as well as any row of letters does, and clearly better than every
   other term. Words like "sotto" only count beside others that they usually stand with
 - What stands within a sentence, a name or a heading is left out: a wrong word is worse than a missing one
+- The same words are printed in the same way everywhere on a page: others that look like a word that was read are the same,
+  even if they cannot be read alone
+- Speeds such as "♩ = 60" are only read as a whole, from the note and the equals sign to the last digit
 
 ### 13. Output
 - Generate MusicXML

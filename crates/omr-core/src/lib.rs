@@ -49,6 +49,7 @@ mod samples;
 mod shapes;
 mod sharpen;
 pub mod signatures;
+mod speed;
 pub mod staff;
 pub mod symbols;
 pub mod systems;

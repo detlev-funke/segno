@@ -272,7 +272,7 @@ impl<T: Clone> Vocabulary<T> {
 }
 
 /// How a text is printed.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Size {
     /// Height of capital letters compared with small ones
     pub capital: f32,

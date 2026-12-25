@@ -3,13 +3,15 @@
 
 use crate::barlines::{Barline, measure_index};
 use crate::letters::{Fits, Font, Hit, Letter, Texts, fonts, printed, read, read_as};
-use crate::margin::{Blob, Margin};
+use crate::margin::{Blob, INK, Margin};
 use crate::recognize::Page;
+use crate::speed::{Signs, Speed, speeds as speeds_on};
 use crate::staff::Staff;
 use crate::symbols::CleanStaff;
 use crate::words::{Size, Words, cut, slanted};
 use image::GrayImage;
 use serde::{Deserialize, Serialize};
+use std::cell::OnceCell;
 
 /// Words for the musicians, with the center and half the size of their box on the page.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -93,6 +95,8 @@ struct Reading {
     /// The same for the second best term, and for the best row of any letters
     other: f32,
     free: f32,
+    /// The second best term
+    second: String,
     print: usize,
     size: Size,
 }
@@ -111,16 +115,23 @@ impl Reading {
         self.score * self.share().min(1.0).powi(2)
     }
 
+    /// Terms that differ in a letter explain nearly as much. Those with the same meaning are compared less strictly.
+    fn is_distinct(&self, most: f32) -> bool {
+        const SAME_MEANING: [&str; 2] = ["leggiero", "leggero"];
+        let known = SAME_MEANING.contains(&self.plain().as_str()) && SAME_MEANING.contains(&self.second.as_str());
+        self.other <= if known { 0.98 } else { most } * self.score
+    }
+
     /// Another word is explained better by other letters, and one that is hardly explained can be anything.
     fn is_clear(&self) -> bool {
         // Anything is explained by one letter.
         let least = if self.plain().chars().count() == 1 { 0.4 } else { 0.24 };
-        self.score >= least && self.share() >= 0.88 && self.other <= 0.88 * self.score
+        self.score >= least && self.share() >= 0.88 && self.is_distinct(0.88)
     }
 
     /// The same for words that are expected, because they stand between others or in the other staves as well
     fn is_likely(&self) -> bool {
-        self.score >= 0.2 && self.share() >= 0.72 && self.other <= 0.97 * self.score
+        self.score >= 0.2 && self.share() >= 0.72 && self.is_distinct(0.97)
     }
 
     fn is_small(&self) -> bool {
@@ -135,8 +146,18 @@ impl Reading {
     }
 }
 
+/// Which readings are needed. All of them have to explain at least this share of the ink.
+#[derive(Clone, Copy)]
+enum Wanted {
+    Best(f32),
+    All(f32),
+}
+
 struct Reader {
-    prints: Vec<Print>,
+    fonts: Vec<Vec<Letter>>,
+    terms: Vec<String>,
+    /// The upright fonts and then the slanted ones, each prepared when it is needed first
+    prints: Vec<OnceCell<Print>>,
 }
 
 impl Reader {
@@ -147,23 +168,31 @@ impl Reader {
             out
         };
         let all = TERMS.split_whitespace().chain(SMALL.split_whitespace());
-        let terms: Vec<String> = all.flat_map(|t| [t.to_string(), capital(t)]).collect();
         let fonts = fonts();
-        // Such words are often slanted.
-        let slant = |a: f32| {
-            fonts
-                .iter()
-                .map(move |f| f.iter().map(|l| slanted(l, a)).collect::<Vec<Letter>>())
-        };
-        let prints = [0.0, 0.2].into_iter().flat_map(slant);
         Reader {
-            prints: prints.map(|l| Print::new(&l, &terms)).collect(),
+            terms: all.flat_map(|t| [t.to_string(), capital(t)]).collect(),
+            prints: (0..2 * fonts.len()).map(|_| OnceCell::new()).collect(),
+            fonts,
         }
+    }
+
+    fn print(&self, k: usize) -> &Print {
+        // Such words are often slanted.
+        const SLANT: f32 = 0.2;
+        self.prints[k].get_or_init(|| {
+            let letters = &self.fonts[k % self.fonts.len()];
+            let slant = if k < self.fonts.len() { 0.0 } else { SLANT };
+            Print::new(
+                &letters.iter().map(|l| slanted(l, slant)).collect::<Vec<_>>(),
+                &self.terms,
+            )
+        })
     }
 
     fn read(&self, m: &Margin, words: &Words) -> Option<Reading> {
         /// These are tried first. If they explain nearly nothing, neither do the others.
-        const COMMON: [usize; 4] = [1, 3, 9, 11];
+        const COMMON: [usize; 4] = [1, 9, 3, 11];
+        const WORTH_IT: f32 = 0.13;
         const HOPELESS: f32 = 0.2;
         const HOPELESS_SHARE: f32 = 0.48;
         /// So many fonts are compared more exactly.
@@ -171,18 +200,30 @@ impl Reader {
         /// Height of the highest letter compared with an `x`: words like "senza", with a `t`, with a tall letter, and with
         /// one that reaches below the line as well
         const SIZES: [f32; 5] = [1.0, 1.25, 1.45, 1.65, 1.95];
-        let words = &words.clone().straight();
+        /// A slanted f is even higher.
+        const HIGHEST: f32 = 2.2;
+        let words = &level(m, words);
         let usual = |capital: f32| Size {
             capital,
             wide: 1.0,
             raised: 0.0,
         };
-        let mut first = self.best(m, words, &SIZES.map(usual), |f| COMMON.contains(&f))?;
+        let mut sizes = SIZES.map(usual).to_vec();
+        if words.height() > 1.7 * m.spacing && words.letters.len() > 2 {
+            sizes.push(usual(HIGHEST));
+        }
+        // An upright one and a slanted one show whether it is worth it.
+        let mut common = self.all(m, words, &sizes, |f| COMMON[..2].contains(&f), Wanted::Best(WORTH_IT));
+        let size = best(common.clone())?.size.capital;
+        sizes.retain(|s| (s.capital - size).abs() < 0.35);
+        common.extend(self.all(m, words, &sizes, |f| COMMON[2..].contains(&f), Wanted::Best(WORTH_IT)));
+        let mut first = best(common)?;
         first.free = self.free(m, words, &first);
         if first.score < HOPELESS || first.share() < HOPELESS_SHARE {
             return None;
         }
-        let mut found = self.all(m, words, &[first.size], |_| true);
+        let least = 0.6 * first.score;
+        let mut found = self.all(m, words, &[first.size], |_| true, Wanted::All(least));
         found.push(first);
         found.sort_by(|a, b| b.score.total_cmp(&a.score));
         let text = found[0].plain();
@@ -193,76 +234,95 @@ impl Reader {
                 prints.push(r);
             }
         }
-        let better = |a: &Reading, b: &Reading| a.quality().total_cmp(&b.quality());
-        prints.iter().filter_map(|p| self.refined(m, words, p)).max_by(better)
+        let mut chosen: Option<Reading> = None;
+        for p in &prints {
+            let Some(new) = self.refined(m, words, p) else { continue };
+            // Others are hardly better, or it is another word.
+            let enough = new.share() > 0.97 && new.score > 0.3 && new.is_clear() || new.share() < 0.55;
+            if chosen.as_ref().is_none_or(|c| new.quality() > c.quality()) {
+                chosen = Some(new);
+            }
+            if enough {
+                break;
+            }
+        }
+        chosen
     }
 
     /// The same print in nearly the same size
     fn refined(&self, m: &Margin, words: &Words, first: &Reading) -> Option<Reading> {
         /// Changes the size by so much.
         type Step = (f32, fn(&mut Size, f32));
+        let least = 0.5 * first.score;
+        let read = |size: Size| self.all(m, words, &[size], |f| f == first.print, Wanted::All(least));
         let mut size = first.size;
-        let mut best = None;
+        let mut same = read(size);
+        let mut chosen = None;
         let steps: [Step; 3] = [
             (0.08, |s, d| s.capital += d),
             (0.08, |s, d| s.wide += d),
             (0.7, |s, d| s.raised += d),
         ];
         for (step, change) in steps {
-            let near = [-step, 0.0, step].map(|d| {
+            let near = |d: f32| {
                 let mut near = size;
                 change(&mut near, d);
-                near
-            });
-            let found = self.best(m, words, &near, |f| f == first.print)?;
-            size = found.size;
-            best = Some(found);
+                (near, read(near))
+            };
+            let mut all = [near(-step), (size, same), near(step)];
+            let found = best(all.iter().flat_map(|a| &a.1).cloned().collect())?;
+            let own = all.iter_mut().find(|a| a.0 == found.size).expect("one of these");
+            (size, same) = (own.0, std::mem::take(&mut own.1));
+            chosen = Some(found);
         }
-        let mut best = best?;
-        best.free = self.free(m, words, &best);
-        Some(best)
+        let mut chosen = chosen?;
+        chosen.free = self.free(m, words, &chosen);
+        Some(chosen)
     }
 
     /// Share of the ink that any letters explain
     fn free(&self, m: &Margin, words: &Words, r: &Reading) -> f32 {
-        let font = &self.prints[r.print].font;
+        let font = &self.print(r.print).font;
         let mut line = cut(m, words, r.size);
         line.sharpen();
         read(&line, font, &Fits::new(&line, font, 0)).0 / line.energy().max(1.0)
     }
 
-    /// The best reading, compared with the best other term
-    fn best(&self, m: &Margin, words: &Words, sizes: &[Size], prints: impl Fn(usize) -> bool) -> Option<Reading> {
-        let mut found = self.all(m, words, sizes, prints);
-        found.sort_by(|a, b| b.score.total_cmp(&a.score));
-        let own = found.first()?.plain();
-        // An l is as high as an L. Headings begin with a capital.
-        let capital = |r: &Reading| r.text.starts_with(char::is_uppercase);
-        let least = 0.97 * found[0].score;
-        let first = found
-            .iter()
-            .position(|r| r.score >= least && r.plain() == own && capital(r));
-        let other = found.iter().find(|r| r.plain() != own).map_or(0.0, |r| r.score);
-        let mut best = found.swap_remove(first.unwrap_or(0));
-        best.other = other;
-        Some(best)
-    }
-
-    fn all(&self, m: &Margin, words: &Words, sizes: &[Size], prints: impl Fn(usize) -> bool) -> Vec<Reading> {
+    /// The terms that explain most in each size and print
+    fn all(
+        &self,
+        m: &Margin,
+        words: &Words,
+        sizes: &[Size],
+        prints: impl Fn(usize) -> bool,
+        wanted: Wanted,
+    ) -> Vec<Reading> {
         let mut found: Vec<Reading> = Vec::new();
+        let (mut least, count) = match wanted {
+            Wanted::Best(least) => (least, 1),
+            Wanted::All(least) => (least, 3),
+        };
         for &size in sizes {
             let mut line = cut(m, words, size);
             line.sharpen();
             let energy = line.energy().max(1.0);
-            for (k, p) in self.prints.iter().enumerate().filter(|p| prints(p.0)) {
+            for k in (0..self.prints.len()).filter(|k| prints(*k)) {
+                let p = self.print(k);
                 let fits = Fits::new(&line, &p.font, 0);
-                let least = 0.1 * energy;
-                for (gain, hits) in read_as(&line, &p.font, &fits, &p.terms, p.comma, 3, least) {
+                if fits.most() <= least * energy {
+                    continue;
+                }
+                for (gain, hits) in read_as(&line, &p.font, &fits, &p.terms, p.comma, count, least * energy) {
+                    let score = gain / energy;
+                    if let Wanted::Best(_) = wanted {
+                        least = least.max(score);
+                    }
                     found.push(Reading {
                         text: p.text(&hits),
-                        score: gain / energy,
+                        score,
                         other: 0.0,
                         free: 0.0,
+                        second: String::new(),
                         print: k,
                         size,
                     });
@@ -271,6 +331,46 @@ impl Reader {
         }
         found
     }
+}
+
+/// A word with its baseline. Letters that touch each other are divided, so that there are enough of them to see its slope.
+fn level(m: &Margin, words: &Words) -> Words {
+    let height = words.height();
+    let divided = |b: &Blob| {
+        let n = (b.width() / (0.9 * height)).round().max(1.0) as usize;
+        let column = |k: usize| b.x0 + (b.x1 - b.x0) * k / n;
+        let piece = |k: usize| {
+            let (x0, x1) = (column(k), column(k + 1));
+            let ink = |y: &usize| (x0..x1).any(|x| m.at(x as i32, *y as i32) >= INK);
+            let y0 = (b.y0..b.y1).find(ink)?;
+            let y1 = (b.y0..b.y1).rfind(ink)? + 1;
+            Some(Blob { x0, x1, y0, y1 })
+        };
+        let pieces: Vec<Blob> = (0..n).filter_map(piece).collect();
+        if n > 2 { pieces } else { vec![*b] }
+    };
+    let letters: Vec<Blob> = words.letters.iter().flat_map(divided).collect();
+    Words::new(&letters).unwrap_or_else(|| words.clone()).straight()
+}
+
+/// Terms that explain so much of what the best one does are as good.
+const SAME: f32 = 0.97;
+
+/// The best reading, compared with the best other term
+fn best(mut found: Vec<Reading>) -> Option<Reading> {
+    found.sort_by(|a, b| b.score.total_cmp(&a.score));
+    let own = found.first()?.plain();
+    // An l is as high as an L. Headings begin with a capital.
+    let capital = |r: &Reading| r.text.starts_with(char::is_uppercase);
+    let least = SAME * found[0].score;
+    let first = found
+        .iter()
+        .position(|r| r.score >= least && r.plain() == own && capital(r));
+    let other = found.iter().find(|r| r.plain() != own);
+    let (other, second) = other.map_or((0.0, String::new()), |r| (r.score, r.plain()));
+    let mut best = found.swap_remove(first.unwrap_or(0));
+    (best.other, best.second) = (other, second);
+    Some(best)
 }
 
 /// The words on the paper around the staves. `page`: everything else that was found there
@@ -293,15 +393,25 @@ pub(crate) fn detect_directions(level: &GrayImage, views: &[CleanStaff], page: &
     let reader = Reader::new();
     let margins: Vec<&(usize, Margin)> = above.iter().chain(&below).collect();
     let mut found: Vec<TextLine> = Vec::new();
+    let mut blobs: Vec<Vec<Blob>> = Vec::new();
+    let mut speeds: Vec<(usize, Speed)> = Vec::new();
+    let signs = OnceCell::new();
     for (k, (lower, m)) in margins.iter().enumerate() {
         let s = m.spacing;
-        let blobs = m.blobs().into_iter().filter(|b| {
+        let all = m.blobs();
+        speeds.extend(
+            speeds_on(m, &all, || signs.get_or_init(Signs::new))
+                .into_iter()
+                .map(|p| (k, p)),
+        );
+        let left = all.into_iter().filter(|b| {
             let (x, y) = m.to_page(views, (b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0);
             let size = b.height().max(b.width());
             b.height() < 3.0 * s && b.width() < 8.0 * s && size > 0.12 * s && !is_known(page, x, y)
         });
         let system = systems.iter().position(|y| y.staves.contains(lower));
-        for line in lines(&blobs.collect::<Vec<_>>(), s) {
+        blobs.push(left.collect());
+        for line in lines(&blobs[k], s) {
             found.push(TextLine {
                 margin: k,
                 system: system.unwrap_or(systems.len()),
@@ -342,40 +452,68 @@ pub(crate) fn detect_directions(level: &GrayImage, views: &[CleanStaff], page: &
             }
         }
     }
-    let mut out: Vec<Direction> = Vec::new();
+    let mut read: Vec<(usize, Phrase)> = Vec::new();
     for l in &found {
-        // `lower`: the staff below this paper
-        let (lower, m) = margins[l.margin];
-        for (text, all, score) in phrases(l, m.spacing) {
-            let (x0, y0) = m.to_page(views, all.x0 as f32, all.y0 as f32);
-            let (x1, y1) = m.to_page(views, all.x1 as f32, all.y1 as f32);
-            let (x, y) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-            let distance = |i: usize, t: f32| {
-                let staff = &views[i].staff;
-                (y - staff.y_at(t, x)).abs() / staff.spacing_at(x)
-            };
-            let from_top = (*lower < views.len()).then(|| distance(*lower, -2.0));
-            let from_bottom = lower.checked_sub(1).map(|i| distance(i, 2.0));
-            let is_below = match (from_bottom, from_top) {
-                (Some(a), Some(b)) => a < b,
-                (_, b) => b.is_none(),
-            };
-            let new = Direction {
-                staff: if is_below { lower - 1 } else { *lower },
-                text,
-                x,
-                y,
-                half_width: (x1 - x0) / 2.0,
-                half_height: (y1 - y0) / 2.0,
-                score,
-                manual: false,
-            };
-            // It was also seen from the other staff.
-            match out.iter_mut().find(|o| o.contains(x, y) || new.contains(o.x, o.y)) {
-                Some(o) if o.text.len() < new.text.len() => *o = new,
-                Some(_) => {}
-                None => out.push(new),
+        read.extend(
+            phrases(l, margins[l.margin].1.spacing)
+                .into_iter()
+                .map(|p| (l.margin, p)),
+        );
+    }
+    let paper: Vec<(&Margin, &[Blob])> = margins
+        .iter()
+        .map(|m| &m.1)
+        .zip(blobs.iter().map(Vec::as_slice))
+        .collect();
+    const LIKE: f32 = 0.78;
+    read.extend(repeated(&read, &found, &paper, LIKE));
+    read.extend(frequent(&read, &found, &paper));
+    for (k, speed) in speeds {
+        // "Adagio (♩ = 60)"
+        let before = |p: &&mut (usize, Phrase)| {
+            let near = p.1.1.x0 < speed.all.x0 && beside(&p.1.1, &speed.all) < 3.5 * paper[k].0.spacing;
+            p.0 == k && near
+        };
+        match read.iter_mut().find(before) {
+            Some((_, (text, all, _))) => {
+                *text = format!("{text} {}", speed.text);
+                *all = all.with(speed.all);
             }
+            None => read.push((k, (speed.text, speed.all, speed.score))),
+        }
+    }
+    let mut out: Vec<Direction> = Vec::new();
+    for (margin, (text, all, score)) in read {
+        // `lower`: the staff below this paper
+        let (lower, m) = margins[margin];
+        let (x0, y0) = m.to_page(views, all.x0 as f32, all.y0 as f32);
+        let (x1, y1) = m.to_page(views, all.x1 as f32, all.y1 as f32);
+        let (x, y) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        let distance = |i: usize, t: f32| {
+            let staff = &views[i].staff;
+            (y - staff.y_at(t, x)).abs() / staff.spacing_at(x)
+        };
+        let from_top = (*lower < views.len()).then(|| distance(*lower, -2.0));
+        let from_bottom = lower.checked_sub(1).map(|i| distance(i, 2.0));
+        let is_below = match (from_bottom, from_top) {
+            (Some(a), Some(b)) => a < b,
+            (_, b) => b.is_none(),
+        };
+        let new = Direction {
+            staff: if is_below { lower - 1 } else { *lower },
+            text,
+            x,
+            y,
+            half_width: (x1 - x0) / 2.0,
+            half_height: (y1 - y0) / 2.0,
+            score,
+            manual: false,
+        };
+        // It was also seen from the other staff.
+        match out.iter_mut().find(|o| o.contains(x, y) || new.contains(o.x, o.y)) {
+            Some(o) if o.text.len() < new.text.len() => *o = new,
+            Some(_) => {}
+            None => out.push(new),
         }
     }
     out.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
@@ -383,17 +521,21 @@ pub(crate) fn detect_directions(level: &GrayImage, views: &[CleanStaff], page: &
 }
 
 /// Line of text on the paper of a margin
+#[derive(Clone)]
 struct TextLine {
     margin: usize,
     system: usize,
     parts: Vec<Part>,
 }
 
+#[derive(Clone)]
 struct Part {
     words: Words,
     reading: Option<Reading>,
     /// Is it one of the terms?
     clear: bool,
+    /// So little ink in such a large box is rather a slur.
+    is_curve: bool,
 }
 
 /// Does the ink at this place belong to something else?
@@ -422,7 +564,20 @@ fn parts(reader: &Reader, m: &Margin, line: &[Words]) -> Vec<Part> {
     // Headings are larger.
     let small = |w: &Words, r: &Reading| (0.6..1.4).contains(&(w.height() / s / r.size.capital));
     let read = |w: &Words| reader.read(m, w).filter(|r| small(w, r));
+    let is_curve = |w: &Words| {
+        const LONG: f32 = 4.0;
+        const HEIGHT: f32 = 1.6;
+        const INK: f32 = 0.35;
+        let largest = w.letters.iter().max_by_key(|b| b.x1 - b.x0);
+        let flat = |b: &&Blob| b.width() > LONG * s && b.height() < HEIGHT * s;
+        let curve = largest.filter(flat).filter(|b| b.width() > 0.8 * w.all.width());
+        curve.is_some_and(|b| {
+            let ink = |y: usize| (b.x0..b.x1).map(move |x| m.at(x as i32, y as i32)).sum::<f32>();
+            (b.y0..b.y1).map(ink).sum::<f32>() < INK * b.width() * b.height()
+        })
+    };
     let new = |words: Words, reading: Option<Reading>| Part {
+        is_curve: is_curve(&words),
         clear: reading.as_ref().is_some_and(Reading::is_clear),
         words,
         reading,
@@ -491,7 +646,191 @@ impl Part {
 }
 
 /// Terms beside each other, with the box around them and their score
-fn phrases(line: &TextLine, s: f32) -> Vec<(String, Blob, f32)> {
+type Phrase = (String, Blob, f32);
+
+/// The same words are printed in the same way everywhere on a page. Some of them are hard to read, but they look like
+/// those that were read. `paper`: each margin with the ink that belongs to nothing else
+///
+/// `least`: how much they have to look like each other.
+fn repeated(
+    read: &[(usize, Phrase)],
+    lines: &[TextLine],
+    paper: &[(&Margin, &[Blob])],
+    least: f32,
+) -> Vec<(usize, Phrase)> {
+    /// So many different prints of the same words are compared.
+    const PRINTS: usize = 2;
+    const MIN_WIDTH: f32 = 2.2;
+    let mut best: Vec<&(usize, Phrase)> = read.iter().collect();
+    best.sort_by(|a, b| b.1.2.total_cmp(&a.1.2));
+    let mut prints: Vec<(&Phrase, Look)> = Vec::new();
+    for (k, phrase) in best {
+        let m = paper[*k].0;
+        let same = prints.iter().filter(|p| p.0.0 == phrase.0).count();
+        if same < PRINTS && phrase.1.width() > MIN_WIDTH * m.spacing {
+            prints.push((phrase, Look::new(m, &phrase.1)));
+        }
+    }
+    let mut out: Vec<(usize, Phrase)> = Vec::new();
+    for (k, (m, blobs)) in paper.iter().enumerate() {
+        let s = m.spacing;
+        for (phrase, print) in &prints {
+            for b in blobs.iter() {
+                let (x, y) = (b.x0 as i32, b.y1 as i32);
+                let (like, place) = print.find(m, (x + print.dx, y + print.dy));
+                if like < least {
+                    continue;
+                }
+                let all = print.at(place);
+                let taken = |p: &&(usize, Phrase)| p.0 == k && beside(&p.1.1, &all) < 0.0;
+                if read.iter().chain(&out).any(|p| taken(&p)) {
+                    continue;
+                }
+                // Beside other words, it can have another meaning.
+                let parts = lines.iter().filter(|l| l.margin == k).flat_map(|l| &l.parts);
+                let other = |p: &Part| {
+                    let gap = beside(&p.words.all, &all);
+                    let w = &p.words;
+                    let is_word =
+                        !p.clear && !p.is_curve && w.all.width() > 1.2 * s && (0.6..2.2).contains(&(w.height() / s));
+                    // It can also be the middle of a longer word.
+                    let (left, right) = (all.x0 as f32 - w.all.x0 as f32, w.all.x1 as f32 - all.x1 as f32);
+                    let longer = is_word && gap < 0.0 && left.max(right) > s;
+                    let near = !p.is_curve && (0.0..0.32 * s).contains(&gap);
+                    longer || near || is_word && (0.0..1.5 * s).contains(&gap)
+                };
+                if !{ parts }.any(other) {
+                    out.push((k, (phrase.0.clone(), all, phrase.2 * like)));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A term that is not certain, but printed several times: that is no coincidence.
+fn frequent(read: &[(usize, Phrase)], lines: &[TextLine], paper: &[(&Margin, &[Blob])]) -> Vec<(usize, Phrase)> {
+    /// So many others of them
+    const COUNT: usize = 2;
+    const LIKE: f32 = 0.74;
+    let probable = |p: &&Part| {
+        let reading = p.reading.as_ref().filter(|_| !p.clear);
+        reading.is_some_and(|r| r.is_likely() && !r.is_small() && r.share() > 0.8 && r.other < 0.7 * r.score)
+    };
+    for l in lines {
+        for (k, p) in l.parts.iter().enumerate().filter(|p| probable(&p.1)) {
+            // It would have to stand alone, not within a sentence.
+            let mut line = l.clone();
+            line.parts[k].clear = true;
+            let alone = phrases(&line, paper[l.margin].0.spacing);
+            let Some(own) = alone.into_iter().find(|a| a.1 == p.words.all) else {
+                continue;
+            };
+            if read.iter().any(|r| r.1.0 == own.0) {
+                continue;
+            }
+            let own = (l.margin, own);
+            let others = repeated(std::slice::from_ref(&own), lines, paper, LIKE);
+            if others.len() >= COUNT {
+                return [own].into_iter().chain(others).collect();
+            }
+        }
+    }
+    Vec::new()
+}
+
+/// Distance between two boxes on the same line, negative if they overlap. Those on other lines are far away.
+fn beside(a: &Blob, b: &Blob) -> f32 {
+    let both = a.y1.min(b.y1) as f32 - a.y0.max(b.y0) as f32;
+    if both < 0.3 * a.height().min(b.height()) {
+        return f32::MAX;
+    }
+    a.x0.max(b.x0) as f32 - a.x1.min(b.x1) as f32
+}
+
+/// What some words look like on the page.
+struct Look {
+    width: usize,
+    height: usize,
+    /// Mean 0 and sum of squares 1
+    values: Vec<f32>,
+    /// From the lower left corner of the first letter to the upper left one of the picture
+    dx: i32,
+    dy: i32,
+}
+
+impl Look {
+    /// White paper around the ink
+    const EDGE: usize = 1;
+
+    fn new(m: &Margin, all: &Blob) -> Look {
+        let (x0, y0) = (all.x0 as i32 - Self::EDGE as i32, all.y0 as i32 - Self::EDGE as i32);
+        let width = all.x1 - all.x0 + 2 * Self::EDGE;
+        let height = all.y1 - all.y0 + 2 * Self::EDGE;
+        let pixel = |i: usize| m.at(x0 + (i % width) as i32, y0 + (i / width) as i32);
+        let mut values: Vec<f32> = (0..width * height).map(pixel).collect();
+        let mean = values.iter().sum::<f32>() / values.len() as f32;
+        values.iter_mut().for_each(|v| *v -= mean);
+        let norm = values.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
+        values.iter_mut().for_each(|v| *v /= norm);
+        let first = m.blobs_in(*all).into_iter().find(|b| b.height() > 0.4 * all.height());
+        let first = first.unwrap_or(*all);
+        Look {
+            width,
+            height,
+            values,
+            dx: x0 - first.x0 as i32,
+            dy: y0 - first.y1 as i32,
+        }
+    }
+
+    /// The box around the ink if the picture is here
+    fn at(&self, (x, y): (i32, i32)) -> Blob {
+        let edge = Self::EDGE as i32;
+        let place = |v: i32| v.max(0) as usize;
+        Blob {
+            x0: place(x + edge),
+            x1: place(x + self.width as i32 - edge),
+            y0: place(y + edge),
+            y1: place(y + self.height as i32 - edge),
+        }
+    }
+
+    /// 1 if it is the same picture, about 0 for others. `step`: only each second pixel and so on
+    fn likeness(&self, m: &Margin, (x, y): (i32, i32), step: usize) -> f32 {
+        let (mut sum, mut squares, mut both, mut norm, mut n) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        for v in (0..self.height).step_by(step) {
+            for u in (0..self.width).step_by(step) {
+                let (ink, own) = (m.at(x + u as i32, y + v as i32), self.values[v * self.width + u]);
+                sum += ink;
+                squares += ink * ink;
+                both += ink * own;
+                norm += own * own;
+                n += 1.0;
+            }
+        }
+        both / ((squares - sum * sum / n).max(1e-6) * norm).sqrt()
+    }
+
+    /// The best place near this one, and how much it looks like the picture there
+    fn find(&self, m: &Margin, (x, y): (i32, i32)) -> (f32, (i32, i32)) {
+        const PROMISING: f32 = 0.4;
+        let best = |places: &mut dyn Iterator<Item = (i32, i32)>, step: usize| {
+            let all = places.map(|p| (self.likeness(m, p, step), p));
+            all.max_by(|a, b| a.0.total_cmp(&b.0)).expect("some places")
+        };
+        let around = |(x, y): (i32, i32), by: [i32; 3]| by.into_iter().flat_map(move |v| by.map(|u| (x + u, y + v)));
+        let rough = best(&mut around((x, y), [-2, 0, 2]), 2);
+        if rough.0 < PROMISING {
+            return rough;
+        }
+        let near = best(&mut around(rough.1, [-1, 0, 1]), 1);
+        best(&mut around(near.1, [-1, 0, 1]), 1)
+    }
+}
+
+/// The terms of a line that can stand alone or beside each other
+fn phrases(line: &TextLine, s: f32) -> Vec<Phrase> {
     let parts = &line.parts;
     let mut out = Vec::new();
     let mut k = 0;
@@ -503,7 +842,7 @@ fn phrases(line: &TextLine, s: f32) -> Vec<(String, Blob, f32)> {
         // Beside other words, it is more likely part of a sentence. Only the speed often stands behind it.
         let is_word = |p: &&Part| {
             let w = &p.words;
-            !p.clear && w.letters.len() > 1 && w.all.width() > 1.2 * s && w.height() > 0.6 * s
+            !p.clear && !p.is_curve && w.letters.len() > 1 && w.all.width() > 1.2 * s && w.height() > 0.6 * s
         };
         let sure = readings
             .iter()
@@ -609,24 +948,89 @@ fn lines(blobs: &[Blob], s: f32) -> Vec<Vec<Words>> {
 mod tests {
     use super::*;
 
-    /// Prints a line of text at a staff spacing as large as an `x`, and reads it.
-    fn read_line(font: usize, text: &str) -> Vec<String> {
-        const SPACING: usize = 12;
-        const BASELINE: i32 = 30;
-        let (width, height) = (1200, 42);
+    const SPACING: usize = 12;
+
+    /// Paper with lines of text at a staff spacing as large as an `x`
+    fn print(font: usize, texts: &[&str]) -> Margin {
+        const HEIGHT: usize = 42;
+        const BASELINE: usize = 30;
+        let (width, height) = (1200, HEIGHT * texts.len());
         let mut ink = vec![0.0f32; width * height];
         let letters = &fonts()[font];
-        let mut x = 6;
-        for c in text.chars() {
-            let Some(l) = letters.iter().find(|l| l.char == c) else {
-                x += SPACING / 2;
-                continue;
-            };
-            for (i, v) in l.ink.iter().enumerate() {
-                let y = BASELINE - l.top + (i / l.width) as i32;
-                ink[y as usize * width + x + i % l.width] = *v;
+        for (n, text) in texts.iter().enumerate() {
+            let mut x = 6;
+            for c in text.chars() {
+                let Some(l) = letters.iter().find(|l| l.char == c) else {
+                    x += SPACING / 2;
+                    continue;
+                };
+                for (i, v) in l.ink.iter().enumerate() {
+                    let y = (n * HEIGHT + BASELINE) as i32 - l.top + (i / l.width) as i32;
+                    ink[y as usize * width + x + i % l.width] = *v;
+                }
+                x += l.width + 1;
             }
-            x += l.width + 1;
+        }
+        Margin {
+            staff: 0,
+            top: 0.0,
+            width,
+            height,
+            ink,
+            spacing: SPACING as f32,
+            is_cut: false,
+        }
+    }
+
+    fn text_lines(m: &Margin) -> Vec<TextLine> {
+        let reader = Reader::new();
+        let all = lines(&m.blobs(), m.spacing);
+        let line = |l: &Vec<Words>| TextLine {
+            margin: 0,
+            system: 0,
+            parts: parts(&reader, m, l),
+        };
+        all.iter().map(line).collect()
+    }
+
+    fn read_line(font: usize, text: &str) -> Vec<String> {
+        let m = print(font, &[text]);
+        let read = text_lines(&m);
+        read.iter()
+            .flat_map(|l| phrases(l, m.spacing))
+            .map(|(text, ..)| text)
+            .collect()
+    }
+
+    #[test]
+    fn the_same_print_is_the_same_word() {
+        let m = print(3, &["cresc.", "cresc.", "dim.", "poco cresc."]);
+        let read = text_lines(&m);
+        let first = phrases(&read[0], m.spacing).remove(0);
+        assert_eq!(first.0, "cresc.");
+        let blobs = m.blobs();
+        // The other lines were hard to read. Beside an unknown word, it can have another meaning.
+        let unknown: Vec<TextLine> = read
+            .into_iter()
+            .map(|mut l| {
+                l.parts.iter_mut().for_each(|p| (p.clear, p.reading) = (false, None));
+                l
+            })
+            .collect();
+        let found = repeated(&[(0, first.clone())], &unknown, &[(&m, &blobs)], 0.78);
+        assert_eq!(found.len(), 1);
+        let (_, (text, all, _)) = &found[0];
+        assert!(text == "cresc." && (all.width() - first.1.width()).abs() < 3.0);
+        assert!((42..84).contains(&all.y0));
+    }
+
+    #[test]
+    fn slope_of_joined_letters() {
+        // A long bar that falls by one pixel in ten
+        let (width, height) = (120, 60);
+        let mut ink = vec![0.0; width * height];
+        for x in 6..100 {
+            (20 + x / 10..32 + x / 10).for_each(|y| ink[y * width + x] = 1.0);
         }
         let m = Margin {
             staff: 0,
@@ -637,17 +1041,9 @@ mod tests {
             spacing: SPACING as f32,
             is_cut: false,
         };
-        let reader = Reader::new();
-        let lines = lines(&m.blobs(), m.spacing);
-        let read = lines.iter().flat_map(|l| {
-            let line = TextLine {
-                margin: 0,
-                system: 0,
-                parts: parts(&reader, &m, l),
-            };
-            phrases(&line, m.spacing)
-        });
-        read.map(|(text, ..)| text).collect()
+        let one = Words::new(&m.blobs()).unwrap();
+        assert_eq!(one.letters.len(), 1);
+        assert!(level(&m, &one).height() < 0.8 * one.height());
     }
 
     #[test]

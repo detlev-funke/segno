@@ -332,15 +332,18 @@ pub struct Font {
 impl Font {
     /// For given texts, where it does not matter which letters often follow each other.
     pub fn without_prices(letters: Vec<Letter>) -> Font {
-        let mut font = Font::new(letters);
-        for prices in [&mut font.follows, &mut font.first, &mut font.last] {
-            prices.fill(0.0);
+        let n = letters.len();
+        Font {
+            shared: Font::shared(&letters),
+            follows: vec![0.0; n * n],
+            first: vec![0.0; n],
+            last: vec![0.0; n],
+            letters,
         }
-        font
     }
 
-    pub fn new(letters: Vec<Letter>) -> Font {
-        let shared = std::array::from_fn(|o| {
+    fn shared(letters: &[Letter]) -> [Vec<f32>; OVERLAP] {
+        std::array::from_fn(|o| {
             letters
                 .iter()
                 .flat_map(|a| {
@@ -349,7 +352,11 @@ impl Font {
                         .map(move |b| if b.initial { 0.0 } else { shared(a, b, o + 1) })
                 })
                 .collect()
-        });
+        })
+    }
+
+    pub fn new(letters: Vec<Letter>) -> Font {
+        let shared = Font::shared(&letters);
         let language = Language::new();
         let known: Vec<(char, usize)> = letters.iter().map(|l| (l.char, class(l.char))).collect();
         let price = |a: Option<usize>, b: Option<usize>| language.price(a.map(|a| known[a]), b.map(|b| known[b]));
@@ -857,6 +864,11 @@ impl Fits {
             right[x] = best.fold(right[x + 1], f32::max);
         }
         Fits { gains, right }
+    }
+
+    /// No row of letters gains more.
+    pub fn most(&self) -> f32 {
+        self.right[0]
     }
 }
 
