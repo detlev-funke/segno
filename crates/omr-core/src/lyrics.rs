@@ -53,7 +53,8 @@ impl Piece {
 const INK: f32 = 0.45;
 
 impl Strip {
-    fn new(level: &GrayImage, views: &[CleanStaff], staff: usize, taken: &[[f32; 4]]) -> Option<Strip> {
+    /// Strip below a staff. `whole`: down to the next staff, even if it is far away.
+    fn new(level: &GrayImage, views: &[CleanStaff], staff: usize, whole: bool, taken: &[[f32; 4]]) -> Option<Strip> {
         // Three or four verses fit in between, even if no other staff follows.
         const MAX_HEIGHT: f32 = 13.0;
         let view = &views[staff];
@@ -65,7 +66,12 @@ impl Strip {
             let above = ends.map(|x| g.from_page(x, n.staff.y_at(-2.0, x)).1);
             above.into_iter().fold(f32::MAX, f32::min) - 0.3 * s
         });
-        let end = next.unwrap_or(f32::MAX).min(bottom + MAX_HEIGHT * s);
+        let last = bottom + MAX_HEIGHT * s;
+        let end = match next {
+            Some(next) if whole => next,
+            Some(next) => next.min(last),
+            None => last,
+        };
         // Letters are at most so high, in staff spacings, also if a `g` touches an `h`.
         const MAX_LETTER: f32 = 3.0;
         Strip::between(level, view, staff, (top, end), taken, MAX_LETTER)
@@ -484,9 +490,25 @@ pub(crate) fn read_text(
         return Text::default();
     }
     let mut strips: Vec<Strip> = (0..views.len())
-        .filter_map(|i| Strip::new(level, views, i, &taken(views, i, heads, known, curves, chords)))
+        .filter_map(|i| Strip::new(level, views, i, false, &taken(views, i, heads, known, curves, chords)))
         .collect();
     let s = views[0].spacing;
+    let small = x_height(&strips, s);
+    for strip in &mut strips {
+        let i = strip.staff;
+        let inside = systems
+            .iter()
+            .any(|s| s.staves.contains(&i) && s.staves.contains(&(i + 1)));
+        let next = next_verse(&baselines(strip, small));
+        if inside && let Some((at, room)) = next.filter(|(at, _)| *at > strip.height as f32) {
+            let taken = taken(views, i, heads, known, curves, chords);
+            let whole = Strip::new(level, views, i, true, &taken);
+            let found = |w: &Strip| baselines(w, small).iter().any(|b| (b - at).abs() < room);
+            if let Some(whole) = whole.filter(found) {
+                *strip = whole;
+            }
+        }
+    }
     darken(&mut strips);
     let x = x_height(&strips, s);
     let sung = Notes::new(views, heads, curves);
@@ -1069,6 +1091,13 @@ fn x_height(strips: &[Strip], s: f32) -> f32 {
     small.map_or(most, |r| most / r)
 }
 
+/// Where another verse would be below these lines if they are verses, and how exactly that is known.
+fn next_verse(lines: &[f32]) -> Option<(f32, f32)> {
+    let [.., a, b, c] = lines else { return None };
+    let (above, below, room) = (b - a, c - b, 0.2 * (c - b));
+    ((above - below).abs() < room).then_some((c + below, room))
+}
+
 /// The baselines of the text lines of a strip from top to bottom.
 fn baselines(strip: &Strip, x: f32) -> Vec<f32> {
     /// Letters that stand on the baseline.
@@ -1289,6 +1318,14 @@ mod tests {
         assert!(!is_direction(&["la", "la", "la"], false));
         // "in tem-po-re"
         assert!(!is_direction(&["in", "tempo", "re"], true));
+    }
+
+    #[test]
+    fn many_verses_go_on() {
+        assert_eq!(next_verse(&[20.0, 50.0, 85.0, 120.0]).map(|n| n.0), Some(155.0));
+        // Other text follows.
+        assert_eq!(next_verse(&[50.0, 85.0, 145.0]), None);
+        assert_eq!(next_verse(&[85.0, 120.0]), None);
     }
 
     #[test]
