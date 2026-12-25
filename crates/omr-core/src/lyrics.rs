@@ -28,6 +28,8 @@ pub(crate) struct Strip {
     /// Number of the piece that a pixel belongs to, from 1; 0 = none.
     pub(crate) owner: Vec<u32>,
     pub(crate) pieces: Vec<Piece>,
+    /// Ink that is as large as letters, but that known symbols seem to cover, with its pixels
+    covered: Vec<(Piece, Vec<usize>)>,
 }
 
 /// Connected ink, as columns and rows of the strip; the ends are exclusive.
@@ -115,6 +117,7 @@ impl Strip {
             ink: coverage(&image, s),
             owner: vec![0; width * height],
             pieces: Vec::new(),
+            covered: Vec::new(),
         };
         out.find_pieces(s, taken, highest);
         Some(out)
@@ -171,18 +174,24 @@ impl Strip {
                 let covered = area.iter().filter(|&&i| hidden[i]).count() as f32 / area.len() as f32;
                 let (width, height) = (p.width() / s, p.height() / s);
                 // Letters can touch each other, but long thin strokes are something else.
-                let letter = covered < 0.3
-                    && height < highest
+                let letter = height < highest
                     && width < 6.0
                     && (width < 1.2 || height > 0.35)
                     && area.len() as f32 > 0.01 * s * s;
-                if letter {
+                if letter && covered < 0.3 {
                     area.iter().for_each(|&i| self.owner[i] = p.id);
                     self.pieces.push(p);
+                } else if letter {
+                    self.covered.push((p, area));
                 }
             }
         }
-        // The soft edges belong to the letters as well.
+        self.add_edges(1);
+    }
+
+    /// The soft edges belong to the letters as well. `first`: number of the first piece without its edges.
+    fn add_edges(&mut self, first: u32) {
+        let (w, h) = (self.width, self.height);
         let near = |i: usize| {
             let (x, y) = (i % w, i / w);
             let mut around = (y.saturating_sub(1)..(y + 2).min(h))
@@ -190,9 +199,39 @@ impl Strip {
             if self.owner[i] > 0 || self.ink[i] <= 0.0 {
                 return self.owner[i];
             }
-            around.find(|&j| self.owner[j] > 0).map_or(0, |j| self.owner[j])
+            around.find(|&j| self.owner[j] >= first).map_or(0, |j| self.owner[j])
         };
         self.owner = (0..w * h).map(near).collect();
+    }
+
+    /// Finds letters again that a symbol covers, because a stem that ends just above an `l` seems to go on in it: they stand
+    /// on a baseline, directly beside another letter. `x`: height of the small letters.
+    fn uncover(&mut self, baselines: &[f32], x: f32) {
+        /// Largest gap between two letters, in x-heights
+        const NEAR: f32 = 0.22;
+        /// Letters on a baseline that is certainly one of the lyrics. Directions are shorter.
+        const MIN_LETTERS: usize = 8;
+        let on = |p: &Piece, b: f32| (p.y1 as f32 - b).abs() <= 0.15 * x && (0.8 * x..1.8 * x).contains(&p.height());
+        let long = |b: &&f32| self.pieces.iter().filter(|p| on(p, **b)).count() >= MIN_LETTERS;
+        let baselines: Vec<f32> = baselines.iter().filter(long).copied().collect();
+        let first = self.pieces.len() as u32 + 1;
+        for (mut p, area) in std::mem::take(&mut self.covered) {
+            let beside = |o: &Piece, b: f32| {
+                let gap = o.x0.max(p.x0) as f32 - o.x1.min(p.x1) as f32;
+                on(o, b) && (0.0..NEAR * x).contains(&gap)
+            };
+            let found = p.y0 > 0
+                && p.width() < 1.8 * x
+                && baselines
+                    .iter()
+                    .any(|&b| on(&p, b) && self.pieces.iter().any(|o| beside(o, b)));
+            if found {
+                p.id = self.pieces.len() as u32 + 1;
+                area.iter().for_each(|&i| self.owner[i] = p.id);
+                self.pieces.push(p);
+            }
+        }
+        self.add_edges(first);
     }
 
     /// The next piece, with these pixels.
@@ -446,6 +485,13 @@ impl Chunk {
         2 * self.text.chars().filter(|c| c.is_alphabetic()).count() >= self.text.chars().count()
     }
 
+    /// Do its letters explain hardly any ink compared with the `usual` share? Then the text is no reading, for example at the
+    /// name of an instrument in another font. Of one or two letters, this says little.
+    fn is_guess(&self, usual: f32) -> bool {
+        const MIN_SHARE: f32 = 0.27;
+        !self.hyphen && self.text.chars().count() > 2 && self.score < MIN_SHARE * usual
+    }
+
     /// The word "I", an exclamation mark or no letter at all
     pub(crate) fn is_stroke(&self) -> bool {
         matches!(self.text.trim_matches(|c: char| !c.is_alphabetic()), "l" | "I")
@@ -564,6 +610,10 @@ pub(crate) fn read_text(
     let lines: Vec<(usize, f32)> = (0..strips.len())
         .flat_map(|i| baselines(&strips[i], x).into_iter().map(move |b| (i, b)))
         .collect();
+    for (i, strip) in strips.iter_mut().enumerate() {
+        let own: Vec<f32> = lines.iter().filter(|l| l.0 == i).map(|l| l.1).collect();
+        strip.uncover(&own, x);
+    }
     let gap = word_gap(lines.iter().map(|&(i, b)| on_line(&strips[i], b, x)), x);
     let row = |&(strip, baseline): &(usize, f32)| Row {
         strip,
@@ -641,7 +691,8 @@ pub(crate) fn read_text(
             let to_next = |mut range: Range<usize>| {
                 // The number of the verse or of the measure
                 range.start += usize::from(range.start == 0 && near[0].is_none() && is_label(words[0]));
-                let words = words[range.clone()].iter().zip(&ends[range]).map(|(c, e)| Word {
+                let spots = words[range.clone()].iter().zip(&ends[range]);
+                let words = spots.filter(|(c, _)| !c.is_guess(typical)).map(|(c, e)| Word {
                     x0: e.0,
                     x1: e.1,
                     ..word(c)
@@ -679,7 +730,8 @@ pub(crate) fn read_text(
         }
         // The number of the verse, also in brackets
         let number = usize::from(places[0].is_none() && is_label(words[0]));
-        let words = joined(words[number..].iter().map(word).collect(), 0.7 * x);
+        let words = words[number..].iter().filter(|c| !c.is_guess(typical));
+        let words = joined(words.map(word).collect(), 0.7 * x);
         if !words.is_empty() {
             lines.push(TextLine {
                 staff,
@@ -1326,6 +1378,7 @@ mod tests {
             height: 60,
             ink: Vec::new(),
             owner: Vec::new(),
+            covered: Vec::new(),
             pieces: edges.iter().enumerate().map(piece).collect(),
         }
     }
@@ -1437,6 +1490,7 @@ mod tests {
                 ink: (0..width * rows).map(|i| f32::from(inside(i))).collect(),
                 owner: (0..width * rows).map(|i| u32::from(inside(i))).collect(),
                 pieces: Vec::new(),
+                covered: Vec::new(),
             };
             strip.attached_hyphen(&piece, baseline as f32, 20.0)
         };
@@ -1445,6 +1499,60 @@ mod tests {
         assert_eq!(start(4, 4, 10), None);
         assert_eq!(start(10, 4, 2), None);
         assert_eq!(start(10, 12, 10), None);
+    }
+
+    #[test]
+    fn covered_letters_come_back_beside_others() {
+        // Small letters with their left edges, and one that a stem covers: left edge, top and bottom above the baseline
+        let found = |letters: &[usize], (x0, top, bottom): (usize, usize, usize)| {
+            let piece = |x0: usize, top: usize, bottom: usize, id: usize| Piece {
+                x0,
+                x1: x0 + 10,
+                y0: 50 - top,
+                y1: 50 - bottom,
+                id: id as u32,
+            };
+            let mut strip = strip(&[]);
+            (strip.width, strip.height) = (400, 60);
+            strip.ink = vec![0.0; 400 * 60];
+            strip.owner = vec![0; 400 * 60];
+            strip.pieces = letters
+                .iter()
+                .enumerate()
+                .map(|(i, &x)| piece(x, 20, 0, i + 1))
+                .collect();
+            let covered = piece(x0, top, bottom, 0);
+            strip.covered = vec![(covered, vec![(50 - top) * 400 + x0])];
+            strip.uncover(&[50.0], 20.0);
+            assert_eq!(
+                strip.owner.contains(&(letters.len() as u32 + 1)),
+                strip.pieces.len() > letters.len()
+            );
+            strip.pieces.len() > letters.len()
+        };
+        let line: Vec<usize> = (1..10).map(|i| 30 * i).collect();
+        // The first letter of a word
+        assert!(found(&line, (17, 28, 0)));
+        // Far from the others, not on the baseline, and from the upper edge like a real stem
+        assert!(!found(&line, (290, 28, 0)));
+        assert!(!found(&line, (17, 34, 6)));
+        assert!(!found(&line, (17, 50, 0)));
+        // A few letters are no line of lyrics.
+        assert!(!found(&line[..3], (17, 28, 0)));
+    }
+
+    #[test]
+    fn text_that_explains_hardly_any_ink_is_a_guess() {
+        let guess = |text: &str, score: f32| {
+            let word = Chunk {
+                score,
+                ..chunk(text, 0.0, 10.0)
+            };
+            word.is_guess(0.7)
+        };
+        assert!(guess("Lit!", 0.1));
+        // Blurred words fit badly as well, and so do single letters.
+        assert!(!guess("Lit!", 0.25) && !guess("Lit!", 0.7) && !guess("a", 0.1));
     }
 
     #[test]

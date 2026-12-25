@@ -12,11 +12,17 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// Paper beside a chunk, in x-heights.
 const MARGIN: f32 = 0.35;
 
+/// How the letters are printed: number of the font, width, edge and thickness, see [`printed`], and x-height
+type Print = (usize, f32, f32, f32, f32);
+
 /// Reads all chunks: first finds the font, then learns the shapes of the letters from the page. `x` is the x-height,
 /// `sung` the notes of each staff with the staff spacing.
 pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[usize], sung: (&[Vec<Sung>], f32)) {
     /// Chunks that decide on the font.
     const SAMPLES: usize = 14;
+    /// Edge and widths of the letters that are tried first, see [`Print`]
+    const FIRST_EDGE: f32 = 0.4;
+    const WIDTHS: [f32; 4] = [0.72, 0.82, 0.92, 1.03];
     let cut = |r: &Row, c: &Chunk, x: f32| cut(&strips[r.strip], r, c, x);
     // With a hyphen that touches the last letter
     let width = |(r, c): &(&Row, &Chunk)| {
@@ -57,7 +63,7 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
     };
     // The width matters more than the font.
     let make = |f: usize, width: f32, edge: f32, bold: f32| printed(&stretched(&all[f], width), edge, bold);
-    let mut best = (f32::MIN, (0, 1.0, 0.2, 1.25, x));
+    let mut best: (f32, Print) = (f32::MIN, (0, 1.0, 0.2, 1.25, x));
     // Small letters decide, which saves time.
     let small = |mut letters: Vec<Letter>| {
         letters.retain(|l| l.char.is_ascii_lowercase() || ".,!".contains(l.char));
@@ -67,35 +73,48 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
     let x = 0.95 * x;
     // Every second sample is enough for a first choice.
     for f in 0..all.len() {
-        for width in [0.72, 0.82, 0.92, 1.03] {
-            let score = explained(&Font::new(small(make(f, width, 0.4, 1.25))), x, 2);
+        for width in WIDTHS {
+            let score = explained(&Font::new(small(make(f, width, FIRST_EDGE, 1.25))), x, 2);
             if score > best.0 {
-                best = (score, (f, width, 0.4, 1.25, x));
+                best = (score, (f, width, FIRST_EDGE, 1.25, x));
             }
         }
     }
     let mut now = best.1;
     best.0 = explained(&Font::new(small(make(now.0, now.1, now.2, now.3))), x, 1);
-    let mut attempt = |f: usize, width: f32, edge: f32, bold: f32, x: f32| {
+    let mut attempt = |best: &mut (f32, Print), new: Print| {
+        let (f, width, edge, bold, x) = new;
         let score = explained(&Font::new(small(make(f, width, edge, bold))), x, 1);
         if score > best.0 {
-            best = (score, (f, width, edge, bold, x));
+            *best = (score, new);
         }
         best.1
     };
     // Letters that touch each other can be taken for higher ones.
     for height in [0.74, 0.83, 0.93, 1.07, 1.16] {
-        now = attempt(now.0, now.1, now.2, now.3, height * x);
+        now = attempt(&mut best, (now.0, now.1, now.2, now.3, height * x));
     }
     for f in 0..all.len() {
-        now = attempt(f, now.1, now.2, now.3, now.4);
+        now = attempt(&mut best, (f, now.1, now.2, now.3, now.4));
     }
     for (edge, bold) in [(0.2, 1.0), (0.2, 1.3), (0.4, 1.0), (0.4, 1.6), (0.7, 1.3), (0.7, 1.7)] {
-        now = attempt(now.0, now.1, edge, bold, now.4);
+        now = attempt(&mut best, (now.0, now.1, edge, bold, now.4));
+    }
+    // In blurred print, another font can fit better than the one that was best with sharp edges, with a width of its own.
+    if now.2 > FIRST_EDGE {
+        let mut other = (0.0, now);
+        for f in 0..all.len() {
+            for width in WIDTHS {
+                attempt(&mut other, (f, width, now.2, now.3, now.4));
+            }
+        }
+        if clearly_better(other.0, best.0) {
+            (best, now) = (other, other.1);
+        }
     }
     for step in [0.08, 0.04] {
         for (dw, dx) in [(step, 0.0), (-step, 0.0), (0.0, step), (0.0, -step)] {
-            now = attempt(now.0, now.1 * (1.0 + dw), now.2, now.3, now.4 * (1.0 + dx));
+            now = attempt(&mut best, (now.0, now.1 * (1.0 + dw), now.2, now.3, now.4 * (1.0 + dx)));
         }
     }
     let (f, width, edge, bold, x) = now;
@@ -113,6 +132,11 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
     let known = Known::new();
     learn(strips, rows, x, system, (shapes, &level), &known, Some(sung));
     read_italics(strips, rows, x, system, &all, (f, width), &known);
+}
+
+/// Is another font better than the one that was chosen already, and not only by chance? The samples are few.
+fn clearly_better(score: f32, chosen: f32) -> bool {
+    score > 1.035 * chosen
 }
 
 /// Reads the words again that the font of the page hardly explains if they are printed in italics, like many refrains.
@@ -1226,6 +1250,12 @@ mod tests {
             3
         );
         assert_eq!(known.bonus("led", false), Known::BONUS);
+    }
+
+    #[test]
+    fn another_font_has_to_be_clearly_better() {
+        assert!(clearly_better(5.5, 5.0));
+        assert!(!clearly_better(5.1, 5.0) && !clearly_better(4.0, 5.0));
     }
 
     #[test]
