@@ -1445,7 +1445,7 @@ fn take_mark(strip: &Strip, pieces: &mut Vec<Piece>, baseline: f32, x: f32) -> O
     const WIDE: f32 = 0.55;
     const ASIDE: f32 = 0.25;
     /// Space in front of a mark that looks a bit like a letter, in x-heights
-    const APART: f32 = 0.25;
+    const APART: f32 = 0.4;
     /// Share of the ink of a comma that is below the baseline, see `mark_behind`, and gray of the paper
     const COMMA: f32 = 0.1;
     const PAPER: f32 = 0.04;
@@ -1529,9 +1529,12 @@ fn joined_mark(strip: &Strip, p: &Piece, baseline: f32, x: f32) -> Option<char> 
     }
     let own = |y: usize| {
         let row = y * strip.width;
-        (row + p.x0..row + p.x1)
+        let ink: Vec<usize> = (row + p.x0..row + p.x1)
             .filter(|&i| strip.owner[i] == p.id && strip.ink[i] >= INK)
-            .count()
+            .collect();
+        // The arms of a "y" have a gap between them.
+        let whole = ink.last().zip(ink.first()).is_none_or(|(b, a)| b - a < ink.len());
+        if whole { ink.len() } else { 0 }
     };
     let rows: Vec<usize> = (p.y0..p.y1).map(own).collect();
     // Between both parts, which is just above the dot below
@@ -1911,6 +1914,17 @@ mod tests {
                 dot.clone()
             ]),
             "word?"
+        );
+        // A "y"
+        assert_eq!(
+            read(&[
+                (64..67, 30..38),
+                (71..74, 30..38),
+                (66..72, 36..40),
+                (68..70, 40..46),
+                (64..70, 46..58)
+            ]),
+            "word"
         );
         // Its parts touch each other in one place.
         assert_eq!(read(&[stroke.clone(), (57..58, 42..45), dot]), "word!");
