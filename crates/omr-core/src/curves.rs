@@ -90,6 +90,8 @@ const FLAT: f32 = 0.5;
 /// Ties of old prints, and their slurs from the first to the last note under a beam: they are often hidden by a staff line
 /// in part.
 const FLAT_ARCH: (f32, f32) = (0.09, 0.012);
+/// Least height of the arch of long slurs in old prints that can be followed without gaps
+const LONG_ARCH: f32 = 0.28;
 /// Farthest place of the first note of a line, after clef, key and meter.
 const FIRST: f32 = 16.0;
 /// Slurs from a grace note to its main note are short and thus flatter.
@@ -98,6 +100,8 @@ const GRACE_ARCH: (f32, f32) = (0.07, 0.025);
 const MIN_ONE_SIDED: f32 = 0.9;
 /// Largest total distance of both ends from their notes.
 const MAX_COST: f32 = 2.2;
+/// The same for a short curve in old prints of which only one end is visible.
+const MAX_OPEN_COST: f32 = 1.5;
 /// By hand, curves are drawn flatter and farther from the notes.
 const WRITTEN_ARCH: (f32, f32) = (0.08, 0.025);
 const WRITTEN_COST: f32 = 3.2;
@@ -918,6 +922,12 @@ fn join_over_beams(all: &mut Vec<Stroke>, taken: &Taken, s: f32) {
     }
 }
 
+/// Long, smooth and without the gaps of a line through letters
+fn long_and_whole(a: &Stroke, s: f32) -> bool {
+    let length = a.last().0 - a.first().0;
+    length > 6.0 * s && a.points.len() as f32 > 0.8 * length && smooth(a) < 0.08 * s
+}
+
 /// Whether the arc begins below a grace note.
 fn at_grace(a: &Stroke, taken: &Taken, s: f32) -> bool {
     let below = |g: &(f32, f32)| {
@@ -1187,11 +1197,16 @@ fn arcs(view: &CleanStaff, taken: &Taken) -> Vec<Stroke> {
             false if taken.old => FLAT_ARCH,
             false => MIN_ARCH,
         };
+        let flat = if taken.old && long_and_whole(a, s) {
+            LONG_ARCH
+        } else {
+            FLAT
+        };
         length >= MIN_LENGTH * s
             && !ledger_line(view, a)
             && arch
                 >= (if cut(a) { HALF_ARCH.min(min_arch.0) } else { min_arch.0 } * s)
-                    .max((min_arch.1 * length).min(FLAT * s))
+                    .max((min_arch.1 * length).min(flat * s))
             && a.one_sided() > MIN_ONE_SIDED
             && smooth(a) < 0.2 * s
     });
@@ -1476,6 +1491,7 @@ enum End {
 }
 
 /// Arc with the notes it connects.
+#[derive(Clone)]
 struct Found {
     staff: usize,
     arc: Stroke,
@@ -1519,9 +1535,10 @@ pub fn detect_curves(
         };
         let is_flat = |a: &Stroke, s: f32| {
             let length = a.last().0 - a.first().0;
+            let flat = if long_and_whole(a, s) { LONG_ARCH } else { FLAT };
             known.old
                 && !at_grace(a, &taken, s)
-                && a.arch().abs() < (MIN_ARCH.0 * s).max((MIN_ARCH.1 * length).min(FLAT * s))
+                && a.arch().abs() < (MIN_ARCH.0 * s).max((MIN_ARCH.1 * length).min(flat * s))
         };
         let all_arcs = arcs(view, &taken);
         if known.old {
@@ -1540,10 +1557,8 @@ pub fn detect_curves(
         // How bent an uncertain one has to be: long ones are flat, but without the gaps of a line
         // through letters.
         let bend = |a: &Stroke| {
-            let long = known.old && a.last().0 - a.first().0 > 6.0 * view.spacing;
-            let whole = a.points.len() as f32 > 0.8 * (a.last().0 - a.first().0);
-            if long && whole && smooth(a) < 0.08 * view.spacing {
-                0.28
+            if known.old && long_and_whole(a, view.spacing) {
+                LONG_ARCH
             } else {
                 0.4
             }
@@ -1557,6 +1572,12 @@ pub fn detect_curves(
             .filter(|f| {
                 let bent = f.arc.arch().abs() > bend(&f.arc) * view.spacing;
                 f.cost <= MAX_COST || view.written || bent || is_tie(f)
+            })
+            // Only one end of a curve from another page tells that it is one. That end has to be close to its note.
+            .filter(|f| {
+                let open = f.from == End::Open || f.to == End::Open;
+                let short = f.arc.last().0 - f.arc.first().0 < 5.0 * view.spacing;
+                !(known.old && open && short) || f.cost <= MAX_OPEN_COST
             })
             .filter(|f| !is_flat(&f.arc, view.spacing) || taken.over_beam(&f.arc, view.spacing) || is_tie(f))
             .collect();
@@ -1581,21 +1602,8 @@ pub fn detect_curves(
             let s = view.spacing;
             let bent = |a: &Stroke| known.old && a.arch().abs() > 0.35 * s && a.last().0 - a.first().0 > 5.0 * s;
             own.retain(|f| bent(&f.arc) || !on_beam(&f.arc, view, &beams));
-            // The beam with the slur of the same notes beside it is none itself.
-            let slurs: Vec<(Stroke, bool, End, End)> =
-                own.iter().map(|f| (f.arc.clone(), f.above, f.from, f.to)).collect();
-            own.retain(|f| {
-                let (a, b) = (f.arc.first().0, f.arc.last().0);
-                let middle = |a: &Stroke| a.points[a.points.len() / 2].1;
-                let slur = |(o, above, from, to): &(Stroke, bool, End, End)| {
-                    let common = b.min(o.last().0) - a.max(o.first().0);
-                    let outside = (middle(&f.arc) - middle(o)) * if *above { 1.0 } else { -1.0 };
-                    let over_it = *above == f.above && common > 0.7 * (b - a) && (0.5 * s..3.0 * s).contains(&outside);
-                    let other_side = *above != f.above && *from == f.from && *to == f.to;
-                    (over_it || other_side) && share_on_beam(o, view, &beams) < 0.2
-                };
-                !known.old || share_on_beam(&f.arc, view, &beams) < 0.4 || !slurs.iter().any(slur)
-            });
+            let all = own.clone();
+            own.retain(|f| !(known.old && is_beam_beside_slur(f, &all, view, &beams)));
         }
         if view.is_coarse() {
             own.retain(|f| {
@@ -1610,6 +1618,26 @@ pub fn detect_curves(
             for (arc, certain) in dashed_arcs(view, &taken) {
                 let found = connect(view, staff, &all[staff], arc, false, true);
                 dashed.extend(found.map(|f| (Found { dashed: true, ..f }, certain)));
+            }
+        }
+        if known.old {
+            let s = view.spacing;
+            let tie = |f: &Found| lined.iter().any(|t| t.staff == staff && overlap(&t.arc, &f.arc, s));
+            let lying = slurs_on_line(view, &taken, staff, &all[staff]);
+            for (f, round) in lying.into_iter().filter(|l| !tie(&l.0)) {
+                // Its own ends are certain if both of them are visible, while the other way of following a curve can lose
+                // its way along the line.
+                let (a, b) = (f.arc.first().0, f.arc.last().0);
+                let same = |o: &Found| {
+                    let common = b.min(o.arc.last().0) - a.max(o.arc.first().0);
+                    o.above == f.above && common > 0.5 * (b - a) && overlap(&o.arc, &f.arc, s)
+                };
+                if round {
+                    own.retain(|o| !same(o));
+                }
+                if !own.iter().any(same) {
+                    own.push(f);
+                }
             }
         }
         let graces = grace_slurs(view, &taken, staff, &all[staff], &mut own);
@@ -1740,6 +1768,21 @@ fn on_bracket(f: &Found, chords: &[Chord], heads: &[NoteHead], s: f32) -> bool {
 /// Beams drawn by hand can be as thin as curves.
 fn on_beam(arc: &Stroke, view: &CleanStaff, beams: &[Beam]) -> bool {
     share_on_beam(arc, view, beams) > 0.7
+}
+
+/// The beam with the slur of the same notes beside it is none itself.
+fn is_beam_beside_slur(f: &Found, all: &[Found], view: &CleanStaff, beams: &[Beam]) -> bool {
+    let s = view.spacing;
+    let (a, b) = (f.arc.first().0, f.arc.last().0);
+    let middle = |a: &Stroke| a.points[a.points.len() / 2].1;
+    let slur = |o: &Found| {
+        let common = b.min(o.arc.last().0) - a.max(o.arc.first().0);
+        let outside = (middle(&f.arc) - middle(&o.arc)) * if o.above { 1.0 } else { -1.0 };
+        let over_it = o.above == f.above && common > 0.7 * (b - a) && (0.5 * s..3.0 * s).contains(&outside);
+        let other_side = o.above != f.above && o.from == f.from && o.to == f.to;
+        (over_it || other_side) && share_on_beam(&o.arc, view, beams) < 0.2
+    };
+    share_on_beam(&f.arc, view, beams) >= 0.4 && all.iter().any(slur)
 }
 
 fn share_on_beam(arc: &Stroke, view: &CleanStaff, beams: &[Beam]) -> f32 {
@@ -2189,6 +2232,20 @@ fn ties_on_line(view: &CleanStaff, staff: usize, chords: &[Chord], heads: &[Note
 /// lower staff.
 fn over_two_staves(views: &[CleanStaff], chords: &[Vec<Chord>], staff: usize, arc: &Stroke) -> Option<Curve> {
     let s = views[staff].spacing;
+    let slur = |from: usize, to: usize| Curve {
+        staff,
+        kind: CurveKind::Slur,
+        above: true,
+        from,
+        to,
+        parts: vec![on_page(&views[staff], arc)],
+        score: 0.5,
+        manual: false,
+        dashed: false,
+    };
+    if let Some((from, to)) = over_group_below(views, chords, staff, arc) {
+        return Some(slur(from, to));
+    }
     if arc.arch() > -0.6 * s || arc.last().0 - arc.first().0 < 10.0 * s {
         return None;
     }
@@ -2210,17 +2267,161 @@ fn over_two_staves(views: &[CleanStaff], chords: &[Vec<Chord>], staff: usize, ar
     };
     let from = nearest(arc.first(), -0.8..0.8, 1.0)?;
     let to = nearest(arc.last(), -0.8..2.4, 1.0)?;
-    (from.1 > staff && to.1 > staff).then(|| Curve {
-        staff,
-        kind: CurveKind::Slur,
-        above: true,
-        from: from.2,
-        to: to.2,
-        parts: vec![on_page(&views[staff], arc)],
-        score: 0.5,
-        manual: false,
-        dashed: false,
-    })
+    (from.1 > staff && to.1 > staff).then(|| slur(from.2, to.2))
+}
+
+/// The first and the last note under a beam of the staff below, if the arc spans just this beam. High notes of that staff
+/// have their slurs in the view of the staff above.
+fn over_group_below(views: &[CleanStaff], chords: &[Vec<Chord>], staff: usize, arc: &Stroke) -> Option<(usize, usize)> {
+    if arc.arch() >= 0.0 {
+        return None;
+    }
+    let (from, to) = (arc.first(), arc.last());
+    let (below, all) = (&views[staff + 1], &chords[staff + 1]);
+    let close = |p: (f32, f32), chord: &Chord| {
+        let (x, y) = views[staff].geometry.to_page(p.0, p.1);
+        let unit = views[staff].staff.spacing_at(x);
+        let tip = chord.tip.filter(|_| chord.stem == Some(StemDirection::Up));
+        tip.is_some_and(|t| {
+            let t = below.geometry.to_page(t.0, t.1);
+            (x - t.0).abs() < 0.8 * unit && (0.3 * unit..2.4 * unit).contains(&(t.1 - y))
+        })
+    };
+    let spans = |g: &&Vec<usize>| close(from, &all[g[0]]) && close(to, &all[g[g.len() - 1]]);
+    let group = groups(all).into_iter().find(|g| spans(&g))?;
+    let outer = |i: usize| all[i].heads[all[i].heads.len() - 1];
+    Some((outer(group[0]), outer(group[group.len() - 1])))
+}
+
+/// Slurs of old prints that lie on the outer line of a staff for the most part: between two neighboring notes, or from the
+/// first to the last note under a beam. The line hides them, but not their ink outside of the staff, and mostly at least one
+/// of their ends crosses the line. Each comes with whether both of them do.
+fn slurs_on_line(view: &CleanStaff, taken: &Taken, staff: usize, chords: &[Chord]) -> Vec<(Found, bool)> {
+    /// Least length of the part outside of the staff
+    const MIN_OUTSIDE: f32 = 1.7;
+    /// Longest end inside of the staff
+    const MAX_END: f32 = 1.6;
+    let s = view.spacing;
+    let cover = &view.cover;
+    let ink = |x: usize, y: f32| y >= 0.0 && cover.known(y as usize) && cover.at(x, y as usize) >= 0.5;
+    let groups = groups(chords);
+    let mut out = Vec::new();
+    for (line, side) in [(0, -1.0), (LINES - 1, 1.0)] {
+        let (y0, above) = (view.geometry.line_y(line), side < 0.0);
+        if y0 - 1.5 * s < 0.0 || y0 + 1.5 * s >= cover.height() as f32 {
+            continue;
+        }
+        let center = |x: usize, from: f32, to: f32| {
+            let rows = ((from * s) as i32..=(to * s) as i32).map(|d| y0 + side * d as f32);
+            let dark: Vec<f32> = rows.filter(|&y| ink(x, y) && !taken.contains((x as f32, y))).collect();
+            (!dark.is_empty()).then(|| dark.iter().sum::<f32>() / dark.len() as f32)
+        };
+        let outside = |x: usize| center(x, 0.2, 0.7);
+        let mut x = 0;
+        while x < cover.width() {
+            if outside(x).is_none() {
+                x += 1;
+                continue;
+            }
+            let start = x;
+            let mut end = x;
+            while x < cover.width() && x - end <= (0.6 * s) as usize {
+                if outside(x).is_some() {
+                    end = x;
+                }
+                x += 1;
+            }
+            if ((end - start) as f32) < MIN_OUTSIDE * s {
+                continue;
+            }
+            // Letters and beams reach farther up.
+            let high = (start..=end).filter(|&x| center(x, 0.95, 1.3).is_some()).count();
+            if high as f32 > 0.1 * (end - start) as f32 {
+                continue;
+            }
+            let middle: Vec<(f32, f32)> = (start..=end)
+                .filter_map(|x| Some((x as f32 + 0.5, outside(x)?)))
+                .collect();
+            // The ends cross the line and come closer to the notes.
+            let follow = |from: usize, step: i32| {
+                let mut points = Vec::new();
+                let (mut x, mut missed) = (from as i32, 0);
+                while (x - from as i32).abs() as f32 <= MAX_END * s && missed <= (0.7 * s) as i32 {
+                    x += step;
+                    if !(0..cover.width() as i32).contains(&x) {
+                        break;
+                    }
+                    match center(x as usize, -0.5, -0.15) {
+                        Some(y) => {
+                            points.push((x as f32 + 0.5, y));
+                            missed = 0;
+                        }
+                        None => missed += 1,
+                    }
+                }
+                points
+            };
+            let (left, right) = (follow(start, -1), follow(end, 1));
+            let crosses = |end: &[(f32, f32)]| end.len() as f32 >= 0.25 * s;
+            let (bent, round) = (crosses(&left) || crosses(&right), crosses(&left) && crosses(&right));
+            let mut points: Vec<(f32, f32)> = left.into_iter().rev().chain(middle).collect();
+            points.extend(right);
+            let arc = Stroke { points };
+            let on_beam = |[l, r]: &[(f32, f32); 2]| {
+                let level = |p: &&(f32, f32)| {
+                    let y = l.1 + (p.0 - l.0) / (r.0 - l.0).max(1.0) * (r.1 - l.1);
+                    (l.0 - 0.5 * s..r.0 + 0.5 * s).contains(&p.0) && (y - p.1).abs() < 0.6 * s
+                };
+                arc.points.iter().filter(level).count() as f32 > 0.3 * arc.points.len() as f32
+            };
+            // With a slur outside of the staff, the beam itself is inside.
+            let beam = (start..=end).filter(|&x| center(x, -0.8, -0.3).is_some()).count();
+            let beside = round && beam as f32 > 0.7 * (end - start) as f32;
+            if !beside && taken.beams.iter().any(on_beam) {
+                continue;
+            }
+            let (a, b) = (arc.first().0, arc.last().0);
+            let mut best: Option<(f32, usize, usize)> = None;
+            let mut consider = |i: usize, j: usize, p: f32, q: f32| {
+                let (before, after) = ((a - p) / s, (q - b) / s);
+                let cost = before.abs() + after.abs();
+                if before > -0.5 && before < 1.6 && after > -0.5 && after < 1.2 && best.is_none_or(|b| cost < b.0) {
+                    best = Some((cost, i, j));
+                }
+            };
+            for g in &groups {
+                let (i, j) = (g[0], g[g.len() - 1]);
+                let ours = |c: &Chord| above == (c.stem == Some(StemDirection::Up));
+                if let Some((l, r)) = chords[i]
+                    .tip
+                    .zip(chords[j].tip)
+                    .filter(|_| ours(&chords[i]) && ours(&chords[j]))
+                {
+                    consider(i, j, l.0, r.0);
+                }
+            }
+            for (i, c) in chords.iter().enumerate().filter(|(_, c)| !c.grace) {
+                let next = (i + 1..chords.len()).find(|&j| chords[j].voice == c.voice && !chords[j].grace);
+                if let Some(j) = next {
+                    consider(i, j, c.x, chords[j].x);
+                }
+            }
+            // Without such an end, it has to fit very well.
+            if let Some((_, i, j)) = best.filter(|b| bent || b.0 < 0.5) {
+                let found = Found {
+                    staff,
+                    arc,
+                    from: End::Chord(i),
+                    to: End::Chord(j),
+                    cost: 0.8,
+                    above,
+                    dashed: false,
+                };
+                out.push((found, round));
+            }
+        }
+    }
+    out
 }
 
 /// Joins the parts before and after a line break and decides between tie and slur.
@@ -2424,6 +2625,8 @@ fn tied(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drawing::{Drawing, SPACING};
+    use crate::{detect_durations, detect_heads};
 
     #[test]
     fn strokes_of_letters_have_a_wide_gap() {
@@ -2438,5 +2641,111 @@ mod tests {
         };
         assert!(across_letters(&pieces(0.45), 20.0));
         assert!(!across_letters(&pieces(0.33), 20.0));
+    }
+
+    /// The chords of a drawn staff, with everything that covers curves
+    fn chords_of(page: &Drawing) -> (Vec<CleanStaff>, Vec<Chord>, Taken) {
+        let (views, mut known) = (page.views(), Known::default());
+        let mut heads = detect_heads(&views, &known);
+        detect_durations(&views, &mut known, &mut heads);
+        known.old = true;
+        let taken = Taken::new(&views, 0, &heads, &known, &[]);
+        let chords = chords(&views[0], 0, &heads, &[], WHOLE);
+        (views, chords, taken)
+    }
+
+    #[test]
+    fn slur_on_the_top_line() {
+        let mut page = Drawing::staff();
+        let top = page.y(4);
+        for (x, step) in [(300.0, 1), (380.0, 0), (600.0, 1), (680.0, 0), (900.0, 1), (980.0, 0)] {
+            page.head(x, step, 1.0);
+            page.stem(x, step, 1.0, page.y(step - 7));
+        }
+        // It begins below the line and lies right above it for the rest.
+        page.line((312.0, top + 9.0), (336.0, top - 8.0), 3.0);
+        page.line((336.0, top - 8.0), (378.0, top - 9.0), 3.0);
+        // A line without an end that crosses the staff line, and something high
+        page.line((625.0, top - 8.0), (665.0, top - 9.0), 3.0);
+        page.line((912.0, top + 9.0), (936.0, top - 8.0), 3.0);
+        page.line((936.0, top - 16.0), (978.0, top - 16.0), 18.0);
+        let (views, chords, taken) = chords_of(&page);
+        let found = slurs_on_line(&views[0], &taken, 0, &chords);
+        assert_eq!(found.len(), 1);
+        let (found, round) = &found[0];
+        assert!(found.above && found.from == End::Chord(0) && found.to == End::Chord(1) && !round);
+    }
+
+    #[test]
+    fn long_slurs_of_old_prints_are_flat() {
+        let mut page = Drawing::staff();
+        // Below the staff: straight for the most part, with bent ends
+        let (a, b, y) = (200.0, 1200.0, page.y(-9));
+        page.line((a, y - 7.0), (a + 40.0, y), 3.0);
+        page.line((a + 40.0, y), (b - 40.0, y), 3.0);
+        page.line((b - 40.0, y), (b, y - 7.0), 3.0);
+        let (views, _, taken) = chords_of(&page);
+        let found = arcs(&views[0], &taken);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].last().0 - found[0].first().0 > 900.0);
+        assert!(long_and_whole(&found[0], SPACING));
+    }
+
+    #[test]
+    fn beam_beside_its_slur() {
+        let view = &Drawing::staff().views()[0];
+        let s = view.spacing;
+        // Flat arcs between the same notes, `up` spacings above the ends of the stems
+        let arc = |up: f32, bow: f32| Found {
+            staff: 0,
+            arc: Stroke {
+                points: (0..=100)
+                    .map(|i| {
+                        let t = i as f32 / 50.0 - 1.0;
+                        (300.0 + 2.0 * i as f32, 150.0 - (up + bow * (1.0 - t * t)) * s)
+                    })
+                    .collect(),
+            },
+            from: End::Chord(0),
+            to: End::Chord(3),
+            cost: 1.0,
+            above: true,
+            dashed: false,
+        };
+        let tip = |x: f32| view.geometry.to_page(x, 150.0);
+        let beams = [Beam {
+            tips: [tip(300.0), tip(500.0)],
+            up: true,
+        }];
+        let all = [arc(0.0, 0.15), arc(1.0, 0.5)];
+        assert!(is_beam_beside_slur(&all[0], &all, view, &beams));
+        assert!(!is_beam_beside_slur(&all[1], &all, view, &beams));
+        assert!(!is_beam_beside_slur(&all[0], &all[..1], view, &beams));
+    }
+
+    #[test]
+    fn slur_in_the_view_of_the_staff_above() {
+        // Both staves are at the same place, which does not matter here.
+        let views = [Drawing::staff().views(), Drawing::staff().views()].concat();
+        let chord = |k: usize| {
+            let x = 300.0 + 50.0 * k as f32;
+            Chord {
+                heads: vec![k],
+                x,
+                top: 200.0,
+                bottom: 200.0,
+                tip: Some((x + 12.0, 130.0)),
+                stem: Some(StemDirection::Up),
+                voice: 0,
+                beam: k < 2,
+                grace: false,
+            }
+        };
+        let chords = [Vec::new(), (0..3).map(chord).collect()];
+        let arc = |from: f32, to: f32| Stroke {
+            points: vec![(from, 105.0), ((from + to) / 2.0, 95.0), (to, 105.0)],
+        };
+        assert_eq!(over_group_below(&views, &chords, 0, &arc(315.0, 410.0)), Some((0, 2)));
+        assert_eq!(over_group_below(&views, &chords, 0, &arc(315.0, 365.0)), None);
     }
 }
