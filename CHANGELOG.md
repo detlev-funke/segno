@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.0
+
+- **New notes on the original:** the new notes are drawn exactly in the place of the printed ones. The original can be faded or
+  hidden, and everything can be corrected in this view, too. A new layout is still there as a view of its own.
+- **For other websites:** segno is now a library, see [docs/EMBEDDING.md](https://github.com/detlev-funke/segno/blob/main/docs/EMBEDDING.md).
+  `recognize` answers MusicXML, `edit` lets the user correct the notes in a dialog first, and `<segno-editor>` is the whole editor
+  as an element. [Three examples](https://detlev-funke.github.io/segno/embedding.html) show them.
+- **Rehearsal marks:** numbers and letters in a frame are read, and can be set and changed by hand.
+- **Sharp photos:** flags and dots of notes that two voices share, hairpins at an angle, dynamics in front of words, arpeggios with
+  a thin line, and German instructions for choirs such as "Einige" and "Alle".
+- **Prints:** G7 is no longer read as C7, half rests on thick staff lines, and all ties of a chord that go on in the next line.
+
 ## 0.4.0
 
 - **Lyrics:** quotation marks and brackets around sung words, small apostrophes, words that two voices share between their
