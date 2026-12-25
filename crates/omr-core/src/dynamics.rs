@@ -488,7 +488,7 @@ fn on_staff(
             score,
         })
     };
-    let first_part = |word: &Blob| {
+    let first_part = |word: &Blob, parts: &[Blob]| {
         let inside = |b: &&Blob| b.x0 >= word.x0 && b.x1 <= word.x1 && b.y0 >= word.y0 && b.y1 <= word.y1;
         let mut own: Vec<&Blob> = parts.iter().filter(inside).collect();
         own.sort_by(|a, b| a.x0.total_cmp(&b.x0));
@@ -516,8 +516,62 @@ fn on_staff(
         })
     };
     // A word or an accent can stand close behind a mark.
-    let find = |word: &Blob| read(word).or_else(|| if stemless { None } else { first_part(word) });
-    clusters(parts.clone(), s).iter().filter_map(find).collect()
+    let find = |word: &Blob| read(word).or_else(|| if stemless { None } else { first_part(word, &parts) });
+    let mut found: Vec<Dynamic> = clusters(parts.clone(), s).iter().filter_map(find).collect();
+    if search == Search::Outside && !old {
+        // Only what stands before the f makes it certain.
+        let tails = tails_on_other_ink(staff, ink);
+        let mut more = parts.clone();
+        more.extend(tails.iter().cloned());
+        let has_tail = |b: &&Blob| {
+            tails
+                .iter()
+                .any(|t| b.x0 <= t.x0 && t.x1 <= b.x1 && b.y0 <= t.y0 && t.y1 <= b.y1)
+        };
+        let sure = |d: &Dynamic| d.mark.len() > 1 && d.mark.ends_with('f') && d.score >= MIN_TOUCHING;
+        if !tails.is_empty() {
+            let words = clusters(more.clone(), s);
+            let find = |word: &Blob| read(word).or_else(|| first_part(word, &more));
+            found.extend(words.iter().filter(has_tail).filter_map(find).filter(sure));
+        }
+    }
+    found
+}
+
+/// An f can stand with its tail on a rest or another sign below: the upper parts of tall pieces, down to the narrowest place.
+fn tails_on_other_ink(staff: &CleanStaff, img: &BinaryImage) -> Vec<Blob> {
+    /// Height of the whole piece and of the f, and the width of both, in staff spacings
+    const HEIGHT: std::ops::Range<f32> = 4.2..8.5;
+    const TAIL: std::ops::Range<f32> = 2.0..4.0;
+    const MAX_WIDTH: f32 = 3.0;
+    const MAX_CONTACT: f32 = 0.35;
+    let s = staff.spacing;
+    let edge = staff.step_y(4) - 0.8 * s;
+    let upper = |b: Blob| {
+        let (w, h) = ((b.x1 - b.x0) / s, (b.y1 - b.y0) / s);
+        if w > MAX_WIDTH || !HEIGHT.contains(&h) || b.y0 <= 0.0 {
+            return None;
+        }
+        let mut width = vec![0; (b.y1 - b.y0) as usize];
+        b.pixels.iter().for_each(|p| width[p.1 as usize - b.y0 as usize] += 1);
+        let rows = (TAIL.start * s) as usize..((TAIL.end * s) as usize).min(width.len());
+        let row = rows.min_by_key(|&y| width[y])?;
+        if width[row] as f32 > MAX_CONTACT * s {
+            return None;
+        }
+        let end = b.y0 + row as f32;
+        let pixels: Vec<(u32, u32)> = b.pixels.into_iter().filter(|p| (p.1 as f32) < end).collect();
+        let (x0, x1) = (pixels.iter().map(|p| p.0).min()?, pixels.iter().map(|p| p.0).max()?);
+        let part = Blob {
+            x0: x0 as f32,
+            x1: x1 as f32 + 1.0,
+            y0: b.y0,
+            y1: end,
+            pixels,
+        };
+        ((part.y0 + part.y1) / 2.0 < edge).then_some(part)
+    };
+    pieces(img).into_iter().filter_map(upper).collect()
 }
 
 /// Connected ink with its bounding box, `x1` and `y1` exclusive.
@@ -932,6 +986,25 @@ mod tests {
         let found = detect_dynamics(views.iter().enumerate(), false);
         let marks: Vec<&str> = found.iter().map(|d| &*d.mark).collect();
         assert_eq!(marks, ["ff"]);
+    }
+
+    #[test]
+    fn mark_on_top_of_a_rest() {
+        let mut page = Drawing::staff();
+        let y = page.y(9);
+        page.letter(&glyphs::M, (400.0 - 1.45 * SPACING, y + 0.1 * SPACING));
+        page.letter(&glyphs::F, (400.0, y));
+        // An f alone could also be a part of another sign.
+        page.letter(&glyphs::F, (800.0, y));
+        for x in [390.0, 790.0] {
+            page.line((x, y + 1.2 * SPACING), (x + 10.0, y + 2.6 * SPACING), 4.0);
+            page.line((x + 10.0, y + 2.6 * SPACING), (x, y + 3.6 * SPACING), 5.0);
+            page.line((x, y + 3.6 * SPACING), (x + 10.0, y + 4.6 * SPACING), 4.0);
+        }
+        let views = page.views();
+        let found = detect_dynamics(views.iter().enumerate(), false);
+        let marks: Vec<&str> = found.iter().map(|d| &*d.mark).collect();
+        assert_eq!(marks, ["mf"]);
     }
 
     #[test]
