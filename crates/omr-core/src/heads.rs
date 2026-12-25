@@ -4096,6 +4096,20 @@ impl<'a> StaffFinder<'a> {
         if reach < END_TOLERANCE && !self.known.old && !steps.iter().any(fits) {
             steps = self.steps.clone().filter(|&k| usable(k, END_TOLERANCE)).collect();
         }
+        // Stems of old prints are often broken. Behind a gap, the clear head one step further is meant, and not the part of it
+        // that lies closer.
+        let last = if up { steps.first() } else { steps.last() };
+        if let Some(&last) = last.filter(|_| self.known.old && t.size == 1.0 && !wide) {
+            const CLEAR: f32 = 0.95;
+            const BETTER: f32 = 0.1;
+            let (near, next) = (at_stem(last), at_stem(last + if up { -1 } else { 1 }));
+            let black = self.white(&near, t) <= 0.2 && self.white(&next, t) <= 0.05;
+            let better = near.score >= min_score && next.score >= CLEAR.max(near.score + BETTER);
+            if black && better && self.has_ledgers(&next, t) {
+                let at = if up { 0 } else { steps.len() };
+                steps.insert(at, next.step);
+            }
+        }
         let score = |x: f32, far_left: bool| {
             steps
                 .iter()
@@ -5246,5 +5260,17 @@ mod tests {
         page.line((689.0, page.y(-6)), (689.0, page.y(-6) + 45.0), 4.0);
         let stems: Vec<_> = old_heads(&page).iter().map(|h| (h.step, h.stem)).collect();
         assert_eq!(stems, [(-6, Some(StemDirection::Up))]);
+    }
+
+    #[test]
+    fn head_behind_a_gap_in_its_stem() {
+        let mut page = Drawing::staff();
+        let (y, x) = (page.y(-3), 700.0 + 0.55 * SPACING);
+        page.head(700.0, -3, 1.0);
+        // It fills the space between its lines, and the stem ends one step above it.
+        page.line((694.0, y - 4.0), (706.0, y - 4.0), 10.0);
+        page.line((x, y - 22.0), (x, y - 78.0), 3.0);
+        let steps: Vec<i32> = old_heads(&page).iter().map(|h| h.step).collect();
+        assert_eq!(steps, [-3]);
     }
 }
