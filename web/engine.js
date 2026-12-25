@@ -4,8 +4,11 @@
 const MAX_SIDE = 3500;
 
 const base = import.meta.url;
-/** Browsers only start workers of the same website, but such a worker may import a script from another one. */
-const isForeign = () => new URL(base).origin !== location.origin;
+/**
+ * Browsers only start workers of the same website, but such a worker may import a script from another one. Webpack puts the path
+ * on the disk (`file:`) in place of the address, and takes care of the workers itself.
+ */
+const isForeign = () => /^https?:/.test(base) && new URL(base).origin !== location.origin;
 const foreign = (file) => {
   const url = URL.createObjectURL(new Blob([`import ${JSON.stringify(new URL(file, base).href)};`], { type: 'text/javascript' }));
   return new Worker(url, { type: 'module' });
@@ -26,11 +29,15 @@ export function helper(kind, { other, lost } = {}) {
   const worker = WORKERS[kind]();
   const asked = new Map();
   let questions = 0;
+  let alive = false;
+  /** Why it does not answer any more */
+  let ended = null;
   const giveUp = (error) => {
     asked.forEach(({ no }) => no(error));
     asked.clear();
   };
   worker.onmessage = ({ data }) => {
+    alive = true;
     const question = asked.get(data.id);
     if (!question) {
       other?.(data);
@@ -41,7 +48,9 @@ export function helper(kind, { other, lost } = {}) {
     else question.ok(data);
   };
   worker.onerror = () => {
-    giveUp(new Error(LOST[kind]));
+    const error = new Error(LOST[kind]);
+    if (!alive) ended = error;
+    giveUp(error);
     lost?.(LOST[kind]);
   };
   return {
@@ -49,12 +58,17 @@ export function helper(kind, { other, lost } = {}) {
     ask(message, transfer = []) {
       const id = `ask-${++questions}`;
       return new Promise((ok, no) => {
+        if (ended) {
+          no(ended);
+          return;
+        }
         asked.set(id, { ok, no });
         worker.postMessage({ ...message, id }, transfer);
       });
     },
     stop(reason = new Error('stopped')) {
       worker.terminate();
+      ended = reason;
       giveUp(reason);
     },
   };

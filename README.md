@@ -73,6 +73,7 @@ tools/build-web.sh
 
 The same files are a library for other websites: `recognize` reads images and PDF files, `edit` also lets the user correct the notes
 in a dialog, and `<segno-editor>` is the whole editor as an element, see [docs/EMBEDDING.md](docs/EMBEDDING.md).
+For coding agents that use segno in another project, there is [docs/HOWTO-AGENTS.md](docs/HOWTO-AGENTS.md).
 
 Every push runs the tests, see `.github/workflows/pages.yml`. A release needs a new `version` in `Cargo.toml` and a section
 about it in [CHANGELOG.md](CHANGELOG.md): once that is on `main` and the tests pass, this page is deployed to GitHub Pages, and

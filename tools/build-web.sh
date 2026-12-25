@@ -8,6 +8,7 @@ rm -rf dist
 mkdir -p dist/examples
 cp web/* LICENSE crates/omr-core/src/letters.LICENSE dist/
 cp docs/EMBEDDING.md dist/README.md
+cp docs/HOWTO-AGENTS.md dist/
 sed -i "s/Development version\./Version $(tools/version.sh)./" dist/template.js
 grep -q "Version $(tools/version.sh)\." dist/template.js
 sed -i "s/0\.0\.0-development/$(tools/version.sh)/" dist/package.json

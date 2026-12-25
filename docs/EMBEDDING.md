@@ -18,6 +18,8 @@ npm install https://github.com/detlev-funke/segno/releases/download/v0.5.0/segno
 newest version, so use a copy of your own for anything that has to stay as it is.
 
 [Three examples](https://detlev-funke.github.io/segno/embedding.html) show the ways to use it on one page.
+[HOWTO-AGENTS.md](https://github.com/detlev-funke/segno/blob/main/docs/HOWTO-AGENTS.md) is a short guide for coding agents, also with
+React, Webpack and use without a website.
 
 ## A dialog that gives back the notes
 
@@ -97,6 +99,7 @@ shown in the bar.
 ## Requirements
 
 - Browsers from 2024 on: Chrome 123, Firefox 120, Safari 17.5
+- Webpack needs `new webpack.IgnorePlugin({ resourceRegExp: /^node:module$/ })`; Vite works without settings.
 - The web server has to send `.js` and `.mjs` files as JavaScript.
 - With a content security policy, allow `script-src 'wasm-unsafe-eval'` and `style-src 'unsafe-inline'`. If the files come from
   another address, also allow that address in `script-src` and `connect-src`, and `worker-src blob:`. That server has to send
