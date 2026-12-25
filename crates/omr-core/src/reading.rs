@@ -327,11 +327,10 @@ impl Known {
 /// Known words that differ from an unknown one only in letters that look alike in print. `part`: it has a hyphen. Without
 /// one, syllables that are no words are unknown, too.
 fn look_alikes(text: &str, part: bool, known: &Known) -> Vec<String> {
-    const ALIKE: [(&str, &str); 19] = [
+    const ALIKE: [(&str, &str); 18] = [
         ("lm", "hn"),
         ("im", "hn"),
         ("a", "s"),
-        ("ll", "H"),
         ("hn", "lm"),
         ("rn", "m"),
         ("ni", "m"),
@@ -503,6 +502,15 @@ pub(crate) fn name_strokes(strips: &[Strip], rows: &mut [Row], sung: &[Vec<Sung>
             if ["l’m", "l’ll", "l’ve", "l’d"].contains(&c.text.trim_end_matches(|c| MARKS.contains(c))) {
                 c.text.replace_range(..1, "I");
             }
+            // No syllable begins with "ll", but the bar of an "H" can be too pale.
+            if let Some(rest) = c.text.strip_prefix("ll")
+                && known.contains(&format!("H{rest}"))
+            {
+                c.text = format!("H{rest}");
+            }
+            if let Some(last) = chunks.last_mut().filter(|last| !last.hyphen && c.x0 - last.x1 < near) {
+                move_letter(last, &mut c, &known);
+            }
             // Hardly any word ends with these letters.
             if let Some(word) = c.text.strip_suffix('l')
                 && word.ends_with(|c: char| "bcdfgkmnpstz".contains(c))
@@ -546,6 +554,20 @@ pub(crate) fn name_strokes(strips: &[Strip], rows: &mut [Row], sung: &[Vec<Sung>
             }
         }
         row.chunks = chunks;
+    }
+}
+
+/// Moves the first letter of a word to the one before if only then both can be words, as in "pe nsleigh".
+fn move_letter(a: &mut Chunk, b: &mut Chunk, known: &Known) {
+    let mut rest = b.text.chars();
+    let Some(first) = rest.next() else { return };
+    let (longer, shorter) = (format!("{}{first}", a.text), rest.as_str().to_string());
+    let better = known.contains(&shorter) || !possible(&b.text) && possible(&shorter);
+    if first.is_alphabetic() && !known.contains(&b.text) && known.contains(&longer) && better {
+        let width = (b.x1 - b.x0) / b.text.chars().count() as f32;
+        b.x0 += width;
+        a.x1 = b.x0;
+        (a.text, b.text) = (longer, shorter);
     }
 }
 
@@ -950,13 +972,7 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
             if alike.iter().any(|t| t == text) {
                 total += ALIKE;
             }
-            // Letters of another shape can explain less.
-            let most_lost = if alike.iter().any(|t| t == text) {
-                MAX_LOSS + ALIKE
-            } else {
-                MAX_LOSS
-            };
-            if own_gain > best - most_lost && !hits.is_empty() {
+            if own_gain > best - MAX_LOSS && !hits.is_empty() {
                 results.push((total, own_gain, text, hits));
             }
         }
