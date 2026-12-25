@@ -251,6 +251,15 @@ impl<'a> Finder<'a> {
         let (cover, solid) = (&self.staff.cover, &self.staff.cover_solid);
         let side = (0.3 * self.s) as usize;
         let dark = |x: usize, y: usize| x < cover.width() && cover.stroke(x, y, 0.45, side);
+        // A slur that passes by goes on at both sides.
+        let crossed = |x: usize, y: i32| {
+            let (away, near) = ((0.5 * self.s) as i32, (0.25 * self.s) as i32);
+            [-away, away].into_iter().all(|dx| {
+                let x = x as i32 + dx;
+                let inside = |y: i32| x >= 0 && y >= 0 && (x as usize) < cover.width() && (y as usize) < cover.height();
+                (y - near..=y + near).any(|y| inside(y) && cover.at(x as usize, y as usize) >= 0.45)
+            })
+        };
         let run = |from: f32, dir: i32| {
             let (mut y, mut last) = (from as i32, from as i32);
             // Follows slanted strokes.
@@ -258,6 +267,9 @@ impl<'a> Finder<'a> {
             while (y - last).abs() as f32 <= 0.3 * self.s && y >= 0 && (y as usize) < cover.height() {
                 let around = [column, column - 1, column + 1, column - 2, column + 2];
                 if let Some(x) = around.into_iter().find(|&x| dark(x, y as usize)) {
+                    if (y - last).abs() as f32 > 0.15 * self.s && crossed(x, y) {
+                        break;
+                    }
                     (column, last) = (x.max(2), y);
                 }
                 y += dir;

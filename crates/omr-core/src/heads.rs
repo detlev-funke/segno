@@ -440,7 +440,16 @@ pub(crate) fn heads_on_staff(staves: &[CleanStaff], i: usize, known: &Known) -> 
         let mut signs = known.accidentals.iter().filter(|a| a.contains(h.x, h.y));
         staves[i].written && signs.all(|a| outdoes(h, a, spacing(h.x)))
     };
-    let on_sign = |h: &NoteHead| known.on_sign((h.x, h.y)) && !written(h);
+    // A clear half note and the letter below it can look like a flat far above the next staff.
+    let of_other = |h: &NoteHead| {
+        let mut signs = known.accidentals.iter().filter(|a| a.contains(h.x, h.y)).peekable();
+        let far = |a: &Accidental| a.staff != i && a.step.abs() > h.step.abs() && a.kind == AccidentalKind::Flat;
+        !known.old
+            && h.size == 1.0
+            && signs.peek().is_some()
+            && signs.all(|a| far(a) && !a.manual && outdoes(h, a, spacing(h.x)))
+    };
+    let on_sign = |h: &NoteHead| known.on_sign((h.x, h.y)) && !written(h) && !of_other(h);
     found.retain(|h| !on_sign(h) && !known.dynamics.iter().any(|d| d.contains(h.x, h.y)));
     found
 }
