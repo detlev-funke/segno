@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.0
+
+- **License:** segno is free to use, change and share under the MIT license.
+- **For other websites:** a [guide for coding agents](https://github.com/detlev-funke/segno/blob/main/docs/HOWTO-AGENTS.md) with tested
+  examples, also for React, for many files at once and without a website. Webpack is supported. If a part of the library cannot be
+  loaded, there is an error instead of endless waiting.
+- **Lyrics:** lines that change their height within a system, and words without a space between them.
+- **Notes:** the right pitch on ledger lines that are printed too far from the staff.
+- **Signs:** marks between the two staves of a piano belong to the upper one, hairpins begin and end with the right notes,
+  slightly thicker barlines are not final ones, and more short arpeggios, blurred "cresc." and rehearsal marks are found.
+- **Editor:** beams stay straight when one of their notes is moved far up or down.
+
 ## 0.5.0
 
 - **New notes on the original:** the new notes are drawn exactly in the place of the printed ones. The original can be faded or
