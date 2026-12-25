@@ -377,7 +377,9 @@ fn on_staff(staff: &CleanStaff, ink: &BinaryImage, letters: &[Letter], index: us
             own[1..n].iter().for_each(|b| mark.add(b));
             let lone = own.len() == n + 1 && accent(own[n]);
             let clear = |d: &Dynamic| d.score >= MIN_SINGLE || lone && is_slanted(&mark, s);
-            read(&mark).filter(|d| clear(d) && d.mark.ends_with('f') && (d.mark.len() > 1 || lone))
+            // Only a p alone looks like the first letter of a word.
+            let sure = |d: &Dynamic| d.mark.ends_with('f') && (d.mark.len() > 1 || lone) || d.mark == "mp";
+            read(&mark).filter(|d| clear(d) && sure(d))
         })
     };
     // A word or an accent can stand close behind a mark.
