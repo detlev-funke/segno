@@ -73,7 +73,7 @@ impl Staff {
     /// Page height for position `t` in staff spacings below the middle line (−2..2 = on the lines).
     pub fn y_at(&self, t: f32, x: f32) -> f32 {
         let pos = t + (LINES / 2) as f32;
-        let k = pos.floor().clamp(0.0, (LINES - 2) as f32) as usize;
+        let k = (pos as usize).min(LINES - 2);
         if (0.0..=(LINES - 1) as f32).contains(&pos) {
             let (a, b) = (self.lines[k].y_at(x), self.lines[k + 1].y_at(x));
             a + (b - a) * (pos - k as f32)

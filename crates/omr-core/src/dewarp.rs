@@ -48,12 +48,25 @@ impl StaffImage {
 
     /// Maps a point of the normalized image back to the original page.
     pub fn to_page(&self, u: f32, v: f32) -> (f32, f32) {
+        self.column_to_page(u)(v)
+    }
+
+    /// The same for several points above each other
+    fn column_to_page(&self, u: f32) -> impl Fn(f32) -> (f32, f32) {
         let pos = (u - 0.5).clamp(0.0, (self.page_x.len() - 1) as f32);
         let i = (pos as usize).min(self.page_x.len().saturating_sub(2));
         let next = self.page_x[(i + 1).min(self.page_x.len() - 1)];
         let x = self.page_x[i] + (next - self.page_x[i]) * (pos - i as f32);
-        let t = v / self.spacing - self.margin_y - 2.0;
-        page_point(&self.staff, &self.verticals, x, t)
+        // Along the direction of the vertical strokes
+        let slope = self.staff.slope_at(x);
+        let across = self.verticals.slope_at(x, self.staff.center_y(x));
+        let spacing = self.staff.spacing_at(x);
+        move |v| {
+            // Staff spacings below the middle line
+            let t = v / self.spacing - self.margin_y - 2.0;
+            let x = x + across * t * spacing / (1.0 - slope * across);
+            (x, self.staff.y_at(t, x))
+        }
     }
 
     /// Inverse of [`Self::to_page`].
@@ -68,14 +81,6 @@ impl StaffImage {
         }
         (u, v)
     }
-}
-
-/// Point `t` staff spacings below the middle line, along the direction of the vertical strokes.
-fn page_point(staff: &Staff, verticals: &Verticals, xc: f32, t: f32) -> (f32, f32) {
-    let m = staff.slope_at(xc);
-    let q = verticals.slope_at(xc, staff.center_y(xc));
-    let x = xc + q * t * staff.spacing_at(xc) / (1.0 - m * q);
-    (x, staff.y_at(t, x))
 }
 
 pub fn dewarp(page: &GrayImage, staff: &Staff, verticals: &Verticals, opts: &DewarpOptions) -> StaffImage {
@@ -105,26 +110,47 @@ pub fn dewarp(page: &GrayImage, staff: &Staff, verticals: &Verticals, opts: &Dew
     // Between the lines the mapping is (almost) linear: compute it only at a few knots per subcolumn.
     let knots = (height as f32 / opts.spacing).ceil() as usize + 1;
     let (w, h) = (out.image.width() as usize, height as usize);
-    let mut sums = vec![0.0f32; w * h];
-    let mut column = Vec::with_capacity(knots);
-    for i in 0..w * n as usize {
-        let u = (i as f32 + 0.5) / n as f32;
-        column.clear();
-        column.extend((0..knots).map(|k| out.to_page(u, k as f32 * opts.spacing)));
-        for j in 0..h * n as usize {
+    // The knot above each point of a subcolumn, and how far it is from there to the next one
+    let points: Vec<(usize, f32)> = (0..h * n as usize)
+        .map(|j| {
             let pos = (j as f32 + 0.5) / n as f32 / opts.spacing;
             let k = (pos as usize).min(knots - 2);
-            let f = pos - k as f32;
-            let ((xa, ya), (xb, yb)) = (column[k], column[k + 1]);
-            sums[(j / n as usize) * w + i / n as usize] += sample(page, xa + (xb - xa) * f, ya + (yb - ya) * f);
+            (k, pos - k as f32)
+        })
+        .collect();
+    let mut pixels = vec![0; w * h];
+    let mut column = Vec::with_capacity(knots);
+    let mut sums = vec![0.0f32; h];
+    for x in 0..w {
+        sums.fill(0.0);
+        for i in x * n as usize..(x + 1) * n as usize {
+            let u = (i as f32 + 0.5) / n as f32;
+            column.clear();
+            let to_page = out.column_to_page(u);
+            column.extend((0..knots).map(|k| to_page(k as f32 * opts.spacing)));
+            for (sum, points) in sums.iter_mut().zip(points.chunks(n as usize)) {
+                for &(k, f) in points {
+                    let ((xa, ya), (xb, yb)) = (column[k], column[k + 1]);
+                    *sum += sample(page, xa + (xb - xa) * f, ya + (yb - ya) * f);
+                }
+            }
+        }
+        for (y, sum) in sums.iter().enumerate() {
+            pixels[y * w + x] = rounded(sum / (n * n) as f32);
         }
     }
-    let pixels = sums.iter().map(|s| (s / (n * n) as f32).round() as u8).collect();
     out.image = GrayImage::from_raw(w as u32, height, pixels).expect("same size");
     out
 }
 
+/// Like `round`, which is a slow library call on some targets, for the values of a pixel.
+fn rounded(v: f32) -> u8 {
+    let down = v as u8;
+    down + u8::from(v - down as f32 >= 0.5)
+}
+
 /// Bilinear; white outside the page.
+#[inline]
 pub(crate) fn sample(img: &GrayImage, x: f32, y: f32) -> f32 {
     // Shifted by one so that the cast rounds down; `floor` is a slow library call on some targets.
     let (x, y) = ((x + 0.5).max(0.0), (y + 0.5).max(0.0));
@@ -152,4 +178,19 @@ pub(crate) fn sample(img: &GrayImage, x: f32, y: f32) -> f32 {
         mix(at(x1, y1 + 1), at(x1 + 1, y1 + 1), fx),
         fy,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rounded;
+
+    #[test]
+    fn rounds_like_the_library() {
+        for k in 0..=255 * 64 {
+            let v = k as f32 / 64.0;
+            for v in [v.next_down().max(0.0), v, v.next_up().min(255.0)] {
+                assert_eq!(rounded(v), v.round() as u8, "{v}");
+            }
+        }
+    }
 }

@@ -200,17 +200,25 @@ fn sauvola(img: &GrayImage) -> GrayImage {
 
 /// Closes white dots that are mostly surrounded by ink.
 pub(crate) fn fill_dots(level: &GrayImage) -> GrayImage {
-    const MIN_INK: u32 = 6;
-    let (w, h) = level.dimensions();
-    GrayImage::from_fn(w, h, |x, y| {
-        let own = level.get_pixel(x, y)[0];
-        if own < 128 || x == 0 || y == 0 || x + 1 == w || y + 1 == h {
-            return Luma([own]);
+    const MIN_INK: u8 = 6;
+    let (w, h) = (level.width() as usize, level.height() as usize);
+    let raw = level.as_raw();
+    let mut out = raw.clone();
+    // Number of dark pixels in each column of the three rows
+    let mut dark = vec![0u8; w];
+    for y in 1..h.saturating_sub(1) {
+        dark.fill(0);
+        for row in raw[(y - 1) * w..(y + 2) * w].chunks_exact(w) {
+            dark.iter_mut().zip(row).for_each(|(n, &v)| *n += u8::from(v < 128));
         }
-        let around = (y - 1..=y + 1).flat_map(|y| (x - 1..=x + 1).map(move |x| (x, y)));
-        let dark = around.filter(|&(x, y)| level.get_pixel(x, y)[0] < 128).count() as u32;
-        Luma([if dark >= MIN_INK { 0 } else { own }])
-    })
+        let own = &mut out[y * w + 1..(y + 1) * w];
+        for (v, around) in own.iter_mut().zip(dark.windows(3)) {
+            if *v >= 128 && around.iter().sum::<u8>() >= MIN_INK {
+                *v = 0;
+            }
+        }
+    }
+    GrayImage::from_raw(level.width(), level.height(), out).expect("same size")
 }
 
 #[cfg(test)]
@@ -222,6 +230,21 @@ mod tests {
         let img = GrayImage::from_fn(20, 20, |x, _| Luma([if x < 5 { 40 } else { 200 }]));
         let bin = binarize(&img, Binarization::Otsu);
         assert!(bin.get(4, 10) && !bin.get(5, 10));
+    }
+
+    #[test]
+    fn only_dots_within_ink_are_filled() {
+        // A black square with white dots in the middle, at its edge and at its corner
+        let white = |x: u32, y: u32| [(6, 6), (3, 6), (3, 3)].contains(&(x, y));
+        let inside = |x: u32, y: u32| (3..10).contains(&x) && (3..10).contains(&y);
+        let img = GrayImage::from_fn(12, 12, |x, y| {
+            Luma([if inside(x, y) && !white(x, y) { 40 } else { 200 }])
+        });
+        let filled = fill_dots(&img);
+        assert_eq!(filled.get_pixel(6, 6)[0], 0);
+        for (x, y, p) in filled.enumerate_pixels().filter(|p| (p.0, p.1) != (6, 6)) {
+            assert_eq!(p, img.get_pixel(x, y), "({x}, {y})");
+        }
     }
 
     #[test]
