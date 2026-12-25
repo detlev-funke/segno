@@ -27,12 +27,14 @@ const SAME_TIME: f32 = 0.5;
 pub(crate) fn mark_graces(views: &[CleanStaff], heads: &mut [NoteHead], accidentals: &[Accidental], old: bool) {
     /// The size of the heads in small photos says little, but their stems are shorter as well.
     const SHORT_STEM: f32 = 2.9;
+    let short = |h: &NoteHead| {
+        let end = h.tip.filter(|_| h.value >= 8);
+        end.is_some_and(|t| (t.1 - h.view.1).abs() < SHORT_STEM * views[h.staff].spacing)
+    };
     let small = |h: &NoteHead| {
         let view = &views[h.staff];
-        let short = h
-            .tip
-            .is_some_and(|t| (t.1 - h.view.1).abs() < SHORT_STEM * view.spacing);
-        h.size < 0.9 || view.is_coarse() && h.small && h.value >= 8 && short
+        // A stroke tells more than the size.
+        h.size < 0.9 || view.is_coarse() && short(h) && (h.small || h.value == 8 && !h.beam && has_slash(view, h))
     };
     for (i, view) in views.iter().enumerate() {
         let s = view.spacing;
@@ -57,7 +59,9 @@ pub(crate) fn mark_graces(views: &[CleanStaff], heads: &mut [NoteHead], accident
             while let Some(&next) = rest.get(count) {
                 let (a, b) = (&heads[rest[count - 1]], &heads[next]);
                 let joined = b.stem == a.stem && b.measure == a.measure && b.view.0 - a.view.0 < MAX_STEP * s;
-                if !small(b) || !joined {
+                // Neither does the size of a head tell which one under a short beam is the main note.
+                let own = small(b) || view.is_coarse() && short(b) && under_beam(a, b, s);
+                if !own || !joined {
                     break;
                 }
                 count += 1;
@@ -66,9 +70,8 @@ pub(crate) fn mark_graces(views: &[CleanStaff], heads: &mut [NoteHead], accident
             rest = after;
             let slash = count == 1 && (has_slash(view, first) || old && has_stub(view, first));
             // Without its flag, the stroke is still there in old prints.
-            let short = |&k: &usize| (heads[k].value >= 8 || old && slash) && heads[k].stem.is_some();
-            let short = group.iter().all(short);
-            if !short || count > MAX_NOTES || voices.contains(&first.measure) {
+            let timeless = |&k: &usize| (heads[k].value >= 8 || old && slash) && heads[k].stem.is_some();
+            if !group.iter().all(timeless) || count > MAX_NOTES || voices.contains(&first.measure) {
                 continue;
             }
             let last = &heads[group[count - 1]];
@@ -93,7 +96,7 @@ pub(crate) fn mark_graces(views: &[CleanStaff], heads: &mut [NoteHead], accident
                 // Blots in the beams of old prints look like other beams.
                 let mut values: Vec<u32> = group.iter().map(|&k| heads[k].value).collect();
                 values.sort_unstable();
-                let usual = old.then(|| values[count / 2]);
+                let usual = (old || view.is_coarse() && count > 2).then(|| values[count / 2]);
                 found.extend(group.iter().map(|&k| (k, grace, usual)));
             }
         }

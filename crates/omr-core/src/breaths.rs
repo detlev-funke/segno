@@ -22,12 +22,19 @@ pub(crate) fn detect_breaths(staves: &[CleanStaff], rests: &[Rest], signs: &[Acc
         let marks = all.iter().enumerate().filter_map(|(k, c)| match comma(staff, c) {
             Some(c) => Some((k, c, 0)),
             None if old || in_row(&all, k, s) => None,
+            None if staff.is_coarse() => coarse_comma(staff, c).then(|| (k, c.clone(), 0)),
             None => pale_comma(staff, c).map(|p| (k, c.clone(), p)),
         });
         for (k, c, others) in marks {
+            // In coarse photos, the end of the tail runs into a head below it.
+            let bottom = if staff.is_coarse() {
+                c.bottom.min(c.top + 0.7 * s)
+            } else {
+                c.bottom
+            };
             let beside = |(n, o): (usize, &Component)| {
                 let gap = (o.left - c.right).max(c.left - o.right);
-                let level = (o.top - c.bottom).max(c.top - o.bottom);
+                let level = (o.top - bottom).max(c.top - o.bottom);
                 let close = gap.max(0.0).hypot(level.max(0.0)) < distance * s;
                 // Letters, digits and full stops stand on the same line.
                 let text = gap < 0.6 * s && (o.bottom - c.bottom).abs() < 0.2 * s && o.height() < 1.4 * c.height();
@@ -93,7 +100,7 @@ fn pale_comma(staff: &CleanStaff, c: &Component) -> Option<usize> {
     let step = 2.0 * (staff.step_y(0) - c.center().1) / s;
     let sized = (0.4..0.65).contains(&w) && (0.35..0.9).contains(&h) && c.filled() >= if h < 0.7 { 0.6 } else { 0.45 };
     let after_clef = c.left > staff.geometry.from_page(staff.staff.x0, 0.0).0 + 3.0 * s;
-    if staff.written || staff.is_coarse() || !sized || !after_clef || !(5.0..14.0).contains(&step) {
+    if staff.written || !sized || !after_clef || !(5.0..14.0).contains(&step) {
         return None;
     }
     let cover = &staff.cover;
@@ -134,6 +141,56 @@ fn pale_comma(staff: &CleanStaff, c: &Component) -> Option<usize> {
         (true, false) if w >= 0.44 && h >= 0.38 && mean(upper, &|r| r.0) >= MIN_TRACE => Some(2),
         _ => None,
     }
+}
+
+/// In coarse photos, the tail is lost or cut off, but the dark part still turns from the drop to the right, where
+/// the tail starts. The bars of a sharp or natural rise the other way, and their stems go on above them.
+fn coarse_comma(staff: &CleanStaff, c: &Component) -> bool {
+    const MIN_FILLED: f32 = 0.65;
+    const MIN_TURN: f32 = 0.1;
+    const MAX_ABOVE: f32 = 0.2;
+    /// The noise beside it is stronger than that of the paper.
+    const MAX_BESIDE: f32 = 0.5;
+    /// Heads and curves can be close to the lower end.
+    const UPPER: f32 = 0.5;
+    let s = staff.spacing;
+    let (w, h) = (c.width() / s, c.height() / s);
+    let step = 2.0 * (staff.step_y(0) - c.center().1) / s;
+    let after_clef = c.left > staff.geometry.from_page(staff.staff.x0, 0.0).0 + 3.0 * s;
+    let sized = (0.75..1.05).contains(&w) && (0.55..1.2).contains(&h) && c.filled() >= MIN_FILLED;
+    if staff.written || !sized || !after_clef || !(6.0..14.0).contains(&step) {
+        return false;
+    }
+    let middle = |from: f32, to: f32| {
+        let rows = c.top + from * s..c.top + to * s;
+        let own = c.rows.iter().filter(|r| rows.contains(&(r.0 as f32)));
+        let (sum, all) = own.fold((0.0, 0.0), |a, r| {
+            let n = (r.2 - r.1) as f32;
+            (a.0 + n * (r.1 + r.2) as f32 / 2.0, a.1 + n)
+        });
+        (all > 0.0).then(|| sum / all)
+    };
+    // Below it, a tail that is not lost turns back.
+    let turns = middle(0.0, 0.2)
+        .zip(middle(0.4, 0.65))
+        .is_some_and(|(upper, lower)| lower - upper >= MIN_TURN * s);
+    let cover = &staff.cover;
+    let free = |x0: f32, x1: f32, y0: f32, y1: f32, max: f32| {
+        let columns = x0.max(0.0) as usize..(x1.max(0.0) as usize).min(cover.width());
+        let mut rows = (y0.max(0.0) as usize..(y1.max(0.0) as usize).min(cover.height())).filter(|&y| cover.known(y));
+        rows.all(|y| columns.clone().all(|x| cover.at(x, y) <= max))
+    };
+    let (left, right, lower) = (c.left - 0.7 * s, c.right + 0.7 * s, c.top + UPPER * s);
+    turns
+        && free(
+            c.left - 0.1 * s,
+            c.right + 0.1 * s,
+            c.top - 0.6 * s,
+            c.top - 0.25 * s,
+            MAX_ABOVE,
+        )
+        && free(left, c.left - 0.2 * s, c.top, lower, MAX_BESIDE)
+        && free(c.right + 0.2 * s, right, c.top, lower, MAX_BESIDE)
 }
 
 fn areas(staff: &CleanStaff) -> Vec<Component> {

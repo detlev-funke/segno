@@ -44,6 +44,9 @@ const MIN_SINGLE: f32 = 0.675;
 const MIN_SLANTED: f32 = 0.56;
 /// The same for every mark that touches a stem.
 const MIN_TOUCHING: f32 = 0.6;
+/// The same for a mark that is cut off from the notes above it, and for one without an f in a small photo, where two
+/// heads look like it.
+const MIN_CUT: f32 = 0.68;
 /// A clef takes up at least this much of the start of the line.
 const CLEF_WIDTH: f32 = 2.6;
 /// Stands for something that only looks like a mark.
@@ -113,6 +116,11 @@ pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>
             circled(staff, i)
         } else {
             let mut found = on_staff(staff, &staff.ink, &letters, i, false);
+            if staff.is_small() {
+                found.retain(|d| d.mark == NO_MARK || d.mark == "p" || d.mark.contains('f') || d.score >= MIN_CUT);
+                let outside = on_staff(staff, &without_staff(staff), &letters, i, false);
+                found.extend(outside.into_iter().filter(|d| d.mark.len() > 1 && d.score >= MIN_CUT));
+            }
             if !old && !staff.is_coarse() {
                 // Stems often touch an f. Heads look like a p.
                 let single = on_staff(staff, &without_stems(&staff.ink, staff.spacing), &letters, i, true);
@@ -261,6 +269,17 @@ fn without_stems(ink: &BinaryImage, s: f32) -> BinaryImage {
             }
             y += 1;
         }
+    }
+    out
+}
+
+/// The ink above and below the staff alone. In small photos, a mark right below it is often connected with the notes.
+fn without_staff(staff: &CleanStaff) -> BinaryImage {
+    let mut out = staff.ink.clone();
+    let edge = 0.1 * staff.spacing;
+    let (top, bottom) = (staff.step_y(4) - edge, staff.step_y(-4) + edge);
+    for y in top.max(0.0) as usize..=(bottom as usize).min(out.height() - 1) {
+        (0..out.width()).for_each(|x| out.set(x, y, false));
     }
     out
 }

@@ -3204,7 +3204,21 @@ impl<'a> StaffFinder<'a> {
             n += 1;
             thin += free as i32;
         }
-        thin as f32 >= MIN_THIN * n as f32
+        // In small photos, the stroke through a grace note starts right above the head. Beyond it, the stem is thin again.
+        let crossed = || {
+            const STROKE: f32 = 0.25;
+            let rows = (0..(LENGTH * s) as i32).map(|d| y + sign * (CLEARANCE * size * s + d as f32));
+            let known = |y: &f32| *y >= 0.0 && (*y as usize) < self.staff.cover.height();
+            let rows = rows.filter(known).map(|y| y as usize);
+            let free: Vec<bool> = rows
+                .filter(|&y| self.staff.cover.known(y))
+                .map(|y| (x - 1..=x + 1).any(|x| self.thin(x, y)))
+                .collect();
+            let beyond = free.iter().position(|&f| f).unwrap_or(free.len());
+            let least = (STROKE * s) as usize;
+            beyond <= least && free.len() >= beyond + least && free[beyond..].iter().all(|&f| f)
+        };
+        thin as f32 >= MIN_THIN * n as f32 || self.coarse && clear && size < 1.0 && crossed()
     }
 
     /// Does an accidental end right before the head at this place?
