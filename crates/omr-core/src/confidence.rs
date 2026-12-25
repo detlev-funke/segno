@@ -26,6 +26,7 @@ pub struct Confidence {
     pub jumps: Vec<f32>,
     pub key_changes: Vec<f32>,
     pub chords: Vec<f32>,
+    pub directions: Vec<f32>,
     pub notes: Vec<f32>,
     pub curves: Vec<f32>,
 }
@@ -107,6 +108,7 @@ pub fn confidence(page: &Page) -> Confidence {
         jumps: page.jumps.iter().map(|j| between(j.score, 0.5, 0.8)).collect(),
         key_changes: page.key_changes.iter().map(|k| between(k.score, 0.3, 0.6)).collect(),
         chords: page.chords.iter().map(chord).collect(),
+        directions: page.directions.iter().map(|d| between(d.score, 0.2, 0.6)).collect(),
         notes: notes.collect(),
         curves: page.curves.iter().map(|c| between(c.score, 0.6, 0.95)).collect(),
     }

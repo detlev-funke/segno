@@ -369,7 +369,7 @@ impl Line {
         let all = text.iter().copied().reduce(Blob::with)?;
         if !complete {
             // A stroke between the digits often touches them, so the text is read as a whole.
-            let words = Words { all, letters: text };
+            let words = Words::new(&text)?;
             if let Some((numbers, score)) = shapes.texts.read_thoroughly(m, &words) {
                 return Some((numbers, score, all));
             }

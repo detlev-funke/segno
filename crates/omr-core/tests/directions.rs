@@ -1,0 +1,57 @@
+//! Words for tempo and expression that are set by hand on a page without any.
+
+use omr_core::corrections::{Change, DirectionAt};
+use omr_core::{Corrections, Recognizer, to_musicxml};
+use omr_testkit::load;
+
+#[test]
+fn by_hand() {
+    let truth = load("melody");
+    let mut recognizer = Recognizer::new(&truth.image);
+    let first = recognizer.run(&Corrections::default());
+    assert!(first.directions.is_empty());
+    let staff = first.staves[0].clone();
+    let s = staff.spacing_at(staff.x0);
+    let bars: Vec<f32> = first.barlines.iter().filter(|b| b.staff == 0).map(|b| b.x).collect();
+    // They begin at the first note of the second measure.
+    let note = first.heads.iter().filter(|h| h.staff == 0 && h.x > bars[0]);
+    let note = note.map(|h| h.x).fold(f32::MAX, f32::min);
+    let words = |x: f32, line: f32, text: &str| DirectionAt {
+        on: (x, staff.center_y(x)),
+        y: staff.y_at(line, x),
+        text: text.into(),
+    };
+    let mut by_hand = Corrections::default();
+    let new = words(note + 3.0 * s, -5.0, "poco  rit. ");
+    let place = (new.on.0, new.y);
+    by_hand.directions.push(Change {
+        at: None,
+        new: Some(new),
+    });
+    let page = recognizer.run(&by_hand);
+    assert_eq!(page.directions.len(), 1);
+    let found = &page.directions[0];
+    assert!(found.manual && found.measure(&page.staves, &page.barlines) == 1);
+    // The other symbols stay.
+    let xml = to_musicxml(&page);
+    let own = "<direction placement=\"above\"><direction-type><words>poco rit.</words></direction-type><staff>1</staff></direction>\n";
+    assert_eq!(xml.replace(own, ""), to_musicxml(&first));
+    assert_ne!(xml, to_musicxml(&first));
+    let measure = xml.split("<measure ").nth(2).unwrap();
+    assert!(measure.contains(own) && measure.find("<words>") < measure.find("<note"));
+
+    // Others in their place, below the staff
+    by_hand.directions.push(Change {
+        at: Some(place),
+        new: Some(words(note, 5.0, "slow & soft")),
+    });
+    let xml = to_musicxml(&recognizer.run(&by_hand));
+    assert!(xml.contains("<direction placement=\"below\"><direction-type><words>slow &amp; soft</words>"));
+    assert!(!xml.contains("poco rit."));
+    // And none again
+    by_hand.directions.push(Change {
+        at: Some((note, staff.y_at(5.0, note))),
+        new: None,
+    });
+    assert_eq!(to_musicxml(&recognizer.run(&by_hand)), to_musicxml(&first));
+}

@@ -8,7 +8,8 @@ to two voices per staff, ties, slurs (also dashed ones), hairpins, octave lines 
 pages written by hand). The length of the measures is used to check and correct the note values.
 Printed lyrics are read by comparing them with the letters of some free book fonts and assigned to the notes; expect wrong
 letters in small or worn print. Chord symbols above the staves are read in the same way, with English or German names of the
-notes, and written as harmonies. Grace notes are found with and without a slash. Repeats are read with their first and second
+notes, and written as harmonies. The usual words for tempo and expression, such as "Allegro", "a tempo", "cresc." or "dim. senza rit.",
+are found beside the staves; other words are left out. Grace notes are found with and without a slash. Repeats are read with their first and second
 endings, segno, coda, D.C., D.S. and Fine, and so are new clefs, keys and time signatures in the middle of a line. Several
 pages become one score: the measures and instruments go on, also if some instruments are not printed in every line, and ties,
 slurs and endings may reach over the end of a line or page. Still missing: handwritten lyrics, chord symbols and words except for "da capo".
@@ -18,7 +19,7 @@ slurs and endings may reach over the end of a line or page. Still missing: handw
 On the test page, every step of the recognition can be corrected by hand: staves, barlines, clefs, key and time
 signatures, accidentals, rests, dynamics, breath marks, notes, articulations, arpeggios, fermatas, ties, slurs, hairpins, octave
 lines, lyrics,
-chord symbols, clef and key changes, endings, and the signs and words for repeats. Symbols are moved by drag and drop,
+chord symbols, tempo and expression, clef and key changes, endings, and the signs and words for repeats. Symbols are moved by drag and drop,
 on the page as well as in the new engraving of the result. Colors can show how sure the recognition is about every
 symbol, see `crates/omr-core/src/confidence.rs`: what the shape says, and above all whether the measure adds up. A
 correction refers to a place on the page and is applied right after the step it belongs to, so the later steps build on

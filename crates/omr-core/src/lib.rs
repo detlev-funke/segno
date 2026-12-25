@@ -20,6 +20,7 @@ pub mod curves;
 pub mod da_capo;
 pub mod debug;
 mod dewarp;
+mod directions;
 mod document;
 #[cfg(test)]
 mod drawing;
@@ -64,6 +65,7 @@ pub use confidence::{Confidence, confidence};
 pub use corrections::Corrections;
 pub use curves::{Curve, CurveKind, OpenCurve, detect_curves};
 pub use dewarp::{DewarpOptions, StaffImage, dewarp};
+pub use directions::Direction;
 pub use document::{document_to_musicxml, instruments, to_musicxml};
 pub use durations::{detect_durations, join_beams};
 pub use dynamics::{Dynamic, detect_dynamics};

@@ -321,10 +321,7 @@ fn words(m: &Margin, blobs: &[Blob]) -> (Vec<Words>, Vec<Words>) {
                 o.all = o.all.with(*b);
                 o.letters.push(*b);
             }
-            None => open.push(Words {
-                all: *b,
-                letters: vec![*b],
-            }),
+            None => open.extend(Words::new(&[*b])),
         }
     }
     open.retain(|o| HEIGHT.contains(&(o.height() / s)) && o.all.width() >= WIDTH.start * s);

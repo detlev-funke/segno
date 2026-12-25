@@ -8,6 +8,8 @@ use crate::margin::{Blob, Margin};
 pub(crate) struct Words {
     pub all: Blob,
     pub letters: Vec<Blob>,
+    /// Baseline, if it is known
+    base: Option<[f32; 3]>,
 }
 
 impl Words {
@@ -20,7 +22,35 @@ impl Words {
         Some(Self {
             all: letters.iter().copied().reduce(Blob::with)?,
             letters: letters.to_vec(),
+            base: None,
         })
+    }
+
+    /// The same for a single word. It has few letters, so one like p or g would bend the line. It is straight.
+    pub fn straight(mut self) -> Self {
+        const MAX_SLOPE: f32 = 0.05;
+        let points = self.feet();
+        let near = |line: &[f32; 3]| {
+            let distance = |p: &(f32, f32)| (p.1 - height_at(line, p.0)).abs() / (0.06 * self.height());
+            points.iter().map(|p| (1.0 - distance(p)).max(0.0)).sum::<f32>()
+        };
+        let mut best = (f32::MIN, None);
+        for (i, a) in points.iter().enumerate() {
+            let level = [a.1, 0.0, 0.0];
+            let through = points[i + 1..].iter().map(|b| {
+                let slope = ((b.1 - a.1) / (b.0 - a.0).max(1.0)).clamp(-MAX_SLOPE, MAX_SLOPE);
+                [a.1 - slope * a.0, slope, 0.0]
+            });
+            for line in through.chain([level]) {
+                // If in doubt, the level one
+                let value = near(&line) - 5.0 * line[1].abs();
+                if value > best.0 {
+                    best = (value, Some(line));
+                }
+            }
+        }
+        self.base = best.1;
+        self
     }
 
     /// Texts within the line that begin with two abbreviated words like "D.S.": these alone and with up to two more
@@ -46,15 +76,23 @@ impl Words {
         ends.into_iter().filter_map(|end| Words::new(&l[first..=end])).collect()
     }
 
-    /// Height of the baseline at each place, as a polynomial through the lower ends of the large letters. Lines are often
-    /// slightly bent.
-    fn baseline(&self) -> [f32; 3] {
+    /// Lower ends of the large letters
+    fn feet(&self) -> Vec<(f32, f32)> {
         /// Lower edge of the letters that is only partly ink
         const SOFT: f32 = 0.04;
         let least = 0.5 * self.height();
         let middle = |l: &Blob| (l.x0 + l.x1) as f32 / 2.0;
         let large = self.letters.iter().filter(|l| l.height() > least);
-        let points: Vec<(f32, f32)> = large.map(|l| (middle(l), l.y1 as f32 - SOFT * self.height())).collect();
+        large.map(|l| (middle(l), l.y1 as f32 - SOFT * self.height())).collect()
+    }
+
+    /// Height of the baseline at each place, as a polynomial through the lower ends of the large letters. Lines are often
+    /// slightly bent.
+    fn baseline(&self) -> [f32; 3] {
+        if let Some(base) = self.base {
+            return base;
+        }
+        let points = self.feet();
         let count = match points.len() {
             0..=2 => 1,
             3..=5 => 2,
@@ -234,14 +272,14 @@ impl<T: Clone> Vocabulary<T> {
 }
 
 /// How a text is printed.
-#[derive(Clone, Copy)]
-struct Size {
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Size {
     /// Height of capital letters compared with small ones
-    capital: f32,
+    pub capital: f32,
     /// Width compared with the usual one
-    wide: f32,
+    pub wide: f32,
     /// Baseline above the measured one, in pixels of the letter shapes
-    raised: f32,
+    pub raised: f32,
 }
 
 impl Size {
@@ -267,7 +305,7 @@ impl Found {
 }
 
 /// The words as a line of text.
-fn cut(m: &Margin, words: &Words, size: Size) -> Line {
+pub(crate) fn cut(m: &Margin, words: &Words, size: Size) -> Line {
     const ABOVE: i32 = 24;
     const BELOW: i32 = 8;
     let zoom = words.height() / size.capital / X_HEIGHT;

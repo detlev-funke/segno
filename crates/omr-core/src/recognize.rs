@@ -14,6 +14,7 @@ use crate::chords::{ChordSymbol, detect_chords};
 use crate::corrections::{self, Change, Corrections, StaffFrame, Titles};
 use crate::cross_staff::cross_staves;
 use crate::curves::{Curve, CurveKind, OpenCurve, detect_curves};
+use crate::directions::{Direction, detect_directions};
 use crate::durations::{detect_durations, join_beams};
 use crate::dynamics::{Dynamic, detect_dynamics, detect_inside};
 use crate::endings::Ending;
@@ -76,6 +77,8 @@ pub struct Page {
     pub titles: Titles,
     pub lyrics: Vec<Syllable>,
     pub chords: Vec<ChordSymbol>,
+    /// Tempo, expression and other words beside the staves
+    pub directions: Vec<Direction>,
 }
 
 impl Page {
@@ -134,6 +137,8 @@ struct Cache {
     heads: Vec<Memo<Known, Vec<NoteHead>>>,
     /// As it was read before any symbol was corrected.
     text: Option<Text>,
+    /// Read from the paper that is left then
+    directions: Option<Vec<Direction>>,
 }
 
 type MeterInput = (Vec<System>, Vec<Clef>, Vec<Accidental>, Vec<Barline>);
@@ -560,7 +565,13 @@ impl Recognizer {
             titles: by_hand.titles.clone(),
             lyrics,
             chords,
+            directions: Vec::new(),
         };
+        let directions = cache
+            .directions
+            .get_or_insert_with(|| detect_directions(&self.level, views, &page));
+        page.directions = directions.clone();
+        corrections::directions(&mut page.directions, &by_hand.directions, views);
         // Only the same pitch can be tied.
         let sounds = sounds(&page);
         let pitch = |h: usize| (sounds[h].pitch, sounds[h].alter);

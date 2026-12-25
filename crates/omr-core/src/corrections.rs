@@ -10,6 +10,7 @@ use crate::binarize::BinaryImage;
 use crate::breaths::BREATH;
 use crate::chords::{ChordSymbol, typed_chord};
 use crate::curves::{Curve, CurveKind, drawn};
+use crate::directions::Direction;
 use crate::dynamics::Dynamic;
 use crate::endings::Ending;
 use crate::graces::Grace;
@@ -77,6 +78,15 @@ pub struct DynamicAt {
     /// Height of the mark itself.
     pub y: f32,
     pub mark: String,
+}
+
+/// Words beside a staff.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DirectionAt {
+    pub on: Point,
+    /// Height of the middle of the words, which tells whether they stand above or below the staff.
+    pub y: f32,
+    pub text: String,
 }
 
 /// Articulation or fermata of the closest note or rest.
@@ -231,6 +241,7 @@ pub struct Corrections {
     pub curves: Vec<Change<CurveAt>>,
     pub lyrics: Vec<Change<SyllableAt>>,
     pub chords: Vec<Change<ChordAt>>,
+    pub directions: Vec<Change<DirectionAt>>,
     pub titles: Titles,
 }
 
@@ -624,6 +635,37 @@ pub(crate) fn dynamics(marks: &mut Vec<Dynamic>, changes: &[Change<DynamicAt>], 
     let same = |a: &Dynamic, b: &Dynamic| a.contains(b.x, b.y) || b.contains(a.x, a.y);
     apply(marks, changes, distance, make, same);
     marks.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
+}
+
+pub(crate) fn directions(items: &mut Vec<Direction>, changes: &[Change<DirectionAt>], views: &[CleanStaff]) {
+    /// Width of a letter and half the height of a word, in staff spacings
+    const LETTER: f32 = 0.95;
+    const HALF: f32 = 0.9;
+    let distance = |d: &Direction, p: Point| {
+        let s = spacing(views, d.staff, d.x);
+        ((d.x - p.0).abs() / d.half_width.max(s)).hypot((d.y - p.1).abs() / d.half_height.max(s))
+    };
+    let make = |old: Option<&Direction>, new: &DirectionAt, _: &[Direction]| {
+        let staff = on_view(views, new.on)?;
+        let text = new.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let s = spacing(views, staff, new.on.0);
+        let usual = (0.5 * LETTER * text.chars().count() as f32 * s, HALF * s);
+        let same = old.filter(|o| o.text == text);
+        let size = same.map_or(usual, |o| (o.half_width, o.half_height));
+        (!text.is_empty()).then_some(Direction {
+            staff,
+            text,
+            x: new.on.0,
+            y: new.y,
+            half_width: size.0,
+            half_height: size.1,
+            score: 1.0,
+            manual: true,
+        })
+    };
+    let same = |a: &Direction, b: &Direction| a.contains(b.x, b.y);
+    apply(items, changes, distance, make, same);
+    items.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
 }
 
 pub(crate) fn articulations(

@@ -682,7 +682,7 @@ impl<'a> Writer<'a> {
                         let place = if *above { "above" } else { "below" };
                         let _ = writeln!(
                             self.out,
-                            "<direction placement=\"{place}\"><direction-type><dynamics><{mark}/></dynamics></direction-type><staff>{}</staff></direction>",
+                            "<direction placement=\"{place}\"><direction-type>{mark}</direction-type><staff>{}</staff></direction>",
                             k + 1
                         );
                     }
@@ -812,22 +812,24 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// Dynamics of a measure with the event they belong to, and whether they are above the staff.
-    fn marks(&self, staff: usize, measure: usize, events: &[Event]) -> Vec<(usize, &'a str, bool)> {
+    /// Words and dynamics of a measure with the event they belong to, and whether they are above the staff.
+    fn marks(&self, staff: usize, measure: usize, events: &[Event]) -> Vec<(usize, String, bool)> {
         let page = self.page;
-        let own = page
-            .dynamics
-            .iter()
-            .filter(|d| d.mark != BREATH && d.staff == staff)
-            .filter(|d| measure_index(&page.barlines, staff, d.x) == measure);
-        own.filter_map(|d| {
-            let distance = |e: &usize| (events[*e].x - d.x).abs();
+        let own = |x: f32, line: usize| line == staff && measure_index(&page.barlines, staff, x) == measure;
+        let mark = |x: f32, y: f32, xml: String| {
+            let distance = |e: &usize| (events[*e].x - x).abs();
             let e = (0..events.len())
                 .filter(|&e| !events[e].grace)
                 .min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
-            Some((e, d.mark.as_str(), d.y < page.staves[staff].center_y(d.x)))
-        })
-        .collect()
+            Some((e, xml, y < page.staves[staff].center_y(x)))
+        };
+        let words = page.directions.iter().filter_map(|d| {
+            let x = d.start(&page.staves);
+            own(x, d.staff).then(|| mark(x, d.y, format!("<words>{}</words>", escape(&d.text))))?
+        });
+        let marks = page.dynamics.iter().filter(|d| d.mark != BREATH && own(d.x, d.staff));
+        let dynamics = marks.filter_map(|d| mark(d.x, d.y, format!("<dynamics><{}/></dynamics>", d.mark)));
+        words.chain(dynamics).collect()
     }
 
     /// Ties of a head, and the notations for them and for the slurs of its `chord`.

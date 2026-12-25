@@ -88,7 +88,13 @@ Goal: recognize printed sheet music directly in the browser and in an app, **wit
 - The shape alone is not enough: dots of an i, hyphens, single letters, ledger lines and the dots of dotted notes have to
   be told apart by what is around them
 
-### 12. Output
+### 12. Tempo and expression
+- Last, on the paper that no other symbol needs: words above and below the staves are compared with a list of the usual terms
+- A term is only right if its letters explain the word nearly as well as any row of letters does, and clearly better than every
+  other term. Words like "sotto" only count beside others that they usually stand with
+- What stands within a sentence, a name or a heading is left out: a wrong word is worse than a missing one
+
+### 13. Output
 - Generate MusicXML
 - Mark uncertain places so that the UI can highlight them
 
