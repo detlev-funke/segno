@@ -1521,7 +1521,9 @@ export function createEditor(host, root) {
     // Inside of the editor, the event only shows the editor as its target.
     const target = e.composedPath()[0];
     const field = 'input[type=text], select, input[type=range]';
-    if (!page || !mine() || e.altKey || target.closest?.(field) || (!e.composedPath().includes(host) && target !== document.body)) return;
+    // After a click on a symbol, the focus is on what is around the editor: the page or a dialog.
+    const near = e.composedPath().includes(host) || (target instanceof Node && target.contains(host));
+    if (!page || !mine() || e.altKey || target.closest?.(field) || !near) return;
     const command = e.ctrlKey || e.metaKey;
     const k = e.key.toLowerCase();
     const run = (action) => {
