@@ -94,9 +94,9 @@ export function notation(page) {
   }
   for (const c of page.signatures) {
     const s = spacing(c.staff, c.x);
-    const clef = { 'Treble clef': ['clefG', 1], 'Bass clef': ['clefF', -1], 'Alto clef': ['clefC', 0], 'Tenor clef': ['clefC', -1] }[c.text];
-    if (clef) {
-      glyph('signatures', clef[0], c.x - c.w, c.y + clef[1] * s, s, c.text);
+    const sign = { 'Treble clef': ['clefG', 1], 'Bass clef': ['clefF', -1], 'Alto clef': ['clefC', 0], 'Tenor clef': ['clefC', -1], 'Common time': ['common', 0], 'Cut time': ['cut', 0] }[c.text];
+    if (sign) {
+      glyph('signatures', sign[0], c.x - c.w, c.y + sign[1] * s, s, c.text);
     } else {
       const [over, under] = c.text.replace('Time signature ', '').split('/');
       text('signatures', c.x, c.y - 0.15 * s, 2.6 * s, over, 'text-anchor="middle" font-weight="700"');

@@ -349,9 +349,13 @@ pub fn to_json(page: &Page) -> String {
     let later = page.meter_changes.iter().map(|c| &c.meter);
     let all_meters = main.chain(later.zip(sure.meter_changes.iter().copied()));
     let meters = all_meters.flat_map(|(m, c)| {
+        let text = match m.symbol {
+            Some(MeterSymbol::Common) => "Common time".into(),
+            Some(MeterSymbol::Cut) => "Cut time".into(),
+            None => format!("Time signature {}/{}", m.beats, m.beat_type),
+        };
         m.places.iter().map(move |&(staff, [x, y, w, h])| {
-            json!({"sure": percent(c), "staff": staff, "x": round(x), "y": round(y), "w": round(w), "h": round(h),
-                "text": format!("Time signature {}/{}", m.beats, m.beat_type)})
+            json!({"sure": percent(c), "staff": staff, "x": round(x), "y": round(y), "w": round(w), "h": round(h), "text": text})
         })
     });
     let signatures: Vec<Value> = clefs.chain(meters).collect();

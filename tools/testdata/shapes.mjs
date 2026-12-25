@@ -27,6 +27,8 @@ const SHAPES = {
   clefG: ['E050', note('dur="4"')],
   clefF: ['E062', layer('<rest dur="4"/>', 'clef.shape="F" clef.line="4"')],
   clefC: ['E05C', layer('<rest dur="4"/>', 'clef.shape="C" clef.line="3"')],
+  common: ['E08A', layer('<rest dur="4"/>', 'clef.shape="G" clef.line="2" meter.sym="common"')],
+  cut: ['E08B', layer('<rest dur="4"/>', 'clef.shape="G" clef.line="2" meter.sym="cut"')],
   segno: ['E047', layer('<rest dur="4"/>', undefined, '<repeatMark staff="1" tstamp="1" func="segno"/>')],
   coda: ['E048', layer('<rest dur="4"/>', undefined, '<repeatMark staff="1" tstamp="1" func="coda"/>')],
 };
