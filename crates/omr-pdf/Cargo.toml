@@ -3,6 +3,7 @@ name = "omr-pdf"
 description = "Renders the pages of PDF files as images for the recognition"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [lib]
 crate-type = ["cdylib", "rlib"]

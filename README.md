@@ -90,7 +90,11 @@ cargo run --release -p omr-wasm --example page_json -- page.jpg
 node tools/testdata/overlay.mjs review.html "Title" page.jpg
 ```
 
-## Third-party material
+## License
+
+segno is free to use, change and share under the [MIT license](LICENSE). That does not cover the following parts.
+
+### Third-party material
 
 The letter and symbol shapes in `crates/omr-core/src/glyphs.rs` and `web/shapes.js` are drawn from the music font
 [Leipzig](https://github.com/rism-digital/leipzig), SIL Open Font License 1.1.

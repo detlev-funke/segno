@@ -104,7 +104,9 @@ shown in the bar.
 - The recognition has 4.6 MB. The reader of PDF files (5.4 MB) and the engraving (8.2 MB) are only loaded when needed. If the
   web server compresses the files, all of them together take about 7 MB.
 
-## Third-party material
+## License
+
+segno has the MIT license, see `LICENSE`: keep it with the files. These parts have licenses of their own:
 
 The engraving is [Verovio](https://www.verovio.org), LGPL 3, unchanged in the folder `verovio`. PDF files are drawn by
 [hayro](https://github.com/LaurenzV/hayro), Apache 2.0 or MIT. The shapes of symbols and letters come from

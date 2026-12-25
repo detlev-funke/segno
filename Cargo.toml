@@ -5,6 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.5.0"
 edition = "2024"
+license = "MIT"
 
 [workspace.dependencies]
 omr-core = { path = "crates/omr-core" }

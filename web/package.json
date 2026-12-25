@@ -2,6 +2,7 @@
   "name": "segno",
   "version": "0.0.0-development",
   "description": "Reads sheet music in the browser: recognizes images and PDF files as MusicXML, with an editor to correct them",
+  "license": "MIT",
   "homepage": "https://github.com/detlev-funke/segno",
   "repository": { "type": "git", "url": "git+https://github.com/detlev-funke/segno.git" },
   "type": "module",

@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 cargo build --profile web -p omr-wasm -p omr-pdf --target wasm32-unknown-unknown
 rm -rf dist
 mkdir -p dist/examples
-cp web/* crates/omr-core/src/letters.LICENSE dist/
+cp web/* LICENSE crates/omr-core/src/letters.LICENSE dist/
 cp docs/EMBEDDING.md dist/README.md
 sed -i "s/Development version\./Version $(tools/version.sh)./" dist/template.js
 grep -q "Version $(tools/version.sh)\." dist/template.js
