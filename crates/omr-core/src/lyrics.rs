@@ -605,6 +605,8 @@ pub(crate) struct Chunk {
     pub(crate) follows: Option<String>,
     /// A mark behind it that its shape tells, and where it ends. It belongs to no letter.
     pub(crate) mark: Option<(char, f32)>,
+    /// See [`take_around`]
+    pub(crate) around: Around,
 }
 
 impl Chunk {
@@ -641,6 +643,26 @@ impl Chunk {
             self.text.truncate(read);
             self.text.push(mark);
             self.x1 = end;
+        }
+    }
+
+    /// Writes the marks around the word. `first`: the marks in front of words of the page
+    fn add_around(&mut self, first: &[char]) {
+        if self.text.is_empty() {
+            return;
+        }
+        if let Some(sign) = self.around.0 {
+            self.text.insert(0, sign);
+        }
+        if let Some(sign) = self.around.1 {
+            // Those behind words are hard to tell from one another.
+            let same = match sign {
+                ')' => ')',
+                _ if first.contains(&'„') => '“',
+                _ if first.contains(&'"') && !first.contains(&'“') => '"',
+                _ => '”',
+            };
+            self.text.push(same);
         }
     }
 
@@ -869,8 +891,10 @@ pub(crate) fn read_text(
             });
         }
     }
+    let first: Vec<char> = rows.iter().flat_map(|r| &r.chunks).filter_map(|c| c.around.0).collect();
     for c in rows.iter_mut().flat_map(|r| &mut r.chunks) {
         c.add_mark();
+        c.add_around(&first);
     }
     rows.retain(|r| !r.is_direction());
     for r in &mut rows {
@@ -1546,6 +1570,149 @@ struct Group {
     pieces: Vec<Piece>,
     hyphen: bool,
     mark: Option<(char, f32)>,
+    around: Around,
+}
+
+/// A quotation mark or a bracket in front of a word and one behind it
+pub(crate) type Around = (Option<char>, Option<char>);
+
+/// Takes quotation marks and brackets off a word, so that they are not mistaken for letters.
+fn take_around(strip: &Strip, pieces: &mut Vec<Piece>, baseline: f32, x: f32) -> Around {
+    let mut around = (None, None);
+    pieces.sort_by_key(|p| p.x0);
+    let first: Vec<Piece> = pieces.iter().take(2).copied().collect();
+    let sign = match first[..] {
+        [a, b] if quotes(strip, &a, &b, baseline, x).is_some() => quotes(strip, &a, &b, baseline, x).map(|q| (q, 2)),
+        [a, ..] if joined_quotes(strip, &a, baseline, x).is_some() => {
+            joined_quotes(strip, &a, baseline, x).map(|q| (q, 1))
+        }
+        [a, ..] if bracket(strip, &a, baseline, x) == Some('(') => Some(('(', 1)),
+        _ => None,
+    };
+    if let Some((sign, count)) = sign {
+        let end = first[..count].iter().map(|p| p.x1).max().unwrap_or(0);
+        let rest = &pieces[count..];
+        // The dots of an "ü" stand above their letter.
+        if !rest.is_empty() && rest.iter().all(|p| p.x0 + 1 >= end) {
+            around.0 = Some(match sign {
+                '”' => '"',
+                sign => sign,
+            });
+            pieces.drain(..count);
+        }
+    }
+    // A period can stand below the marks behind it.
+    let mut order = pieces.clone();
+    order.sort_by_key(|p| std::cmp::Reverse(p.x1));
+    let low = |p: &Piece| (p.y0 as f32) > baseline - 0.4 * x;
+    let high: Vec<Piece> = order.iter().filter(|p| !low(p)).take(2).copied().collect();
+    let sign = match high[..] {
+        [b, a] if quotes(strip, &a, &b, baseline, x).is_some_and(|q| q != '„') => {
+            quotes(strip, &a, &b, baseline, x).map(|q| (q, vec![a, b]))
+        }
+        [a, ..] if joined_quotes(strip, &a, baseline, x).is_some() => {
+            joined_quotes(strip, &a, baseline, x).map(|q| (q, vec![a]))
+        }
+        [a, ..] if order[0].id == a.id && bracket(strip, &a, baseline, x) == Some(')') => Some((')', vec![a])),
+        _ => None,
+    };
+    if let Some((sign, taken)) = sign {
+        let begin = taken.iter().map(|p| p.x0).min().unwrap_or(0);
+        let rest: Vec<Piece> = pieces
+            .iter()
+            .filter(|p| taken.iter().all(|t| t.id != p.id))
+            .copied()
+            .collect();
+        if rest.iter().any(|p| !low(p)) && rest.iter().all(|p| low(p) || p.x1 <= begin + 1) {
+            around.1 = Some(sign);
+            *pieces = rest;
+        }
+    }
+    around
+}
+
+/// Are these two pieces beside one another a quotation mark? `“` is thicker at the bottom, and `”` and `"` are thicker at the top.
+fn quotes(strip: &Strip, a: &Piece, b: &Piece, baseline: f32, x: f32) -> Option<char> {
+    let above = |y: usize| (baseline - y as f32) / x;
+    let near = |a: usize, b: usize| (above(a) - above(b)).abs() < 0.2;
+    let small = |p: &Piece| (0.3..0.95).contains(&(p.height() / x)) && p.width() < 0.5 * x && p.width() < p.height();
+    let gap = (b.x0 as f32 - a.x1 as f32) / x;
+    let alike = (a.width() - b.width()).abs() < 0.2 * x;
+    if !(small(a) && small(b) && near(a.y0, b.y0) && near(a.y1, b.y1) && alike && (-0.05..0.4).contains(&gap)) {
+        return None;
+    }
+    if is_high(a, baseline, x) {
+        Some(if heavy_below(strip, a) && heavy_below(strip, b) {
+            '“'
+        } else {
+            '”'
+        })
+    } else {
+        ((0.05..0.45).contains(&above(a.y0)) && above(a.y1) < -0.1).then_some('„')
+    }
+}
+
+/// The same for a single piece, because both strokes can touch one another: there is less ink between them.
+fn joined_quotes(strip: &Strip, p: &Piece, baseline: f32, x: f32) -> Option<char> {
+    let size = (0.4..0.95).contains(&(p.width() / x)) && (0.35..0.95).contains(&(p.height() / x));
+    if !size || !is_high(p, baseline, x) {
+        return None;
+    }
+    let column = |c: usize| (p.y0..p.y1).map(|y| strip.ink[y * strip.width + c]).sum::<f32>();
+    let ink: Vec<f32> = (p.x0..p.x1).map(column).collect();
+    let third = ink.len() / 3;
+    let most = |part: &[f32]| part.iter().copied().fold(0.0, f32::max);
+    let between = ink[third..ink.len() - third].iter().copied().fold(f32::MAX, f32::min);
+    let sides = most(&ink[..ink.len() / 2]).min(most(&ink[ink.len() / 2..]));
+    (between < 0.6 * sides).then(|| if heavy_below(strip, p) { '“' } else { '”' })
+}
+
+/// Does it stand at the top of the line, like an apostrophe?
+fn is_high(p: &Piece, baseline: f32, x: f32) -> bool {
+    let above = |y: usize| (baseline - y as f32) / x;
+    (1.2..1.9).contains(&above(p.y0)) && above(p.y1) > 0.6
+}
+
+/// Is there more ink in the lower half of a piece, like in `“`, but not in `”` and `"`?
+fn heavy_below(strip: &Strip, p: &Piece) -> bool {
+    let ink = |rows: Range<usize>| -> f32 {
+        let all = rows.flat_map(|y| y * strip.width + p.x0..y * strip.width + p.x1);
+        all.filter(|&i| strip.owner[i] == p.id).map(|i| strip.ink[i]).sum()
+    };
+    let (half, odd) = ((p.y1 - p.y0) / 2, (p.y1 - p.y0) % 2);
+    ink(p.y0 + half + odd..p.y1) > ink(p.y0..p.y0 + half)
+}
+
+/// The middle of the ink of a piece in some rows, as a column
+fn middle(strip: &Strip, p: &Piece, rows: Range<usize>) -> f32 {
+    let (mut sum, mut ink) = (0.0, 0.0);
+    for i in rows.flat_map(|y| y * strip.width + p.x0..y * strip.width + p.x1) {
+        if strip.owner[i] == p.id {
+            sum += strip.ink[i] * (i % strip.width) as f32;
+            ink += strip.ink[i];
+        }
+    }
+    sum / f32::max(ink, 0.01)
+}
+
+/// Is it a bracket? Both of its ends bend to the same side, and it is higher than all letters.
+fn bracket(strip: &Strip, p: &Piece, baseline: f32, x: f32) -> Option<char> {
+    /// How far the ends stand aside, in x-heights
+    const BENT: f32 = 0.07;
+    let above = |y: usize| (baseline - y as f32) / x;
+    let long = above(p.y0) > 1.3 && above(p.y1) < -0.05 && p.height() > 1.5 * x && p.width() < 0.7 * x;
+    if !long {
+        return None;
+    }
+    let middle = |rows: Range<usize>| middle(strip, p, rows);
+    let part = (p.y1 - p.y0) / 5;
+    let (top, bottom) = (middle(p.y0..p.y0 + part), middle(p.y1 - part..p.y1));
+    let center = middle(p.y0 + 2 * part..p.y1 - 2 * part);
+    if top.min(bottom) > center + BENT * x {
+        Some('(')
+    } else {
+        (top.max(bottom) < center - BENT * x).then_some(')')
+    }
 }
 
 /// Takes the last two pieces of a word if they are a mark that no letter looks like: a dot or a comma below a stroke or
@@ -1674,7 +1841,9 @@ fn ends_with_comma(word: &[Piece], next: &Piece, baseline: f32, x: f32) -> bool 
     // The tails of letters are below them, and an arm reaches over the comma only a little.
     let middle = (last.x0 + last.x1) / 2;
     let free = |o: &Piece| o.x1 <= middle || o.x0 >= last.x1;
-    comma && word.len() > 1 && word[..word.len() - 1].iter().chain([next]).all(free)
+    // Two commas in front of a word are a quotation mark.
+    let letters = word.iter().any(|p| above(p.y0) > 0.6);
+    comma && letters && word[..word.len() - 1].iter().chain([next]).all(free)
 }
 
 /// Is it a hyphen that is hardly longer than high, as in old prints? The dots that show there how long a syllable is held
@@ -1755,6 +1924,7 @@ fn chunks(strip: &Strip, baseline: f32, x: f32, gap: f32, events: &[Sung], s: f3
     }
     let mut groups: Vec<Group> = Vec::new();
     for (mut pieces, hyphen) in split {
+        let around = take_around(strip, &mut pieces, baseline, x);
         let mark = take_mark(strip, &mut pieces, baseline, x);
         match groups.last_mut() {
             // Old prints have a space in front of it.
@@ -1768,7 +1938,12 @@ fn chunks(strip: &Strip, baseline: f32, x: f32, gap: f32, events: &[Sung], s: f3
                     last.mark = mark;
                 }
             }
-            _ => groups.push(Group { pieces, hyphen, mark }),
+            _ => groups.push(Group {
+                pieces,
+                hyphen,
+                mark,
+                around,
+            }),
         }
     }
     // Specks and the dots of notes are no letters.
@@ -1780,6 +1955,7 @@ fn chunks(strip: &Strip, baseline: f32, x: f32, gap: f32, events: &[Sung], s: f3
                  pieces: g,
                  hyphen,
                  mark,
+                 around,
              }| {
                 let (x0, x1) = (g[0].x0 as f32, g.iter().map(|p| p.x1).max().unwrap_or(0) as f32);
                 let pieces: Vec<u32> = g.iter().map(|p| p.id).collect();
@@ -1796,6 +1972,7 @@ fn chunks(strip: &Strip, baseline: f32, x: f32, gap: f32, events: &[Sung], s: f3
                     x1,
                     follows: None,
                     mark,
+                    around,
                     line,
                     pieces,
                     hits: Vec::new(),
@@ -2269,6 +2446,45 @@ mod tests {
     }
 
     #[test]
+    fn quotation_marks_and_brackets_stand_around_words() {
+        // The baseline is at 50, and small letters are 20 high.
+        let word = [(30..45, 30..50), (50..65, 30..50)];
+        let read = |blocks: &[(Range<usize>, Range<usize>)]| {
+            let strip = drawn(&[&word, blocks].concat());
+            let mut found = chunks(&strip, 50.0, 20.0, 0.34, &[], 20.0);
+            assert_eq!((found.len(), found[0].x0, found[0].x1), (1, 30.0, 65.0));
+            found[0].text = "word".to_string();
+            let first: Vec<char> = found[0].around.0.into_iter().collect();
+            found[0].add_around(&first);
+            found[0].text.clone()
+        };
+        let straight = |x: usize, y: usize| [(x..x + 4, y..y + 12), (x + 8..x + 12, y..y + 12)];
+        // Both marks have their dots at the bottom.
+        let dots = |x: usize, y: usize| [(x..x + 5, y + 7..y + 12), (x + 8..x + 13, y + 7..y + 12)];
+        assert_eq!(read(&[]), "word");
+        assert_eq!(read(&[straight(15, 22), straight(70, 22)].concat()), "\"word\"");
+        assert_eq!(read(&straight(70, 22)), "word”");
+        assert_eq!(
+            read(&[straight(15, 22), dots(15, 22), straight(70, 22)].concat()),
+            "“word”"
+        );
+        assert_eq!(read(&[straight(15, 44), straight(70, 22)].concat()), "„word“");
+        let bracket = |x: [usize; 2]| {
+            let [end, middle] = x.map(|x| x..x + 3);
+            [(end.clone(), 20..28), (middle, 26..44), (end, 42..54)]
+        };
+        assert_eq!(read(&[bracket([24, 22]), bracket([70, 72])].concat()), "(word)");
+    }
+
+    #[test]
+    fn dots_above_a_letter_are_no_quotation_marks() {
+        let strip = drawn(&[(30..45, 30..50), (32..36, 20..27), (39..43, 20..27), (50..65, 30..50)]);
+        let found = chunks(&strip, 50.0, 20.0, 0.34, &[], 20.0);
+        assert_eq!(found[0].around, (None, None));
+        assert_eq!(found[0].pieces.len(), 4);
+    }
+
+    #[test]
     fn text_that_explains_hardly_any_ink_is_a_guess() {
         let guess = |text: &str, score: f32| {
             let word = Chunk {
@@ -2342,6 +2558,7 @@ mod tests {
             x1,
             follows: None,
             mark: None,
+            around: (None, None),
             pieces: Vec::new(),
             line: no_line(),
             hits: Vec::new(),

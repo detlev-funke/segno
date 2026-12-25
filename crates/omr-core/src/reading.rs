@@ -941,6 +941,7 @@ fn split(
     let rest = Chunk {
         follows: None,
         mark: c.mark.take(),
+        around: (None, c.around.1.take()),
         x0: gap.1,
         x1: c.x1,
         pieces: ids(after),
