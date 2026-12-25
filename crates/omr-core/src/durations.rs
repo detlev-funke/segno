@@ -882,7 +882,8 @@ impl Marks<'_> {
         let near = |y: f32| [0.0, 0.15, -0.15, 0.3, -0.3].into_iter().map(move |d| y + d * s);
         match y {
             Some(y) => near(y).any(follow),
-            None => near(from.tip + from.sign * 0.3 * s).any(follow),
+            // Its own stem can be broken, too.
+            None => (-6..=4).any(|d| follow(from.tip + from.sign * 0.15 * d as f32 * s)),
         }
     }
 

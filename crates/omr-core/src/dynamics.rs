@@ -44,9 +44,11 @@ const MIN_SINGLE: f32 = 0.675;
 const MIN_SLANTED: f32 = 0.56;
 /// The same for every mark that touches a stem.
 const MIN_TOUCHING: f32 = 0.6;
-/// The same for a mark that is cut off from the notes above it, and for one without an f in a small photo, where two
-/// heads look like it.
+/// The same for a mark that is cut off from the notes above it.
 const MIN_CUT: f32 = 0.68;
+/// The same for several letters without an f in small photos and in very small ones, where two heads look like them.
+const MIN_SMALL: f32 = 0.585;
+const MIN_COARSE: f32 = 0.68;
 /// A clef takes up at least this much of the start of the line.
 const CLEF_WIDTH: f32 = 2.6;
 /// Stands for something that only looks like a mark.
@@ -117,7 +119,8 @@ pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>
         } else {
             let mut found = on_staff(staff, &staff.ink, &letters, i, false);
             if staff.is_small() {
-                found.retain(|d| d.mark == NO_MARK || d.mark == "p" || d.mark.contains('f') || d.score >= MIN_CUT);
+                let min = if staff.is_coarse() { MIN_COARSE } else { MIN_SMALL };
+                found.retain(|d| d.mark == NO_MARK || d.mark == "p" || d.mark.contains('f') || d.score >= min);
                 let outside = on_staff(staff, &without_staff(staff), &letters, i, false);
                 found.extend(outside.into_iter().filter(|d| d.mark.len() > 1 && d.score >= MIN_CUT));
             }
