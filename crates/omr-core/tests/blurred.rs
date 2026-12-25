@@ -143,3 +143,53 @@ fn grace_notes_in_small_photos() {
     assert!(count as f32 >= 0.92 * truth.len() as f32);
     assert_eq!(spurious, 0);
 }
+
+/// The f reaches into the staff from above. Without that part, it looks like a p.
+#[test]
+fn dynamics_that_reach_into_the_staff() {
+    for (spacing, sigma) in [(11.5, 1.2), (9.0, 0.8)] {
+        let page = load("melody");
+        let lines = &page.staves[0].lines;
+        let k = 4.0 * spacing / (lines[4][0].1 - lines[0][0].1);
+        let size = |a: u32| (a as f32 * k) as u32;
+        let (width, height) = (size(page.image.width()), size(page.image.height()));
+        let clear = imageops::resize(&page.image, width, height, imageops::FilterType::Triangle);
+        let clear = imageops::blur(&clear, sigma);
+        let mark = page.dynamics.iter().find(|d| d.mark == "mf").expect("an mf");
+        let (w, h) = ((3.4 * spacing) as u32, (2.6 * spacing) as u32);
+        let corner = ((mark.x * k) as u32 - w / 2, (mark.y * k) as u32 - h / 2);
+        let part = imageops::crop_imm(&clear, corner.0, corner.1, w, h).to_image();
+        let has_ink = |y: &u32| (0..w).any(|x| part.get_pixel(x, *y)[0] < 128);
+        let end = (0..h).filter(has_ink).max().expect("ink");
+
+        // Copies of the mark wherever there is paper above a staff, each a bit deeper than the one before.
+        let mut image = clear.clone();
+        let mut places = Vec::new();
+        for staff in &page.staves {
+            let line = &staff.lines[0];
+            let top = line[0].1 * k;
+            let mut x = line[0].0 * k + 8.0 * spacing;
+            while x < line[line.len() - 1].0 * k - 3.0 * spacing {
+                let depth = (places.len() % 7) as f32 * 0.1;
+                let (x0, y0) = (x as u32 - w / 2, (top + depth * spacing) as u32 - end);
+                let free = |y: u32| (x0..x0 + w).all(|x| clear.get_pixel(x, y)[0] > 150);
+                if (y0..(top - 0.3 * spacing) as u32).all(free) {
+                    for (i, j, p) in part.enumerate_pixels() {
+                        let old = image.get_pixel_mut(x0 + i, y0 + j);
+                        old[0] = old[0].min(p[0]);
+                    }
+                    places.push((x, (y0 + h / 2) as f32, depth));
+                }
+                x += 1.6 * w as f32;
+            }
+        }
+        let found = recognize(&image).dynamics;
+        let read = |p: &(f32, f32, f32)| found.iter().find(|f| near((f.x, f.y), (p.0, p.1), spacing));
+        let wrong: Vec<_> = places.iter().filter_map(read).filter(|f| f.mark != "mf").collect();
+        assert!(wrong.is_empty(), "{wrong:?}");
+        let shallow: Vec<_> = places.iter().filter(|p| p.2 < 0.25).collect();
+        let count = shallow.iter().filter(|p| read(p).is_some()).count();
+        println!("{count} of {} marks", shallow.len());
+        assert!(count as f32 >= 0.8 * shallow.len() as f32);
+    }
+}

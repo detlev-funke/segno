@@ -46,6 +46,8 @@ const MIN_SLANTED: f32 = 0.56;
 const MIN_TOUCHING: f32 = 0.6;
 /// The same for a mark that is cut off from the notes above it.
 const MIN_CUT: f32 = 0.68;
+/// A mark that ends closer than this to the highest line can go on inside of the staff, in staff spaces.
+const MAX_CUT: f32 = 0.3;
 /// The same for several letters without an f in small photos and in very small ones, where two heads look like them.
 const MIN_SMALL: f32 = 0.585;
 const MIN_COARSE: f32 = 0.68;
@@ -122,7 +124,16 @@ pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>
                 let min = if staff.is_coarse() { MIN_COARSE } else { MIN_SMALL };
                 found.retain(|d| d.mark == NO_MARK || d.mark == "p" || d.mark.contains('f') || d.score >= min);
                 let outside = on_staff(staff, &without_staff(staff), &letters, i, false);
-                found.extend(outside.into_iter().filter(|d| d.mark.len() > 1 && d.score >= MIN_CUT));
+                // Above the staff, an f whose tail is cut off looks like a p.
+                let is_cut = |d: &Dynamic| {
+                    let top = staff.staff.y_at(-2.0, d.x);
+                    d.y < top && d.y + d.half_height > top - MAX_CUT * staff.staff.spacing_at(d.x)
+                };
+                let certain = |d: &Dynamic| d.mark.len() > 1 && d.score >= MIN_CUT;
+                let more = outside
+                    .into_iter()
+                    .filter(|d| certain(d) && !(d.mark.contains('p') && is_cut(d)));
+                found.extend(more);
             }
             if !old && !staff.is_coarse() {
                 // Stems often touch an f. Heads look like a p.
