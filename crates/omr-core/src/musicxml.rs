@@ -101,6 +101,58 @@ pub fn chord_places(page: &Page) -> Vec<ChordPlace> {
     if far(&centered) < far(&left) { centered } else { left }
 }
 
+/// The mark for the speed within a text like "Adagio (♩. = 60)": the text before it, the beat, dots, the number and the
+/// text after it.
+fn metronome(text: &str) -> Option<(&str, &str, usize, &str, &str)> {
+    const BEATS: [(char, &str); 4] = [
+        ('♩', "quarter"),
+        ('♪', "eighth"),
+        ('\u{1D15E}', "half"),
+        ('\u{1D15D}', "whole"),
+    ];
+    let (at, sign, beat) = BEATS.iter().find_map(|(c, name)| Some((text.find(*c)?, *c, *name)))?;
+    let rest = &text[at + sign.len_utf8()..];
+    let (dotted, number) = rest.split_once('=')?;
+    let dots = dotted.trim().len();
+    let is_dot = |c: char| c == '.' || c == ' ';
+    let number = number.trim_start();
+    // Such as "ca. 72-76"
+    let end = number.rfind(|c: char| c.is_ascii_digit())? + 1;
+    let (number, after) = number.split_at(end);
+    let is_number = |c: char| c.is_ascii_digit() || "ca. -–".contains(c);
+    (dotted.chars().all(is_dot) && dots <= 2 && number.chars().all(is_number))
+        .then(|| (text[..at].trim_end(), beat, dots, number, after.trim()))
+}
+
+/// Words within a `<direction-type>`, with the speed as such.
+fn words_xml(text: &str) -> String {
+    let words = |t: &str| format!("<words>{}</words>", escape(t));
+    let Some((before, beat, dots, number, after)) = metronome(text) else {
+        return words(text);
+    };
+    let brackets = before.ends_with('(') && after.starts_with(')');
+    let (before, after) = if brackets {
+        (before[..before.len() - 1].trim_end(), after[1..].trim_start())
+    } else {
+        (before, after)
+    };
+    let next = "</direction-type><direction-type>";
+    let mut out = String::new();
+    if !before.is_empty() {
+        let _ = write!(out, "{}{next}", words(before));
+    }
+    let dots = "<beat-unit-dot/>".repeat(dots);
+    let shown = if brackets { "yes" } else { "no" };
+    let _ = write!(
+        out,
+        "<metronome parentheses=\"{shown}\"><beat-unit>{beat}</beat-unit>{dots}<per-minute>{number}</per-minute></metronome>"
+    );
+    if !after.is_empty() {
+        let _ = write!(out, "{next}{}", words(after));
+    }
+    out
+}
+
 /// One measure of a system.
 struct Measure {
     /// Index within the staves.
@@ -259,10 +311,6 @@ impl<'a> Writer<'a> {
     }
 
     fn chord_place(&mut self, c: &ChordSymbol, centered: bool) -> ChordPlace {
-        /// Largest distance between a symbol and its note
-        const NEAR: f32 = 1.5;
-        /// Others are at multiples of an eighth.
-        const GRID: u32 = WHOLE / 8;
         /// Half the width of a head
         const HEAD: f32 = 0.6;
         let page = self.page;
@@ -275,9 +323,21 @@ impl<'a> Writer<'a> {
         let x = c.on.unwrap_or(printed);
         let measure = measure_index(&page.barlines, c.staff, x);
         self.length = page.rhythm.length_in(c.staff, measure).unwrap_or(self.length);
+        let (onset, far) = self.time_of(c.staff, measure, x);
+        ChordPlace { measure, onset, x, far }
+    }
+
+    /// The time at a place in a measure, and the distance from the nearest note in staff spacings.
+    fn time_of(&self, staff: usize, measure: usize, x: f32) -> (u32, f32) {
+        /// Largest distance between a symbol and its note
+        const NEAR: f32 = 1.5;
+        /// Others are at multiples of an eighth.
+        const GRID: u32 = WHOLE / 8;
+        let page = self.page;
+        let s = page.staves[staff].spacing_at(x);
         // Place and time of the notes and rests of all staves
         let mut events: Vec<(f32, u32)> = Vec::new();
-        let system = page.systems.iter().find(|y| y.staves.contains(&c.staff));
+        let system = page.systems.iter().find(|y| y.staves.contains(&staff));
         for i in system.into_iter().flat_map(|y| y.staves.clone()) {
             let own = self.events(i, measure);
             let placed = self.placed(i, &own).into_iter().flatten();
@@ -288,23 +348,18 @@ impl<'a> Writer<'a> {
         let nearest = events.iter().min_by(|a, b| distance(a).total_cmp(&distance(b)));
         let far = nearest.map_or(f32::MAX, distance);
         if let Some(e) = nearest.filter(|_| far < NEAR) {
-            return ChordPlace {
-                measure,
-                onset: e.1,
-                x,
-                far,
-            };
+            return (e.1, far);
         }
         // Between two notes
-        let barline = page.barlines.iter().filter(|b| b.staff == c.staff).nth(measure);
-        let end = (barline.map_or(staff.x1, |b| b.x), self.length);
+        let barline = page.barlines.iter().filter(|b| b.staff == staff).nth(measure);
+        let end = (barline.map_or(page.staves[staff].x1, |b| b.x), self.length);
         let after = events.iter().find(|e| e.0 > x).copied().unwrap_or(end);
         let onset = events.iter().rfind(|e| e.0 <= x).map_or(0, |before| {
             let share = ((x - before.0) / (after.0 - before.0).max(1.0)).clamp(0.0, 1.0);
             let exact = before.1 as f32 + share * after.1.saturating_sub(before.1) as f32;
             ((exact / GRID as f32).round() as u32 * GRID).max(before.1)
         });
-        ChordPlace { measure, onset, x, far }
+        (onset, far)
     }
 
     pub(crate) fn with_chords(page: &'a Page) -> Self {
@@ -653,6 +708,12 @@ impl<'a> Writer<'a> {
                 .iter()
                 .filter(|c| c.1.staff == staff && c.0.measure == measure);
             let mut chords: Vec<_> = own.map(|c| (c.0.onset, chord_xml(c.1, c.2.as_ref()))).collect();
+            // In a measure without notes, marks stand at their own time as well.
+            for (_, x, mark, above) in marks.iter().filter(|m| m.0.is_none()) {
+                let place = if *above { "above" } else { "below" };
+                let xml = format!("<direction placement=\"{place}\"><direction-type>{mark}</direction-type>");
+                chords.push((self.time_of(staff, measure, *x).0, (xml, "direction")));
+            }
             chords.sort_by_key(|c| c.0);
             for (v, voice) in self.placed(staff, &events).into_iter().enumerate() {
                 let (mut beamed, mut small_beamed) = (false, false);
@@ -678,7 +739,7 @@ impl<'a> Writer<'a> {
                         self.clef(k, &c);
                     }
                     self.directions(k, wedges.iter().filter(|w| w.start == Some(i)), true);
-                    for (_, mark, above) in marks.iter().filter(|m| m.0 == e) {
+                    for (.., mark, above) in marks.iter().filter(|m| m.0 == Some(e)) {
                         let place = if *above { "above" } else { "below" };
                         let _ = writeln!(
                             self.out,
@@ -812,23 +873,23 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// Words and dynamics of a measure with the event they belong to, and whether they are above the staff.
-    fn marks(&self, staff: usize, measure: usize, events: &[Event]) -> Vec<(usize, String, bool)> {
+    /// Words and dynamics of a measure with the event they belong to, their place, and whether they are above the staff.
+    fn marks(&self, staff: usize, measure: usize, events: &[Event]) -> Vec<(Option<usize>, f32, String, bool)> {
         let page = self.page;
         let own = |x: f32, line: usize| line == staff && measure_index(&page.barlines, staff, x) == measure;
         let mark = |x: f32, y: f32, xml: String| {
             let distance = |e: &usize| (events[*e].x - x).abs();
             let e = (0..events.len())
                 .filter(|&e| !events[e].grace)
-                .min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
-            Some((e, xml, y < page.staves[staff].center_y(x)))
+                .min_by(|a, b| distance(a).total_cmp(&distance(b)));
+            (e, x, xml, y < page.staves[staff].center_y(x))
         };
         let words = page.directions.iter().filter_map(|d| {
             let x = d.start(&page.staves);
-            own(x, d.staff).then(|| mark(x, d.y, format!("<words>{}</words>", escape(&d.text))))?
+            own(x, d.staff).then(|| mark(x, d.y, words_xml(&d.text)))
         });
         let marks = page.dynamics.iter().filter(|d| d.mark != BREATH && own(d.x, d.staff));
-        let dynamics = marks.filter_map(|d| mark(d.x, d.y, format!("<dynamics><{}/></dynamics>", d.mark)));
+        let dynamics = marks.map(|d| mark(d.x, d.y, format!("<dynamics><{}/></dynamics>", d.mark)));
         words.chain(dynamics).collect()
     }
 
@@ -1235,6 +1296,28 @@ fn pitches(page: &Page, events: &[Event], key: i32) -> HashMap<usize, (i32, i32)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speed_within_words() {
+        assert_eq!(words_xml("poco rit."), "<words>poco rit.</words>");
+        assert_eq!(words_xml("1 = 2"), "<words>1 = 2</words>");
+        let speed = |brackets: &str, beat: &str, number: &str| {
+            format!(
+                "<metronome parentheses=\"{brackets}\"><beat-unit>{beat}<per-minute>{number}</per-minute></metronome>"
+            )
+        };
+        let quarter = "quarter</beat-unit>";
+        assert_eq!(words_xml("♩ = 112"), speed("no", quarter, "112"));
+        let dotted = "eighth</beat-unit><beat-unit-dot/>";
+        assert_eq!(words_xml("♪. = 60"), speed("no", dotted, "60"));
+        let next = "</direction-type><direction-type>";
+        let both = format!("<words>Adagio</words>{next}{}", speed("yes", quarter, "ca. 72-76"));
+        assert_eq!(words_xml("Adagio (♩ = ca. 72-76)"), both);
+        let after = format!("{}{next}<words>swing</words>", speed("no", quarter, "120"));
+        assert_eq!(words_xml("♩ = 120 swing"), after);
+        // No number
+        assert_eq!(words_xml("♩ = ♪"), "<words>♩ = ♪</words>");
+    }
 
     #[test]
     fn meters_for_measure_lengths() {

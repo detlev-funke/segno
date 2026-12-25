@@ -1,7 +1,7 @@
 //! Words for tempo and expression that are set by hand on a page without any.
 
 use omr_core::corrections::{Change, DirectionAt};
-use omr_core::{Corrections, Recognizer, to_musicxml};
+use omr_core::{Corrections, Direction, Recognizer, to_musicxml};
 use omr_testkit::load;
 
 #[test]
@@ -54,4 +54,35 @@ fn by_hand() {
         new: None,
     });
     assert_eq!(to_musicxml(&recognizer.run(&by_hand)), to_musicxml(&first));
+}
+
+#[test]
+fn measure_without_notes() {
+    let truth = load("piano");
+    let mut page = Recognizer::new(&truth.image).run(&Corrections::default());
+    page.curves.clear();
+    page.articulations.clear();
+    // The left hand does not play in the second measure.
+    let staff = &page.staves[1];
+    let s = staff.spacing_at(staff.x0);
+    let bars: Vec<f32> = page.barlines.iter().filter(|b| b.staff == 1).map(|b| b.x).collect();
+    let empty = |x: f32| x > bars[0] && x < bars[1];
+    page.heads.retain(|h| h.staff != 1 || !empty(h.x));
+    page.rests.retain(|r| r.staff != 1 || !empty(r.x));
+    let x = (bars[0] + bars[1]) / 2.0;
+    page.directions.push(Direction {
+        staff: 1,
+        text: "♩ = 60".into(),
+        x: x + 1.5 * s,
+        y: staff.y_at(5.0, x),
+        half_width: 2.0 * s,
+        half_height: s,
+        score: 1.0,
+        manual: true,
+    });
+    let xml = to_musicxml(&page);
+    let measure = xml.split("<measure ").nth(2).unwrap();
+    let own = "<direction placement=\"below\"><direction-type><metronome parentheses=\"no\"><beat-unit>quarter</beat-unit>\
+               <per-minute>60</per-minute></metronome></direction-type>";
+    assert!(measure.contains(own), "{measure}");
 }

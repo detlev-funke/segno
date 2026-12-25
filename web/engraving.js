@@ -40,7 +40,8 @@ function chordOf(root, page, g) {
 
 /** Order of the measures of a page, as [system, index within the line]. */
 const placeOf = (g) => g.closest('.measure').id.split('-').slice(1).map(Number);
-const letters = (text) => text.replace(/\s/g, '');
+/** Without the notes and dots of a speed, for which music fonts have characters of their own */
+const letters = (text) => text.replace(/[\s.♩♪\u{1D15D}\u{1D15E}\p{Co}]/gu, '');
 
 /** Sign or words that an engraved element stands for, or -1. Words have no id of their own. */
 function jumpOf(page, g) {
