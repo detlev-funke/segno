@@ -100,18 +100,22 @@ impl Strip {
         let (width, height) = (g.image.width() as usize, (end - top) as usize);
         // Between a few knots, the page is (almost) even.
         let knots = (height as f32 / s).ceil() as usize + 1;
-        let mut pixels = vec![0u8; width * height];
-        for x in 0..width {
+        // Much larger pictures lose the thin strokes of the letters if only one of their pixels counts.
+        let shrink = view.staff.spacing.iter().map(|p| p.1).fold(0.0, f32::max) / s;
+        let n = shrink.round().clamp(1.0, 8.0) as usize;
+        let mut sums = vec![0.0f32; width * height];
+        for i in 0..width * n {
             let column: Vec<_> = (0..=knots)
-                .map(|k| g.to_page(x as f32 + 0.5, top + k as f32 * s))
+                .map(|k| g.to_page((i as f32 + 0.5) / n as f32, top + k as f32 * s))
                 .collect();
-            for y in 0..height {
-                let t = (y as f32 + 0.5) / s;
+            for j in 0..height * n {
+                let t = (j as f32 + 0.5) / n as f32 / s;
                 let (a, b, f) = (column[t as usize], column[t as usize + 1], t.fract());
-                let value = crate::dewarp::sample(level, a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f);
-                pixels[y * width + x] = value.round() as u8;
+                sums[j / n * width + i / n] +=
+                    crate::dewarp::sample(level, a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f);
             }
         }
+        let pixels = sums.iter().map(|v| (v / (n * n) as f32).round() as u8).collect();
         let image = GrayImage::from_raw(width as u32, height as u32, pixels).expect("same size");
         let mut out = Strip {
             staff,
@@ -2728,5 +2732,44 @@ mod tests {
             ink: Vec::new(),
             faint: Vec::new(),
         }
+    }
+
+    #[test]
+    fn large_pictures_keep_thin_strokes() {
+        use crate::staff::{Polyline, Staff};
+        // Four times as large as the straight image of the staff
+        const SIZE: f32 = 80.0;
+        let line = |k: usize| 200.0 + k as f32 * SIZE;
+        let strokes = (0..40).map(|i| 200 + 45 * i);
+        let mut page = GrayImage::from_pixel(2200, 1400, image::Luma([255]));
+        for k in 0..LINES {
+            (100..2100).for_each(|x| (0..8).for_each(|d| page.put_pixel(x, line(k) as u32 + d, image::Luma([0]))));
+        }
+        for x in strokes.clone() {
+            (700..760).for_each(|y| (0..6).for_each(|d| page.put_pixel(x + d, y, image::Luma([0]))));
+        }
+        let staff = Staff {
+            lines: std::array::from_fn(|k| Polyline {
+                points: [100.0, 2100.0].map(|x| (x, line(k) + 4.0)).to_vec(),
+            }),
+            spacing: vec![(100.0, SIZE), (2100.0, SIZE)],
+            x0: 100.0,
+            x1: 2100.0,
+            thickness: 8.0,
+            confidence: 1.0,
+        };
+        let views = crate::symbols::clean_staves(&page, &[staff]);
+        let strip = Strip::new(&page, &views, 0, false, &[]).unwrap();
+        let g = &views[0].geometry;
+        let ink = |x: u32| {
+            let (x, y) = g.from_page(x as f32 + 3.0, 730.0);
+            let row = (y - strip.top) as usize * strip.width;
+            strip.ink[row + x as usize - 3..row + x as usize + 4]
+                .iter()
+                .sum::<f32>()
+        };
+        let all: Vec<f32> = strokes.map(ink).collect();
+        let (least, most) = all.iter().fold((f32::MAX, 0.0f32), |a, &v| (a.0.min(v), a.1.max(v)));
+        assert!(least > 0.5 && most < 1.3 * least, "{least} {most}");
     }
 }

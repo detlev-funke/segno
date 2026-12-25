@@ -447,7 +447,15 @@ impl Font {
 
     /// The same letters with the shapes that they have on the page, as far as they were read often enough.
     /// The first `sure` lines of `read` are known words.
-    pub fn adapted(&self, built_in: &[Letter], read: &[(&Line, &[Hit])], sure: usize) -> Vec<Letter> {
+    /// `others`: small letters of other fonts, see [`taken_for`]. A letter that was found with them also gets its printed
+    /// shape in `shapes`, the built-in ones, because the one of its font would be preferred to it again in the next round.
+    pub fn adapted(
+        &self,
+        shapes: &mut [Letter],
+        others: &[Letter],
+        read: &[(&Line, &[Hit])],
+        sure: usize,
+    ) -> Vec<Letter> {
         /// Weight of the built-in shape compared to one letter of the page.
         const BUILT_IN: f32 = 5.0;
         const MIN_COUNT: usize = 3;
@@ -508,8 +516,12 @@ impl Font {
         };
         let whole: Vec<Option<Letter>> = self.letters.iter().zip(&samples).map(median).collect();
         let medians: Vec<Option<Letter>> = self.letters.iter().zip(&alone).map(median).collect();
+        let counts: Vec<usize> = samples.iter().map(Vec::len).collect();
+        let built_in: &[Letter] = shapes;
+        let taken = taken_for(&medians, built_in, others, &counts);
         let checked = |built_in: &[Letter]| -> Vec<Option<Letter>> {
-            let wrong = misread(&whole, built_in, &known);
+            let mut wrong = misread(&whole, built_in, &known);
+            taken.iter().for_each(|&(a, _)| wrong[a] = true);
             let keep = |(m, wrong): (&Option<Letter>, bool)| m.clone().filter(|_| !wrong);
             medians.iter().zip(wrong).map(keep).collect()
         };
@@ -518,10 +530,10 @@ impl Font {
         let style = Style::new(built_in.iter().zip(&first).filter_map(|(l, m)| Some((l, m.as_ref()?))));
         let built_in: Vec<Letter> = built_in.iter().map(|l| style.print(l)).collect();
         let built_in = built_in.as_slice();
-        let medians = checked(built_in);
+        let learned = checked(built_in);
         let adapt = |((l, own), m): ((&Letter, &Vec<Vec<f32>>), &Option<Letter>)| {
             let Some(m) = m else {
-                return with_marks(l, &medians, built_in);
+                return with_marks(l, &learned, built_in);
             };
             let n = own.len() as f32;
             let mix = |(m, l): (&f32, &f32)| (n * m + BUILT_IN * l) / (n + BUILT_IN);
@@ -530,8 +542,49 @@ impl Font {
                 ..l.clone()
             }
         };
-        built_in.iter().zip(&samples).zip(&medians).map(adapt).collect()
+        let mut out: Vec<Letter> = built_in.iter().zip(&samples).zip(&learned).map(adapt).collect();
+        for (a, b) in taken {
+            if let Some(m) = &medians[a] {
+                out[b] = Letter {
+                    char: out[b].char,
+                    ..m.clone()
+                };
+                shapes[b] = out[b].clone();
+            }
+        }
+        out
     }
+}
+
+/// Small letters that were always read as another one, because their shape in the font of the page is too different from the
+/// print, as pairs of the wrong one and the right one: the print of the wrong one looks like the right one in `others`, the
+/// other fonts. `counts`: how often each one was read.
+fn taken_for(
+    medians: &[Option<Letter>],
+    built_in: &[Letter],
+    others: &[Letter],
+    counts: &[usize],
+) -> Vec<(usize, usize)> {
+    /// The right one is so much more similar. Letters that were read only a few times can look a bit like any other one.
+    const BETTER: f32 = 0.65;
+    /// The right one was hardly ever read.
+    const RARE: usize = 3;
+    let small = |l: &Letter| l.char.is_ascii_lowercase();
+    let mut out = Vec::new();
+    for (a, m) in medians.iter().enumerate().filter(|m| small(&built_in[m.0])) {
+        let Some(m) = m else { continue };
+        let apart = |c: char| {
+            let same = built_in.iter().chain(others).filter(|l| l.char == c);
+            same.map(|l| difference(m, l)).fold(1.0, f32::min)
+        };
+        let own = apart(built_in[a].char);
+        let rare = (0..built_in.len()).filter(|&b| small(&built_in[b]) && counts[b] < RARE);
+        let best = rare
+            .map(|b| (apart(built_in[b].char), b))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        out.extend(best.filter(|b| b.0 < BETTER * own).map(|b| (a, b.1)));
+    }
+    out
 }
 
 /// Which letters were learned from other letters. `medians`: what they look like on the page; `known`: how often each one was
@@ -672,6 +725,8 @@ fn with_marks(letter: &Letter, known: &[Option<Letter>], built_in: &[Letter]) ->
 /// font, and they are too rare to be learned. So there are several shapes of them, until it is known which ones fit.
 pub struct Shapes {
     pub letters: Vec<Letter>,
+    /// The small letters of the other fonts
+    pub others: Vec<Letter>,
 }
 
 /// The dots of an umlaut may be up to so many pixels lower and further apart than in the font.
@@ -737,7 +792,11 @@ impl Shapes {
         // Some fonts have a W of two crossed V.
         let crossed: Vec<Letter> = fonts.iter().flatten().filter(|l| l.char == 'V').map(crossed).collect();
         letters.extend(print(&crossed));
-        Shapes { letters }
+        let small = |l: &&Letter| l.char.is_ascii_lowercase();
+        let others = fonts.iter().enumerate().filter(|f| f.0 != font);
+        let others = others.flat_map(|(_, f)| print(&f.iter().filter(small).cloned().collect::<Vec<Letter>>()));
+        let others = others.collect();
+        Shapes { letters, others }
     }
 
     /// Keeps only the shapes that explain most; `font` holds the learned letters. The shapes of umlauts can only be
@@ -2035,7 +2094,7 @@ mod tests {
         let font = Font::without_prices(vec![f, r]);
         let line = line(&[(4..6, 0..16), (4..12, 9..10), (8..12, 0..10)]);
         let hits = [(0, 2), (1, 6)].map(|(letter, x)| Hit { letter, x, gain: 1.0 });
-        let learned = font.adapted(&font.letters, &vec![(&line, &hits[..]); 25], 25);
+        let learned = font.adapted(&mut font.letters.clone(), &[], &vec![(&line, &hits[..]); 25], 25);
         let ink = |up: usize, x: usize| learned[0].ink[(15 - up) * 10 + x];
         assert!(ink(9, 6) > 0.7, "{}", ink(9, 6));
         assert!(ink(5, 6).abs() < 0.2, "{}", ink(5, 6));
@@ -2059,9 +2118,57 @@ mod tests {
         let line = line(&[(4..8, 0..16), (8..14, 0..10)]);
         let hits = [(0, 2), (1, 6)].map(|(letter, x)| Hit { letter, x, gain: 1.0 });
         let read = vec![(&line, &hits[..]); 6];
-        let learned = font.adapted(&font.letters, &read, 6);
+        let learned = font.adapted(&mut font.letters.clone(), &[], &read, 6);
         let ink = |l: &Letter, up: usize, x: usize| l.ink[(l.height - 1 - up) * l.width + x];
         assert!(ink(&learned[0], 5, 3) > 0.5, "the stroke itself");
         assert!(ink(&learned[0], 5, 6).abs() < 0.2, "{}", ink(&learned[0], 5, 6));
+    }
+
+    /// A letter of a few strokes, with their columns and their rows above the baseline
+    fn small_letter(char: char, width: usize, strokes: &[(Range<usize>, Range<usize>)]) -> Letter {
+        let black = |i: usize| {
+            let (x, up) = (i % width, 9 - i / width);
+            strokes.iter().any(|s| s.0.contains(&x) && s.1.contains(&up)) as u8 as f32
+        };
+        Letter::new(char, 10, width, (0..10 * width).map(black).collect())
+    }
+
+    #[test]
+    fn letters_that_were_taken_for_others_are_found_in_other_fonts() {
+        let c = small_letter('c', 12, &[(2..4, 0..10), (2..10, 0..2), (2..10, 8..10)]);
+        let bars = |to: usize| [0..2, 4..6, 8..10].map(|rows| (2..to, rows));
+        let s = |width: usize| {
+            let sides = [(width - 4..width - 2, 0..6), (2..4, 4..10)];
+            small_letter('s', width, &[&bars(width - 2)[..], &sides].concat())
+        };
+        // The "s" of this font is much narrower than the printed one.
+        let (narrow, wide) = (s(8), s(12));
+        // The lowest row of a letter is right above the baseline.
+        let strokes = [
+            (4..12, 1..3),
+            (4..12, 5..7),
+            (4..12, 9..11),
+            (10..12, 1..7),
+            (4..6, 5..11),
+        ];
+        let line = line(&strokes);
+        let mut built_in = vec![c.clone(), narrow];
+        let others = [wide.clone()];
+        let hit = |letter: usize| {
+            [Hit {
+                letter,
+                x: 2,
+                gain: 1.0,
+            }]
+        };
+        let read = |letter: usize, font: &Font, built_in: &mut [Letter]| {
+            font.adapted(built_in, &others, &[(&line, &hit(letter)[..]); 6], 6)
+        };
+        let first = read(0, &Font::without_prices(built_in.clone()), &mut built_in);
+        assert!(difference(&first[1], &wide) < 0.1, "the printed one");
+        assert!(difference(&first[0], &c) < difference(&first[0], &wide), "still a c");
+        // Now it is read as an "s", and stays one.
+        let second = read(1, &Font::without_prices(first), &mut built_in);
+        assert!(difference(&second[1], &wide) < 0.1, "{}", difference(&second[1], &wide));
     }
 }

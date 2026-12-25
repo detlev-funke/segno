@@ -335,7 +335,7 @@ fn learn(
             let count = sure.len();
             let good = sure.into_iter().chain(others);
             let good: Vec<(&Line, &[Hit])> = good.map(|c| (&c.line, c.hits.as_slice())).collect();
-            let mut letters = font.adapted(&shapes.letters, &good, count);
+            let mut letters = font.adapted(&mut shapes.letters, &shapes.others, &good, count);
             let hits: Vec<&[Hit]> = good.iter().map(|g| g.1).collect();
             shapes.choose(&mut letters, &hits, round > 0);
             font = Font::new(letters);
