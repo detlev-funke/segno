@@ -7,7 +7,7 @@ use crate::letters::{
     known_syllables, mark_behind, printed, read, read_as, read_far, read_level, rise, similar, stretched,
     with_narrow_capitals,
 };
-use crate::lyrics::{Chunk, Piece, Row, Strip, Sung, is_vowel};
+use crate::lyrics::{Chunk, Piece, Row, Strip, Sung, is_vowel, take_brackets};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Paper beside a chunk, in x-heights.
@@ -21,10 +21,13 @@ type Print = (usize, f32, f32, f32, f32);
 pub(crate) fn read_rows(strips: &[Strip], rows: &mut Vec<Row>, x: f32, system: &[usize], sung: (&[Vec<Sung>], f32)) {
     let all = fonts();
     // Lines that go only over a part of the width can be anything. They may only take part if they are certainly text.
-    let mut prints = find_print(strips, rows, x, &all, false);
-    drop_noise(strips, rows, &all, prints.0);
+    let (mut now, other) = find_print(strips, rows, x, &all, false);
+    let mut others = vec![other];
+    drop_noise(strips, rows, &all, now);
     if rows.iter().any(|r| r.own.is_some()) {
-        prints = find_print(strips, rows, x, &all, true);
+        let (print, other) = find_print(strips, rows, x, &all, true);
+        now = print;
+        others.push(other);
     }
     let known = Known::new();
     let learned = |rows: &mut [Row], (f, width, edge, bold, x): Print| {
@@ -51,19 +54,26 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut Vec<Row>, x: f32, system: &
             sure.map(|c| letters(&c)).sum::<f32>() / words.iter().map(letters).sum::<f32>().max(1.0),
         )
     };
-    let mut now = prints.0;
-    let mut others = prints.1.map(|_| rows.clone());
-    let first = learned(rows, now);
+    let mut others: Vec<Print> = others.into_iter().flatten().filter(|o| o.0 != now.0).collect();
+    others.dedup_by_key(|o| o.0);
+    let mut others: Vec<(Print, Vec<Row>)> = others.into_iter().map(|o| (o, rows.clone())).collect();
+    let mut best = learned(rows, now);
     // Only the learned letters show which one is right.
-    if let (Some(other), Some(others)) = (prints.1, &mut others) {
-        let second = learned(others, other);
-        if second.0 > CLEAR_SHARE * first.0 && second.1 > first.1 {
-            std::mem::swap(rows, others);
-            now = other;
+    for (other, read) in &mut others {
+        let found = learned(read, *other);
+        if is_better(found, best) {
+            std::mem::swap(rows, read);
+            (now, best) = (*other, found);
         }
     }
     let (f, width, _, _, x) = now;
     read_italics(strips, rows, x, system, &all, (f, width), &known);
+}
+
+/// Does another font explain the page certainly better? Both after its letters were learned: the shares of the ink that is
+/// explained and of the letters in known words.
+fn is_better(other: (f32, f32), best: (f32, f32)) -> bool {
+    other.0 > CLEAR_SHARE * best.0 && other.1 > best.1
 }
 
 /// Drops the lines that go only over a part of the width and cannot be read well with the font of the others.
@@ -206,7 +216,7 @@ fn find_print(strips: &[Strip], rows: &[Row], x: f32, all: &[Vec<Letter>], parti
     }
     // In blurred print, several fonts fit about equally well, with widths of their own. The samples are too few to decide.
     let mut close = vec![best];
-    let mut sharp = (0.0, now);
+    let mut sharp: Vec<(f32, Print)> = Vec::new();
     if now.2 > FIRST_EDGE {
         for f in 0..all.len() {
             let mut one = (0.0, now);
@@ -218,13 +228,17 @@ fn find_print(strips: &[Strip], rows: &[Row], x: f32, all: &[Vec<Letter>], parti
         close = close_ones(close);
         // The edge that fits one font best can be too soft for another one, which may then explain clearly more.
         for f in 0..all.len() {
+            let mut one = (0.0, now);
             for width in WIDTHS.into_iter().chain([1.1]) {
-                attempt(&mut sharp, (f, width, FIRST_EDGE, 1.0, now.4));
+                attempt(&mut one, (f, width, FIRST_EDGE, 1.0, now.4));
             }
+            sharp.push(one);
         }
+        // One of them can be the first choice as well.
+        sharp.sort_by(|a, b| b.0.total_cmp(&a.0));
+        sharp.truncate(2);
     }
-    let sharper = (sharp.0 > 0.0).then_some(&mut sharp);
-    for one in close.iter_mut().chain(sharper) {
+    for one in close.iter_mut().chain(&mut sharp) {
         for step in [0.08, 0.04] {
             for (dw, dx) in [(step, 0.0), (-step, 0.0), (0.0, step), (0.0, -step)] {
                 let p = one.1;
@@ -232,7 +246,7 @@ fn find_print(strips: &[Strip], rows: &[Row], x: f32, all: &[Vec<Letter>], parti
             }
         }
     }
-    let near = close.iter().all(|c| CLEAR * sharp.0 > c.0);
+    sharp.retain(|s| close.iter().all(|c| CLEAR * s.0 > c.0));
     let known = Known::new();
     now = close[0].1;
     if close.len() > 1 {
@@ -257,7 +271,8 @@ fn find_print(strips: &[Strip], rows: &[Row], x: f32, all: &[Vec<Letter>], parti
         let better = others.filter(|o| o.0 > usual).max_by(|a, b| a.0.total_cmp(&b.0));
         now = better.map_or(now, |o| o.1);
     }
-    (now, Some(sharp.1).filter(|s| near && s.0 != now.0))
+    let others = sharp.into_iter().filter(|s| s.1.0 != now.0);
+    (now, others.max_by(|a, b| a.0.total_cmp(&b.0)).map(|s| s.1))
 }
 
 /// Small letters and marks, which decide on the font
@@ -296,6 +311,7 @@ fn read_italics(
     const MIN_WORDS: usize = 6;
     /// So many words show that a single line is printed in italics.
     const MIN_LINE: usize = 4;
+    const SURE: f32 = 0.6;
     if main.0 == ITALIC {
         return;
     }
@@ -334,6 +350,10 @@ fn read_italics(
         }
     }
     // A single line in italics is mostly an instruction, like "2nd time: cut", and hard to read. It is no lyrics then.
+    let sure = rows.iter().flat_map(|r| &r.chunks).filter(|c| c.sure > SURE);
+    let echo: HashSet<String> = sure.map(Chunk::with_mark).collect();
+    let texts = |r: &Row| r.chunks.iter().map(Chunk::with_mark).collect();
+    let lines_before: Vec<Vec<String>> = rows.iter().map(texts).collect();
     for r in rows.iter_mut() {
         // Letters of the lines above and below it do not stand on its baseline.
         let strip = &strips[r.strip];
@@ -343,11 +363,52 @@ fn read_italics(
         };
         let words: Vec<&Chunk> = r.chunks.iter().filter(stands).collect();
         let count = words.iter().filter(|c| c.score < 0.85 * typical).count();
-        if words.len() >= MIN_LINE
-            && 3 * count >= 2 * words.len()
-            && italics(words.iter().map(|c| &c.line).collect(), all, main, &[1.3, 1.7]).is_some()
-        {
-            r.chunks.clear();
+        if words.len() < MIN_LINE || 3 * count < 2 * words.len() {
+            continue;
+        }
+        let lines = words.iter().map(|c| &c.line).collect();
+        let Some((width, edge, bold)) = italics(lines, all, main, &[1.3, 1.7]) else {
+            continue;
+        };
+        let mut own = [Row {
+            strip: r.strip,
+            baseline: r.baseline,
+            own: r.own,
+            chunks: words.into_iter().cloned().collect(),
+        }];
+        r.chunks.clear();
+        // What only some of the voices sing stands in brackets, and its syllables have hyphens.
+        if own[0].chunks.iter().any(|c| c.hyphen) && take_brackets(strip, &mut own[0], x) {
+            let lines: Vec<Line> = own[0].chunks.iter().map(|c| cut(strip, &own[0], c, x)).collect();
+            own[0].chunks.iter_mut().zip(lines).for_each(|(c, line)| c.line = line);
+            let shapes = Shapes::new(all, ITALIC, |l| printed(&stretched(l, width), edge, bold));
+            let level = Font::new(printed(&stretched(&all[ITALIC], width), edge, bold));
+            // They often repeat words of the others.
+            let mut known = known.clone();
+            known.echo.clone_from(&echo);
+            learn(strips, &mut own, x, system, (shapes, &level), &known, None);
+            let [mut own] = own;
+            confirm(&mut own, &lines_before);
+            // If most words stay uncertain, they are better left out.
+            if 2 * own.chunks.iter().filter(|c| c.sure >= SURE).count() > own.chunks.len() {
+                r.chunks = own.chunks;
+            }
+        }
+    }
+}
+
+/// Words of a line are certain if another line has the same ones in the same order.
+pub(crate) fn confirm(line: &mut Row, others: &[Vec<String>]) {
+    /// So many words in a row are no chance.
+    const MIN_WORDS: usize = 4;
+    const SURE: f32 = 0.6;
+    let texts: Vec<String> = line.chunks.iter().map(Chunk::with_mark).collect();
+    for i in 0..(texts.len() + 1).saturating_sub(MIN_WORDS) {
+        let some = &texts[i..i + MIN_WORDS];
+        if others.iter().any(|o| o.windows(MIN_WORDS).any(|w| w == some)) {
+            line.chunks[i..i + MIN_WORDS]
+                .iter_mut()
+                .for_each(|c| c.sure = c.sure.max(SURE));
         }
     }
 }
@@ -355,7 +416,7 @@ fn read_italics(
 /// A font is certainly better than others if it explains so much more.
 const CLEAR: f32 = 1.035;
 /// The same after the letters of the page were learned.
-const CLEAR_SHARE: f32 = 1.04;
+const CLEAR_SHARE: f32 = 1.06;
 
 /// Place of the italic letters in the list of fonts.
 const ITALIC: usize = 3;
@@ -513,6 +574,8 @@ struct Known {
     all: BTreeMap<String, Kind>,
     /// Which syllables follow one another within a word, in small letters
     pairs: HashSet<(String, String)>,
+    /// Words of the page that are likely to come again, see [`read_italics`]
+    echo: HashSet<String>,
     /// The languages of the page, see [`LANGUAGES`]; 0 if not known yet
     page: u8,
 }
@@ -586,7 +649,12 @@ impl Known {
             .filter_map(|(first, second)| Some((first.clone(), format!("’{}", second.strip_prefix(VOWELS)?))))
             .collect();
         pairs.extend(short.into_iter().filter(|p| p.1.chars().count() > 2));
-        Known { all, pairs, page: 0 }
+        Known {
+            all,
+            pairs,
+            echo: HashSet::new(),
+            page: 0,
+        }
     }
 
     /// Finds the languages of the page from the words that were read well.
@@ -1050,6 +1118,18 @@ fn split(
         let middle = (place(&c.hits[k]) + end) / 2.0;
         (note(c.x0, middle) != note(middle, c.x1)).then_some((k + 1, (middle, middle)))
     };
+    // The number of a verse belongs to no syllable.
+    let numbered = || {
+        let digits = letters.iter().take_while(|c| c.is_ascii_digit()).count();
+        let k = digits + 1;
+        let is_label = (1..=2).contains(&digits) && letters[digits] == '.' && letters.len() > k + 1;
+        if !is_label || !letters[k].is_alphabetic() {
+            return None;
+        }
+        let x = place(&c.hits[k]);
+        let gap = gaps.iter().find(|g| (g.1 - x).abs() < 3.0 * zoom);
+        Some((k, gap.copied().unwrap_or((x, x))))
+    };
     // An exclamation mark looks like an "l".
     let first = |k: usize| word(&letters[..k]) || k > 2 && letters[k - 1] == 'l' && word(&letters[..k - 1]);
     // If the parts are read again, the others need not be known, but both stand at their notes.
@@ -1062,8 +1142,9 @@ fn split(
             .unwrap_or((x, x));
         let a = note(c.x0, gap.0)?;
         let left = events[a].distance(c.x0, gap.0, s);
-        // If all of the rest are known words, the end of the first one is known, too.
-        let words = (k + 1..letters.len()).filter(|&n| rest[k] && rest[n] && word(&letters[k..n]));
+        // If the rest begins with a known word, its end is known, too.
+        let certain = |n: usize| rest[k] && rest[n] || again == Again::All && n > k + 2;
+        let words = (k + 1..letters.len()).filter(|&n| certain(n) && word(&letters[k..n]));
         let ends: Vec<f32> = words.map(|n| place(&c.hits[n])).chain([gap.1 + s, c.x1]).collect();
         let right = (0..events.len())
             .filter(|&e| e > a)
@@ -1088,6 +1169,7 @@ fn split(
     let (k, gap) = (1..letters.len())
         .filter(|_| again != Again::Never)
         .find_map(|k| doubled(&k))
+        .or_else(numbered)
         .or_else(loose)
         .or_else(|| (1..letters.len()).find_map(|k| good(&k, false)))
         .or_else(|| (1..letters.len()).find_map(|k| touching(&k)))
@@ -1258,6 +1340,27 @@ pub(crate) fn whole_w(text: &str) -> String {
     parts.iter().fold(text.to_string(), |t, p| t.replace(p, "W"))
 }
 
+/// A word without the marks behind it
+fn core(text: &str) -> String {
+    text.trim_end_matches(|c| MARKS.contains(c)).to_string()
+}
+
+/// Weight of prints that look the same
+const SAME: f32 = 0.9;
+
+/// Can prints that look alike be different words? If they look the same, the difference is only a speck, except for verses
+/// in the same place, like "him" and "bim", and for two known words, like "now" and "how".
+fn can_differ(v: &Voter, texts: [&str; 2], known: &Known) -> bool {
+    v.weight < SAME || v.verse || texts.iter().all(|t| known.contains(&core(t)))
+}
+
+/// Is an unknown text the same as this word, apart from strokes that are not joined, see [`is_split`], or an apostrophe that
+/// was left out, as in "dont" and "don’t"?
+fn is_same(text: &str, word: &str, known: &Known) -> bool {
+    let bare = |t: &str| t.trim_end_matches(|c| MARKS.contains(c)).replace('’', "");
+    is_split(text, word) || word.contains('’') && known.contains(word) && bare(text) == bare(word)
+}
+
 /// Is it the same word with the two strokes of its "H" read as two letters, like "llark", or with an "m" read as "rn" or an
 /// "I" as "l"? That is no doubt about the word.
 fn is_split(text: &str, word: &str) -> bool {
@@ -1282,6 +1385,8 @@ struct Evidence {
     known: bool,
     /// How well the worst letter fits, 1 at best.
     worst: f32,
+    /// Is it one of the words that are likely to come again?
+    echo: bool,
 }
 
 impl Evidence {
@@ -1291,7 +1396,7 @@ impl Evidence {
         const FITS: f32 = 0.8;
         const LEAST: f32 = -1.0;
         let known = if self.known { 0.31 } else { 0.0 };
-        let least = if self.known && self.worst > FITS {
+        let least = if self.known && self.worst > FITS || self.echo {
             LEAST
         } else {
             f32::MIN
@@ -1382,10 +1487,9 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
     const ALIKE: f32 = 2.0;
     /// The same for a syllable that follows after the same one in a known word, or elsewhere on the page
     const AGAIN: f32 = 1.5;
+    const ECHO: f32 = 2.0;
     /// Difference of the ink that two texts explain if one of them is clearly better
     const CLEAR: f32 = 1.0;
-    /// Weight of prints that look the same
-    const SAME: f32 = 0.9;
     /// Smaller than any real difference
     const TIE: f32 = 0.5;
     let mut index: HashMap<char, usize> = HashMap::new();
@@ -1403,7 +1507,6 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
             false => readings(c, font, fits, known, &texts, &index, last_round),
         })
         .collect();
-    let core = |t: &str| t.trim_end_matches(|c| MARKS.contains(c)).to_string();
     let said: Vec<String> = own
         .iter()
         .map(|o| o.first().map_or(String::new(), |r| core(&r.text)))
@@ -1467,13 +1570,12 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
         // The ink decides for the others, and the bonus counts only once.
         let most = |k: usize| own[k].iter().map(|r| r.gain).fold(0.0, f32::max);
         let best = most(i);
-        // Prints that clearly say something else are other words, however similar they look, like "or" and "er". If they look
-        // the same, the difference is only a speck, except for verses in the same place, like "him" and "bim".
+        // Prints that clearly say something else are other words, however similar they look, like "or" and "er".
         let other = |v: &Voter| {
             let (Some(mine), Some(its)) = (clearest(i), clearest(v.chunk)) else {
                 return false;
             };
-            (v.weight < SAME || v.verse)
+            can_differ(v, [&mine.text, &its.text], known)
                 && core(&mine.text) != core(&its.text)
                 && mine.gain - gain(i, &its.text).0 > CLEAR
                 && its.gain - gain(v.chunk, &mine.text).0 > CLEAR
@@ -1506,6 +1608,9 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
                 || chunks[i].follows.as_ref().is_some_and(|b| known_pair(b, &text_core))
             {
                 total += AGAIN;
+            }
+            if known.echo.contains(text) {
+                total += ECHO;
             }
             if own_gain > best - MAX_LOSS && !hits.is_empty() {
                 results.push((total, own_gain, text, hits));
@@ -1541,7 +1646,8 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
             chosen.push((Vec::new(), 0.0, Evidence::default()));
             continue;
         };
-        let is_other = |text: &str| core(text) != core(first.2) && (known.contains(text) || !is_split(text, first.2));
+        let is_other =
+            |text: &str| core(text) != core(first.2) && (known.contains(text) || !is_same(text, first.2, known));
         let other = results.iter().find(|r| is_other(r.2));
         let other = other.map_or(first.0 - MAX_LOSS, |r| r.0);
         let others = results.iter().filter(|r| is_other(r.2));
@@ -1552,6 +1658,7 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
             own,
             known: known.contains(first.2),
             worst: worst.fold(f32::MAX, f32::min),
+            echo: known.echo.contains(first.2),
         };
         chosen.push((first.3.clone(), first.1, evidence));
     }
@@ -1647,6 +1754,7 @@ mod tests {
                 own: -2.0,
                 known,
                 worst,
+                echo: false,
             };
             evidence.probability(0.7)
         };
@@ -1721,5 +1829,34 @@ mod tests {
         // "an-dern" has a hyphen.
         assert_eq!(look_alikes("dern", false, &known), ["dem"]);
         assert!(look_alikes("dern", true, &known).is_empty());
+    }
+
+    #[test]
+    fn another_font_has_to_explain_more_ink_and_more_words() {
+        assert!(is_better((0.7, 0.72), (0.65, 0.7)));
+        assert!(!is_better((0.7, 0.68), (0.65, 0.7)));
+        assert!(!is_better((0.66, 0.9), (0.65, 0.7)));
+    }
+
+    #[test]
+    fn a_forgotten_apostrophe_makes_no_other_word() {
+        let known = Known::new();
+        assert!(is_same("dont,", "don’t", &known) && is_same("llark", "Hark", &known));
+        assert!(!is_same("done", "don’t", &known) && !is_same("xqz", "xq’z", &known));
+    }
+
+    #[test]
+    fn known_words_that_look_the_same_can_differ() {
+        let voter = |weight: f32, verse: bool| Voter {
+            chunk: 0,
+            weight,
+            aligned: false,
+            verse,
+        };
+        let known = Known::new();
+        let differ = |v: Voter, a: &str, b: &str| can_differ(&v, [a, b], &known);
+        assert!(differ(voter(1.0, false), "now,", "how"));
+        assert!(!differ(voter(1.0, false), "nqx", "how"));
+        assert!(differ(voter(1.0, true), "nqx", "how") && differ(voter(0.5, false), "nqx", "how"));
     }
 }

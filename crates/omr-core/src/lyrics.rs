@@ -652,9 +652,10 @@ pub(crate) struct Chunk {
 }
 
 impl Chunk {
-    /// Is at least half of it letters, like "la.)"?
+    /// Is at least half of it letters, like "la.)" and "a!)"?
     fn has_letters(&self) -> bool {
-        2 * self.text.chars().filter(|c| c.is_alphabetic()).count() >= self.text.chars().count()
+        let letters = self.text.chars().filter(|c| c.is_alphabetic()).count();
+        letters > 0 && 2 * letters >= self.text.chars().filter(|c| !"()".contains(*c)).count()
     }
 
     /// Do its letters explain hardly any ink compared with the `usual` share? Then the text is no reading, for example at the
@@ -680,11 +681,15 @@ impl Chunk {
 
     /// Writes the mark that its shape tells behind the letters.
     fn add_mark(&mut self) {
-        if let Some((mark, end)) = self.mark.take() {
-            let read = self.text.trim_end_matches(|c: char| ",.!;:?".contains(c)).len();
-            self.text.truncate(read);
-            self.text.push(mark);
-            self.x1 = end;
+        self.text = self.with_mark();
+        self.x1 = self.mark.take().map_or(self.x1, |m| m.1);
+    }
+
+    /// Its text with the mark that was found behind it
+    pub(crate) fn with_mark(&self) -> String {
+        match self.mark {
+            Some((mark, _)) => format!("{}{mark}", self.text.trim_end_matches(|c: char| ",.!;:?".contains(c))),
+            None => self.text.clone(),
         }
     }
 
@@ -1009,9 +1014,13 @@ pub(crate) fn read_text(
     let sung = Notes::new(views, heads, curves);
     // Strip, baseline and ends
     let mut lines: Vec<(usize, f32, Ends)> = Vec::new();
-    for (i, strip) in strips.iter().enumerate() {
-        let whole = baselines(strip, x);
-        let parts = parts(strip, &whole, x);
+    let all: Vec<Vec<f32>> = strips.iter().map(|strip| baselines(strip, x)).collect();
+    let verse = verse_distance(&all, x);
+    for (i, (strip, whole)) in strips.iter().zip(all).enumerate() {
+        let mut parts = parts(strip, &whole, x);
+        if let Some(verse) = verse {
+            add_first_verses(strip, &whole, &mut parts, x, verse);
+        }
         let mut own: Vec<_> = whole.into_iter().map(|b| (i, b, None)).collect();
         own.extend(parts.into_iter().map(|(b, own)| (i, b, Some(own))));
         own.sort_by(|a, b| a.1.total_cmp(&b.1));
@@ -1853,6 +1862,86 @@ fn parts(strip: &Strip, lines: &[f32], x: f32) -> Vec<(f32, (f32, f32))> {
     found
 }
 
+/// The usual distance of two verses, if some lines have both of them over the whole width
+fn verse_distance(lines: &[Vec<f32>], x: f32) -> Option<f32> {
+    let all = lines.iter().flat_map(|l| l.windows(2).map(|w| w[1] - w[0]));
+    let mut all: Vec<f32> = all.filter(|d| (1.5 * x..3.0 * x).contains(d)).collect();
+    all.sort_by(f32::total_cmp);
+    all.get(all.len() / 2).copied()
+}
+
+/// Where a second verse was found that goes only over a part of the width, the first one stands above it, even if hardly
+/// any of its letters stands alone. `verse`: their distance.
+fn add_first_verses(strip: &Strip, lines: &[f32], found: &mut Vec<(f32, (f32, f32))>, x: f32, verse: f32) {
+    /// Height of the letters with arms, and largest height of touching ones, in x-heights
+    const TALL: f32 = 1.4;
+    const HIGHEST: f32 = 2.2;
+    const TAIL: f32 = 0.65;
+    /// Largest gap between two words
+    const GAP: f32 = 3.0;
+    /// Difference from the usual distance
+    const NEAR: f32 = 0.3;
+    /// Smallest number of letters, which can touch one another, and of pieces
+    const MIN_LETTERS: f32 = 6.0;
+    const MIN_PIECES: usize = 3;
+    // Letters stand on the line, or touching ones with a tail reach up to the same height as the others.
+    let stands = |p: &Piece, b: f32| {
+        let (top, bottom, height) = ((b - p.y0 as f32) / x, (p.y1 as f32 - b) / x, p.height() / x);
+        bottom.abs() <= 0.12 && (0.8..2.0).contains(&height)
+            || (top - TALL).abs() <= 0.15 && (0.0..TAIL).contains(&bottom) && height < HIGHEST
+    };
+    // The words around these ends
+    let words = |b: f32, (x0, x1): (f32, f32)| -> Vec<&Piece> {
+        let mut all: Vec<&Piece> = strip.pieces.iter().filter(|p| stands(p, b)).collect();
+        all.sort_by_key(|p| p.x0);
+        let mut groups: Vec<(f32, Vec<&Piece>)> = Vec::new();
+        for p in all {
+            match groups.last_mut().filter(|g| p.x0 as f32 - g.0 < GAP * x) {
+                Some(g) => (g.0 = g.0.max(p.x1 as f32), g.1.push(p)).0,
+                None => groups.push((p.x1 as f32, vec![p])),
+            }
+        }
+        groups.retain(|g| g.0 > x0 && (g.1[0].x0 as f32) < x1);
+        groups.into_iter().flat_map(|g| g.1).collect()
+    };
+    let letters = |words: &[&Piece]| words.iter().map(|p| (p.width() / x).round().max(1.0)).sum::<f32>();
+    let ends = |words: &[&Piece]| {
+        let end = words.iter().map(|p| p.x1).max().unwrap_or(0);
+        (words[0].x0 as f32, end as f32)
+    };
+    for i in 0..found.len() {
+        let (lower, own) = found[i];
+        let Some(&line) = lines.iter().find(|&&k| k < lower - 0.5 * x && k > lower - verse) else {
+            continue;
+        };
+        let rows = (-NEAR * x) as i32..=(NEAR * x) as i32;
+        let all = rows
+            .map(|d| (lower - verse).round() + d as f32)
+            .map(|b| (b, words(b, own)));
+        let Some((b, first)) = all.max_by(|a, b| letters(&a.1).total_cmp(&letters(&b.1))) else {
+            continue;
+        };
+        if first.len() < MIN_PIECES || letters(&first) < MIN_LETTERS {
+            continue;
+        }
+        let (x0, x1) = ends(&first);
+        let meets = |p: &&&Piece| p.x1 as f32 > x0 && (p.x0 as f32) < x1;
+        let others: Vec<&Piece> = words(line, (x0, x1)).iter().filter(meets).copied().collect();
+        let free = found
+            .iter()
+            .all(|&(k, (a, c))| (k - b).abs() > HIDING * x || c < x0 || a > x1);
+        if free && 5.0 * letters(&others) <= letters(&first) {
+            // The second one has touching letters as well.
+            let second = words(lower, own);
+            if !second.is_empty() {
+                let (a, c) = ends(&second);
+                found[i].1 = (own.0.min(a), own.1.max(c));
+            }
+            found.push((b, (x0, x1)));
+        }
+    }
+}
+
 /// The pieces of a text line from left to right. `ends`: if it goes only over a part of the width
 fn on_line(strip: &Strip, baseline: f32, x: f32, ends: Option<(f32, f32)>) -> Vec<Piece> {
     let own = |p: &&Piece| {
@@ -2036,6 +2125,54 @@ fn bracket(strip: &Strip, p: &Piece, baseline: f32, x: f32) -> Option<char> {
     } else {
         (top.max(bottom) < center - BENT * x).then_some(')')
     }
+}
+
+/// Takes the brackets around a whole line in italics off its first and its last word, like "(only some of them)". Returns
+/// whether there are any.
+pub(crate) fn take_brackets(strip: &Strip, r: &mut Row, x: f32) -> bool {
+    let (Some(first), Some(last)) = (r.chunks.first(), r.chunks.last()) else {
+        return false;
+    };
+    // The brackets can stand a bit apart from their words.
+    let ends = Some((first.x0 - x, last.x1 + x));
+    let line = on_line(strip, r.baseline, x, ends);
+    let is = |p: &&Piece, sign: char| leaning_bracket(strip, p, r.baseline, x) == Some(sign);
+    let open = line.first().filter(|p| is(p, '('));
+    let close = line.iter().max_by_key(|p| p.x1).filter(|p| is(p, ')'));
+    let (Some(open), Some(close)) = (open, close) else {
+        return false;
+    };
+    for c in &mut r.chunks {
+        c.pieces.retain(|id| ![open.id, close.id].contains(id));
+        let own = || c.pieces.iter().map(|&id| strip.pieces[id as usize - 1]);
+        let (x0, x1) = (own().map(|p| p.x0).min(), own().map(|p| p.x1).max());
+        (c.x0, c.x1) = (x0.map_or(c.x0, |x| x as f32), x1.map_or(c.x1, |x| x as f32));
+    }
+    r.chunks.retain(|c| !c.pieces.is_empty());
+    let count = r.chunks.len();
+    if count > 0 {
+        r.chunks[0].around.0 = Some('(');
+        r.chunks[count - 1].around.1 = Some(')');
+    }
+    count > 0
+}
+
+/// The same as [`bracket`], but it can lean to the right.
+fn leaning_bracket(strip: &Strip, p: &Piece, baseline: f32, x: f32) -> Option<char> {
+    /// How far the ends stand aside, in x-heights
+    const BENT: f32 = 0.07;
+    let above = |y: usize| (baseline - y as f32) / x;
+    if above(p.y0) < 1.3 || above(p.y1) > -0.05 || p.height() < 1.5 * x || p.width() > x {
+        return None;
+    }
+    let middle = |rows: Range<usize>| middle(strip, p, rows);
+    let part = (p.y1 - p.y0) / 5;
+    let ends = (middle(p.y0..p.y0 + part) + middle(p.y1 - part..p.y1)) / 2.0;
+    let center = middle(p.y0 + 2 * part..p.y1 - 2 * part);
+    if (ends - center).abs() < BENT * x {
+        return None;
+    }
+    Some(if ends > center { '(' } else { ')' })
 }
 
 /// Takes the last two pieces of a word if they are a mark that no letter looks like: a dot or a comma below a stroke or
@@ -3239,5 +3376,199 @@ mod tests {
         };
         assert_eq!(begins(&[20.0, 68.0]), [10.0, 61.0]);
         assert_eq!(begins(&[20.0]), [10.0]);
+    }
+
+    /// Prints lines of text with the built-in letters, `(text, left end, baseline, font)`.
+    fn typeset(lines: &[(&str, usize, usize, usize)]) -> Strip {
+        const SIZE: f32 = 1.5;
+        let fonts = crate::letters::fonts();
+        let mut page = strip(&[]);
+        (page.width, page.height) = (1400, 300);
+        page.ink = vec![0.0; page.width * page.height];
+        for &(text, left, baseline, font) in lines {
+            let mut x = left;
+            for c in text.chars() {
+                if c == '-' {
+                    let rows = baseline - 9..baseline - 6;
+                    rows.for_each(|y| page.ink[y * page.width + x..][..9].fill(1.0));
+                    x += 9;
+                }
+                let Some(l) = fonts[font].iter().find(|l| l.char == c) else {
+                    x += 14;
+                    continue;
+                };
+                let l = l.resized(SIZE, 0.0);
+                for (i, &ink) in l.ink.iter().enumerate() {
+                    let y = (baseline as i32 - l.top) as usize + i / l.width;
+                    let spot = &mut page.ink[y * page.width + x + i % l.width];
+                    *spot = ink.max(*spot);
+                }
+                x += l.width + 2;
+            }
+        }
+        page.owner = vec![0; page.width * page.height];
+        page.find_pieces(20.0, &[], 3.0);
+        page
+    }
+
+    /// Reads lines `(baseline, ends)` of printed text.
+    fn read_lines(page: Strip, lines: &[(f32, Option<(f32, f32)>)]) -> Vec<(f32, String)> {
+        const X: f32 = 18.0;
+        let row = |&(baseline, own): &(f32, Option<(f32, f32)>)| Row {
+            strip: 0,
+            baseline,
+            own,
+            chunks: chunks(&page, (baseline, own), X, 0.34, &[], 20.0),
+        };
+        let mut rows: Vec<Row> = lines.iter().map(row).collect();
+        read_rows(&[page], &mut rows, X, &[0], (&[Vec::new()], 20.0));
+        let text = |c: &Chunk| {
+            let mut c = c.clone();
+            c.add_mark();
+            c.add_around(&[]);
+            c.text
+        };
+        let line = |r: &Row| r.chunks.iter().map(text).collect::<Vec<_>>().join(" ");
+        rows.iter().map(|r| (r.baseline, line(r))).collect()
+    }
+
+    const TEXT: &str = "the night and the day will come again for all of them";
+
+    #[test]
+    fn lines_beside_others_have_to_be_text() {
+        let own = Some((20.0, 400.0));
+        let page = |other: &str| typeset(&[(TEXT, 20, 60, 0), (other, 20, 120, 0)]);
+        let found = read_lines(page("when the light"), &[(60.0, None), (120.0, own)]);
+        assert_eq!(found[1].1, "when the light");
+        // Ink of other signs
+        let mut page = page("");
+        for (k, x) in (30..380).step_by(35).enumerate() {
+            for i in 0..18 * 22 {
+                let (dx, dy) = (i % 22, i / 22);
+                if (dx * (k + 2) + dy * 3) % 7 < 4 {
+                    page.ink[(102 + dy) * 1400 + x + dx] = 1.0;
+                }
+            }
+        }
+        page.pieces.clear();
+        page.owner.fill(0);
+        page.find_pieces(20.0, &[], 3.0);
+        assert!(chunks(&page, (120.0, own), 18.0, 0.34, &[], 20.0).len() > 3);
+        let found = read_lines(page, &[(60.0, None), (120.0, own)]);
+        assert_eq!(found.iter().map(|l| l.0).collect::<Vec<_>>(), [60.0]);
+    }
+
+    #[test]
+    fn single_lines_in_italics_are_instructions_unless_they_stand_in_brackets() {
+        let found = |other: &str| {
+            let page = typeset(&[(TEXT, 20, 60, 0), (TEXT, 20, 120, 0), (other, 20, 180, 3)]);
+            read_lines(page, &[(60.0, None), (120.0, None), (180.0, None)])[2]
+                .1
+                .clone()
+        };
+        assert_eq!(found("second time to the end"), "");
+        assert_eq!(found("(the day for - ever)"), "(the day for ever)");
+        assert_eq!(found("(the day for ever)"), "");
+    }
+
+    /// The parts of a word of one piece whose letters stand 20 pixels apart, with the notes at these places
+    fn parts_of(text: &str, notes: &[f32], again: Again) -> Vec<f32> {
+        use crate::letters::{HALO, Hit};
+        let count = text.chars().count();
+        let end = 20 * count;
+        let mut found = strip(&[(20, 0)]);
+        (found.pieces[0].id, found.pieces[0].x0, found.pieces[0].x1) = (1, 0, end);
+        let mut line = no_line();
+        line.width = end + 8;
+        let hits = (0..count).map(|k| Hit {
+            letter: 0,
+            x: k * 20 + 4 - HALO,
+            gain: 1.0,
+        });
+        let mut rows = [Row {
+            strip: 0,
+            baseline: 50.0,
+            own: None,
+            chunks: vec![Chunk {
+                pieces: vec![1],
+                line,
+                hits: hits.collect(),
+                ..chunk(text, 0.0, end as f32)
+            }],
+        }];
+        let sung = [notes.iter().map(|&x| note(x)).collect()];
+        split_words(std::slice::from_ref(&found), &mut rows, (&sung, 20.0), again);
+        rows[0].chunks.iter().map(|c| c.x1.round()).collect()
+    }
+
+    #[test]
+    fn numbers_of_verses_belong_to_no_word() {
+        assert_eq!(parts_of("2.Kommt", &[90.0], Again::Known), [40.0, 140.0]);
+        assert_eq!(parts_of("12.Kommt", &[110.0], Again::Known), [60.0, 160.0]);
+        assert_eq!(parts_of("2.", &[20.0], Again::Known), [40.0]);
+        assert_eq!(parts_of("Kommt.", &[60.0], Again::Known), [120.0]);
+    }
+
+    #[test]
+    fn first_verses_stand_above_second_ones() {
+        assert_eq!(verse_distance(&[vec![50.0, 90.0], vec![50.0]], 18.0), Some(40.0));
+        assert_eq!(verse_distance(&[vec![50.0, 150.0], vec![50.0]], 18.0), None);
+        // The letters of the first verse are glued to one another, and a line was found between both.
+        let found = |glued: &[(usize, usize)]| {
+            let piece = |(i, &(x0, x1, y0, y1)): (usize, &(usize, usize, usize, usize))| Piece {
+                x0,
+                x1,
+                y0,
+                y1,
+                id: i as u32 + 1,
+            };
+            let mut all: Vec<_> = glued.iter().map(|g| (g.0, g.1, 82, 100)).collect();
+            all.push((20, 30, 122, 140));
+            let mut page = strip(&[]);
+            page.pieces = all.iter().enumerate().map(piece).collect();
+            let mut found = vec![(140.0, (20.0, 200.0))];
+            add_first_verses(&page, &[120.0], &mut found, 18.0, 40.0);
+            found.iter().map(|f| f.0).collect::<Vec<f32>>()
+        };
+        let first = found(&[(20, 60), (80, 130), (150, 190)]);
+        assert!(first.len() == 2 && (first[1] - 100.0).abs() < 4.0, "{first:?}");
+        assert_eq!(found(&[(20, 60)]), [140.0]);
+    }
+
+    #[test]
+    fn marks_and_brackets_are_no_letters() {
+        assert!(chunk("a!)", 0.0, 1.0).has_letters() && chunk("la.)", 0.0, 1.0).has_letters());
+        assert!(!chunk("(!", 0.0, 1.0).has_letters() && !chunk("a.,!", 0.0, 1.0).has_letters());
+        let marked = Chunk {
+            mark: Some((';', 5.0)),
+            ..chunk("day,", 0.0, 1.0)
+        };
+        assert_eq!(marked.with_mark(), "day;");
+    }
+
+    #[test]
+    fn unknown_words_can_follow_two_known_ones() {
+        // "night" stands at the second note.
+        assert_eq!(parts_of("thenightxq", &[30.0, 106.0], Again::All)[0], 60.0);
+        assert_eq!(parts_of("thenightxq", &[30.0], Again::All), [200.0]);
+    }
+
+    #[test]
+    fn repeated_lines_are_certain() {
+        use crate::reading::confirm;
+        let line = |text: &str| -> Vec<String> { text.split(' ').map(str::to_string).collect() };
+        let sure = |text: &str| -> Vec<bool> {
+            let mut row = Row {
+                strip: 0,
+                baseline: 0.0,
+                own: None,
+                chunks: line(text).iter().map(|t| chunk(t, 0.0, 1.0)).collect(),
+            };
+            confirm(&mut row, &[line("we sing and dance all day")]);
+            row.chunks.iter().map(|c| c.sure > 0.5).collect()
+        };
+        assert_eq!(sure("so sing and dance all"), [false, true, true, true, true]);
+        assert_eq!(sure("sing and dance we"), [false; 4]);
+        assert_eq!(sure("and dance"), [false; 2]);
     }
 }
