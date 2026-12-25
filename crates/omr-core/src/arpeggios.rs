@@ -21,6 +21,8 @@ const CLEAR_HEIGHT: f32 = 2.4;
 const SHORT_WIDTH: f32 = 0.56;
 /// Ink in a row between two digits
 const WHITE: f32 = 0.17;
+/// Higher than two digits that fill a staff
+const HIGH: f32 = 4.3;
 /// The same for short lines, which stand beside two heads or more.
 const SHORT_BEYOND: f32 = 0.4;
 /// Largest gap: a staff line.
@@ -177,7 +179,11 @@ fn waves(view: &CleanStaff) -> Vec<Wave> {
     let whole = |w: &Wave| {
         let (left, right) = ((w.x - w.half_width) as i32, (w.x + w.half_width) as i32);
         let rows = (w.top as i32..w.bottom as i32).filter(|&y| cover.known(y as usize));
-        let white = rows.filter(|&y| cover.mean_in(left..right, y..y + 1) < WHITE).count();
+        // A thin line that swings far has little ink in a row as well, but it is dark. A time signature is not so high.
+        let high = w.bottom - w.top > HIGH * s;
+        let dark = |y: i32| (left.max(0)..right).any(|x| cover.at(x as usize, y as usize) >= DARK);
+        let is_white = |y: &i32| cover.mean_in(left..right, *y..y + 1) < WHITE && !(high && dark(*y));
+        let white = rows.filter(is_white).count();
         2.0 * w.half_width <= SHORT_WIDTH * s || white < 2
     };
     let found = done.iter().filter_map(|t| wave(t, s));
@@ -303,5 +309,30 @@ mod tests {
         assert_eq!(found.len(), 1);
         let x = view.geometry.to_page(found[0].x, found[0].top).0;
         assert!((x - 400.0).abs() < 0.3 * SPACING);
+    }
+
+    #[test]
+    fn thin_line_that_swings_far() {
+        let mut page = Drawing::staff();
+        let top = page.y(3);
+        let wave = |y: f32| {
+            let phase = (y - top) / (1.25 * SPACING) * TAU;
+            400.0 + 5.2 * phase.sin()
+        };
+        for k in 0..(4.8 * SPACING) as usize {
+            let y = top + k as f32;
+            page.line((wave(y), y), (wave(y), y), 2.0);
+        }
+        // Several digits one above the other are not a line.
+        for k in 0..(5.6 * SPACING) as usize {
+            let y = top + k as f32;
+            if [2.0, 4.0].iter().all(|gap| (k as f32 / SPACING - gap).abs() > 0.2) {
+                page.line((wave(y) + 300.0, y), (wave(y) + 300.0, y), 3.0);
+            }
+        }
+        let view = &page.views()[0];
+        let found = waves(view);
+        assert_eq!(found.len(), 1);
+        assert!((view.geometry.to_page(found[0].x, found[0].top).0 - 400.0).abs() < 0.3 * SPACING);
     }
 }
