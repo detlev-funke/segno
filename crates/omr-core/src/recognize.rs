@@ -136,6 +136,8 @@ struct Cache {
     meter: Memo<MeterInput, (Option<Meter>, Vec<MeterChange>)>,
     /// For each staff.
     heads: Vec<Memo<Known, Vec<NoteHead>>>,
+    /// The same for the marks within the lines of old prints, by the areas of the other symbols
+    inside: Vec<Memo<Vec<[f32; 4]>, Vec<Dynamic>>>,
     /// As it was read before any symbol was corrected.
     text: Option<Text>,
     /// The margins of the staves until the directions are read
@@ -429,7 +431,11 @@ impl Recognizer {
         mark_brackets(views, &mut heads);
         mark_graces(views, &mut heads, &known.accidentals, old);
         if old {
-            let mut inside = detect_inside(views, &areas_of_symbols(views, &heads, &known));
+            cache.inside.resize_with(views.len(), Memo::default);
+            let taken = areas_of_symbols(views, &heads, &known);
+            let staves_with = cache.inside.iter_mut().zip(taken).enumerate();
+            let inside = staves_with.map(|(i, (memo, taken))| memo.get(taken, |t| detect_inside(&views[i], i, t)));
+            let mut inside: Vec<Dynamic> = inside.flatten().collect();
             inside.retain(|d| {
                 let reach = staves[d.staff].spacing_at(d.x);
                 let is_new = !known

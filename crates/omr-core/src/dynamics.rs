@@ -181,14 +181,10 @@ pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>
 }
 
 /// Marks that lie in the staff, which old prints have where there is no room above it. Only what no other symbol explains
-/// can be one. `taken`: areas of the other symbols of each staff.
-pub(crate) fn detect_inside(staves: &[CleanStaff], taken: &[Vec<[f32; 4]>]) -> Vec<Dynamic> {
-    let letters = letters();
-    let find = |(i, (staff, taken)): (usize, (&CleanStaff, &Vec<[f32; 4]>))| {
-        let rest = staff.without(taken);
-        on_staff(&rest, &rest.ink, &letters, i, Search::Inside)
-    };
-    staves.iter().zip(taken).enumerate().flat_map(find).collect()
+/// can be one. `taken`: areas of the other symbols of the staff.
+pub(crate) fn detect_inside(staff: &CleanStaff, index: usize, taken: &[[f32; 4]]) -> Vec<Dynamic> {
+    let rest = staff.without(taken);
+    on_staff(&rest, &rest.ink, &letters(), index, Search::Inside)
 }
 
 /// Marks written by hand with a circle around them. Their letters vary too much for a comparison with fixed shapes:
@@ -723,7 +719,10 @@ mod tests {
         page.letter(&glyphs::P, (800.0, y));
         let views = page.views();
         let marks = |taken: Vec<[f32; 4]>| -> Vec<String> {
-            detect_inside(&views, &[taken]).into_iter().map(|d| d.mark).collect()
+            detect_inside(&views[0], 0, &taken)
+                .into_iter()
+                .map(|d| d.mark)
+                .collect()
         };
         assert_eq!(marks(Vec::new()), ["pp"]);
         // What belongs to other symbols is none.
