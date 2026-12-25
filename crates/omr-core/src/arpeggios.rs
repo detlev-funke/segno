@@ -23,6 +23,10 @@ const SHORT_WIDTH: f32 = 0.56;
 const WHITE: f32 = 0.17;
 /// Higher than two digits that fill a staff
 const HIGH: f32 = 4.3;
+/// So far away from the middle of the staff, it is no time signature.
+const ASIDE: f32 = 0.75;
+/// Distance of such a line from the middle of the first and last head, apart from half a head
+const OUTER_HEAD: f32 = 0.6;
 /// The same for short lines, which stand beside two heads or more.
 const SHORT_BEYOND: f32 = 0.4;
 /// Largest gap: a staff line.
@@ -54,6 +58,8 @@ struct Wave {
     top: f32,
     bottom: f32,
     regular: f32,
+    /// Thin and not very high, so that only a chord beside it makes it clear.
+    doubtful: bool,
 }
 
 /// One mark for each staff in which there are notes of the chord. Where a line goes on across several staves, their
@@ -81,7 +87,14 @@ pub(crate) fn detect_arpeggios(views: &[CleanStaff], heads: &[NoteHead]) -> Vec<
             let hangs = |h: &NoteHead| h.staff == i && (h.view.0 - wave.x).abs() < BESIDE_HEAD * s;
             let near = |h: &NoteHead| (wave.top - 1.5 * s..wave.bottom + 1.5 * s).contains(&h.view.1);
             let wide = 2.0 * wave.half_width > SHORT_WIDTH * s;
-            if heads.iter().any(|h| hangs(h) && near(h)) || !clear && (wide || chord.len() < 2) {
+            // A doubtful one begins and ends with the outer heads of a chord.
+            let (top, bottom) = (wave.top + 0.5 * s, wave.bottom - 0.5 * s);
+            let at_head = |y: f32| chord.iter().any(|h| (h.1.view.1 - y).abs() < OUTER_HEAD * s);
+            if heads.iter().any(|h| hangs(h) && near(h))
+                || !clear && wide
+                || (!clear || wave.doubtful) && chord.len() < 2
+                || wave.doubtful && !(at_head(top) && at_head(bottom))
+            {
                 continue;
             }
             let Some(&&(head, _)) = chord.iter().max_by(|a, b| a.1.view.1.total_cmp(&b.1.view.1)) else {
@@ -176,18 +189,26 @@ fn waves(view: &CleanStaff) -> Vec<Wave> {
     }
     done.extend(open);
     // Several digits one above the other can be as high as a long line, but there is white between them.
-    let whole = |w: &Wave| {
+    let whole = |w: &mut Wave| {
         let (left, right) = ((w.x - w.half_width) as i32, (w.x + w.half_width) as i32);
         let rows = (w.top as i32..w.bottom as i32).filter(|&y| cover.known(y as usize));
-        // A thin line that swings far has little ink in a row as well, but it is dark. A time signature is not so high.
-        let high = w.bottom - w.top > HIGH * s;
+        // A thin line that swings far has little ink in a row as well, but it is dark. A time signature is not so high,
+        // and it stands in the middle of the staff.
+        let height = w.bottom - w.top;
+        let aside = ((w.top + w.bottom) / 2.0 - view.step_y(0)).abs() > ASIDE * s;
         let dark = |y: i32| (left.max(0)..right).any(|x| cover.at(x as usize, y as usize) >= DARK);
-        let is_white = |y: &i32| cover.mean_in(left..right, *y..y + 1) < WHITE && !(high && dark(*y));
-        let white = rows.filter(is_white).count();
-        2.0 * w.half_width <= SHORT_WIDTH * s || white < 2
+        // Is there hardly any white row? `spare`: dark ones do not count.
+        let is_dense = |spare: bool| {
+            let is_white = |y: &i32| cover.mean_in(left..right, *y..y + 1) < WHITE && !(spare && dark(*y));
+            rows.clone().filter(is_white).count() < 2
+        };
+        let sure = 2.0 * w.half_width <= SHORT_WIDTH * s || is_dense(height > HIGH * s);
+        w.doubtful = !sure && aside && height >= CLEAR_HEIGHT * s && is_dense(true);
+        sure || w.doubtful
     };
-    let found = done.iter().filter_map(|t| wave(t, s));
-    found.filter(|w| whole(w) && is_free(view, w)).collect()
+    let mut found: Vec<Wave> = done.iter().filter_map(|t| wave(t, s)).collect();
+    found.retain_mut(|w| whole(w) && is_free(view, w));
+    found
 }
 
 /// Is there nothing else beside it? Parts of clefs, sharps and letters swing, too.
@@ -242,6 +263,7 @@ fn wave(trace: &Trace, s: f32) -> Option<Wave> {
         top,
         bottom,
         regular: regular.min(1.0),
+        doubtful: false,
     })
 }
 
@@ -330,9 +352,17 @@ mod tests {
                 page.line((wave(y) + 300.0, y), (wave(y) + 300.0, y), 3.0);
             }
         }
+        // A shorter line at the lower half of the staff
+        for k in 0..(3.1 * SPACING) as usize {
+            let y = page.y(0) + k as f32;
+            page.line((wave(y) + 600.0, y), (wave(y) + 600.0, y), 2.0);
+        }
         let view = &page.views()[0];
-        let found = waves(view);
-        assert_eq!(found.len(), 1);
+        let mut found = waves(view);
+        found.sort_by(|a, b| a.x.total_cmp(&b.x));
+        assert_eq!(found.len(), 2);
+        assert!(found[1].doubtful && !found[0].doubtful);
+        assert!((view.geometry.to_page(found[1].x, found[1].top).0 - 1000.0).abs() < 0.3 * SPACING);
         assert!((view.geometry.to_page(found[0].x, found[0].top).0 - 400.0).abs() < 0.3 * SPACING);
     }
 }
