@@ -189,7 +189,7 @@ fn is_word(view: &CleanStaff, [left, top, right, bottom]: [f32; 4]) -> bool {
 /// Is there white at one side of the box? Something smaller can fill most of one letter.
 fn is_narrow(view: &CleanStaff, [left, top, right, bottom]: [f32; 4]) -> bool {
     const MIN_INK: f32 = 0.05;
-    let part = 0.18 * (right - left);
+    let part = 0.25 * (right - left);
     let ink = |from: f32| {
         view.cover
             .mean_in(from as i32..(from + part) as i32, top as i32..bottom as i32)
