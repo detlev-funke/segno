@@ -56,6 +56,40 @@ function articulation({ kind, x, y, w, h, above, strokes }) {
   return `${shape}<title>${kind[0].toUpperCase()}${kind.slice(1)}</title></${/^<(\w+)/.exec(shape)[1]}>`;
 }
 
+/** Joins the stems of each beam, by `before` and `after`. */
+function join(stems) {
+  // `beam` tells that a beam leads to the next note.
+  stems.sort((a, b) => a.staff - b.staff || a.measure - b.measure || a.up - b.up || a.small - b.small || a.x - b.x);
+  stems.forEach((a, i) => {
+    const next = stems[i + 1];
+    if (a.beam && next && next.staff === a.staff && next.measure === a.measure && next.up === a.up && next.small === a.small) [a.after, next.before] = [next, a];
+  });
+  for (const first of stems.filter((a) => a.after && !a.before)) {
+    const group = [];
+    for (let a = first; a; a = a.after) group.push(a);
+    if (group.some((a) => a.free)) straighten(group);
+  }
+}
+
+/** Notes that were moved or added have no printed stem: they get one that ends at a straight beam. */
+function straighten(group) {
+  const STEEPEST = 0.25;
+  const SHORTEST = 2.5;
+  const printed = group.filter((a) => !a.free);
+  const [a, b] = [group[0], group.at(-1)];
+  const [c, d] = printed.length > 1 ? [printed[0], printed.at(-1)] : [a, b];
+  // Along the printed ends, or else along the heads
+  const raw = printed.length > 1 ? (d.tip - c.tip) / (d.x - c.x || 1) : (d.near - c.near) / (d.x - c.x || 1);
+  const slope = printed.length > 1 ? raw : Math.max(-STEEPEST, Math.min(STEEPEST, raw));
+  const { x: start, tip } = printed[0] ?? a;
+  const at = (x) => tip + slope * (x - start);
+  // No stem is too short: the beam moves away from the heads.
+  const out = a.up ? -1 : 1;
+  const length = (n) => SHORTEST * n.s * (n.small ? 0.7 : 1);
+  const missing = Math.max(0, ...group.filter((n) => n.free || !printed.length).map((n) => length(n) - out * (at(n.x) - n.near)));
+  for (const n of group) if (n.free || missing) n.tip = at(n.x) + out * missing;
+}
+
 /** Outline of a slur: thin at its ends, thick in the middle. */
 function crescent(points, s) {
   const n = points.length - 1;
@@ -272,23 +306,31 @@ export function notation(page, { inPlace = false, tint } = {}) {
   // Stems, flags and beams belong to a chord, heads to each note.
   const chords = new Map();
   for (const n of page.notes) chords.set(n.chord, [...(chords.get(n.chord) ?? []), n]);
-  const stems = [];
+  const stems = new Map();
   for (const chord of chords.values()) {
     const n = chord[0];
-    own = n;
     const s = n.s;
     if (n.stem && n.value > 1) {
       const up = n.stem === 'up';
       const ys = chord.map((c) => c.y);
-      const tip = n.end?.[1] ?? (up ? Math.min(...ys) - 3.5 * s : Math.max(...ys) + 3.5 * s);
+      const [near, far] = up ? [Math.min(...ys), Math.max(...ys)] : [Math.max(...ys), Math.min(...ys)];
+      const tip = n.end?.[1] ?? near + (up ? -3.5 : 3.5) * s;
       // A head on the other side of the stem says nothing about its place.
       const sides = chord.map((c) => c.x + (up ? 0.57 : -0.57) * s);
       const x = n.end ? sides.reduce((a, b) => (Math.abs(b - n.end[0]) < Math.abs(a - n.end[0]) ? b : a)) : sides[0];
-      const x1 = n.end?.[0] ?? x;
-      line('notes', x, up ? Math.max(...ys) : Math.min(...ys), x1, tip, 0.13 * s);
       const flags = Math.max(0, Math.log2(n.value) - 2);
-      const stem = { x: x1, tip, up, flags, s, beam: chord.some((c) => c.beam), small: Boolean(n.grace), staff: n.staff, measure: n.measure, own: n };
-      if (flags) stems.push(stem);
+      stems.set(chord, { x: n.end?.[0] ?? x, foot: [x, far], near, tip, free: !n.end, up, flags, s, beam: chord.some((c) => c.beam), small: Boolean(n.grace), staff: n.staff, measure: n.measure, own: n });
+    }
+  }
+  const flagged = [...stems.values()].filter((a) => a.flags);
+  join(flagged);
+  for (const chord of chords.values()) {
+    const n = chord[0];
+    own = n;
+    const stem = stems.get(chord);
+    if (stem) {
+      const { x: x1, tip, up, s } = stem;
+      line('notes', ...stem.foot, x1, tip, 0.13 * s);
       if (n.grace === 'slash') {
         const y = tip + (up ? 1 : -1) * 1.2 * s;
         line('notes', x1 - 0.7 * s, y + 0.6 * s, x1 + 0.9 * s, y - 0.7 * s, 0.12 * s);
@@ -313,13 +355,7 @@ export function notation(page, { inPlace = false, tint } = {}) {
       }
     }
   }
-  // `beam` tells that a beam leads to the next note.
-  stems.sort((a, b) => a.staff - b.staff || a.measure - b.measure || a.up - b.up || a.small - b.small || a.x - b.x);
-  stems.forEach((a, i) => {
-    const next = stems[i + 1];
-    if (a.beam && next && next.staff === a.staff && next.measure === a.measure && next.up === a.up && next.small === a.small) [a.after, next.before] = [next, a];
-  });
-  for (const a of stems) {
+  for (const a of flagged) {
     own = a.own;
     const other = a.after ?? a.before;
     if (!other) {
