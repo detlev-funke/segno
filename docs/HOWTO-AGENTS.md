@@ -184,7 +184,7 @@ server.close();
 
 ## Good input
 
-Straight and sharp, evenly lit, the whole page, about 200 to 300 dpi. Sides longer than 3500 pixels are made smaller by the library,
+Straight and sharp, evenly lit, the whole page, about 200 to 300 dpi. Sides longer than 3500 pixels are made smaller by segno,
 so do not shrink images yourself, and do not turn them black and white. Sideways photos are turned upright automatically.
 
 ## Check your work

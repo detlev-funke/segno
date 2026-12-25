@@ -2,7 +2,8 @@
 //! the staves. Several pages are joined to one score, and each of them gets its own folder.
 //! Sideways photos are turned upright, or by n quarter turns clockwise if that is given.
 
-use image::GrayImage;
+use image::imageops::{FilterType, resize};
+use image::{DynamicImage, GrayImage, Luma};
 use omr_core::{
     Binarization, BinaryImage, DewarpOptions, Page, Staff, Verticals, binarize::level, debug, dewarp,
     document_to_musicxml, find_staves, recognize, to_musicxml, turned, turns,
@@ -12,6 +13,9 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
+
+/// Longer sides are made smaller, as on the page: it takes less time, and the letters are read better.
+const MAX_SIDE: u32 = 3500;
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -53,7 +57,7 @@ fn run(inputs: &[String], out: &Path, turn: Option<u32>) -> Result<(), Box<dyn E
     if let [image] = inputs
         && !is_pdf(&image)
     {
-        run_page(&image::open(image)?.into_luma8(), out, turn)?;
+        run_page(&prepared(&image::open(image)?), out, turn)?;
         return Ok(());
     }
     let mut pages = Vec::new();
@@ -70,13 +74,31 @@ fn run(inputs: &[String], out: &Path, turn: Option<u32>) -> Result<(), Box<dyn E
                 add(&document.page(i).ok_or("a page of the PDF cannot be drawn")?)?;
             }
         } else {
-            add(&image::open(input)?.into_luma8())?;
+            add(&prepared(&image::open(input)?))?;
         }
     }
     let pages: Vec<&Page> = pages.iter().collect();
     std::fs::write(out.join("score.musicxml"), document_to_musicxml(&pages))?;
     println!("MusicXML of all pages: {}", out.join("score.musicxml").display());
     Ok(())
+}
+
+/// The image in gray on white paper, and not larger than needed.
+fn prepared(image: &DynamicImage) -> GrayImage {
+    let mut gray = image.to_luma8();
+    if image.color().has_alpha() {
+        for (Luma([g]), pixel) in gray.pixels_mut().zip(image.to_rgba8().pixels()) {
+            let alpha = u32::from(pixel[3]);
+            *g = ((u32::from(*g) * alpha + 255 * (255 - alpha)) / 255) as u8;
+        }
+    }
+    let (width, height) = gray.dimensions();
+    let scale = f64::from(MAX_SIDE) / f64::from(width.max(height));
+    if scale >= 1.0 {
+        return gray;
+    }
+    let [width, height] = [width, height].map(|v| ((f64::from(v) * scale).round() as u32).max(1));
+    resize(&gray, width, height, FilterType::Triangle)
 }
 
 fn run_page(page: &GrayImage, out: &Path, turn: Option<u32>) -> Result<Page, Box<dyn Error>> {
@@ -139,4 +161,24 @@ fn staves_json(staves: &[Staff]) -> String {
         })
         .collect();
     format!("{{\"staves\":[\n {}\n]}}\n", staves.join(",\n "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{LumaA, RgbImage};
+
+    #[test]
+    fn large_images_become_smaller() {
+        let size = |width, height| prepared(&DynamicImage::ImageRgb8(RgbImage::new(width, height))).dimensions();
+        assert_eq!(size(7000, 3000), (3500, 1500));
+        assert_eq!(size(10, 5000), (7, 3500));
+        assert_eq!(size(3500, 200), (3500, 200));
+    }
+
+    #[test]
+    fn transparent_paper_is_white() {
+        let image = image::ImageBuffer::from_fn(2, 1, |x, _| LumaA([0, if x == 0 { 0 } else { 255 }]));
+        assert_eq!(prepared(&DynamicImage::ImageLumaA8(image)).into_raw(), [255, 0]);
+    }
 }
