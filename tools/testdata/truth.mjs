@@ -4,7 +4,7 @@ const TYPES = { 1: 'whole', 2: 'half', 4: 'quarter', 8: 'eighth', 16: '16th', 32
 export const DIVISIONS = 24; // per quarter; divisible by 3 for triplets
 const SHARPS = ['F', 'C', 'G', 'D', 'A', 'E', 'B'];
 
-const NOTE = /^(r|[a-g](?:bb|b|##|#|n)?\d~?(?:\+[a-g](?:bb|b|##|#|n)?\d~?)*)\/(\d+)(\.*)(.*)$/;
+const NOTE = /^(r|s|[a-g](?:bb|b|##|#|n)?\d~?(?:\+[a-g](?:bb|b|##|#|n)?\d~?)*)\/(\d+)(\.*)(.*)$/;
 
 function parseNote(token) {
   const m = NOTE.exec(token);
@@ -15,8 +15,9 @@ function parseNote(token) {
   const note = {
     token, type: TYPES[den], dots: dots.length, duration,
     pitches: [], slurs: [], directions: [], beam: null, stem: null, fermata: false, arpeggio: false, cue: false, right: false, triplet: false,
+    space: head === 's',
   };
-  if (head !== 'r') {
+  if (head !== 'r' && head !== 's') {
     note.pitches = head.split('+').map((p) => {
       const [, step, acc, octave, tie] = /^([a-g])(bb|b|##|#|n)?(\d)(~?)$/.exec(p);
       return {
@@ -222,7 +223,9 @@ export function toMusicXml(score, { systemBreak = 'system' } = {}) {
         // Always three notes of the same value so far
         const tuplet = n.triplet ? { 0: 'start', 2: 'stop' }[triplets++ % 3] : null;
         const ratio = n.triplet ? '<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>' : '';
-        if (!n.pitches.length) {
+        if (n.space) {
+          xml += `<forward>${tail}<voice>${v.voice}</voice><staff>${v.staff}</staff></forward>\n`;
+        } else if (!n.pitches.length) {
           xml += `<note><rest/>${tail}${common}${ratio}<staff>${v.staff}</staff></note>\n`;
         }
         n.pitches.forEach((p, i) => {
@@ -310,6 +313,10 @@ export function toOnsets(score) {
     for (const v of m.voices) {
       let t = 0;
       for (const n of v.notes) {
+        if (n.space) {
+          t += n.duration;
+          continue;
+        }
         if (!at.has(t)) at.set(t, []);
         const level = (p) => 'CDEFGAB'.indexOf(p.step) + 7 * p.octave;
         const levels = n.pitches.map(level);

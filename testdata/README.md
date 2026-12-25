@@ -42,7 +42,8 @@ measure 5 partial       measure; options: partial, repeat-start, repeat-end, dou
   R1: a3+f4/2u          voice: R = upper, L = lower staff, then the number
 ```
 
-Note: `pitches/value`, e.g. `f4+a4/4.` (chord, dotted quarter), rest `r/4`. Followed by any of these, in any order:
+Note: `pitches/value`, e.g. `f4+a4/4.` (chord, dotted quarter), rest `r/4`, gap in a second voice without a printed rest `s/8`.
+Followed by any of these, in any order:
 
 | Mark | Meaning |
 |---|---|
