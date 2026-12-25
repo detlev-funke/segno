@@ -3,7 +3,7 @@
 
 use crate::barlines::{Barline, measure_index};
 use crate::letters::{Fits, Font, Hit, Letter, Texts, fonts, printed, read, read_as};
-use crate::margin::{Blob, INK, Margin};
+use crate::margin::{Blob, INK, Margin, Margins};
 use crate::recognize::Page;
 use crate::speed::{Signs, Speed, speeds as speeds_on};
 use crate::staff::Staff;
@@ -373,25 +373,23 @@ fn best(mut found: Vec<Reading>) -> Option<Reading> {
     Some(best)
 }
 
-/// The words on the paper around the staves. `page`: everything else that was found there
-pub(crate) fn detect_directions(level: &GrayImage, views: &[CleanStaff], page: &Page) -> Vec<Direction> {
+/// The words on the paper around the staves. `page`: everything else that was found there; `paper`: what was already cut out
+pub(crate) fn detect_directions(
+    level: &GrayImage,
+    views: &[CleanStaff],
+    page: &Page,
+    paper: Option<Margins>,
+) -> Vec<Direction> {
     // Handwriting has no fixed shapes.
     if views.is_empty() || views.iter().any(|v| v.written) {
         return Vec::new();
     }
     let systems = &page.systems;
-    let mut margins: Vec<Margin> = (0..views.len())
-        .filter_map(|i| Margin::above(level, views, i))
-        .collect();
-    // The next staff is usually so close that all of the paper between them is above it.
-    let covers = |i: usize| margins.iter().any(|m| m.staff == i + 1 && !m.is_cut);
-    let last = systems.iter().map(|s| s.staves.end - 1).filter(|&i| !covers(i));
-    let below: Vec<(usize, Margin)> = last
-        .filter_map(|i| Some((i + 1, Margin::below(level, views, i)?)))
-        .collect();
-    let above: Vec<(usize, Margin)> = margins.drain(..).map(|m| (m.staff, m)).collect();
+    let paper = Margins::new(level, views, systems, paper);
+    // Each one with the staff below it
+    let above = paper.above.iter().map(|m| (m.staff, m));
+    let margins: Vec<(usize, &Margin)> = above.chain(paper.below.iter().map(|m| (m.staff + 1, m))).collect();
     let reader = Reader::new();
-    let margins: Vec<&(usize, Margin)> = above.iter().chain(&below).collect();
     let mut found: Vec<TextLine> = Vec::new();
     let mut blobs: Vec<Vec<Blob>> = Vec::new();
     let mut speeds: Vec<(usize, Speed)> = Vec::new();
@@ -462,7 +460,7 @@ pub(crate) fn detect_directions(level: &GrayImage, views: &[CleanStaff], page: &
     }
     let paper: Vec<(&Margin, &[Blob])> = margins
         .iter()
-        .map(|m| &m.1)
+        .map(|m| m.1)
         .zip(blobs.iter().map(Vec::as_slice))
         .collect();
     const LIKE: f32 = 0.78;
@@ -493,14 +491,14 @@ pub(crate) fn detect_directions(level: &GrayImage, views: &[CleanStaff], page: &
             let staff = &views[i].staff;
             (y - staff.y_at(t, x)).abs() / staff.spacing_at(x)
         };
-        let from_top = (*lower < views.len()).then(|| distance(*lower, -2.0));
+        let from_top = (lower < views.len()).then(|| distance(lower, -2.0));
         let from_bottom = lower.checked_sub(1).map(|i| distance(i, 2.0));
         let is_below = match (from_bottom, from_top) {
             (Some(a), Some(b)) => a < b,
             (_, b) => b.is_none(),
         };
         let new = Direction {
-            staff: if is_below { lower - 1 } else { *lower },
+            staff: if is_below { lower - 1 } else { lower },
             text,
             x,
             y,

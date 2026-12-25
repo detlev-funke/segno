@@ -28,6 +28,7 @@ use crate::heads::{
 use crate::jumps::Jump;
 use crate::key_changes::{KeyChange, detect_key_changes, key_at, take_signs};
 use crate::lyrics::{Syllable, Text, assign_lyrics, read_text};
+use crate::margin::Margins;
 use crate::musicxml::{sounds, usual_meter};
 use crate::octaves::{OctaveLine, detect_octaves};
 use crate::repeats::Repeats;
@@ -137,6 +138,8 @@ struct Cache {
     heads: Vec<Memo<Known, Vec<NoteHead>>>,
     /// As it was read before any symbol was corrected.
     text: Option<Text>,
+    /// The margins of the staves until the directions are read
+    paper: Option<Margins>,
     /// Read from the paper that is left then
     directions: Option<Vec<Direction>>,
 }
@@ -277,7 +280,9 @@ impl Recognizer {
 
         let input = (systems.clone(), clefs.clone());
         let mut repeats = cache.repeats.get(input, |(systems, clefs)| {
-            Repeats::detect(&self.level, views, systems, clefs)
+            let (found, paper) = Repeats::detect(&self.level, views, systems, clefs);
+            cache.paper = paper.filter(|_| cache.directions.is_none());
+            found
         });
         repeats.remove_chords(&chords);
         repeats.assign(views, &systems, &barlines);
@@ -569,7 +574,7 @@ impl Recognizer {
         };
         let directions = cache
             .directions
-            .get_or_insert_with(|| detect_directions(&self.level, views, &page));
+            .get_or_insert_with(|| detect_directions(&self.level, views, &page, cache.paper.take()));
         page.directions = directions.clone();
         corrections::directions(&mut page.directions, &by_hand.directions, views);
         // Only the same pitch can be tied.

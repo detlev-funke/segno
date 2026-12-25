@@ -5,7 +5,7 @@ use crate::chords::ChordSymbol;
 use crate::da_capo::detect_da_capo;
 use crate::endings::{Ending, choose_brackets, find_brackets};
 use crate::jumps::{Jump, JumpKind, Until, detect_jumps};
-use crate::margin::Margin;
+use crate::margin::Margins;
 use crate::recognize::Page;
 use crate::rhythm::WHOLE;
 use crate::signatures::Clef;
@@ -20,25 +20,28 @@ pub(crate) struct Repeats {
 }
 
 impl Repeats {
-    /// Everything that looks like it. The measures are not known yet, see [`Repeats::assign`].
-    pub fn detect(level: &GrayImage, views: &[CleanStaff], systems: &[System], clefs: &[Clef]) -> Self {
+    /// Everything that looks like it, and the paper on which it was searched. The measures are not known yet, see
+    /// [`Repeats::assign`].
+    pub fn detect(
+        level: &GrayImage,
+        views: &[CleanStaff],
+        systems: &[System],
+        clefs: &[Clef],
+    ) -> (Self, Option<Margins>) {
         // Handwriting has no fixed shapes, but one instruction has a typical outline.
         if views.iter().any(|v| v.written) {
-            return Self {
+            let found = Self {
                 endings: Vec::new(),
                 jumps: detect_da_capo(level, views, systems),
             };
+            return (found, None);
         }
-        let above = (0..views.len()).filter_map(|i| Margin::above(level, views, i));
-        let above: Vec<Margin> = above.collect();
-        // The next staff is usually so close that all of the paper between them is above it.
-        let covers = |i: usize| above.iter().any(|m| m.staff == i + 1 && !m.is_cut);
-        let last = systems.iter().map(|s| s.staves.end - 1).filter(|&i| !covers(i));
-        let below: Vec<Margin> = last.filter_map(|i| Margin::below(level, views, i)).collect();
-        Self {
-            endings: find_brackets(&above, views, clefs),
-            jumps: detect_jumps(&above, &below, views, systems),
-        }
+        let paper = Margins::new(level, views, systems, None);
+        let found = Self {
+            endings: find_brackets(&paper.above, views, clefs),
+            jumps: detect_jumps(&paper.above, &paper.below, views, systems),
+        };
+        (found, Some(paper))
     }
 
     pub fn assign(&mut self, views: &[CleanStaff], systems: &[System], barlines: &[Barline]) {

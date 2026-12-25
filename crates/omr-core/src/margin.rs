@@ -3,9 +3,11 @@
 use crate::letters::Letter;
 use crate::staff::LINES;
 use crate::symbols::{CleanStaff, coverage};
+use crate::systems::System;
 use image::GrayImage;
 
 /// Straightened piece of paper beside a staff, as ink coverage.
+#[derive(Clone)]
 pub(crate) struct Margin {
     pub staff: usize,
     /// Height of its top row in the view of the staff.
@@ -194,6 +196,32 @@ impl Margin {
         Picture::new(b.width(), b.height(), |x, y| {
             self.at(b.x0 as i32 + x as i32, b.y0 as i32 + y as i32)
         })
+    }
+}
+
+/// The paper above all staves, and below the last ones of the systems if it does not belong to the next staff.
+#[derive(Clone, Default)]
+pub(crate) struct Margins {
+    pub above: Vec<Margin>,
+    pub below: Vec<Margin>,
+}
+
+impl Margins {
+    /// `before`: those that were already cut out, perhaps for other systems
+    pub fn new(level: &GrayImage, views: &[CleanStaff], systems: &[System], before: Option<Margins>) -> Margins {
+        let all = || (0..views.len()).filter_map(|i| Margin::above(level, views, i));
+        let (above, mut known) = before.map_or_else(|| (all().collect(), Vec::new()), |b| (b.above, b.below));
+        // The next staff is usually so close that all of the paper between them is above it.
+        let covers = |i: usize| above.iter().any(|m| m.staff == i + 1 && !m.is_cut);
+        let last = systems.iter().map(|s| s.staves.end - 1).filter(|&i| !covers(i));
+        let below = last.filter_map(|i| match known.iter().position(|m| m.staff == i) {
+            Some(k) => Some(known.swap_remove(k)),
+            None => Margin::below(level, views, i),
+        });
+        Margins {
+            below: below.collect(),
+            above,
+        }
     }
 }
 
