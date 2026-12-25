@@ -368,11 +368,13 @@ impl Taken {
         self.boxes.iter().any(inside)
     }
 
-    /// Well inside a head other than `a` and `b`
-    fn on_head(&self, x: f32, y: f32, a: (f32, f32), b: (f32, f32)) -> bool {
+    /// The heads and boxes that reach between the columns of the heads `a` and `b`, without these two
+    fn between(&self, a: (f32, f32), b: (f32, f32)) -> (Vec<[f32; 4]>, Vec<[f32; 4]>) {
         let same = |h: &[f32; 4], p: (f32, f32)| (h[0] - p.0).abs() < 0.3 * h[2] && (h[1] - p.1).abs() < 0.3 * h[3];
-        let head = |h: &[f32; 4]| ((x - h[0]) / h[2]).powi(2) + ((y - h[1]) / h[3]).powi(2) < 0.7;
-        self.heads.iter().any(|h| head(h) && !same(h, a) && !same(h, b))
+        let near = |h: &&[f32; 4]| h[0] + h[2] >= a.0 && h[0] - h[2] <= b.0;
+        let heads = self.heads.iter().filter(near).filter(|h| !same(h, a) && !same(h, b));
+        let boxes = self.boxes.iter().filter(|o| o[2] >= a.0 && o[0] <= b.0);
+        (heads.copied().collect(), boxes.copied().collect())
     }
 
     fn contains(&self, (x, y): (f32, f32)) -> bool {
@@ -1368,6 +1370,17 @@ fn tie_between(view: &CleanStaff, taken: &Taken, a: (f32, f32), b: (f32, f32)) -
         }
     };
     let visible = |y: f32| y >= 0.0 && (y as usize) < view.cover.height() && view.cover.known(y as usize);
+    let (heads, boxes) = taken.between(a, b);
+    let in_box = |x: f32, y: f32| {
+        boxes
+            .iter()
+            .any(|b| (b[0]..b[2]).contains(&x) && (b[1]..b[3]).contains(&y))
+    };
+    // Well inside a head
+    let on_head = |x: f32, y: f32| {
+        let head = |h: &[f32; 4]| ((x - h[0]) / h[2]).powi(2) + ((y - h[1]) / h[3]).powi(2) < 0.7;
+        heads.iter().any(head)
+    };
     // Between close heads, the ends alone can be the edges of these heads.
     const CLOSE: f32 = 1.5;
     const MIN_MIDDLE: f32 = 0.5;
@@ -1406,12 +1419,12 @@ fn tie_between(view: &CleanStaff, taken: &Taken, a: (f32, f32), b: (f32, f32)) -
                 if seen - dark > max_white {
                     break;
                 }
-                if !visible(y) || taken.in_box(x, y) {
+                if !visible(y) || in_box(x, y) {
                     continue;
                 }
                 seen += 1.0;
                 // Heads between them and those of the same chords are dark as well.
-                if taken.on_head(x, y, a, b) {
+                if on_head(x, y) {
                     continue;
                 }
                 dark += ink(x, y).max(ink(x, y - 1.0).min(ink(x, y + 1.0)));
