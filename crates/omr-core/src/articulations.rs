@@ -5,6 +5,7 @@ use crate::components::{Component, all_components};
 use crate::heads::{Known, NoteHead, StemDirection};
 use crate::rests::Rest;
 use crate::symbols::CleanStaff;
+use image::GrayImage;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,44 +116,17 @@ struct Place {
 }
 
 /// Searches all staves. Pages written by hand are left out.
-pub(crate) fn detect_articulations(views: &[CleanStaff], heads: &[NoteHead], known: &Known) -> Vec<Articulation> {
+pub(crate) fn detect_articulations(
+    views: &[CleanStaff],
+    level: &GrayImage,
+    heads: &[NoteHead],
+    known: &Known,
+) -> Vec<Articulation> {
     let mut out: Vec<(f32, Articulation)> = Vec::new();
     for (i, view) in views.iter().enumerate().filter(|(_, v)| !v.written) {
-        let s = view.spacing;
-        let all = all_components(view);
-        let own: Vec<&NoteHead> = heads.iter().filter(|h| h.staff == i).collect();
-        let marks = marks(view, &with_torn_accents(all, s, known.old), i, &own, known);
-        let mut used = vec![false; marks.len()];
-        for place in places(view, i, heads, &known.rests) {
-            for above in [true, false] {
-                for (k, distance) in stack(&place, &marks, above, s) {
-                    if std::mem::replace(&mut used[k], true) {
-                        continue;
-                    }
-                    let [left, top, right, bottom] = marks[k].edges;
-                    let (x, y) = marks[k].center();
-                    let (x, y) = view.geometry.to_page(x, y);
-                    let zoom = view.staff.spacing_at(x) / s;
-                    let middles = [Some(place.x), place.tip.map(|t| t.0)].into_iter().flatten();
-                    let off = middles.map(|m| (marks[k].center().0 - m).abs() / (BESIDE * s));
-                    let found = Articulation {
-                        staff: i,
-                        kind: marks[k].kind,
-                        x,
-                        y,
-                        half_width: (right - left) / 2.0 * zoom,
-                        half_height: (bottom - top) / 2.0 * zoom,
-                        above,
-                        head: place.head,
-                        to: None,
-                        strokes: 0,
-                        rest: place.rest,
-                        score: 1.0 - off.fold(1.0, f32::min),
-                        manual: false,
-                    };
-                    out.push((distance, found));
-                }
-            }
+        out.extend(marks_of_staff(view, i, heads, known));
+        if reaches_edge(view, i, heads) {
+            out.extend(marks_beyond_edge(view, &view.taller(level), i, heads, known));
         }
     }
     // Between two staves, the nearer note wins: on ledger lines it can be far from its staff.
@@ -165,6 +139,81 @@ pub(crate) fn detect_articulations(views: &[CleanStaff], heads: &[NoteHead], kno
     }
     kept.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
     kept
+}
+
+/// Does a note on ledger lines or its stem end so close to the edge of the view that its marks are outside?
+fn reaches_edge(view: &CleanStaff, staff: usize, heads: &[NoteHead]) -> bool {
+    const NEAR: f32 = 2.5;
+    let edge = NEAR * view.spacing;
+    let inside = edge..view.cover.height() as f32 - edge;
+    let own = heads.iter().filter(|h| h.staff == staff);
+    own.flat_map(|h| [Some(h.view.1), h.tip.map(|t| t.1)])
+        .flatten()
+        .any(|y| !inside.contains(&y))
+}
+
+/// Marks that the edge of the view cuts off, found in a taller one of the same staff.
+fn marks_beyond_edge(
+    view: &CleanStaff,
+    taller: &CleanStaff,
+    staff: usize,
+    heads: &[NoteHead],
+    known: &Known,
+) -> Vec<(f32, Articulation)> {
+    const CUT: f32 = 0.75;
+    let down = taller.geometry.line_y(0) - view.geometry.line_y(0);
+    let mut heads = heads.to_vec();
+    for h in heads.iter_mut().filter(|h| h.staff == staff) {
+        h.view.1 += down;
+        h.tip = h.tip.map(|t| (t.0, t.1 + down));
+    }
+    let edge = CUT * view.spacing;
+    let inside = edge..view.cover.height() as f32 - edge;
+    let mut out = marks_of_staff(taller, staff, &heads, known);
+    out.retain(|(_, a)| a.kind.is_articulation() && !inside.contains(&view.geometry.from_page(a.x, a.y).1));
+    out
+}
+
+/// Marks of the notes and rests of a staff, each with its distance to the note.
+fn marks_of_staff(view: &CleanStaff, i: usize, heads: &[NoteHead], known: &Known) -> Vec<(f32, Articulation)> {
+    let mut out: Vec<(f32, Articulation)> = Vec::new();
+    let s = view.spacing;
+    let all = all_components(view);
+    let own: Vec<&NoteHead> = heads.iter().filter(|h| h.staff == i).collect();
+    let marks = marks(view, &with_torn_accents(all, s, known.old), i, &own, known);
+    let mut used = vec![false; marks.len()];
+    for place in places(view, i, heads, &known.rests) {
+        for above in [true, false] {
+            for (k, distance) in stack(&place, &marks, above, s) {
+                if std::mem::replace(&mut used[k], true) {
+                    continue;
+                }
+                let [left, top, right, bottom] = marks[k].edges;
+                let (x, y) = marks[k].center();
+                let (x, y) = view.geometry.to_page(x, y);
+                let zoom = view.staff.spacing_at(x) / s;
+                let middles = [Some(place.x), place.tip.map(|t| t.0)].into_iter().flatten();
+                let off = middles.map(|m| (marks[k].center().0 - m).abs() / (BESIDE * s));
+                let found = Articulation {
+                    staff: i,
+                    kind: marks[k].kind,
+                    x,
+                    y,
+                    half_width: (right - left) / 2.0 * zoom,
+                    half_height: (bottom - top) / 2.0 * zoom,
+                    above,
+                    head: place.head,
+                    to: None,
+                    strokes: 0,
+                    rest: place.rest,
+                    score: 1.0 - off.fold(1.0, f32::min),
+                    manual: false,
+                };
+                out.push((distance, found));
+            }
+        }
+    }
+    out
 }
 
 /// A staff line can cut a small piece off the open end of an accent.
@@ -722,9 +771,31 @@ mod tests {
         let (views, mut known) = (page.views(), Known::default());
         let mut heads = detect_heads(&views, &known);
         detect_durations(&views, &mut known, &mut heads);
-        let found = detect_articulations(&views, &heads, &known);
+        let found = detect_articulations(&views, &page.level(), &heads, &known);
         assert_eq!(found.len(), 1);
         assert!(found[0].kind == ArticulationKind::Staccato && (found[0].x - 300.0).abs() < 3.0);
+    }
+
+    #[test]
+    fn accents_beyond_the_edge_of_the_view() {
+        use crate::{detect_durations, detect_heads, drawing::Drawing};
+        let mut page = Drawing::staff();
+        // On ledger lines with their stems up, so that there is not enough space above the second stem.
+        for (x, step) in [(300.0, 1), (600.0, 8)] {
+            page.head(x, step, 1.0);
+            let tip = page.y(step + 7);
+            page.stem(x, step, 1.0, tip);
+            let (left, right, y) = (x - 14.0, x + 14.0, tip - 24.0);
+            page.line((left, y - 8.0), (right, y), 2.5);
+            page.line((left, y + 8.0), (right, y), 2.5);
+        }
+        let (views, mut known) = (page.views(), Known::default());
+        let mut heads = detect_heads(&views, &known);
+        detect_durations(&views, &mut known, &mut heads);
+        assert!(marks_of_staff(&views[0], 0, &heads, &known).len() < 2);
+        let found = detect_articulations(&views, &page.level(), &heads, &known);
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().all(|a| a.kind == ArticulationKind::Accent && a.above));
     }
 
     #[test]

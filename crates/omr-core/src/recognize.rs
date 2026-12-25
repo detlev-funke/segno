@@ -511,7 +511,7 @@ impl Recognizer {
             detect_octaves(&self.level, printed_views, systems, clefs)
         });
         corrections::octaves(&mut octaves, &by_hand.octaves, views);
-        known.articulations = detect_articulations(views, &heads, &known);
+        known.articulations = detect_articulations(views, &self.level, &heads, &known);
         // Pieces of the lines of hairpins are no tenuto lines.
         let inside = |a: &Articulation, h: &Hairpin| {
             let (s, y) = (staves[a.staff].spacing_at(a.x), (h.from.1 + h.to.1) / 2.0);
