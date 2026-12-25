@@ -75,6 +75,7 @@ Goal: recognize printed sheet music directly in the browser and in an app, **wit
 - Slurs: thin strokes that follow a parabola, continued across the staff lines, then connected to the closest chords
 - At the end of a line, both halves are joined. Very short halves only count if the other one is there, too
 - Several curves between the same two chords belong to different notes, the outermost curve to the outermost notes
+- A tie can also come from the left if the system before ends with a repeat or the end of a part (second ending, coda)
 - A curve between two notes of the same pitch is a tie even if a second voice moves in between. That voice begins while the
   first note still sounds, which its small distance to that note shows
 

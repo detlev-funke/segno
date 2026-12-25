@@ -461,8 +461,8 @@ fn curve_errors(label: &str, page: &Page, result: &omr_core::Page) -> (usize, us
         for c in &found {
             let (a, b) = (head(c.from), head(c.to));
             println!(
-                "   spurious {:?} above {} staff {} {:.0},{:.0} -> staff {} {:.0},{:.0} score {:.2}",
-                c.kind, c.above, a.staff, a.x, a.y, b.staff, b.x, b.y, c.score
+                "   spurious {:?} above {} dashed {} staff {} {:.0},{:.0} -> staff {} {:.0},{:.0} score {:.2}",
+                c.kind, c.above, c.dashed, a.staff, a.x, a.y, b.staff, b.x, b.y, c.score
             );
         }
     }

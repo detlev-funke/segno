@@ -731,14 +731,14 @@ fn crossing_dash(
     })
 }
 
-/// Dashed curves: short strokes of their own, one after the other on an arc, and whether there are enough of them. A few
-/// ones can be parts of letters.
-fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, bool)> {
+/// Dashed curves: short strokes of their own, one after the other on an arc. Each with the number of certain ones that the
+/// page needs: a few dashes can be parts of letters or what a staff line leaves of a whole curve.
+fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, usize)> {
     /// Length of a dash, and the gap between two of them
     const DASH: Range<f32> = 0.2..1.3;
-    const SHAPE: Range<f32> = 0.35..1.4;
+    const SHAPE: Range<f32> = 0.33..1.4;
     /// What a staff line leaves of a dash. It can only continue a curve.
-    const BIT: Range<f32> = 0.18..0.35;
+    const BIT: Range<f32> = 0.18..0.33;
     const MAX_BIT_GAP: f32 = 1.3;
     const SPACE: Range<f32> = 0.12..0.9;
     /// Part of the dash can be hidden by a staff line.
@@ -858,7 +858,9 @@ fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, bool)> {
                 };
                 let expected = end.1 + slope * (m.0 - end.0);
                 // A steep dash at the beginning says little about the next one, because the curve is bent most there.
-                let off = if chain.len() == 1 && slope.abs() > 0.8 {
+                // The same holds behind a line that hides the way from the first dash to the second one.
+                let steep = chain.len() == 1 && slope.abs() > 0.8 || chain.len() == 2 && on_line(end) && on_line(a);
+                let off = if steep {
                     (expected.min(end.1) - m.1).max(m.1 - expected.max(end.1))
                 } else {
                     (m.1 - expected).abs()
@@ -884,9 +886,12 @@ fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, bool)> {
                 // Staff lines cut curves in pieces, too.
                 let clear = |w: &&[usize]| !on_line(dashes[w[0]].last()) && !on_line(dashes[w[1]].first());
                 let clear = chain.windows(2).filter(clear).count();
-                if clear > 0 || chain.len() > MIN_DASHES + 1 {
-                    out.push((continued(arc), chain.len() > MIN_DASHES && clear > 1));
-                }
+                let needed = match clear {
+                    _ if chain.len() > MIN_DASHES && clear > 1 => 0,
+                    0 if chain.len() <= MIN_DASHES + 1 => 5,
+                    _ => 2,
+                };
+                out.push((continued(arc), needed));
                 break;
             }
             chain.pop();
@@ -1704,6 +1709,13 @@ fn half_tie(view: &CleanStaff, taken: &Taken, head: (f32, f32), edge: Option<f32
     best
 }
 
+/// The systems of the page, the staff of each line of the score in them, and the barlines
+struct Lines<'a> {
+    systems: &'a [System],
+    lines: &'a [Vec<Option<usize>>],
+    barlines: &'a [Barline],
+}
+
 /// Can the music before the first note of a system be elsewhere than in the system before it? So it is at the top of the page and
 /// behind a repeat or the end of a part, because second endings and codas follow a jump.
 fn behind_jump(systems: &[System], barlines: &[Barline], i: usize) -> bool {
@@ -1720,13 +1732,16 @@ fn behind_jump(systems: &[System], barlines: &[Barline], i: usize) -> bool {
 fn matching(
     halves: Vec<(Found, usize)>,
     found: &[Found],
-    systems: &[System],
-    lines: &[Vec<Option<usize>>],
+    page: &Lines,
     views: &[CleanStaff],
     chords: &[Vec<Chord>],
     heads: &[NoteHead],
-    barlines: &[Barline],
 ) -> Vec<Found> {
+    let &Lines {
+        systems,
+        lines,
+        barlines,
+    } = page;
     let line = |staff: usize| {
         let i = systems.iter().position(|s| s.staves.contains(&staff))?;
         Some((i, lines[i].iter().position(|&s| s == Some(staff))?))
@@ -1999,9 +2014,9 @@ pub fn detect_curves(
             own.retain(|f| !has_corner(&f.arc, view.spacing) && !across_letters(&f.arc, view.spacing));
         }
         if !view.written && !known.old && !view.is_coarse() {
-            for (arc, certain) in dashed_arcs(view, &taken) {
+            for (arc, needed) in dashed_arcs(view, &taken) {
                 let found = connect(view, staff, &all[staff], arc, false, true);
-                dashed.extend(found.map(|f| (Found { dashed: true, ..f }, certain)));
+                dashed.extend(found.map(|f| (Found { dashed: true, ..f }, needed)));
             }
         }
         if known.old {
@@ -2088,21 +2103,15 @@ pub fn detect_curves(
             found.push(f);
         }
     }
-    let lines = lines(systems, &known.clefs, heads);
-    found.extend(matching(
-        halves,
-        &found,
+    let lines = Lines {
         systems,
-        &lines,
-        views,
-        &all,
-        heads,
-        &known.barlines,
-    ));
+        lines: &lines(systems, &known.clefs, heads),
+        barlines: &known.barlines,
+    };
+    found.extend(matching(halves, &found, &lines, views, &all, heads));
     // Short dashed curves are only certain if the page has longer ones.
-    if dashed.iter().filter(|d| d.1).count() < 2 {
-        dashed.retain(|d| d.1);
-    }
+    let certain = dashed.iter().filter(|d| d.1 == 0).count();
+    dashed.retain(|d| d.1 <= certain);
     // Their pieces are no curves.
     let piece = |f: &Found, d: &Found| f.staff == d.staff && overlap(&f.arc, &d.arc, views[f.staff].spacing);
     found.retain(|f| !dashed.iter().any(|(d, _)| piece(f, d)));
@@ -2133,7 +2142,7 @@ pub fn detect_curves(
         let same = |k: &Found| k.staff == t.staff && overlap(&k.arc, &t.arc, views[t.staff].spacing);
         !kept.iter().any(same)
     });
-    let (mut out, open) = finish(views, systems, &lines, heads, &all, kept, &known.barlines, known.old);
+    let (mut out, open) = finish(views, &lines, heads, &all, kept, known.old);
     for tie in lined {
         // The outer notes come first, unless they are tied already.
         let used = |&(a, b): &(usize, usize)| out.iter().any(|c| c.from == a && c.to == b && c.kind == CurveKind::Tie);
@@ -2894,14 +2903,17 @@ fn slurs_on_line(view: &CleanStaff, taken: &Taken, staff: usize, chords: &[Chord
 /// Joins the parts before and after a line break and decides between tie and slur.
 fn finish(
     views: &[CleanStaff],
-    systems: &[System],
-    lines: &[Vec<Option<usize>>],
+    page: &Lines,
     heads: &[NoteHead],
     chords: &[Vec<Chord>],
     found: Vec<Found>,
-    barlines: &[Barline],
     old: bool,
 ) -> (Vec<Curve>, Vec<OpenCurve>) {
+    let &Lines {
+        systems,
+        lines,
+        barlines,
+    } = page;
     /// Shorter open curves written by hand are dots of letters.
     const MIN_WRITTEN: f32 = 2.0;
     let mut found = found;
@@ -3315,6 +3327,64 @@ mod tests {
         let found = long_open_ties(&views[0], &taken, 0, &chords, &heads);
         assert_eq!(found.len(), 1);
         assert!(!found[0].0.above && found[0].0.to == End::Open);
+    }
+
+    #[test]
+    fn dashes_around_a_line_need_other_dashed_curves() {
+        let found = |dashes: &[(f32, f32, f32, f32)]| {
+            let mut page = Drawing::staff();
+            let top = page.y(4);
+            for &(x0, y0, x1, y1) in dashes {
+                page.line((x0, top + y0), (x1, top + y1), 2.0);
+            }
+            let views = page.views();
+            let taken = Taken::new(&views, 0, &[], &Known::default(), &[]);
+            let found = dashed_arcs(&views[0], &taken);
+            found.iter().map(|f| f.1).collect::<Vec<_>>()
+        };
+        // The same arc above the staff and around its top line, which hides the parts between the dashes
+        let clear = [
+            (300.0, -40.0, 310.0, -46.0),
+            (320.0, -50.0, 332.0, -53.0),
+            (342.0, -53.0, 354.0, -50.0),
+            (364.0, -46.0, 374.0, -40.0),
+        ];
+        assert_eq!(found(&clear), [0]);
+        let around = [
+            (300.0, 11.0, 308.0, 6.0),
+            (326.0, -6.0, 341.0, -6.0),
+            (359.0, 6.0, 367.0, 11.0),
+        ];
+        assert_eq!(found(&around), [5]);
+    }
+
+    #[test]
+    fn slur_from_a_rest_to_the_staff_below() {
+        // Both staves are at the same place, which does not matter here.
+        let views = [Drawing::staff().views(), Drawing::staff().views()].concat();
+        let chord = |k: usize, x: f32| Chord {
+            heads: vec![k],
+            x,
+            top: 200.0,
+            bottom: 200.0,
+            tip: Some((x + 12.0, 130.0)),
+            stem: Some(StemDirection::Up),
+            voice: 0,
+            time: 96,
+            beam: true,
+            grace: false,
+        };
+        let upper: Vec<Chord> = (0..4).map(|k| chord(k, 300.0 + 60.0 * k as f32)).collect();
+        let chords = [upper, vec![chord(4, 540.0), chord(5, 600.0)]];
+        let slur = |from: f32, to: f32| {
+            let arc = Stroke {
+                points: vec![(from, 60.0), ((from + to) / 2.0, 40.0), (to, 60.0)],
+            };
+            over_two_staves(&views, &chords, 0, &arc).map(|c| (c.from, c.to))
+        };
+        assert_eq!(slur(250.0, 615.0), Some((0, 5)));
+        assert_eq!(slur(150.0, 615.0), None);
+        assert_eq!(slur(250.0, 495.0), None);
     }
 
     #[test]
