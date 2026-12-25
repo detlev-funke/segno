@@ -68,9 +68,13 @@ const PAIRS: &str = "sotto voce|mezza voce|a tempo|tempo primo|molto rit.|poco r
     gradual cresc.|sempre cresc.|sempre dim.|poco cresc.|molto cresc.|con moto|con brio|piu mosso|meno mosso|\
     non troppo|ma non|andante maestoso|to nothing";
 
-/// Letters of one font that the terms need, and the terms as a tree
+/// Letters of one font, and the terms as a tree
 struct Print {
+    /// The letters that the terms need
     font: Font,
+    /// All letters, prepared when they are needed first
+    letters: Vec<Letter>,
+    any: OnceCell<Font>,
     terms: Texts,
     /// What can stand behind a term
     end: Option<usize>,
@@ -82,13 +86,23 @@ impl Print {
         const BOLD: f32 = 1.2;
         let used = |l: &&Letter| l.char.is_ascii_alphabetic() || ".,ü".contains(l.char);
         let letters: Vec<Letter> = letters.iter().filter(used).cloned().collect();
-        let place = |c: char| letters.iter().position(|l| l.char == c);
+        let letters = printed(&letters, EDGE, BOLD);
+        let needed = |l: &&Letter| l.char == end || terms.iter().any(|t| t.contains(l.char));
+        let own: Vec<Letter> = letters.iter().filter(needed).cloned().collect();
+        let place = |c: char| own.iter().position(|l| l.char == c);
         let all = terms.iter().filter_map(|t| t.chars().map(place).collect()).collect();
         Print {
             terms: Texts::new(all),
             end: place(end),
-            font: Font::without_prices(printed(&letters, EDGE, BOLD)),
+            font: Font::without_prices(own),
+            letters,
+            any: OnceCell::new(),
         }
+    }
+
+    /// Any letters, not only those of the terms
+    fn any(&self) -> &Font {
+        self.any.get_or_init(|| Font::without_prices(self.letters.clone()))
     }
 
     fn text(&self, hits: &[Hit]) -> String {
@@ -197,6 +211,12 @@ impl Reading {
         let mut voices = text.chars().filter(|c| *c != '.').filter_map(number);
         let first = voices.next().filter(|_| known)?;
         Some((first, voices.next_back().unwrap_or(first)))
+    }
+
+    /// Is it the first word of a pair?
+    fn begins_pair(&self) -> bool {
+        let own = self.plain();
+        PAIRS.split('|').any(|p| p.split(' ').next() == Some(own.as_str()))
     }
 
     /// Do the two words often stand together?
@@ -401,7 +421,7 @@ impl Reader {
 
     /// Share of the ink that any letters explain
     fn free(&self, m: &Margin, words: &Words, r: &Reading) -> f32 {
-        let font = &self.print(r.print).font;
+        let font = self.print(r.print).any();
         let mut line = cut(m, words, r.size);
         line.sharpen();
         read(&line, font, &Fits::new(&line, font, 0)).0 / line.energy().max(1.0)
@@ -727,13 +747,14 @@ fn parts(reader: &Reader, m: &Margin, line: &[Words]) -> Vec<Part> {
     // Headings are larger.
     let small = |w: &Words, r: &Reading| (0.6..1.4).contains(&(w.height() / s / r.size.capital));
     let plain = |w: &Words| reader.read(m, w).filter(|r| small(w, r));
-    let one = |w: &Words| {
+    // `voices`: can it also be one of those? Then all fonts are compared once more.
+    let one = |w: &Words, voices: bool| {
         if w.has_initials() {
             let initials = reader.read_capitals(m, w, true);
             return initials.filter(|r| r.is_likely() && small(w, r)).or_else(|| plain(w));
         }
         let own = plain(w);
-        if own.as_ref().is_some_and(Reading::is_clear) || !w.is_even() {
+        if !voices || own.as_ref().is_some_and(Reading::is_clear) || !w.is_even() {
             return own;
         }
         let capitals = reader
@@ -741,10 +762,10 @@ fn parts(reader: &Reader, m: &Margin, line: &[Words]) -> Vec<Part> {
             .filter(|r| r.is_clear() && (r.is_between() || r.score > CAPITALS_LEAST) && small(w, r));
         capitals.or(own)
     };
-    let read = |w: &Words| {
-        let own = one(w);
+    let read_as = |w: &Words, voices: bool| {
+        let own = one(w, voices);
         let within = w.without_parentheses().and_then(|(open, inner, close)| {
-            let mut found = one(&inner).filter(Reading::is_clear)?;
+            let mut found = one(&inner, voices).filter(Reading::is_clear)?;
             // The lower end of a parenthesis is no period.
             let dot = inner.letters.last().is_some_and(|b| b.height() < 0.4 * inner.height());
             if close && !dot {
@@ -757,6 +778,7 @@ fn parts(reader: &Reader, m: &Margin, line: &[Words]) -> Vec<Part> {
         let quality = own.as_ref().filter(|r| r.is_clear()).map_or(0.0, Reading::quality);
         within.filter(|r| r.quality() > quality).or(own)
     };
+    let read = |w: &Words| read_as(w, true);
     let is_curve = |w: &Words| {
         const LONG: f32 = 4.0;
         const HEIGHT: f32 = 1.6;
@@ -790,8 +812,10 @@ fn parts(reader: &Reader, m: &Margin, line: &[Words]) -> Vec<Part> {
             break;
         }
         let split = halves(w, s).into_iter().find_map(|(a, b)| {
-            let clear = |w: &Words| read(w).filter(Reading::is_clear);
-            let (first, second) = (clear(&a)?, clear(&b)?);
+            // The voices are no part of a pair.
+            let clear = |w: &Words| read_as(w, false).filter(Reading::is_clear);
+            let first = clear(&a).filter(Reading::begins_pair)?;
+            let second = clear(&b)?;
             first
                 .goes_before(&second)
                 .then(|| [new(a, Some(first)), new(b, Some(second))])

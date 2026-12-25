@@ -2,6 +2,7 @@
 
 use crate::letters::{Fits, Font, HALO, Letter, Line, Texts, X_HEIGHT, printed, read_as};
 use crate::margin::{Blob, Margin};
+use crate::symbols::floor;
 
 /// Letters beside each other.
 #[derive(Clone)]
@@ -229,16 +230,18 @@ pub(crate) fn smaller(letter: &Letter, size: f32) -> Letter {
     let scaled = |v: usize| (v as f32 * size).round().max(1.0) as usize;
     let (width, height) = (scaled(letter.width), scaled(letter.height));
     let mut ink = vec![0.0; width * height];
-    // Mean of what the pixel covers, from left to right and then from top to bottom
-    let share = |i: usize, k: usize, to: usize, from: usize| {
+    // The pixels that the new one covers, with their shares, from left to right and then from top to bottom
+    let shares = |i: usize, to: usize, from: usize| {
         let step = from as f32 / to as f32;
         let (a, b) = (i as f32 * step, (i + 1) as f32 * step);
-        (b.min(k as f32 + 1.0) - a.max(k as f32)).max(0.0) / step
+        let share = move |k: usize| (b.min(k as f32 + 1.0) - a.max(k as f32)).max(0.0) / step;
+        (a as usize..(b.ceil() as usize).min(from)).map(move |k| (k, share(k)))
     };
     for (i, v) in ink.iter_mut().enumerate() {
-        for (k, own) in letter.ink.iter().enumerate() {
-            let across = share(i % width, k % letter.width, width, letter.width);
-            *v += own * across * share(i / width, k / letter.width, height, letter.height);
+        for (y, down) in shares(i / width, height, letter.height) {
+            for (x, across) in shares(i % width, width, letter.width) {
+                *v += letter.ink[y * letter.width + x] * across * down;
+            }
         }
     }
     Letter {
@@ -409,12 +412,12 @@ pub(crate) fn cut(m: &Margin, words: &Words, size: Size) -> Line {
         let y0 = height_at(&line, x0) + ((i / width) as f32 - ABOVE as f32 - size.raised) * zoom;
         let (x1, y1) = (x0 + step, y0 + zoom);
         let mut sum = 0.0;
-        for y in y0.floor() as i32..y1.ceil() as i32 {
+        for y in floor(y0)..-floor(-y1) {
             if y < b.y0 as i32 - 1 || y > b.y1 as i32 {
                 continue;
             }
             let share = y1.min(y as f32 + 1.0) - y0.max(y as f32);
-            for x in x0.floor() as i32..x1.ceil() as i32 {
+            for x in floor(x0)..-floor(-x1) {
                 sum += share * (x1.min(x as f32 + 1.0) - x0.max(x as f32)) * m.at(x, y);
             }
         }
