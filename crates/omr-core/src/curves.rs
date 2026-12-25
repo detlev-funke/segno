@@ -2254,6 +2254,8 @@ fn beams(chords: &[Chord], view: &CleanStaff) -> Vec<Beam> {
 
 /// Beams that are hard to see can look like a curve between the heads and the ends of the stems.
 fn among_stems(f: &Found, chords: &[Chord], s: f32) -> bool {
+    /// Beams are straight, and slurs between the heads and the ends of short stems are not.
+    const MAX_ARCH: f32 = 0.45;
     let among = |end: End, y: f32| {
         let End::Chord(i) = end else { return false };
         chords[i].tip.is_some_and(|tip| match chords[i].stem {
@@ -2262,7 +2264,8 @@ fn among_stems(f: &Found, chords: &[Chord], s: f32) -> bool {
             None => false,
         })
     };
-    among(f.from, f.arc.first().1) && among(f.to, f.arc.last().1)
+    let straight = f.arc.arch().abs() < MAX_ARCH * s;
+    straight && among(f.from, f.arc.first().1) && among(f.to, f.arc.last().1)
 }
 
 /// Is it one half of the bracket of a triplet, beside its number?
@@ -3319,6 +3322,41 @@ mod tests {
         };
         assert!(across_letters(&pieces(0.45), 20.0));
         assert!(!across_letters(&pieces(0.33), 20.0));
+    }
+
+    #[test]
+    fn slur_between_two_stems_that_point_down() {
+        // Two quarters of a lower voice, their stems at the left side
+        let chord = |x: f32| Chord {
+            heads: vec![0],
+            x,
+            top: 100.0,
+            bottom: 100.0,
+            tip: Some((x - 11.0, 160.0)),
+            stem: Some(StemDirection::Down),
+            voice: 1,
+            time: 192,
+            beam: false,
+            grace: false,
+        };
+        let chords = [chord(100.0), chord(240.0)];
+        let bent = |depth: f32| Found {
+            staff: 0,
+            arc: Stroke {
+                points: (0..=100)
+                    .map(|k| k as f32)
+                    .map(|k| (120.0 + k, 125.0 + depth * (1.0 - (k / 50.0 - 1.0).powi(2))))
+                    .collect(),
+            },
+            from: End::Chord(0),
+            to: End::Chord(1),
+            cost: 0.0,
+            above: false,
+            dashed: false,
+        };
+        assert!(!among_stems(&bent(0.8 * SPACING), &chords, SPACING));
+        // The rest of a beam
+        assert!(among_stems(&bent(0.25 * SPACING), &chords, SPACING));
     }
 
     /// The chords of a drawn staff, with everything that covers curves
