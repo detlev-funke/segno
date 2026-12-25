@@ -2071,6 +2071,14 @@ fn finish(
     found: Vec<Found>,
     old: bool,
 ) -> (Vec<Curve>, Vec<OpenCurve>) {
+    /// Shorter open curves written by hand are dots of letters.
+    const MIN_WRITTEN: f32 = 2.0;
+    let mut found = found;
+    found.retain(|f| {
+        let open = f.from == End::Open || f.to == End::Open;
+        let length = f.arc.last().0 - f.arc.first().0;
+        !(open && views[f.staff].written && length < MIN_WRITTEN * views[f.staff].spacing)
+    });
     let (open, closed): (Vec<Found>, Vec<Found>) = found
         .into_iter()
         .partition(|f| f.from == End::Open || f.to == End::Open);
@@ -2102,6 +2110,23 @@ fn finish(
             points: on_page(view, &f.arc),
         })
     };
+    // The ends of short arcs written by hand get lost easily, but their side tells how they are bent.
+    for f in pairs.iter_mut().map(|p| &mut p.0).filter(|f| views[f.staff].written) {
+        let (End::Chord(i), End::Chord(j)) = (f.from, f.to) else {
+            continue;
+        };
+        let (view, all) = (&views[f.staff], &chords[f.staff]);
+        if all[i].heads.len() + all[j].heads.len() == 2 {
+            let head = |c: &Chord| view.step_y(heads[c.heads[0]].step);
+            let (a, b) = (head(&all[i]), head(&all[j]));
+            let gap = 0.3 * view.spacing;
+            if f.arc.points.iter().all(|p| p.1 < a.min(b) - gap) {
+                f.above = true;
+            } else if f.arc.points.iter().all(|p| p.1 > a.max(b) + gap) {
+                f.above = false;
+            }
+        }
+    }
     let mut halves = Vec::new();
     for a in starts {
         let Some(i) = systems.iter().position(|y| y.staves.contains(&a.staff)) else {
