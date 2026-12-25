@@ -3210,7 +3210,7 @@ fn same_arc(
         (inside && view.cover.known(y as usize)).then(|| view.cover.at(x as usize, y as usize))
     };
     let reach = (REACH * s) as i32;
-    let mut best: Option<(f32, bool, Vec<(f32, f32)>)> = None;
+    let mut best: Option<(f32, bool, Stroke)> = None;
     let curved_up = shape[shape.len() / 2].1 < shape[0].1;
     for (side, shift) in [1.0f32, -1.0]
         .into_iter()
@@ -3241,10 +3241,10 @@ fn same_arc(
         let score = dark / f32::max(seen, 1.0) - 0.5 * beside / f32::max(seen, 1.0) + 0.1 * seen / length;
         let clear = seen >= MIN_SEEN * length && dark >= MIN_DARK * seen && beside <= MAX_BESIDE * seen;
         if clear && best.as_ref().is_none_or(|b| score > b.0) && !others.iter().any(is_known) {
-            best = Some((score, curved_up == (side > 0.0), points));
+            best = Some((score, curved_up == (side > 0.0), Stroke { points }));
         }
     }
-    best.map(|b| (b.1, b.2))
+    best.map(|b| (b.1, b.2.points))
 }
 
 /// Does the next note begin while this one still sounds? There are measures with three voices, in which the order of the
