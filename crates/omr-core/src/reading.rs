@@ -276,7 +276,7 @@ impl Known {
     /// Common ones may explain so much less ink.
     const BONUS: f32 = 2.5;
     /// The same for beginnings and endings of words where no hyphen can be seen
-    const BEGINNING: f32 = 2.2;
+    const BEGINNING: f32 = 1.6;
     const ENDING: f32 = 2.35;
     /// The same for less common words and their syllables, so that they only decide between letters that look nearly alike.
     const VOCABULARY: f32 = 0.85;
@@ -327,10 +327,11 @@ impl Known {
 /// Known words that differ from an unknown one only in letters that look alike in print. `part`: it has a hyphen. Without
 /// one, syllables that are no words are unknown, too.
 fn look_alikes(text: &str, part: bool, known: &Known) -> Vec<String> {
-    const ALIKE: [(&str, &str); 18] = [
+    const ALIKE: [(&str, &str); 19] = [
         ("lm", "hn"),
         ("im", "hn"),
         ("a", "s"),
+        ("ll", "H"),
         ("hn", "lm"),
         ("rn", "m"),
         ("ni", "m"),
@@ -508,7 +509,13 @@ pub(crate) fn name_strokes(strips: &[Strip], rows: &mut [Row], sung: &[Vec<Sung>
                 && known.contains(word)
                 && !known.contains(&c.text)
             {
-                c.text = format!("{word}!");
+                // A pale "t" is more frequent than an exclamation mark without a gap, as in "reicht" and "reich!".
+                let with_t = format!("{word}t");
+                c.text = if known.contains(&with_t) {
+                    with_t
+                } else {
+                    format!("{word}!")
+                };
             }
             let part = chunks.last().is_some_and(|last| last.hyphen) || c.hyphen;
             // Not the number of a verse
@@ -867,6 +874,8 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
     const MAX_AGAINST: f32 = 6.0;
     /// Known words may explain so much less ink than unknown ones that look alike, besides the bonus.
     const ALIKE: f32 = 2.0;
+    /// Difference of the ink that two texts explain if one of them is clearly better
+    const CLEAR: f32 = 1.0;
     /// Smaller than any real difference
     const TIE: f32 = 0.3;
     let mut index: HashMap<char, usize> = HashMap::new();
@@ -915,6 +924,17 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
         // The ink decides for the others, and the bonus counts only once.
         let most = |k: usize| own[k].iter().map(|r| r.gain).fold(0.0, f32::max);
         let best = most(i);
+        // Prints that clearly say something else are other words, however similar they look, like "him" and "bim".
+        let clearest = |k: usize| own[k].iter().max_by(|a, b| a.gain.total_cmp(&b.gain));
+        let other = |v: &Voter| {
+            let (Some(mine), Some(its)) = (clearest(i), clearest(v.chunk)) else {
+                return false;
+            };
+            core(&mine.text) != core(&its.text)
+                && mine.gain - gain(i, &its.text).0 > CLEAR
+                && its.gain - gain(v.chunk, &mine.text).0 > CLEAR
+        };
+        let equal: Vec<&Voter> = equal.filter(|v| !other(v)).collect();
         let mut corrected: Option<(f32, f32, String, Vec<Hit>)> = None;
         let mut results: Vec<(f32, f32, &str, Vec<Hit>)> = Vec::new();
         for text in all {
@@ -925,12 +945,18 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
                 let same = own[j].iter().filter(|r| !v.aligned && core(&r.text) == core(text));
                 same.map(|r| r.gain).fold(gain(j, text).0, f32::max) - most(j)
             };
-            let votes = equal.clone().map(|v| v.weight * vote(v).max(-MAX_AGAINST));
+            let votes = equal.iter().map(|v| v.weight * vote(v).max(-MAX_AGAINST));
             let mut total = own_gain + known.bonus(text, chunks[i].part) + votes.sum::<f32>();
             if alike.iter().any(|t| t == text) {
                 total += ALIKE;
             }
-            if own_gain > best - MAX_LOSS && !hits.is_empty() {
+            // Letters of another shape can explain less.
+            let most_lost = if alike.iter().any(|t| t == text) {
+                MAX_LOSS + ALIKE
+            } else {
+                MAX_LOSS
+            };
+            if own_gain > best - most_lost && !hits.is_empty() {
                 results.push((total, own_gain, text, hits));
             }
         }
@@ -997,6 +1023,8 @@ mod tests {
         assert_eq!(bonus("the", false), Known::BONUS);
         assert_eq!(bonus("ther", true), Known::BONUS);
         assert_eq!(bonus("ther", false), Known::ENDING);
+        // "hap-py" without its hyphen
+        assert_eq!(bonus("hap", false), Known::BEGINNING);
         // Less common words only decide between letters that look nearly alike.
         let rare = known.0.iter().filter(|(_, kind)| !kind.common);
         assert!(rare.clone().count() > 1000);
