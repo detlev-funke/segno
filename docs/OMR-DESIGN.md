@@ -74,6 +74,9 @@ Goal: recognize printed sheet music directly in the browser and in an app, **wit
 - Ties: a flat arch between two neighboring heads of the same pitch, compared with a template
 - Slurs: thin strokes that follow a parabola, continued across the staff lines, then connected to the closest chords
 - At the end of a line, both halves are joined. Very short halves only count if the other one is there, too
+- Several curves between the same two chords belong to different notes, the outermost curve to the outermost notes
+- A curve between two notes of the same pitch is a tie even if a second voice moves in between. That voice begins while the
+  first note still sounds, which its small distance to that note shows
 
 ### 10. Chord symbols
 - Ink above a system with small gaps is a candidate. It is read as a whole with the letters of a few fonts, but only as

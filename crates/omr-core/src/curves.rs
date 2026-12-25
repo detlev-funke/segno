@@ -1236,6 +1236,8 @@ struct Chord {
     tip: Option<(f32, f32)>,
     stem: Option<StemDirection>,
     voice: usize,
+    /// Length in 768ths
+    time: u32,
     beam: bool,
     grace: bool,
 }
@@ -1256,6 +1258,7 @@ fn chords(view: &CleanStaff, staff: usize, heads: &[NoteHead], rests: &[Rest], l
         tip: h.tip,
         stem: h.stem,
         voice: 0,
+        time: 0,
         beam: h.beam,
         grace: h.grace.is_some(),
     }));
@@ -1286,6 +1289,7 @@ fn chords(view: &CleanStaff, staff: usize, heads: &[NoteHead], rests: &[Rest], l
                 tip,
                 stem: event.stem,
                 voice: voices.iter().position(|v| v.contains(&e)).unwrap_or(0),
+                time: event.duration,
                 beam: event.heads.iter().any(|&h| heads[h].beam),
                 grace: event.grace,
             });
@@ -1567,6 +1571,70 @@ fn open_ties(
     out
 }
 
+/// Long ties of old prints that lead into the next line. They are nearly straight and lie between two lines of the staff, which
+/// hide the end of them.
+fn long_open_ties(
+    view: &CleanStaff,
+    taken: &Taken,
+    staff: usize,
+    chords: &[Chord],
+    heads: &[NoteHead],
+) -> Vec<(Found, usize)> {
+    const MIN_LENGTH: f32 = 8.0;
+    const START: Range<f32> = 0.3..2.0;
+    const MAX_GAP: f32 = 1.2;
+    const MAX_JUMP: f32 = 0.3;
+    /// Distance from the middle of the head
+    const HEIGHT: Range<f32> = 0.3..1.7;
+    /// Least share of the way to the end of the staff
+    const MIN_SHARE: f32 = 0.55;
+    let s = view.spacing;
+    let edge = view.staff.x1;
+    let edge = view.geometry.from_page(edge, view.staff.center_y(edge)).0;
+    let Some(last) = chords.last().filter(|c| !c.grace && edge - c.x > MIN_LENGTH * s) else {
+        return Vec::new();
+    };
+    let mut pieces = strokes(view, taken);
+    pieces.sort_by(|a, b| a.first().0.total_cmp(&b.first().0));
+    let mut out = Vec::new();
+    for (&h, side) in last.heads.iter().flat_map(|h| [(h, -1.0f32), (h, 1.0)]) {
+        let (x, y) = heads[h].view;
+        let near = |p: &(f32, f32)| HEIGHT.contains(&(side * (p.1 - y) / s));
+        let mut arc: Option<Stroke> = None;
+        for piece in pieces.iter().filter(|p| p.points.iter().all(near)) {
+            match &mut arc {
+                None if START.contains(&((piece.first().0 - x) / s)) => arc = Some(piece.clone()),
+                Some(arc) => {
+                    let ((x0, y0), (x1, y1)) = (arc.last(), piece.first());
+                    if (0.0..MAX_GAP * s).contains(&(x1 - x0)) && (y1 - y0).abs() < MAX_JUMP * s {
+                        arc.points.extend(&piece.points);
+                    }
+                }
+                None => {}
+            }
+        }
+        // It moves away from the head.
+        let bent = |a: &Stroke| side * (a.middle().1 - a.first().1) > 0.1 * s;
+        let long = |a: &Stroke| {
+            let length = a.last().0 - a.first().0;
+            length > MIN_LENGTH * s && a.points.len() as f32 > 0.8 * length && length > MIN_SHARE * (edge - x)
+        };
+        if let Some(arc) = arc.filter(|a| bent(a) && long(a)) {
+            let found = Found {
+                staff,
+                arc,
+                from: End::Chord(chords.len() - 1),
+                to: End::Open,
+                cost: 0.5,
+                above: side < 0.0,
+                dashed: false,
+            };
+            out.push((found, h));
+        }
+    }
+    out
+}
+
 /// The clearest arc that begins at a head and ends at the edge of the staff, or that comes from the left and ends at the
 /// head.
 fn half_tie(view: &CleanStaff, taken: &Taken, head: (f32, f32), edge: Option<f32>) -> Option<(f32, bool, Stroke)> {
@@ -1747,6 +1815,55 @@ fn far_slur(view: &CleanStaff, staff: usize, chords: &[Chord], arc: &Stroke) -> 
     STEPS.into_iter().find_map(nearer)
 }
 
+/// Two chords can be joined by several curves at the same side. The outermost one belongs to the outermost notes, and the
+/// next ones to those further inwards.
+fn separate(curves: &mut [Curve], views: &[CleanStaff], heads: &[NoteHead], chords: &[Vec<Chord>]) {
+    /// Least distance between two of them in staff spacings. Closer ones are found twice.
+    const APART: f32 = 0.35;
+    let chord = |h: usize| chords[heads[h].staff].iter().find(|c| c.heads.contains(&h));
+    for i in 0..curves.len() {
+        let inner = |a: &Curve, b: &Curve| {
+            let (x, y) = a.middle();
+            let (s, d) = (views[a.staff].staff.spacing_at(x), y - b.middle().1);
+            a.above == b.above && (if a.above { d } else { -d }) > APART * s
+        };
+        let same = |a: &Curve, b: &Curve| a.kind == b.kind && a.from == b.from && a.to == b.to;
+        while let Some(outer) = curves.iter().find(|o| same(o, &curves[i]) && inner(&curves[i], o)) {
+            let (Some(first), Some(last)) = (chord(outer.from), chord(outer.to)) else {
+                break;
+            };
+            let next = |c: &Chord, h: usize| {
+                let k = c.heads.iter().position(|&o| o == h)?;
+                c.heads
+                    .get(if outer.above { k.checked_sub(1)? } else { k + 1 })
+                    .copied()
+            };
+            let tie = curves[i].kind == CurveKind::Tie;
+            let used = |a: usize, b: usize| {
+                curves
+                    .iter()
+                    .any(|c| c.kind == curves[i].kind && c.from == a && c.to == b)
+            };
+            let mut from = next(first, outer.from);
+            let pair = loop {
+                let Some(a) = from else { break None };
+                let to = if tie {
+                    last.heads.iter().copied().find(|&b| heads[b].step == heads[a].step)
+                } else {
+                    next(last, outer.to)
+                };
+                match to {
+                    Some(b) if !used(a, b) => break Some((a, b)),
+                    None if !tie => break None,
+                    _ => from = next(first, a),
+                }
+            };
+            let Some((a, b)) = pair else { break };
+            (curves[i].from, curves[i].to) = (a, b);
+        }
+    }
+}
+
 /// Finds ties and slurs. The heads have to be final, since the curves refer to them by index.
 pub fn detect_curves(
     views: &[CleanStaff],
@@ -1921,6 +2038,9 @@ pub fn detect_curves(
         found.extend(graces);
         if !view.written && !view.is_coarse() {
             halves.extend(open_ties(view, &taken, staff, &all[staff], heads));
+            if known.old {
+                halves.extend(long_open_ties(view, &taken, staff, &all[staff], heads));
+            }
         }
     }
     // Only what no other curve is, in the view of any staff
@@ -2017,6 +2137,7 @@ pub fn detect_curves(
             dashed: false,
         });
     }
+    separate(&mut out, views, heads, &all);
     out.sort_by_key(|c| (c.from, c.to));
     out.dedup_by_key(|c| (c.from, c.to, c.kind == CurveKind::Tie));
     (out, open)
@@ -2569,9 +2690,13 @@ fn over_two_staves(views: &[CleanStaff], chords: &[Vec<Chord>], staff: usize, ar
         let near = of(staff).chain(of(staff + 1)).filter(|t| range.contains(&t.0));
         near.min_by(|a, b| a.0.abs().total_cmp(&b.0.abs()))
     };
-    let from = nearest(arc.first(), -0.8..0.8, 1.0)?;
     let to = nearest(arc.last(), -0.8..2.4, 1.0)?;
-    (from.1 > staff && to.1 > staff).then(|| slur(from.2, to.2))
+    if let Some(from) = nearest(arc.first(), -0.8..0.8, 1.0) {
+        return (from.1 > staff && to.1 > staff).then(|| slur(from.2, to.2));
+    }
+    // It can begin above a rest, before its first note.
+    let from = nearest(arc.first(), -5.0..-0.8, 1.0)?;
+    (to.1 > staff).then(|| slur(from.2, to.2))
 }
 
 /// The first and the last note under a beam of the staff below, if the arc spans just this beam. High notes of that staff
@@ -2662,6 +2787,16 @@ fn slurs_on_line(view: &CleanStaff, taken: &Taken, staff: usize, chords: &[Chord
                         }
                         None => missed += 1,
                     }
+                }
+                // Behind a gap, there can be the barline.
+                let gap = points
+                    .windows(2)
+                    .rposition(|w: &[(f32, f32)]| (w[1].0 - w[0].0).abs() > 0.5 * s);
+                let is_bar = |p: &(f32, f32)| center(p.0 as usize, -0.9, -0.65).is_some();
+                if let Some(gap) = gap
+                    && points[gap + 1..].iter().all(is_bar)
+                {
+                    points.truncate(gap + 1);
                 }
                 points
             };
@@ -2882,6 +3017,26 @@ fn finish(
     (out, halves)
 }
 
+/// Does the next note begin while this one still sounds? There are measures with three voices, in which the order of the
+/// notes does not tell which ones follow each other. But behind a longer note, its own voice never goes on right away.
+fn sounds_on(chords: &[Chord], i: usize, s: f32) -> bool {
+    /// In staff spacings
+    const MAX_GAP: f32 = 1.8;
+    let after = |k: usize| (k + 1..chords.len()).find(|&n| chords[n].x > chords[k].x + 0.4 * s && !chords[n].grace);
+    let gap = |a: usize, b: usize| chords[b].x - chords[a].x;
+    let Some((next, then)) = after(i).and_then(|n| Some((n, after(n)?))) else {
+        return false;
+    };
+    let shortest = chords
+        .iter()
+        .filter(|c| (c.x - chords[next].x).abs() < 0.4 * s)
+        .map(|c| c.time)
+        .min();
+    !chords[i].grace
+        && shortest.is_some_and(|t| chords[i].time >= 2 * t)
+        && gap(i, next) < gap(next, then).min(MAX_GAP * s)
+}
+
 /// Heads that a curve ties: the same pitch in two neighboring chords, at the height of both of its ends.
 fn tied(
     views: &[CleanStaff],
@@ -2893,7 +3048,9 @@ fn tied(
     old: bool,
 ) -> Option<(usize, usize)> {
     let (first, last) = (&chords[a.staff][i], &chords[b.staff][j]);
-    let between = if a.staff == b.staff {
+    let between = if a.staff == b.staff && sounds_on(&chords[a.staff], i, views[a.staff].spacing) {
+        0
+    } else if a.staff == b.staff {
         chords[a.staff][i + 1..j]
             .iter()
             .filter(|c| c.voice == first.voice)
@@ -3085,6 +3242,79 @@ mod tests {
     }
 
     #[test]
+    fn two_ties_of_a_chord() {
+        let mut page = Drawing::staff();
+        for (x, step) in [(300.0, 1), (300.0, 4), (700.0, 1), (700.0, 4)] {
+            page.head(x, step, 1.0);
+        }
+        for x in [300.0, 700.0] {
+            page.stem(x, 1, 1.0, page.y(9));
+        }
+        let (views, _, _) = chords_of(&page);
+        let mut heads = detect_heads(&views, &Known::default());
+        detect_durations(&views, &mut Known::default(), &mut heads);
+        let chords = chords(&views[0], 0, &heads, &[], WHOLE);
+        assert_eq!(chords.len(), 2);
+        let (from, to) = (chords[0].heads[1], chords[1].heads[1]);
+        let curve = |y: f32| Curve {
+            staff: 0,
+            kind: CurveKind::Tie,
+            above: true,
+            from,
+            to,
+            parts: vec![vec![(320.0, y + 5.0), (500.0, y), (680.0, y + 5.0)]],
+            score: 1.0,
+            manual: false,
+            dashed: false,
+        };
+        let mut curves = [curve(page.y(3)), curve(page.y(6))];
+        separate(&mut curves, &views, &heads, &[chords]);
+        assert_eq!((heads[curves[0].from].step, heads[curves[0].to].step), (1, 1));
+        assert_eq!((heads[curves[1].from].step, heads[curves[1].to].step), (4, 4));
+    }
+
+    #[test]
+    fn long_ties_into_the_next_line() {
+        let mut page = Drawing::staff();
+        page.hollow_head(900.0, 0);
+        page.stem(900.0, 0, 1.0, page.y(7));
+        // In the space below the line under the head
+        let y = page.y(0);
+        page.line((914.0, y + 26.0), (930.0, y + 29.0), 3.0);
+        page.line((930.0, y + 29.0), (1300.0, y + 31.0), 3.0);
+        let (views, chords, taken) = chords_of(&page);
+        let heads = detect_heads(&views, &Known::default());
+        let found = long_open_ties(&views[0], &taken, 0, &chords, &heads);
+        assert_eq!(found.len(), 1);
+        assert!(!found[0].0.above && found[0].0.to == End::Open);
+    }
+
+    #[test]
+    fn long_notes_sound_on() {
+        let chord = |(x, time): (f32, u32)| Chord {
+            heads: vec![0],
+            x,
+            top: 200.0,
+            bottom: 200.0,
+            tip: None,
+            stem: None,
+            voice: 0,
+            time,
+            beam: false,
+            grace: false,
+        };
+        let chords = |all: &[(f32, u32)]| all.iter().copied().map(chord).collect::<Vec<_>>();
+        // A half note with triplets above it, and one before eighth notes in the same voice
+        let above = chords(&[(100.0, 384), (125.0, 64), (160.0, 64), (195.0, 192)]);
+        let before = chords(&[(100.0, 384), (190.0, 96), (230.0, 96), (270.0, 192)]);
+        // Words below the notes can move them apart.
+        let words = chords(&[(100.0, 384), (170.0, 96), (270.0, 96), (350.0, 192)]);
+        assert!(sounds_on(&above, 0, 20.0));
+        assert!(!sounds_on(&above, 1, 20.0) && !sounds_on(&before, 0, 20.0));
+        assert!(!sounds_on(&words, 0, 20.0));
+    }
+
+    #[test]
     fn slur_in_the_view_of_the_staff_above() {
         // Both staves are at the same place, which does not matter here.
         let views = [Drawing::staff().views(), Drawing::staff().views()].concat();
@@ -3098,6 +3328,7 @@ mod tests {
                 tip: Some((x + 12.0, 130.0)),
                 stem: Some(StemDirection::Up),
                 voice: 0,
+                time: 192,
                 beam: k < 2,
                 grace: false,
             }
