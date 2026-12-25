@@ -33,6 +33,35 @@ impl System {
     }
 }
 
+/// Marks between two staves of one instrument belong to both, so they are written at the upper one. Only if there is no
+/// note where the lower one has one, they stay there. `times`: staff and column of all notes and rests
+pub(crate) fn staff_of_mark(
+    staff: usize,
+    (x, y): (f32, f32),
+    staves: &[Staff],
+    systems: &[System],
+    times: &[(usize, f32)],
+) -> usize {
+    /// So much closer, in staff spacings, a note of the lower staff has to be.
+    const CLOSER: f32 = 1.5;
+    let Some(upper) = staff.checked_sub(1) else {
+        return staff;
+    };
+    let together = systems
+        .iter()
+        .flat_map(|s| &s.parts)
+        .any(|p| p.contains(&upper) && p.contains(&staff));
+    if !together || y > staves[staff].y_at(-2.0, x) {
+        return staff;
+    }
+    let distance = |i: usize| {
+        let own = times.iter().filter(|t| t.0 == i).map(|t| (t.1 - x).abs());
+        own.fold(f32::MAX, f32::min)
+    };
+    let far = distance(upper) > distance(staff) + CLOSER * staves[staff].spacing_at(x);
+    if far { staff } else { upper }
+}
+
 /// `level`: leveled gray image, see [`crate::binarize::level`].
 pub fn detect_systems(level: &GrayImage, staves: &[Staff], barlines: &[Barline]) -> Vec<System> {
     let gaps = staves.len().saturating_sub(1);
@@ -301,6 +330,26 @@ fn ink_between(level: &GrayImage, a: &Staff, b: &Staff, from: (f32, f32), to: (f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marks_between_the_staves_of_a_piano() {
+        let staff = crate::drawing::Drawing::staff().views()[0].staff.clone();
+        let mut lower = staff.clone();
+        for p in lower.lines.iter_mut().flat_map(|l| &mut l.points) {
+            p.1 += 200.0;
+        }
+        let (x, y) = (400.0, lower.center_y(400.0));
+        let staves = [staff, lower];
+        let place = |joint: Joint, y: f32, upper: f32| {
+            let times = [(0, upper), (1, 400.0)];
+            staff_of_mark(1, (x, y), &staves, &System::from_joints(&[joint]), &times)
+        };
+        assert_eq!(place(Joint::Part, y - 80.0, 410.0), 0);
+        assert_eq!(place(Joint::System, y - 80.0, 410.0), 1);
+        // Within the lower staff, and at a note that only the lower one has
+        assert_eq!(place(Joint::Part, y - 10.0, 410.0), 1);
+        assert_eq!(place(Joint::Part, y - 80.0, 480.0), 1);
+    }
 
     #[test]
     fn a_missing_connection_is_filled_in() {

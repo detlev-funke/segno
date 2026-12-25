@@ -9,7 +9,7 @@ use crate::articulations::{Articulation, ArticulationKind, detect_articulations}
 use crate::barlines::{Barline, detect_barlines};
 use crate::binarize::{Binarization, BinaryImage, fill_dots, level};
 use crate::brackets::mark_brackets;
-use crate::breaths::detect_breaths;
+use crate::breaths::{BREATH, detect_breaths};
 use crate::chords::{ChordSymbol, detect_chords};
 use crate::corrections::{self, Change, Corrections, StaffFrame, Titles};
 use crate::cross_staff::cross_staves;
@@ -42,7 +42,7 @@ use crate::signatures::{
 };
 use crate::staff::Staff;
 use crate::symbols::{CleanStaff, clean_staves};
-use crate::systems::{System, complete_barlines, detect_systems, unify_barlines};
+use crate::systems::{System, complete_barlines, detect_systems, staff_of_mark, unify_barlines};
 use image::GrayImage;
 use serde::{Deserialize, Serialize};
 
@@ -601,6 +601,15 @@ impl Recognizer {
         page.directions = directions.clone();
         without_terms(&mut page.lyrics, directions, &page.staves);
         corrections::directions(&mut page.directions, &by_hand.directions, views);
+        let times = page.heads.iter().map(|h| (h.staff, h.x));
+        let times: Vec<(usize, f32)> = times.chain(page.rests.iter().map(|r| (r.staff, r.x))).collect();
+        let at = |staff: usize, place: (f32, f32)| staff_of_mark(staff, place, &page.staves, &page.systems, &times);
+        for d in page.dynamics.iter_mut().filter(|d| d.mark != BREATH) {
+            d.staff = at(d.staff, (d.x, d.y));
+        }
+        for d in &mut page.directions {
+            d.staff = at(d.staff, (d.start(&page.staves), d.y));
+        }
         // Only the same pitch can be tied.
         let sounds = sounds(&page);
         let pitch = |h: usize| (sounds[h].pitch, sounds[h].alter);
