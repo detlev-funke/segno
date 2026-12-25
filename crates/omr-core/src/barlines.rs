@@ -36,11 +36,35 @@ pub struct Barline {
 
 /// Barlines of all staves, from left to right within each staff. The line that opens a system does not count.
 pub fn detect_barlines(staves: &[CleanStaff]) -> Vec<Barline> {
-    staves
-        .iter()
-        .enumerate()
-        .flat_map(|(i, s)| Finder::new(s, i).find())
-        .collect()
+    let finders: Vec<Finder> = staves.iter().enumerate().map(|(i, s)| Finder::new(s, i)).collect();
+    let mut bars: Vec<Barline> = finders.iter().flat_map(Finder::find).collect();
+    let widths: Vec<f32> = bars.iter().map(|b| finders[b.staff].line_width(b)).collect();
+    thick_singles(&mut bars, &widths);
+    bars
+}
+
+/// The thick line of a final barline without its thin one is much thicker than the single barlines of the page. Otherwise,
+/// it is a single one with a little more ink. `widths` in staff spacings
+fn thick_singles(bars: &mut [Barline], widths: &[f32]) {
+    const MIN_RATIO: f32 = 1.5;
+    const MIN_SINGLES: usize = 4;
+    /// Together with the thin line, it is wider.
+    const ALONE: f32 = 0.55;
+    let all = bars.iter().zip(widths);
+    let mut singles: Vec<f32> = all
+        .filter(|(b, _)| b.kind == BarlineKind::Single)
+        .map(|(_, &w)| w)
+        .collect();
+    if singles.len() < MIN_SINGLES {
+        return;
+    }
+    singles.sort_unstable_by(f32::total_cmp);
+    let usual = singles[singles.len() / 2];
+    for (b, &w) in bars.iter_mut().zip(widths) {
+        if b.kind == BarlineKind::Final && w > 0.0 && w < ALONE.min(MIN_RATIO * usual) {
+            b.kind = BarlineKind::Single;
+        }
+    }
 }
 
 /// Stroke through the whole staff at about `x` on the page, whatever is printed beside it: ties across a barline
@@ -357,6 +381,17 @@ impl<'a> Finder<'a> {
         (at(peak) >= min).then_some((peak - left, peak + right + 1))
     }
 
+    /// Average width of a barline, in staff spacings
+    fn line_width(&self, bar: &Barline) -> f32 {
+        let x = (bar.u0 + bar.u1) / 2.0;
+        let rows = self.space_rows();
+        let widths = rows
+            .iter()
+            .filter_map(|&y| self.row_width(x, y, (0.25 * self.s) as i32, 0.3));
+        let widths: Vec<f32> = widths.map(|(a, b)| (b - a) as f32).collect();
+        widths.iter().sum::<f32>() / widths.len().max(1) as f32 / self.s
+    }
+
     /// Rows of the four spaces, without the edges of the lines.
     fn space_rows(&self) -> Vec<usize> {
         let around = |step: i32| {
@@ -490,5 +525,31 @@ impl<'a> Finder<'a> {
             let alike = !self.small || ink(1).min(ink(-1)) >= 0.7 * ink(1).max(ink(-1));
             alike && (-1..=1).any(|shift| dot(x, 1) && dot(x + shift as f32, -1)) && !(line(3) && line(-3))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thick_lines_are_compared_with_the_others() {
+        let kind = |width: f32, usual: f32| {
+            let bar = |kind: BarlineKind| Barline {
+                staff: 0,
+                x: 0.0,
+                y: 0.0,
+                kind,
+                u0: 0.0,
+                u1: 0.0,
+            };
+            let mut bars = [[bar(BarlineKind::Single); 4].as_slice(), &[bar(BarlineKind::Final)]].concat();
+            thick_singles(&mut bars, &[usual, usual, usual, usual, width]);
+            bars[4].kind
+        };
+        assert_eq!(kind(0.3, 0.22), BarlineKind::Single);
+        assert_eq!(kind(0.3, 0.15), BarlineKind::Final);
+        // With its thin line, or as thick as it should be
+        assert_eq!(kind(0.6, 0.45), BarlineKind::Final);
     }
 }
