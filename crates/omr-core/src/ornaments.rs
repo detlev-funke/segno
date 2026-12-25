@@ -159,6 +159,15 @@ pub(crate) fn detect_trills(views: &[CleanStaff], heads: &[NoteHead]) -> Vec<Art
             if heads.iter().any(|h| trill.contains(h.x, h.y)) {
                 continue;
             }
+            // So are the flag and the stroke at the stem of a grace note. The beam of others can end beside the letters.
+            let [left, top, right, bottom] = edges;
+            let quarter = 0.25 * (right - left);
+            let has_tip =
+                |t: (f32, f32)| (left + quarter..right - quarter).contains(&t.0) && (top..bottom).contains(&t.1);
+            let grace = |h: &NoteHead| h.staff == i && h.grace.is_some() && h.tip.is_some_and(has_tip);
+            if heads.iter().any(grace) {
+                continue;
+            }
             found.push((score, trill));
         }
         // It belongs to the nearest note below it, and of a chord to the uppermost one.

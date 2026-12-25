@@ -31,6 +31,8 @@ const PERIOD: (f32, f32) = (0.6, 1.3);
 const MIN_SWING: f32 = 0.05;
 /// Smallest change of the thickness of a line that swells
 const MIN_SWELLING: f32 = 0.06;
+/// Smallest height of such a line, in staff spacings. A blurred sharp is thicker at its two bars as well.
+const MIN_SWELLING_HEIGHT: f32 = 4.0;
 /// Width of the white strip around it, and how much ink can be there.
 const BESIDE: f32 = 0.25;
 const MAX_BESIDE: f32 = 0.1;
@@ -226,7 +228,7 @@ fn wave(trace: &Trace, s: f32) -> Option<Wave> {
     // In some fonts, the line is straight and swells and thins instead.
     let (swelling, beads) = swings(|r| r.2 - r.1);
     let is_wave = swing >= MIN_SWING && regular >= MIN_REGULAR;
-    let is_string = bottom - top >= CLEAR_HEIGHT * s && swelling >= MIN_SWELLING && beads >= MIN_REGULAR;
+    let is_string = bottom - top >= MIN_SWELLING_HEIGHT * s && swelling >= MIN_SWELLING && beads >= MIN_REGULAR;
     let regular = if is_wave { regular } else { beads };
     (is_wave || is_string).then_some(Wave {
         x: (left + right) / 2.0,
@@ -291,6 +293,10 @@ mod tests {
             page.line((400.0 - half, y), (400.0 + half, y), 1.0);
             // Without any change of its thickness, it is something else.
             page.line((800.0, y), (800.0, y), 4.5);
+            // As short as a sharp
+            if y - top < 2.8 * SPACING {
+                page.line((600.0 - half, y), (600.0 + half, y), 1.0);
+            }
         }
         let view = &page.views()[0];
         let found = waves(view);
