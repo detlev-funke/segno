@@ -114,8 +114,9 @@ jobs:
           mkdir "segno-web-$TAG"
           tar -xf artifact.tar -C "segno-web-$TAG"
           zip -qr "segno-web-$TAG.zip" "segno-web-$TAG"
+          npm pack "./segno-web-$TAG"
           tools/version.sh notes > notes.md
       # Also creates the tag.
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$TAG" "segno-web-$TAG.zip" --target "$GITHUB_SHA" --title "segno $TAG" --notes-file notes.md
+        run: gh release create "$TAG" "segno-web-$TAG.zip" "segno-${TAG#v}.tgz" --target "$GITHUB_SHA" --title "segno $TAG" --notes-file notes.md

@@ -1,5 +1,5 @@
 // Draws the pages of PDF files. Loaded only once a PDF is opened, because it is larger than the recognition.
-const wasm = fetch('omr_pdf.wasm')
+const wasm = fetch(new URL('./omr_pdf.wasm', import.meta.url))
   .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`omr_pdf.wasm: ${r.status}`))))
   .then((bytes) => WebAssembly.instantiate(bytes));
 

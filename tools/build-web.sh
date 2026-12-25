@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
-# Builds the web page into dist/: static files, the recognition as WASM and the synthetic pages as examples.
+# Builds dist/: the library with the recognition as WASM, which is also an npm package, and the page of the app with the
+# synthetic pages as examples.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --profile web -p omr-wasm -p omr-pdf --target wasm32-unknown-unknown
 rm -rf dist
 mkdir -p dist/examples
-cp web/* dist/
-sed -i "s/Development version\./Version $(tools/version.sh)./" dist/index.html
-grep -q "Version $(tools/version.sh)\." dist/index.html
+cp web/* crates/omr-core/src/letters.LICENSE dist/
+cp docs/EMBEDDING.md dist/README.md
+sed -i "s/Development version\./Version $(tools/version.sh)./" dist/template.js
+grep -q "Version $(tools/version.sh)\." dist/template.js
+sed -i "s/0\.0\.0-development/$(tools/version.sh)/" dist/package.json
+grep -q "\"version\": \"$(tools/version.sh)\"" dist/package.json
 cp target/wasm32-unknown-unknown/web/omr_{wasm,pdf}.wasm dist/
 # Verovio engraves the result in the browser.
 [ -d tools/testdata/node_modules/verovio ] || (cd tools/testdata && npm ci)

@@ -1,5 +1,5 @@
 // Runs the recognition off the main thread, so that the page stays responsive.
-const wasm = fetch('omr_wasm.wasm')
+const wasm = fetch(new URL('./omr_wasm.wasm', import.meta.url))
   .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`omr_wasm.wasm: ${r.status}`))))
   .then((bytes) => WebAssembly.instantiate(bytes));
 
@@ -7,10 +7,10 @@ const wasm = fetch('omr_wasm.wasm')
  * With `gray`, opens a new image as page `index` and answers how many quarter `turns` clockwise it takes to be upright;
  * `turn` sets their number, `clear` begins a new document. With `edits`, reads the open image with these corrections.
  * With both, reads another page than the open one, where `edits` are the corrections for each number of turns; `save`
- * answers it in a form that another worker takes over with `saved`.
+ * answers it in a form that another worker takes over with `saved`, and `whole` also what was found.
  * With `count`, answers the notes of so many pages as one document.
  */
-onmessage = async ({ data: { id, gray, width, height, turn, index, clear, edits, count, save, saved } }) => {
+onmessage = async ({ data: { id, gray, width, height, turn, index, clear, edits, count, save, saved, whole } }) => {
   try {
     const { memory, ...run } = (await wasm).instance.exports;
     const send = (bytes) => {
@@ -37,10 +37,11 @@ onmessage = async ({ data: { id, gray, width, height, turn, index, clear, edits,
       postMessage(run.page_load(index) ? { id } : { id, error: 'its notes were not passed on' });
     } else if (gray && edits) {
       run.page_aside(false);
-      const { error } = recognize(edits[open()]);
+      const found = recognize(edits[open()]);
+      const { error } = found;
       run.page_aside(true);
       const page = save && !error ? bytes(run.page_save(index)).slice() : null;
-      postMessage({ id, error, saved: page }, page ? [page.buffer] : []);
+      postMessage({ id, error, saved: page, page: whole ? found : undefined }, page ? [page.buffer] : []);
     } else if (gray) {
       postMessage({ id, turns: open() });
     } else {

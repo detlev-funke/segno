@@ -210,7 +210,7 @@ export function staffUnder(root, page, x, y) {
 export function hitEngraved(root, page, x, y, reach) {
   // Heads are close together, so the closest one counts and not the one that was painted last.
   let best = null;
-  const near = document.elementsFromPoint(x, y).filter((n) => root.contains(n));
+  const near = root.getRootNode().elementsFromPoint(x, y).filter((n) => root.contains(n));
   const inside = near.map((n) => n.closest('.measure')).find(Boolean) ?? closest(root, page, x, y)?.measure.e;
   for (const g of inside?.querySelectorAll('[id^="note-"], [id^="rest-"]') ?? []) {
     const box = core(g);

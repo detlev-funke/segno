@@ -71,9 +71,13 @@ Builds the browser version into `dist/`; a local web server such as `python3 -m 
 tools/build-web.sh
 ```
 
+The same files are a library: `recognize` reads images and PDF files, and `<segno-editor>` is the whole editor as an element for
+other websites, see [docs/EMBEDDING.md](docs/EMBEDDING.md).
+
 Every push runs the tests, see `.github/workflows/pages.yml`. A release needs a new `version` in `Cargo.toml` and a section
 about it in [CHANGELOG.md](CHANGELOG.md): once that is on `main` and the tests pass, this page is deployed to GitHub Pages, and
-the [release](https://github.com/detlev-funke/segno/releases) is created with its tag, the changes and the page as a ZIP file.
+the [release](https://github.com/detlev-funke/segno/releases) is created with its tag, the changes, the page as a ZIP file and the
+library as an npm package.
 In the repository settings, *Pages → Source* has to be set to *GitHub Actions* once.
 
 Draws the recognized notation on top of the original pages, as one HTML file:
