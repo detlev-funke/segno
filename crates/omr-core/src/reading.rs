@@ -279,6 +279,11 @@ pub(crate) fn is_known(text: &str) -> bool {
     known_syllables().any(|s| s.text == text)
 }
 
+/// Is it a whole word?
+pub(crate) fn is_word(text: &str) -> bool {
+    known_syllables().any(|s| s.word && s.text == text)
+}
+
 /// Syllables that occur in many songs are more likely than others.
 #[derive(Clone)]
 struct Known {
@@ -313,7 +318,7 @@ impl Known {
     const VOCABULARY: f32 = 0.85;
     const PART: f32 = 0.3;
     /// The same for common syllables that are only known from another language than that of the page
-    const FOREIGN: f32 = 2.2;
+    const FOREIGN: f32 = 1.5;
     /// Periods and commas have hardly more ink than any letter has to explain.
     const MARK: f32 = 0.3;
     /// Price of r and n in a syllable that is not known
@@ -373,7 +378,12 @@ impl Known {
     /// `part`: it has a hyphen, so that it is no word of its own.
     fn bonus(&self, text: &str, part: bool) -> f32 {
         let mark = if text.ends_with(['.', ',']) { Known::MARK } else { 0.0 };
-        let kind = self.all.get(text.trim_end_matches(|c| MARKS.contains(c)));
+        // An apostrophe can stand for a letter, as in “list’ning”.
+        let word = text.trim_end_matches(|c| MARKS.contains(c));
+        let kind = self
+            .all
+            .get(word)
+            .or_else(|| self.all.get(word.strip_prefix('’')?).filter(|k| part && k.part));
         mark + match kind {
             // As in "Weih-nacht", or a noun without its capital
             Some(kind) if !kind.usual && !part && kind.common && kind.part => Known::ENDING,
@@ -1014,7 +1024,7 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
     /// Weight of prints that look the same
     const SAME: f32 = 0.9;
     /// Smaller than any real difference
-    const TIE: f32 = 0.3;
+    const TIE: f32 = 0.5;
     let mut index: HashMap<char, usize> = HashMap::new();
     for (i, l) in font.letters.iter().enumerate() {
         index.entry(l.char).or_insert(i);

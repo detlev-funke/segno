@@ -8,7 +8,7 @@ use crate::corrections::{self, Change, SyllableAt};
 use crate::curves::{Curve, CurveKind};
 use crate::heads::{Known, NoteHead, StemDirection};
 use crate::letters::{Font, Hit, Line, X_HEIGHT};
-use crate::reading::{is_known, name_strokes, read_rows, split_words, typical};
+use crate::reading::{is_known, is_word, name_strokes, read_rows, split_words, typical};
 use crate::staff::LINES;
 use crate::symbols::{CleanStaff, coverage};
 use crate::systems::System;
@@ -497,14 +497,18 @@ struct Word {
 }
 
 /// Reads the text below all staves. The symbols are needed to tell letters from them.
-/// Removes headings and names of voices among lyrics in a language that the lists cover: none of their words is known.
+/// Removes headings and names of voices among lyrics in a language that the lists cover: hardly any of their words is known.
 fn drop_unknown(rows: &mut Vec<Row>) {
-    let is_known = |c: &&Chunk| is_known(bare(&c.text)) || is_known(&bare(&c.text).to_lowercase());
+    // Without a hyphen beside it, a syllable is a word.
+    let is_known = |c: &&Chunk| {
+        let known = |t: &str| if c.part { is_known(t) } else { is_word(t) };
+        known(bare(&c.text)) || known(&bare(&c.text).to_lowercase())
+    };
     let known = |r: &Row| r.words().filter(is_known).count();
     let all: usize = rows.iter().map(known).sum();
     let count: usize = rows.iter().map(|r| r.words().count()).sum();
     if 2 * all > count {
-        rows.retain(|r| r.words().count() < 3 || known(r) > 0);
+        rows.retain(|r| r.words().count() < 3 || 3 * known(r) >= r.words().count());
     }
 }
 
@@ -995,18 +999,23 @@ impl Row {
             unis ";
         let word = |c: &Chunk| c.text.trim_matches(|c: char| !c.is_alphabetic()).to_lowercase();
         // They are often printed in italics, where some letters look like others.
+        let plain = |word: &str| word.replace(['l', 't', 'f', 'j'], "i").replace(['e', 'a', 'c'], "o");
         let shape = |word: &str| {
             let parts = word
                 .replace("cl", "d")
                 .replace("ol", "d")
                 .replace("jo", "p")
                 .replace('’', "");
-            parts.replace(['l', 't', 'f', 'j'], "i").replace(['e', 'a', 'c'], "o")
+            plain(&parts)
         };
-        let similar = |w: &str| TERMS.split_whitespace().any(|t| shape(t) == shape(w)) && !is_known(w);
+        let alike = |t: &str, w: &str| shape(t) == shape(w) || plain(t) == plain(w);
+        // An unknown word beside it is part of the direction, as in "Sw. rall.".
+        let abbreviated = |c: &Chunk| c.text.ends_with('.') && self.words().any(|c| !c.part && !is_word(&word(c)));
+        let similar = |w: &str| TERMS.split_whitespace().any(|t| alike(t, w));
         let term = |c: &Chunk| {
             let word = word(c);
-            word.len() > 2 && (TERMS.contains(&format!(" {word} ")) || similar(&word))
+            word.len() > 2
+                && (TERMS.contains(&format!(" {word} ")) || similar(&word) && (!is_known(&word) || abbreviated(c)))
         };
         // As in "to Coda (p. 12)"
         let page = |c: &[Chunk]| {
@@ -1361,6 +1370,8 @@ mod tests {
         // Italics that were misread, and a page
         assert!(is_direction(&["olim."], false));
         assert!(is_direction(&["cut", "to", "(p.", "12)"], false));
+        assert!(is_direction(&["Sw.", "roll."], false));
+        assert!(!is_direction(&["they", "roll."], false));
         assert!(!is_direction(&["la", "la", "la"], false));
         // "in tem-po-re"
         assert!(!is_direction(&["in", "tempo", "re"], true));
@@ -1381,6 +1392,7 @@ mod tests {
         let lyrics = "When the night is dark, and all the world";
         assert_eq!(left(&[lyrics, "Onuxus. Sopxano. sotro"]), 1);
         assert_eq!(left(&[lyrics, "Onuxus. the sotro"]), 2);
+        assert_eq!(left(&[lyrics, "Onuxus. the sotro vxoe."]), 1);
         // One word can be a rare one, and the lists do not have all languages.
         assert_eq!(left(&[lyrics, "Onuxus."]), 2);
         assert_eq!(left(&["Qxa zwu vrk", "Onuxus. Sopxano. sotro"]), 2);
