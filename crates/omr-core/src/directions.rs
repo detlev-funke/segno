@@ -1385,6 +1385,7 @@ mod tests {
         let term = Direction {
             staff: 0,
             text: "Tutti".to_string(),
+            framed: false,
             x: 320.0,
             y: height(320.0, true),
             half_width: 40.0,
