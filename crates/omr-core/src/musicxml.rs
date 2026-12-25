@@ -8,7 +8,7 @@ use crate::breaths::{BREATH, before_breaths};
 use crate::chords::{ChordSymbol, Harmony, harmony, is_german};
 use crate::curves::{Curve, CurveKind};
 use crate::graces::Grace;
-use crate::hairpins::HairpinKind;
+use crate::hairpins::{Hairpin, HairpinKind};
 use crate::heads::{NoteHead, StemDirection};
 use crate::lyrics::{Syllabic, Syllable};
 use crate::octaves::{AFTER, BEFORE, OctaveLine};
@@ -205,8 +205,32 @@ struct Wedge {
     stop: Option<usize>,
 }
 
+/// The first and last note of the slur that a hairpin goes along: it is printed a little shorter, but it means all of them.
+fn along_slur(page: &Page, h: &Hairpin) -> Option<(f32, f32)> {
+    let s = page.staves[h.staff].spacing_at(h.from.0);
+    let own = |c: &&Curve| c.kind == CurveKind::Slur && c.staff == h.staff;
+    let along = |c: &&Curve| matches!(&c.parts[..], [points] if goes_along(h, points, s));
+    let slur = page.curves.iter().filter(own).find(along).filter(|_| !h.manual)?;
+    Some((page.heads[slur.from].x, page.heads[slur.to].x))
+}
+
+/// `points` of the slur, `s`: staff spacing.
+fn goes_along(h: &Hairpin, points: &[(f32, f32)], s: f32) -> bool {
+    /// Distances of both ends and between the lines
+    const LEFT: f32 = 1.0;
+    const RIGHT: f32 = 2.6;
+    const APART: f32 = 3.0;
+    let (Some(a), Some(b)) = (points.first(), points.last()) else {
+        return false;
+    };
+    let middle = points[points.len() / 2].1;
+    (h.from.0 - a.0).abs() < LEFT * s
+        && (0.0..RIGHT * s).contains(&(b.0 - h.to.0))
+        && (h.middle().1 - middle).abs() < APART * s
+}
+
 /// The part of the way to the next note where a hairpin still begins with the note before it
-const BEHIND: f32 = 0.3;
+const BEHIND: f32 = 0.4;
 
 impl Wedge {
     /// `places`: the events of the first voice, from left to right.
@@ -848,7 +872,8 @@ impl<'a> Writer<'a> {
             };
             let tag = |kind: &str| format!("<wedge type=\"{kind}\" number=\"{number}\"/>");
             let above = h.middle().1 < page.staves[staff].center_y(h.middle().0);
-            (h.from.0, h.to.0, above, [tag(kind), tag("stop")], [true, true], true)
+            let (from, to) = along_slur(page, h).unwrap_or((h.from.0, h.to.0));
+            (from, to, above, [tag(kind), tag("stop")], [true, true], true)
         });
         let lines = page.octaves.iter().filter(|o| o.staff == staff).map(|o| {
             // The notes are printed lower than they sound, or higher.
@@ -1359,6 +1384,29 @@ fn pitches(page: &Page, events: &[Event], key: i32) -> HashMap<usize, (i32, i32)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hairpin_along_a_slur() {
+        let along = |from: f32, to: f32, y: f32| {
+            let h = Hairpin {
+                staff: 0,
+                kind: HairpinKind::Crescendo,
+                from: (from, y),
+                to: (to, y),
+                opening: 10.0,
+                score: 1.0,
+                manual: false,
+            };
+            goes_along(&h, &[(100.0, 50.0), (200.0, 30.0), (300.0, 50.0)], 10.0)
+        };
+        assert!(along(105.0, 280.0, 10.0));
+        // Only a part of it, or longer
+        assert!(!along(140.0, 280.0, 10.0));
+        assert!(!along(105.0, 220.0, 10.0));
+        assert!(!along(105.0, 320.0, 10.0));
+        // At another height
+        assert!(!along(105.0, 280.0, 80.0));
+    }
 
     #[test]
     fn hairpin_behind_the_dynamics_of_its_first_note() {
