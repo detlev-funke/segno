@@ -3,6 +3,7 @@
 
 use crate::barlines::{Barline, measure_index};
 use crate::letters::{Fits, Font, Hit, Letter, Texts, fonts, printed, read, read_as};
+use crate::lyrics::Syllable;
 use crate::margin::{Blob, INK, Margin, Margins};
 use crate::recognize::Page;
 use crate::speed::{Signs, Speed, speeds as speeds_on};
@@ -51,6 +52,7 @@ const TERMS: &str = "allegro allegretto andante andantino adagio larghetto largo
     sostenuto sost. staccato stacc. tenuto semplice simile sim. sempre cresc. cres. crescendo decresc. decrescendo dim. \
     diminuendo morendo calando smorzando allargando rit. riten. ritard. ritardando ritenuto rall. rallentando accel. \
     accelerando stringendo tutti unis. div. gliss. pizz. arco ped. slowly calm fade langsam ruhig bewegt lebhaft \
+    wiegend innig feierlich heiter munter getragen schnell einige alle \
     gehaucht geflüstert intro refrain glock. tpts. gt. sw. ch. hands.";
 /// Those that only stand beside another one
 const SMALL: &str = "a poco molto meno mosso piu assai non troppo ma con moto brio senza sotto voce mezza primo e in \
@@ -535,6 +537,12 @@ pub(crate) fn detect_directions(
     let mut blobs: Vec<Vec<Blob>> = Vec::new();
     let mut speeds: Vec<(usize, Speed)> = Vec::new();
     let signs = OnceCell::new();
+    let stray = stray(&page.lyrics, &page.staves);
+    let lyrics = page.lyrics.iter().zip(&stray);
+    let lyrics: Vec<&Syllable> = lyrics
+        .filter(|(l, stray)| l.is_certain() && !**stray)
+        .map(|l| l.0)
+        .collect();
     for (k, (lower, m)) in margins.iter().enumerate() {
         let s = m.spacing;
         let all = m.blobs();
@@ -544,7 +552,11 @@ pub(crate) fn detect_directions(
         let left = all.into_iter().filter(|b| {
             let (x, y) = m.to_page(views, (b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0);
             let size = b.height().max(b.width());
-            b.height() < 3.0 * s && b.width() < 8.0 * s && size > 0.12 * s && !is_known(page, x, y) && !in_speed(b)
+            b.height() < 3.0 * s
+                && b.width() < 8.0 * s
+                && size > 0.12 * s
+                && !is_known(page, &lyrics, x, y)
+                && !in_speed(b)
         });
         let system = systems.iter().position(|y| y.staves.contains(lower));
         blobs.push(left.collect());
@@ -669,6 +681,11 @@ pub(crate) fn detect_directions(
             score,
             manual: false,
         };
+        // A word of the lyrics can look a little like a term.
+        let sung = || (page.lyrics.iter().zip(&stray)).any(|(l, s)| *s && l.is_certain() && new.contains(l.x, l.y));
+        if new.score < MIN_CERTAIN && sung() {
+            continue;
+        }
         // It was also seen from the other staff.
         match out.iter_mut().find(|o| o.contains(x, y) || new.contains(o.x, o.y)) {
             Some(o) if o.text.len() < new.text.len() => *o = new,
@@ -719,15 +736,42 @@ struct Part {
     is_curve: bool,
 }
 
-/// Does the ink at this place belong to something else?
-fn is_known(page: &Page, x: f32, y: f32) -> bool {
+/// Words on the other side of a staff than its lyrics, one or two syllables at most, may be instructions such as "Tutti".
+/// Tells for each syllable whether it is one of them.
+fn stray(lyrics: &[Syllable], staves: &[Staff]) -> Vec<bool> {
+    const MAX_OWN: usize = 2;
+    const MIN_OTHERS: usize = 4;
+    let above = |l: &Syllable| l.y < staves[l.staff].center_y(l.x);
+    let count = |l: &Syllable, side: bool| {
+        let same = lyrics.iter().filter(|o| o.staff == l.staff && above(o) == side);
+        same.count()
+    };
+    let is_stray = |l: &Syllable| {
+        let side = above(l);
+        !l.manual && count(l, side) <= MAX_OWN && count(l, !side) >= MIN_OTHERS
+    };
+    lyrics.iter().map(is_stray).collect()
+}
+
+/// Least score of a term at the place of such a syllable
+const MIN_CERTAIN: f32 = 0.4;
+
+/// Removes such syllables where a term was read.
+pub(crate) fn without_terms(lyrics: &mut Vec<Syllable>, directions: &[Direction], staves: &[Staff]) {
+    let mut stray = stray(lyrics, staves).into_iter();
+    lyrics.retain(|l| !stray.next().unwrap_or(false) || !directions.iter().any(|d| d.contains(l.x, l.y)));
+}
+
+/// Does the ink at this place belong to something else? `lyrics`: those that are certain
+fn is_known(page: &Page, lyrics: &[&Syllable], x: f32, y: f32) -> bool {
     let within = |u: f32, v: f32, w: f32, h: f32| (x - u).abs() < w && (y - v).abs() < h;
     let on_head = |h: &crate::heads::NoteHead| {
         let s = page.staves[h.staff].spacing_at(h.x);
         h.stem.is_some() && within(h.x, h.y, 0.7 * s, 0.6 * s)
     };
-    let mut syllables = page.lyrics.iter().filter(|l| l.is_certain());
-    syllables.any(|l| within(l.x, l.y, l.half_width + 1.0, 1.6 * l.half_height))
+    lyrics
+        .iter()
+        .any(|l| within(l.x, l.y, l.half_width + 1.0, 1.6 * l.half_height))
         || page.chords.iter().any(|c| c.contains(x, y))
         || page.jumps.iter().any(|j| j.contains(x, y))
         || page.dynamics.iter().any(|d| d.contains(x, y))
@@ -1301,6 +1345,45 @@ mod tests {
             .flat_map(|l| phrases(l, m.spacing))
             .map(|(text, ..)| text)
             .collect()
+    }
+
+    #[test]
+    fn terms_on_the_other_side_of_the_lyrics() {
+        let staves = [crate::drawing::Drawing::staff().views()[0].staff.clone()];
+        let height = |x: f32, above: bool| staves[0].center_y(x) + if above { -80.0 } else { 80.0 };
+        let syllable = |x: f32, above: bool| Syllable {
+            staff: 0,
+            verse: 0,
+            text: "la".to_string(),
+            syllabic: crate::lyrics::Syllabic::Single,
+            hyphen: false,
+            x,
+            y: height(x, above),
+            half_width: 15.0,
+            half_height: 10.0,
+            head: Some(0),
+            score: 1.0,
+            manual: false,
+            added: false,
+        };
+        let term = Direction {
+            staff: 0,
+            text: "Tutti".to_string(),
+            x: 320.0,
+            y: height(320.0, true),
+            half_width: 40.0,
+            half_height: 10.0,
+            score: 1.0,
+            manual: false,
+        };
+        // `below`: so many syllables are on the other side
+        let left = |below: usize| {
+            let lower = (0..below).map(|k| syllable(200.0 + 60.0 * k as f32, false));
+            let mut all: Vec<Syllable> = lower.chain([300.0, 340.0].map(|x| syllable(x, true))).collect();
+            without_terms(&mut all, std::slice::from_ref(&term), &staves);
+            all.len()
+        };
+        assert_eq!((left(6), left(1)), (6, 3));
     }
 
     #[test]

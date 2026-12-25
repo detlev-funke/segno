@@ -14,7 +14,7 @@ use crate::chords::{ChordSymbol, detect_chords};
 use crate::corrections::{self, Change, Corrections, StaffFrame, Titles};
 use crate::cross_staff::cross_staves;
 use crate::curves::{Curve, CurveKind, OpenCurve, detect_curves};
-use crate::directions::{Direction, detect_directions};
+use crate::directions::{Direction, detect_directions, without_terms};
 use crate::durations::{detect_durations, join_beams};
 use crate::dynamics::{Dynamic, detect_dynamics, detect_inside, is_flag};
 use crate::endings::Ending;
@@ -597,6 +597,7 @@ impl Recognizer {
             .directions
             .get_or_insert_with(|| detect_directions(&self.level, views, &page, cache.paper.take()));
         page.directions = directions.clone();
+        without_terms(&mut page.lyrics, directions, &page.staves);
         corrections::directions(&mut page.directions, &by_hand.directions, views);
         // Only the same pitch can be tied.
         let sounds = sounds(&page);
