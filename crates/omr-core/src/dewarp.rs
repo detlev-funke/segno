@@ -69,6 +69,28 @@ impl StaffImage {
         }
     }
 
+    /// Straight image of a part of the page, over the whole width: `height` rows below `top`.
+    pub(crate) fn part(&self, page: &GrayImage, top: f32, height: usize) -> GrayImage {
+        let (width, s) = (self.image.width() as usize, self.spacing);
+        // Between a few knots, the page is (almost) even.
+        let knots = (height as f32 / s).ceil() as usize + 1;
+        // Much larger pictures lose thin strokes if only one of their pixels counts.
+        let shrink = self.staff.spacing.iter().map(|p| p.1).fold(0.0, f32::max) / s;
+        let n = shrink.round().clamp(1.0, 8.0) as usize;
+        let mut sums = vec![0.0f32; width * height];
+        for i in 0..width * n {
+            let place = |k: usize| self.to_page((i as f32 + 0.5) / n as f32, top + k as f32 * s);
+            let column: Vec<(f32, f32)> = (0..=knots).map(place).collect();
+            for j in 0..height * n {
+                let t = (j as f32 + 0.5) / n as f32 / s;
+                let (a, b, f) = (column[t as usize], column[t as usize + 1], t.fract());
+                sums[j / n * width + i / n] += sample(page, a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f);
+            }
+        }
+        let pixels = sums.iter().map(|v| (v / (n * n) as f32).round() as u8).collect();
+        GrayImage::from_raw(width as u32, height as u32, pixels).expect("same size")
+    }
+
     /// Inverse of [`Self::to_page`].
     pub fn from_page(&self, x: f32, y: f32) -> (f32, f32) {
         let zoom = self.staff.spacing_at(x) / self.spacing;

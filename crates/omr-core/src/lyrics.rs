@@ -9,7 +9,7 @@ use crate::curves::{Curve, CurveKind};
 use crate::dynamics::Dynamic;
 use crate::heads::{Known, NoteHead, StemDirection};
 use crate::letters::{Font, Hit, Line, X_HEIGHT};
-use crate::reading::{is_known, is_word, name_strokes, read_rows, split_words, typical, whole_w};
+use crate::reading::{Again, is_known, is_word, name_strokes, read_rows, split_words, typical, whole_w};
 use crate::staff::LINES;
 use crate::symbols::{CleanStaff, coverage};
 use crate::systems::System;
@@ -98,25 +98,7 @@ impl Strip {
             return None;
         }
         let (width, height) = (g.image.width() as usize, (end - top) as usize);
-        // Between a few knots, the page is (almost) even.
-        let knots = (height as f32 / s).ceil() as usize + 1;
-        // Much larger pictures lose the thin strokes of the letters if only one of their pixels counts.
-        let shrink = view.staff.spacing.iter().map(|p| p.1).fold(0.0, f32::max) / s;
-        let n = shrink.round().clamp(1.0, 8.0) as usize;
-        let mut sums = vec![0.0f32; width * height];
-        for i in 0..width * n {
-            let column: Vec<_> = (0..=knots)
-                .map(|k| g.to_page((i as f32 + 0.5) / n as f32, top + k as f32 * s))
-                .collect();
-            for j in 0..height * n {
-                let t = (j as f32 + 0.5) / n as f32 / s;
-                let (a, b, f) = (column[t as usize], column[t as usize + 1], t.fract());
-                sums[j / n * width + i / n] +=
-                    crate::dewarp::sample(level, a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f);
-            }
-        }
-        let pixels = sums.iter().map(|v| (v / (n * n) as f32).round() as u8).collect();
-        let image = GrayImage::from_raw(width as u32, height as u32, pixels).expect("same size");
+        let image = g.part(level, top, height);
         let mut out = Strip {
             staff,
             top,
@@ -178,24 +160,27 @@ impl Strip {
                     }
                 }
             }
-            self.cut_line(&mut area, &mut p, s);
-            for area in self.cut_lines_apart(area, &p, highest * s, s) {
-                let p = self.piece(&area);
-                let covered = area.iter().filter(|&&i| hidden[i]).count() as f32 / area.len() as f32;
-                let (width, height) = (p.width() / s, p.height() / s);
-                // Letters can touch each other, but long thin strokes are something else.
-                let letter = height < highest
-                    && width < 6.0
-                    && (width < 1.2 || height > 0.35)
-                    && area.len() as f32 > 0.01 * s * s;
-                if letter && covered < 0.3 {
-                    area.iter().for_each(|&i| self.owner[i] = p.id);
-                    self.pieces.push(p);
-                } else if letter {
-                    self.covered.push((p, area));
-                } else {
-                    for area in self.without_line(&area, s) {
-                        self.touching.push((self.piece(&area), area));
+            for mut area in self.without_bars(area, &p, s) {
+                p = self.piece(&area);
+                self.cut_line(&mut area, &mut p, s);
+                for area in self.cut_lines_apart(area, &p, highest * s, s) {
+                    let p = self.piece(&area);
+                    let covered = area.iter().filter(|&&i| hidden[i]).count() as f32 / area.len() as f32;
+                    let (width, height) = (p.width() / s, p.height() / s);
+                    // Letters can touch each other, but long thin strokes are something else.
+                    let letter = height < highest
+                        && (width < 6.0 || width < 14.0 && self.strokes(&area, &p, s) as f32 > 0.8 * width)
+                        && (width < 1.2 || height > 0.35)
+                        && area.len() as f32 > 0.01 * s * s;
+                    if letter && covered < 0.3 {
+                        area.iter().for_each(|&i| self.owner[i] = p.id);
+                        self.pieces.push(p);
+                    } else if letter {
+                        self.covered.push((p, area));
+                    } else {
+                        for area in self.without_line(&area, s) {
+                            self.touching.push((self.piece(&area), area));
+                        }
                     }
                 }
             }
@@ -365,6 +350,54 @@ impl Strip {
         }
         out.retain(|a| a.len() as f32 > 0.05 * s * s);
         out
+    }
+
+    /// Removes the barlines that go through the whole strip from a piece, because a letter or a comma can touch them.
+    fn without_bars(&self, area: Vec<usize>, p: &Piece, s: f32) -> Vec<Vec<usize>> {
+        /// Smallest share of the height, of the bar and of each of its columns, and largest width in staff spacings
+        const WHOLE: f32 = 0.9;
+        const COLUMN: f32 = 0.35;
+        const THIN: f32 = 0.5;
+        let h = self.height as f32;
+        if p.height() < WHOLE * h || p.width() <= THIN * s {
+            return vec![area];
+        }
+        let mut columns: Vec<Vec<usize>> = vec![Vec::new(); p.x1 - p.x0];
+        area.iter()
+            .for_each(|i| columns[i % self.width - p.x0].push(i / self.width));
+        let long: Vec<usize> = (0..columns.len())
+            .filter(|&c| columns[c].len() as f32 > COLUMN * h)
+            .collect();
+        let mut bar = vec![false; columns.len()];
+        for group in long.chunk_by(|a, b| a + 1 == *b) {
+            let rows: HashSet<usize> = group.iter().flat_map(|&c| columns[c].iter().copied()).collect();
+            if rows.len() as f32 > WHOLE * h && group.len() as f32 <= THIN * s {
+                // with its blurred edges
+                bar[group[0].saturating_sub(1)..(group[group.len() - 1] + 2).min(columns.len())].fill(true);
+            }
+        }
+        if !bar.contains(&true) {
+            return vec![area];
+        }
+        let rest = area.into_iter().filter(|i| !bar[i % self.width - p.x0]).collect();
+        self.connected(rest)
+    }
+
+    /// The largest number of strokes side by side. Words have many, also if all of their letters touch one another. The
+    /// ragged edge of a slur or a hairpin has many as well, but not in several rows of pixels.
+    fn strokes(&self, area: &[usize], p: &Piece, s: f32) -> usize {
+        /// Height of the strokes, in staff spacings
+        const HIGH: f32 = 0.25;
+        let mut rows: Vec<Vec<usize>> = vec![Vec::new(); p.y1 - p.y0];
+        area.iter()
+            .for_each(|i| rows[i / self.width - p.y0].push(i % self.width));
+        let count = |row: &mut Vec<usize>| {
+            row.sort_unstable();
+            row.chunk_by(|a, b| a + 1 == *b).count()
+        };
+        let mut counts: Vec<usize> = rows.iter_mut().map(count).collect();
+        counts.sort_unstable_by(|a, b| b.cmp(a));
+        counts.get((HIGH * s) as usize).copied().unwrap_or(0)
     }
 
     /// Divides ink into its connected parts.
@@ -581,9 +614,12 @@ impl Syllable {
 }
 
 /// Text line below a staff; positions are in pixels of the strip.
+#[derive(Clone)]
 pub(crate) struct Row {
     pub(crate) strip: usize,
     pub(crate) baseline: f32,
+    /// Left and right end if there are other lines at almost the same height beside it, see [`parts`]
+    pub(crate) own: Option<(f32, f32)>,
     pub(crate) chunks: Vec<Chunk>,
 }
 
@@ -611,6 +647,8 @@ pub(crate) struct Chunk {
     pub(crate) mark: Option<(char, f32)>,
     /// See [`take_around`]
     pub(crate) around: Around,
+    /// How much lower it stands than its line
+    pub(crate) dy: f32,
 }
 
 impl Chunk {
@@ -773,6 +811,8 @@ struct Word {
     text: String,
     score: f32,
     hyphen: bool,
+    /// How much lower it stands than its line
+    dy: f32,
 }
 
 /// Removes headings and names of voices among lyrics in a language that the lists cover: hardly any of their words is known,
@@ -828,26 +868,63 @@ fn bare(text: &str) -> &str {
     text.trim_matches(|c: char| !c.is_alphabetic())
 }
 
-/// Adds a line that two voices share to the one above it, see [`baselines`]. It has to begin where that one ends.
-fn join_shared(rows: &mut Vec<Row>, x: f32) {
-    /// Largest distance of both lines, in x-heights. Those of two verses are farther apart.
+/// Joins lines at slightly different heights that stand beside one another, see [`parts`]: lines of one verse stand a bit
+/// higher where there is a second one below them.
+fn join_parts(rows: &mut Vec<Row>, x: f32) {
+    /// Largest distance of two lines of the same verse, in x-heights
     const NEAR: f32 = 2.4;
-    let mut i = 1;
-    while i < rows.len() {
-        let (above, own) = (&rows[i - 1], &rows[i]);
-        let ends = |r: &Row| Some((r.chunks.first()?.x0, r.chunks.last()?.x1));
-        let after = ends(above).zip(ends(own)).is_some_and(|(a, b)| a.1 < b.0);
-        // The one below it has other words there.
-        let shared = rows
-            .get(i + 1)
-            .is_some_and(|r| r.strip == own.strip && r.baseline - own.baseline < NEAR * x);
-        if above.strip == own.strip && own.baseline - above.baseline < NEAR * x && after && shared {
-            let chunks = rows.remove(i).chunks;
-            rows[i - 1].chunks.extend(chunks);
-        } else {
-            i += 1;
+    /// Two verses stand about so far above and below a single one beside them.
+    const LOWER: f32 = 0.7;
+    let inside = |(x0, x1): (f32, f32), c: &Chunk| (x0..x1).contains(&((c.x0 + c.x1) / 2.0));
+    let typical = typical(rows);
+    rows.retain(|r| r.own.is_none() || r.is_clear(typical) && !r.is_direction());
+    // What was read there at the height of the line beside them is no word.
+    let parts: Vec<(usize, f32, (f32, f32))> = rows
+        .iter()
+        .filter_map(|r| Some((r.strip, r.baseline, r.own?)))
+        .collect();
+    for r in rows.iter_mut() {
+        for &(strip, baseline, own) in &parts {
+            let distance = (r.baseline - baseline).abs();
+            if r.strip == strip && r.own != Some(own) && distance < HIDING * x {
+                r.chunks.retain(|c| !inside(own, c));
+            }
         }
     }
+    rows.retain(|r| r.own.is_none() || !r.chunks.is_empty());
+    let meets = |a: &Row, b: &Row| match (a.own, b.own) {
+        (Some(own), _) => b.words().any(|c| inside(own, c)),
+        (_, Some(own)) => a.words().any(|c| inside(own, c)),
+        _ => true,
+    };
+    // The verse of each line
+    let mut verses: Vec<usize> = Vec::new();
+    for (i, r) in rows.iter().enumerate() {
+        let above = || (0..i).filter(|&k| rows[k].strip == r.strip);
+        let lowest = above().filter(|&k| meets(&rows[k], r)).map(|k| verses[k] + 1).max();
+        let beside = above().filter(|&k| r.baseline - rows[k].baseline < NEAR * x && !meets(&rows[k], r));
+        let next = above().map(|k| verses[k] + 1).max().unwrap_or(0);
+        // Where only the lower one of two lines was found, it is still the second verse.
+        let last = !rows.iter().any(|o| {
+            o.strip == r.strip && o.baseline > r.baseline && o.baseline - r.baseline < NEAR * x && o.is_clear(typical)
+        });
+        let lower = |k: usize| r.own.is_some() && last && r.baseline - rows[k].baseline > LOWER * x;
+        let beside = beside.map(|k| verses[k] + usize::from(lower(k)));
+        let verse = lowest.or(beside.max()).unwrap_or(next);
+        verses.push(verse);
+    }
+    let mut out: Vec<Row> = Vec::new();
+    let mut places: HashMap<(usize, usize), usize> = HashMap::new();
+    for (r, verse) in std::mem::take(rows).into_iter().zip(verses) {
+        match places.get(&(r.strip, verse)) {
+            Some(&k) => out[k].add(r),
+            None => {
+                places.insert((r.strip, verse), out.len());
+                out.push(r);
+            }
+        }
+    }
+    *rows = out;
 }
 
 /// The staves of a choir often sing the same words at the same time, and then all of them have the same hyphens. `place`: the
@@ -930,18 +1007,34 @@ pub(crate) fn read_text(
     darken(&mut strips);
     let x = x_height(&strips, s);
     let sung = Notes::new(views, heads, curves);
-    let lines: Vec<(usize, f32)> = (0..strips.len())
-        .flat_map(|i| baselines(&strips[i], x).into_iter().map(move |b| (i, b)))
-        .collect();
+    // Strip, baseline and ends
+    let mut lines: Vec<(usize, f32, Ends)> = Vec::new();
+    for (i, strip) in strips.iter().enumerate() {
+        let whole = baselines(strip, x);
+        let parts = parts(strip, &whole, x);
+        let mut own: Vec<_> = whole.into_iter().map(|b| (i, b, None)).collect();
+        own.extend(parts.into_iter().map(|(b, own)| (i, b, Some(own))));
+        own.sort_by(|a, b| a.1.total_cmp(&b.1));
+        lines.extend(own);
+    }
     for (i, strip) in strips.iter_mut().enumerate() {
         let own: Vec<f32> = lines.iter().filter(|l| l.0 == i).map(|l| l.1).collect();
         strip.uncover(&own, x);
     }
-    let gap = word_gap(lines.iter().map(|&(i, b)| on_line(&strips[i], b, x)), x);
-    let row = |&(strip, baseline): &(usize, f32)| Row {
+    let whole = lines.iter().filter(|l| l.2.is_none());
+    let gap = word_gap(whole.map(|&(i, b, _)| on_line(&strips[i], b, x, None)), x);
+    let row = |&(strip, baseline, own): &(usize, f32, Ends)| Row {
         strip,
         baseline,
-        chunks: chunks(&strips[strip], baseline, x, gap, &sung.below[strips[strip].staff], s),
+        own,
+        chunks: chunks(
+            &strips[strip],
+            (baseline, own),
+            x,
+            gap,
+            &sung.below[strips[strip].staff],
+            s,
+        ),
     };
     let mut rows: Vec<Row> = lines.iter().map(row).collect();
     if rows.is_empty() {
@@ -951,7 +1044,7 @@ pub(crate) fn read_text(
         .map(|i| systems.iter().position(|y| y.staves.contains(&i)).unwrap_or(usize::MAX))
         .collect();
     read_rows(&strips, &mut rows, x, &system, (&sung.below, s));
-    split_words(&strips, &mut rows, (&sung.below, s), false);
+    split_words(&strips, &mut rows, (&sung.below, s), Again::Never);
     name_strokes(&strips, &mut rows, &sung.below, 0.7 * x, s);
     for r in &mut rows {
         for c in &mut r.chunks {
@@ -960,7 +1053,7 @@ pub(crate) fn read_text(
             });
         }
     }
-    join_shared(&mut rows, x);
+    join_parts(&mut rows, x);
     agree_on_hyphens(&mut rows, x, |strip| {
         let staff = strips[strip].staff;
         (staff, system[staff])
@@ -984,6 +1077,15 @@ pub(crate) fn read_text(
             .retain(|c| c.hyphen || c.text.chars().count() < 3 || c.has_letters());
     }
     let played = accompaniment(&rows, &strips, systems);
+    // One word that is not divided, like "Alle" above the next staff
+    let sung_beside = |r: &Row| {
+        let system = |r: &Row| system[strips[r.strip].staff];
+        rows.iter()
+            .any(|o| o.strip != r.strip && system(o) == system(r) && o.words().count() > 3)
+    };
+    let directions: Vec<bool> = rows.iter().map(|r| r.is_undivided(x) && sung_beside(r)).collect();
+    let mut direction = directions.into_iter();
+    rows.retain(|_| !direction.next().unwrap_or(false));
     drop_unknown(&mut rows, |strip| played.contains_key(&strip));
     // A few words between two staves of one instrument are directions.
     rows.retain(|r| r.words().count() > 3 || played.get(&r.strip) != Some(&true));
@@ -1001,6 +1103,7 @@ pub(crate) fn read_text(
         text: whole_w(&c.text).replace("vv", "w").replace("Vh", "Wh"),
         score: c.sure,
         hyphen: c.hyphen,
+        dy: c.dy,
     };
     // Those above the upper voice of a staff
     let mut upper: Vec<TextLine> = Vec::new();
@@ -1176,7 +1279,7 @@ fn joined(words: Vec<Word>, near: f32) -> Vec<Word> {
 impl Text {
     fn syllables(&self, views: &[CleanStaff]) -> Vec<Syllable> {
         let one = |l: &TextLine, w: &Word| {
-            let (x, y) = views[l.staff].geometry.to_page((w.x0 + w.x1) / 2.0, l.y);
+            let (x, y) = views[l.staff].geometry.to_page((w.x0 + w.x1) / 2.0, l.y + w.dy);
             let zoom = views[l.staff].staff.spacing_at(x) / views[l.staff].spacing;
             Syllable {
                 staff: l.staff,
@@ -1409,6 +1512,27 @@ impl Row {
         self.chunks.iter().filter(|c| c.text.chars().any(char::is_alphabetic))
     }
 
+    /// Is it certainly text, even if it has only a few words?
+    fn is_clear(&self, typical: f32) -> bool {
+        let all = self.words().count();
+        let sure = self.words().filter(|c| c.sure >= 0.6).count();
+        all > 1 && 5 * sure >= 2 * all && self.is_text(1.1 * typical)
+    }
+
+    /// Is it a single word that was taken for two syllables?
+    fn is_undivided(&self, x: f32) -> bool {
+        let words: Vec<&Chunk> = self.words().collect();
+        matches!(words[..], [a, b] if !a.hyphen && b.x0 - a.x1 < 0.34 * x)
+    }
+
+    /// Adds the words of another line that stands beside it.
+    fn add(&mut self, other: Row) {
+        let dy = other.baseline - self.baseline;
+        let moved = other.chunks.into_iter().map(|c| Chunk { dy: c.dy + dy, ..c });
+        self.chunks.extend(moved);
+        self.chunks.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    }
+
     /// Is it a direction for the musicians like "poco rit."? They stand alone and are not divided into syllables.
     fn is_direction(&self) -> bool {
         const MAX_WORDS: usize = 7;
@@ -1419,6 +1543,7 @@ impl Row {
         // They are often printed in italics, where some letters look like others.
         let plain = |word: &str| {
             word.replace(['l', 't', 'f', 'j'], "i")
+                .replace('m', "n")
                 .replace(['e', 'a', 'c', 'p'], "o")
         };
         let shape = |word: &str| {
@@ -1579,8 +1704,6 @@ fn next_verse(lines: &[f32]) -> Option<(f32, f32)> {
 fn baselines(strip: &Strip, x: f32) -> Vec<f32> {
     /// Letters that stand on the baseline.
     const MIN_LETTERS: f32 = 2.5;
-    /// Smallest distance of a shared line between two others, in x-heights
-    const SHARED: f32 = 1.4;
     let small = |p: &&Piece| (0.8 * x..1.2 * x).contains(&p.height()) && p.width() < 6.0 * x;
     let tall = |p: &&Piece| (1.2 * x..2.0 * x).contains(&p.height()) && p.width() < 6.0 * x;
     // How many letters stand on each row of pixels.
@@ -1592,25 +1715,9 @@ fn baselines(strip: &Strip, x: f32) -> Vec<f32> {
     };
     let mut lines: Vec<(f32, f32)> = (0..strip.height).map(|b| (on(b as f32), b as f32)).collect();
     lines.sort_by(|a, b| b.0.total_cmp(&a.0));
-    // The words that two voices share can stand between their lines, but not where these have words. Heads of notes and
-    // other signs can be there.
-    let letters = |b: f32| {
-        let near = move |p: &&Piece| (p.y1 as f32 - b).abs() <= 0.12 * x;
-        strip.pieces.iter().filter(small).filter(near)
-    };
-    let free = |k: f32, b: f32| {
-        let (Some(x0), Some(x1)) = (letters(b).map(|p| p.x0).min(), letters(b).map(|p| p.x1).max()) else {
-            return false;
-        };
-        let inside = letters(k).filter(|p| p.x0 < x1 && x0 < p.x1).count();
-        3 * inside <= letters(b).count() && 5 * inside <= letters(k).count()
-    };
     let mut kept: Vec<f32> = Vec::new();
     for (n, b) in lines {
-        let beside = |k: &f32| k - b < 2.4 * x && b - k < 2.4 * x;
-        let between = kept.iter().any(|k| *k < b && beside(k)) && kept.iter().any(|k| *k > b && beside(k));
-        let apart = |&k: &f32| (k - b).abs() > 1.7 * x || (k - b).abs() > SHARED * x && between && free(k, b);
-        if n >= MIN_LETTERS && kept.iter().all(apart) {
+        if n >= MIN_LETTERS && kept.iter().all(|k| (k - b).abs() > 1.7 * x) {
             // The middle of the rows that are equally good.
             let same: Vec<f32> = (0..=(0.3 * x) as usize)
                 .map(|d| b + d as f32)
@@ -1623,12 +1730,136 @@ fn baselines(strip: &Strip, x: f32) -> Vec<f32> {
     kept
 }
 
-/// The pieces of a text line from left to right.
-fn on_line(strip: &Strip, baseline: f32, x: f32) -> Vec<Piece> {
+/// Left and right end of a line that goes only over a part of the width
+type Ends = Option<(f32, f32)>;
+
+/// Lines closer to one another than this, in x-heights, cannot be read both at the same place.
+const HIDING: f32 = 1.35;
+
+/// Lines that go only over a part of the width at a height where others are found elsewhere: where two verses begin, the
+/// first one can be higher than the line before it, and what two voices sing together can stand between their lines.
+/// Returns their baselines with their left and right ends.
+fn parts(strip: &Strip, lines: &[f32], x: f32) -> Vec<(f32, (f32, f32))> {
+    /// Smallest number of letters without an arm or a tail, and of separate pieces
+    const MIN_LETTERS: usize = 4;
+    const MIN_PIECES: usize = 3;
+    /// Largest gap between the letters, and to others where no other line goes on, in x-heights
+    const GAP: f32 = 10.0;
+    const WIDE_GAP: f32 = 30.0;
+    /// So far may its letters be from their common baseline.
+    const BENT: f32 = 0.35;
+    /// The same from one letter to the next.
+    const STEP: f32 = 0.2;
+    /// Accents are wider than this, compared with their height.
+    const ACCENT: f32 = 1.5;
+    /// Smallest distance from another line
+    const APART: f32 = 0.35;
+    let small: Vec<&Piece> = strip
+        .pieces
+        .iter()
+        .filter(|p| (0.8 * x..1.2 * x).contains(&p.height()) && p.width() < 6.0 * x)
+        .collect();
+    let on = |b: f32| small.iter().filter(move |p| (p.y1 as f32 - b).abs() <= 0.12 * x);
+    // In blurred print, some of them touch one another.
+    let count = |r: &[&Piece]| {
+        r.iter()
+            .map(|p| ((p.width() / x).round() as usize).max(1))
+            .sum::<usize>()
+    };
+    let mut found: Vec<(f32, (f32, f32))> = Vec::new();
+    // All rows of letters without a larger gap, with the longest ones first
+    let mut all: Vec<Vec<&Piece>> = Vec::new();
+    for b in 0..strip.height {
+        let mut row: Vec<&Piece> = on(b as f32).copied().collect();
+        row.sort_by_key(|p| p.x0);
+        let runs = row.chunk_by(|a, b| b.x0 as f32 - (a.x1 as f32) < GAP * x);
+        all.extend(
+            runs.filter(|r| r.len() >= MIN_PIECES && count(r) >= MIN_LETTERS)
+                .map(<[_]>::to_vec),
+        );
+    }
+    all.sort_by_key(|r| std::cmp::Reverse(count(r)));
+    for run in all {
+        let mut ends: Vec<usize> = run.iter().map(|p| p.y1).collect();
+        ends.sort();
+        let b = ends[ends.len() / 2] as f32;
+        let (x0, x1) = (run[0].x0 as f32, run[run.len() - 1].x1 as f32);
+        let inside = |k: f32| {
+            let own: Vec<&Piece> = on(k)
+                .filter(|p| (p.x0 as f32) < x1 && x0 < p.x1 as f32)
+                .copied()
+                .collect();
+            count(&own)
+        };
+        let others = lines
+            .iter()
+            .map(|&k| (k, true))
+            .chain(found.iter().map(|&(k, (a, b))| (k, a < x1 && x0 < b)));
+        let free = others.clone().filter(|o| o.1).all(|(k, _)| {
+            let distance = (k - b).abs() / x;
+            distance > 1.7
+                || distance > HIDING && count(&run) > MIN_LETTERS
+                || distance > APART && 5 * inside(k) <= count(&run)
+        });
+        if free {
+            let (mut from, mut to) = (x0, x1);
+            // The same line can go on behind a long gap.
+            let near: Vec<f32> = others
+                .clone()
+                .map(|o| o.0)
+                .filter(|k| (k - b).abs() < 2.0 * x)
+                .collect();
+            let alone = |from: f32, to: f32| {
+                // Accents below the letters are flat.
+                let flat = |p: &Piece| p.width() > ACCENT * p.height();
+                let within = |p: &&&Piece| p.x1 as f32 > from && (p.x0 as f32) < to && !flat(p);
+                near.iter().all(|&k| on(k).filter(within).count() == 0)
+            };
+            // It need not be quite straight.
+            let mut row: Vec<&Piece> = small
+                .iter()
+                .filter(|p| (p.y1 as f32 - b).abs() <= BENT * x)
+                .copied()
+                .collect();
+            row.sort_by_key(|p| p.x0);
+            let follows = |p: &Piece, last: &Piece| (p.y1 as f32 - last.y1 as f32).abs() <= STEP * x;
+            let mut last = run[run.len() - 1];
+            for &p in row.iter().filter(|p| p.x0 as f32 > x1) {
+                if p.x0 as f32 - to < WIDE_GAP * x && follows(p, last) && alone(to, p.x1 as f32) {
+                    (to, last) = (p.x1 as f32, p);
+                }
+            }
+            last = run[0];
+            for &p in row.iter().rev().filter(|p| (p.x1 as f32) < x0) {
+                if from - (p.x1 as f32) < WIDE_GAP * x && follows(p, last) && alone(p.x0 as f32, from) {
+                    (from, last) = (p.x0 as f32, p);
+                }
+            }
+            // The letters with arms and tails at both ends
+            let (x0, x1) = (from, to);
+            for p in on_line(strip, b, x, None).iter().rev().filter(|p| (p.x0 as f32) < x0) {
+                if from - (p.x1 as f32) < 0.6 * x {
+                    from = from.min(p.x0 as f32);
+                }
+            }
+            for p in on_line(strip, b, x, None).iter().filter(|p| p.x1 as f32 > x1) {
+                if p.x0 as f32 - to < 0.6 * x {
+                    to = to.max(p.x1 as f32);
+                }
+            }
+            found.push((b, (from, to)));
+        }
+    }
+    found
+}
+
+/// The pieces of a text line from left to right. `ends`: if it goes only over a part of the width
+fn on_line(strip: &Strip, baseline: f32, x: f32, ends: Option<(f32, f32)>) -> Vec<Piece> {
     let own = |p: &&Piece| {
+        let beside = ends.is_some_and(|(x0, x1)| !(x0..x1).contains(&((p.x0 + p.x1) as f32 / 2.0)));
         let (top, bottom) = (p.y0 as f32 - baseline, p.y1 as f32 - baseline);
         let middle = (top + bottom) / 2.0;
-        top > -2.2 * x && bottom < 0.9 * x && (-1.7 * x..0.35 * x).contains(&middle)
+        !beside && top > -2.2 * x && bottom < 0.9 * x && (-1.7 * x..0.35 * x).contains(&middle)
     };
     let mut pieces: Vec<Piece> = strip.pieces.iter().filter(own).copied().collect();
     pieces.sort_by_key(|p| p.x0);
@@ -1938,6 +2169,15 @@ fn ends_with_comma(word: &[Piece], next: &Piece, baseline: f32, x: f32) -> bool 
     comma && letters && word[..word.len() - 1].iter().chain([next]).all(free)
 }
 
+/// Is it the number of a verse with its period, right in front of the first word?
+fn is_number(first: &[Piece], next: &Piece, baseline: f32, x: f32) -> bool {
+    let above = |y: usize| (baseline - y as f32) / x;
+    let &[digit, dot] = first else { return false };
+    let tall = |p: &Piece| above(p.y0) > 1.25 && above(p.y1).abs() < 0.2;
+    let period = above(dot.y0) < 0.45 && above(dot.y1).abs() < 0.2 && dot.width() < 0.5 * x;
+    tall(&digit) && digit.width() < 1.4 * x && period && dot.x0 + 1 >= digit.x1 && dot.x1 <= next.x0 && tall(next)
+}
+
 /// Is it a hyphen that is hardly longer than high, as in old prints? The dots that show there how long a syllable is held
 /// stand on the baseline, and those of an i are higher.
 fn is_stubby(p: &Piece, baseline: f32, x: f32) -> bool {
@@ -1950,14 +2190,21 @@ fn is_stubby(p: &Piece, baseline: f32, x: f32) -> bool {
 }
 
 /// Splits a text line at its gaps and hyphens.
-fn chunks(strip: &Strip, baseline: f32, x: f32, gap: f32, events: &[Sung], s: f32) -> Vec<Chunk> {
+fn chunks(
+    strip: &Strip,
+    (baseline, own): (f32, Option<(f32, f32)>),
+    x: f32,
+    gap: f32,
+    events: &[Sung],
+    s: f32,
+) -> Vec<Chunk> {
     /// From the end of a word to that of its mark, in x-heights. The space in front of a "!" can be wide.
     const MARK_BEHIND: f32 = 1.4;
     const STROKE_BEHIND: f32 = 2.1;
     /// Smallest gap if the words belong to different notes, in x-heights, and how close they have to be to these, in staff spacings.
     const SMALL_GAP: f32 = 0.22;
     const NEAR: f32 = 0.6;
-    let pieces = on_line(strip, baseline, x);
+    let pieces = on_line(strip, baseline, x, own);
     let flat = |p: &Piece| {
         let middle = baseline - (p.y0 + p.y1) as f32 / 2.0;
         p.height() < 0.4 * x && p.width() > 1.4 * p.height() && (0.2 * x..0.8 * x).contains(&middle)
@@ -1984,7 +2231,17 @@ fn chunks(strip: &Strip, baseline: f32, x: f32, gap: f32, events: &[Sung], s: f3
                 continue;
             }
         }
-        if p.x0 as f32 - end > gap * x || groups.last().is_some_and(|g| ends_with_comma(&g.0, &p, baseline, x)) {
+        let first = groups
+            .iter()
+            .rev()
+            .nth(1)
+            .and_then(|g| g.0.last())
+            .is_none_or(|o| groups.last().is_some_and(|g| g.0[0].x0 as f32 - o.x1 as f32 > 3.0 * x));
+        let numbered = first && groups.last().is_some_and(|g| is_number(&g.0, &p, baseline, x));
+        if p.x0 as f32 - end > gap * x
+            || numbered
+            || groups.last().is_some_and(|g| ends_with_comma(&g.0, &p, baseline, x))
+        {
             groups.push((Vec::new(), false));
         }
         end = end.max(p.x1 as f32);
@@ -1996,23 +2253,30 @@ fn chunks(strip: &Strip, baseline: f32, x: f32, gap: f32, events: &[Sung], s: f3
         let best = (0..events.len()).min_by(|&a, &b| distance(a).total_cmp(&distance(b)))?;
         (distance(best) < NEAR).then_some(best)
     };
-    let mut split: Vec<(Vec<Piece>, bool)> = Vec::new();
-    for (mut g, hyphen) in groups {
-        let mut k = 1;
-        while k < g.len() {
+    // The widest gap of a group that can stand between two words
+    let between = |g: &[Piece]| {
+        let gap = |k: usize| g[k].x0 as f32 - g[..k].iter().map(|p| p.x1).max().unwrap_or(0) as f32;
+        let apart = |&k: &usize| {
             let end = g[..k].iter().map(|p| p.x1).max().unwrap_or(0);
             let next = g[k..].iter().map(|p| p.x1).max().unwrap_or(0);
             let (a, b) = (nearest(g[0].x0, end), nearest(g[k].x0, next));
             // The words after the next one do not belong to the note any more.
             let b = b.or_else(|| nearest(g[k].x0, g[k].x0 + s as usize));
-            if g[k].x0 as f32 - end as f32 > SMALL_GAP * x && a.is_some() && b.is_some() && a != b {
+            gap(k) > SMALL_GAP * x && a.is_some() && b.is_some() && a != b
+        };
+        let all = (1..g.len()).filter(apart);
+        all.max_by(|&a, &b| gap(a).total_cmp(&gap(b)).then(b.cmp(&a)))
+    };
+    let mut split: Vec<(Vec<Piece>, bool)> = Vec::new();
+    let mut open: Vec<(Vec<Piece>, bool)> = groups.into_iter().rev().collect();
+    while let Some((mut g, hyphen)) = open.pop() {
+        match between(&g) {
+            Some(k) => {
                 let rest = g.split_off(k);
-                split.push((std::mem::replace(&mut g, rest), false));
-                k = 0;
+                open.extend([(rest, hyphen), (g, false)]);
             }
-            k += 1;
+            None => split.push((g, hyphen)),
         }
-        split.push((g, hyphen));
     }
     let mut groups: Vec<Group> = Vec::new();
     for (mut pieces, hyphen) in split {
@@ -2065,6 +2329,7 @@ fn chunks(strip: &Strip, baseline: f32, x: f32, gap: f32, events: &[Sung], s: f3
                     follows: None,
                     mark,
                     around,
+                    dy: 0.0,
                     line,
                     pieces,
                     hits: Vec::new(),
@@ -2173,6 +2438,7 @@ mod tests {
         let row = |speck: f32| Row {
             strip: 0,
             baseline: 0.0,
+            own: None,
             chunks: [("t", speck, 0.3), ("Its", 0.7, 0.9), ("a", 0.8, 1.0)]
                 .map(|(text, score, sure)| Chunk {
                     score,
@@ -2222,6 +2488,7 @@ mod tests {
     fn a_single_capital_with_a_hyphen_is_a_syllable() {
         let left = |text: &str, hyphen: bool, score: f32| {
             let word = |text: &str, x0: f32, hyphen: bool, score: f32| Word {
+                dy: 0.0,
                 x0,
                 x1: x0 + 20.0,
                 text: text.to_string(),
@@ -2279,6 +2546,7 @@ mod tests {
             let row = |(i, &n): (usize, &usize)| Row {
                 strip: i,
                 baseline: 0.0,
+                own: None,
                 chunks: vec![chunk("la", 0.0, 10.0); n],
             };
             let rows: Vec<Row> = words.iter().enumerate().map(row).collect();
@@ -2306,6 +2574,7 @@ mod tests {
             let row = Row {
                 strip: 0,
                 baseline: 0.0,
+                own: None,
                 chunks: texts.iter().enumerate().map(place).collect(),
             };
             row.is_direction()
@@ -2343,6 +2612,7 @@ mod tests {
             let row = |t: &&str| Row {
                 strip: 0,
                 baseline: 0.0,
+                own: None,
                 chunks: t.split(' ').map(word).collect(),
             };
             let mut rows: Vec<Row> = texts.iter().map(row).collect();
@@ -2493,7 +2763,7 @@ mod tests {
         let word = [(10..25, 30..50), (30..45, 30..50)];
         let mark = |blocks: &[(Range<usize>, Range<usize>)]| {
             let strip = drawn(&[&word, blocks].concat());
-            let found = chunks(&strip, 50.0, 20.0, 0.34, &[], 20.0);
+            let found = chunks(&strip, (50.0, None), 20.0, 0.34, &[], 20.0);
             assert_eq!(found[0].x0, 10.0);
             let mut first = found[0].clone();
             first.text = "word".to_string();
@@ -2546,7 +2816,7 @@ mod tests {
         let word = [(30..45, 30..50), (50..65, 30..50)];
         let read = |blocks: &[(Range<usize>, Range<usize>)]| {
             let strip = drawn(&[&word, blocks].concat());
-            let mut found = chunks(&strip, 50.0, 20.0, 0.34, &[], 20.0);
+            let mut found = chunks(&strip, (50.0, None), 20.0, 0.34, &[], 20.0);
             assert_eq!((found.len(), found[0].x0, found[0].x1), (1, 30.0, 65.0));
             found[0].text = "word".to_string();
             let first: Vec<char> = found[0].around.0.into_iter().collect();
@@ -2574,7 +2844,7 @@ mod tests {
     #[test]
     fn dots_above_a_letter_are_no_quotation_marks() {
         let strip = drawn(&[(30..45, 30..50), (32..36, 20..27), (39..43, 20..27), (50..65, 30..50)]);
-        let found = chunks(&strip, 50.0, 20.0, 0.34, &[], 20.0);
+        let found = chunks(&strip, (50.0, None), 20.0, 0.34, &[], 20.0);
         assert_eq!(found[0].around, (None, None));
         assert_eq!(found[0].pieces.len(), 4);
     }
@@ -2589,6 +2859,7 @@ mod tests {
                 Row {
                     strip: i,
                     baseline: 50.0,
+                    own: None,
                     chunks: vec![first, chunk("fore", 60.0 + at, 100.0 + at)],
                 }
             };
@@ -2605,35 +2876,134 @@ mod tests {
     }
 
     #[test]
-    fn shared_words_can_stand_between_two_lines() {
-        // Small letters are 10 high. The lines are at 20 and 50, and the shared letters stand on 35.
-        let edges = [vec![(40, 30); 6], vec![(10, 0); 6], vec![(25, 15); 3]].concat();
+    fn some_lines_go_over_a_part_of_the_width() {
+        // Small letters are 10 high. The lines are at 20 and 50, and other letters stand on 35.
+        let edges = [vec![(40, 30); 6], vec![(10, 0); 6], vec![(25, 15); 4]].concat();
         let lines = |x0: usize| {
             let mut strip = strip(&edges);
             for (i, p) in strip.pieces.iter_mut().enumerate() {
                 p.x0 = if i < 12 { i % 6 * 15 } else { x0 + (i - 12) * 15 };
                 p.x1 = p.x0 + 10;
             }
-            baselines(&strip, 10.0).len()
+            let whole = baselines(&strip, 10.0);
+            assert_eq!(whole.len(), 2);
+            parts(&strip, &whole, 10.0).iter().map(|p| p.1).collect::<Vec<_>>()
         };
-        assert_eq!(lines(100), 3);
-        assert_eq!(lines(20), 2);
+        assert_eq!(lines(100), [(100.0, 155.0)]);
+        assert_eq!(lines(20), []);
     }
 
     #[test]
-    fn two_voices_can_share_the_end_of_their_line() {
-        let row = |baseline: f32, text: &str, x0: f32| Row {
-            strip: 0,
-            baseline,
-            chunks: vec![chunk(text, x0, x0 + 40.0)],
+    fn ragged_lines_have_no_strokes() {
+        let strokes = |blocks: &[(Range<usize>, Range<usize>)]| {
+            let mut found = strip(&[]);
+            found.width = 200;
+            let at = |(x, y): &(Range<usize>, Range<usize>)| -> Vec<usize> {
+                let row = |y: usize| x.clone().map(move |x| y * found.width + x);
+                y.clone().flat_map(row).collect()
+            };
+            let area: Vec<usize> = blocks.iter().flat_map(at).collect();
+            let p = Piece {
+                x0: 0,
+                x1: 200,
+                y0: 10,
+                y1: 30,
+                id: 1,
+            };
+            found.strokes(&area, &p, 20.0)
         };
-        let joined = |shared: Row| {
-            let mut rows = vec![row(50.0, "in", 10.0), shared, row(120.0, "in", 10.0)];
-            join_shared(&mut rows, 20.0);
-            rows.len()
+        // Ten strokes on a line, as high as letters or as a ragged edge
+        let line = (0..200, 26..30);
+        let on_line = |high: usize| -> Vec<_> {
+            let block = |k: usize| (k * 20..k * 20 + 8, 26 - high..26);
+            (0..10).map(block).chain([line.clone()]).collect()
         };
-        assert_eq!(joined(row(85.0, "one", 200.0)), 2);
-        assert_eq!(joined(row(85.0, "one", 20.0)), 3);
+        assert_eq!(strokes(&on_line(14)), 10);
+        assert_eq!(strokes(&on_line(2)), 1);
+    }
+
+    #[test]
+    fn lines_go_on_behind_a_long_gap() {
+        // The line in the middle rises a bit. Letters in the gap at the height of another line end it, an accent does not.
+        let edges = [
+            vec![(40, 30); 6],
+            vec![(10, 0); 6],
+            vec![(25, 15); 4],
+            vec![(23, 13); 2],
+            vec![(40, 31)],
+        ]
+        .concat();
+        let end = |others: usize| {
+            let mut strip = strip(&edges);
+            strip.width = 500;
+            for (i, p) in strip.pieces.iter_mut().enumerate() {
+                p.x0 = match i {
+                    0..12 => others + i % 6 * 15,
+                    12..16 => 100 + (i - 12) * 15,
+                    18 => 230,
+                    _ => 300 + (i - 16) * 15,
+                };
+                p.x1 = p.x0 + if i == 18 { 18 } else { 10 };
+            }
+            parts(&strip, &baselines(&strip, 10.0), 10.0)[0].1.1
+        };
+        assert_eq!(end(0), 325.0);
+        assert_eq!(end(180), 155.0);
+    }
+
+    #[test]
+    fn lines_beside_one_another_can_have_other_heights() {
+        let row = |baseline: f32, own: bool, texts: &[&str], x0: f32| {
+            let place = |(i, text): (usize, &&str)| Chunk {
+                score: 0.8,
+                sure: 0.9,
+                ..chunk(text, x0 + 60.0 * i as f32, x0 + 60.0 * i as f32 + 40.0)
+            };
+            Row {
+                strip: 0,
+                baseline,
+                own: own.then_some((x0, x0 + 60.0 * texts.len() as f32)),
+                chunks: texts.iter().enumerate().map(place).collect(),
+            }
+        };
+        let joined = |mut rows: Vec<Row>| -> Vec<String> {
+            join_parts(&mut rows, 20.0);
+            let text = |r: &Row| r.chunks.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join(" ");
+            rows.iter().map(text).collect()
+        };
+        let whole = |baseline: f32| row(baseline, false, &["la", "la"], 10.0);
+        // Two voices share the end of their line.
+        let shared = row(85.0, true, &["one", "day"], 200.0);
+        assert_eq!(
+            joined(vec![whole(70.0), shared, whole(104.0)]),
+            ["la la one day", "la la"]
+        );
+        // Two verses begin behind a line that both have in common.
+        let first = || row(48.0, true, &["one", "day"], 200.0);
+        let second = || row(92.0, true, &["two", "men"], 200.0);
+        assert_eq!(
+            joined(vec![first(), whole(70.0), second()]),
+            ["la la one day", "two men"]
+        );
+        assert_eq!(joined(vec![whole(70.0), second()]), ["la la", "two men"]);
+        // What was read there on the line between them is no word.
+        let line = row(70.0, false, &["la", "la", "la", "xx"], 10.0);
+        assert_eq!(joined(vec![first(), line]), ["la la la one day"]);
+    }
+
+    #[test]
+    fn verses_can_begin_right_behind_their_number() {
+        // The baseline is at 50, and small letters are 20 high.
+        let [digit, dot, capital, small] = [(10..24, 20..50), (26..31, 44..50), (33..58, 20..50), (62..77, 30..50)];
+        let found = |blocks: &[(Range<usize>, Range<usize>)]| {
+            let found = chunks(&drawn(blocks), (50.0, None), 20.0, 0.34, &[], 20.0);
+            found.iter().map(|c| c.x0).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            found(&[digit.clone(), dot, capital.clone(), small.clone()]),
+            [10.0, 33.0]
+        );
+        assert_eq!(found(&[digit, capital, small]).len(), 2);
     }
 
     #[test]
@@ -2681,6 +3051,7 @@ mod tests {
             let mut rows = [Row {
                 strip: 0,
                 baseline: 0.0,
+                own: None,
                 chunks: texts.iter().enumerate().map(place).collect(),
             }];
             let sung = |&i: &usize| Sung {
@@ -2711,6 +3082,7 @@ mod tests {
             follows: None,
             mark: None,
             around: (None, None),
+            dy: 0.0,
             pieces: Vec::new(),
             line: no_line(),
             hits: Vec::new(),
@@ -2771,5 +3143,101 @@ mod tests {
         let all: Vec<f32> = strokes.map(ink).collect();
         let (least, most) = all.iter().fold((f32::MAX, 0.0f32), |a, &v| (a.0.min(v), a.1.max(v)));
         assert!(least > 0.5 && most < 1.3 * least, "{least} {most}");
+    }
+
+    fn note(x: f32) -> Sung {
+        Sung {
+            x,
+            head: 0,
+            held: false,
+        }
+    }
+
+    #[test]
+    fn words_that_run_together_are_divided_at_their_notes() {
+        use crate::letters::{HALO, Hit};
+        // Three words with narrow gaps, each centered below its note
+        let words = [("them", 0, 90), ("and", 94, 160), ("sun", 164, 224)];
+        let mut found = strip(&[(20, 0); 3]);
+        let mut hits = Vec::new();
+        for (p, (i, (text, x0, x1))) in found.pieces.iter_mut().zip(words.into_iter().enumerate()) {
+            (p.id, p.x0, p.x1) = (i as u32 + 1, x0, x1);
+            let place = |k: usize| x0 + k * (x1 - x0) / text.len();
+            // The margin of a line is a bit wider than 4 pixels.
+            hits.extend((0..text.len()).map(|k| Hit {
+                letter: 0,
+                x: place(k) + 4 - HALO,
+                gain: 1.0,
+            }));
+        }
+        let mut line = no_line();
+        line.width = 224 + 8;
+        let glued = Chunk {
+            pieces: vec![1, 2, 3],
+            line,
+            hits,
+            ..chunk("themandsun", 0.0, 224.0)
+        };
+        let divided = |notes: &[f32]| -> Vec<String> {
+            let mut rows = [Row {
+                strip: 0,
+                baseline: 50.0,
+                own: None,
+                chunks: vec![glued.clone()],
+            }];
+            let sung = [notes.iter().map(|&x| note(x)).collect()];
+            split_words(std::slice::from_ref(&found), &mut rows, (&sung, 20.0), Again::All);
+            rows[0].chunks.iter().map(|c| c.text.clone()).collect()
+        };
+        // "the" is a word as well, and the rest of the line has its center near a note.
+        assert_eq!(divided(&[45.0, 127.0, 194.0]), ["them", "and", "sun"]);
+        assert_eq!(divided(&[45.0]).len(), 1);
+    }
+
+    #[test]
+    fn two_letters_m_can_look_like_three_others() {
+        use crate::letters::{HALO, Hit};
+        let mut found = strip(&[(20, 0)]);
+        (found.pieces[0].id, found.pieces[0].x0, found.pieces[0].x1) = (1, 0, 140);
+        let mut line = no_line();
+        line.width = 140 + 8;
+        let hits = (0..7).map(|k| Hit {
+            letter: 0,
+            x: k * 20 + 4 - HALO,
+            gain: 1.0,
+        });
+        let glued = Chunk {
+            pieces: vec![1],
+            line,
+            hits: hits.collect(),
+            ..chunk("Hinunel", 0.0, 140.0)
+        };
+        let ends = |notes: &[f32]| -> Vec<f32> {
+            let mut rows = [Row {
+                strip: 0,
+                baseline: 50.0,
+                own: None,
+                chunks: vec![glued.clone()],
+            }];
+            let sung = [notes.iter().map(|&x| note(x)).collect()];
+            split_words(std::slice::from_ref(&found), &mut rows, (&sung, 20.0), Again::Known);
+            rows[0].chunks.iter().map(|c| c.x1).collect()
+        };
+        // The letters "nun" go from 40 to 100.
+        assert_eq!(ends(&[35.0, 105.0]), [70.0, 140.0]);
+        assert_eq!(ends(&[70.0]), [140.0]);
+    }
+
+    #[test]
+    fn the_widest_gap_divides_words_first() {
+        // The baseline is at 50, and small letters are 20 high.
+        let found = drawn(&[(10..30, 30..50), (35..55, 30..50), (61..81, 30..50)]);
+        let begins = |notes: &[f32]| -> Vec<f32> {
+            let notes: Vec<Sung> = notes.iter().map(|&x| note(x)).collect();
+            let all = chunks(&found, (50.0, None), 20.0, 0.34, &notes, 20.0);
+            all.iter().map(|c| c.x0).collect()
+        };
+        assert_eq!(begins(&[20.0, 68.0]), [10.0, 61.0]);
+        assert_eq!(begins(&[20.0]), [10.0]);
     }
 }

@@ -96,20 +96,7 @@ impl Margin {
             return None;
         }
         let (width, height) = (g.image.width() as usize, (end - top) as usize);
-        // Between a few knots, the page is (almost) even.
-        let knots = (height as f32 / s).ceil() as usize + 1;
-        let mut pixels = vec![0u8; width * height];
-        for x in 0..width {
-            let place = |k: usize| g.to_page(x as f32 + 0.5, top + k as f32 * s);
-            let column: Vec<(f32, f32)> = (0..=knots).map(place).collect();
-            for y in 0..height {
-                let t = (y as f32 + 0.5) / s;
-                let (a, b, f) = (column[t as usize], column[t as usize + 1], t.fract());
-                let value = crate::dewarp::sample(level, a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f);
-                pixels[y * width + x] = value.round() as u8;
-            }
-        }
-        let image = GrayImage::from_raw(width as u32, height as u32, pixels).expect("same size");
+        let image = g.part(level, top, height);
         Some(Margin {
             staff,
             top,

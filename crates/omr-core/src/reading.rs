@@ -18,7 +18,103 @@ type Print = (usize, f32, f32, f32, f32);
 
 /// Reads all chunks: first finds the font, then learns the shapes of the letters from the page. `x` is the x-height,
 /// `sung` the notes of each staff with the staff spacing.
-pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[usize], sung: (&[Vec<Sung>], f32)) {
+pub(crate) fn read_rows(strips: &[Strip], rows: &mut Vec<Row>, x: f32, system: &[usize], sung: (&[Vec<Sung>], f32)) {
+    let all = fonts();
+    // Lines that go only over a part of the width can be anything. They may only take part if they are certainly text.
+    let mut prints = find_print(strips, rows, x, &all, false);
+    drop_noise(strips, rows, &all, prints.0);
+    if rows.iter().any(|r| r.own.is_some()) {
+        prints = find_print(strips, rows, x, &all, true);
+    }
+    let known = Known::new();
+    let learned = |rows: &mut [Row], (f, width, edge, bold, x): Print| {
+        let shapes = Shapes::new(&all, f, |l| printed(&stretched(l, width), edge, bold));
+        let mut level = printed(&stretched(&all[f], width), edge, bold);
+        level.retain(is_small);
+        let level = Font::new(level);
+        for r in rows.iter_mut() {
+            let lines: Vec<Line> = r.chunks.iter().map(|c| cut(&strips[r.strip], r, c, x)).collect();
+            r.chunks.iter_mut().zip(lines).for_each(|(c, line)| c.line = line);
+        }
+        learn(strips, rows, x, system, (shapes, &level), &known, Some(sung));
+        // Shares of the ink that the letters explain, and of the letters that belong to known words
+        let words: Vec<&Chunk> = rows
+            .iter()
+            .flat_map(|r| &r.chunks)
+            .filter(|c| c.text.chars().count() > 1)
+            .collect();
+        let ink = words.iter().map(|c| c.line.energy()).sum::<f32>();
+        let letters = |c: &&Chunk| c.text.chars().count() as f32;
+        let sure = words.iter().copied().filter(|c| known.contains(&c.text));
+        (
+            words.iter().map(|c| c.gain).sum::<f32>() / ink.max(1.0),
+            sure.map(|c| letters(&c)).sum::<f32>() / words.iter().map(letters).sum::<f32>().max(1.0),
+        )
+    };
+    let mut now = prints.0;
+    let mut others = prints.1.map(|_| rows.clone());
+    let first = learned(rows, now);
+    // Only the learned letters show which one is right.
+    if let (Some(other), Some(others)) = (prints.1, &mut others) {
+        let second = learned(others, other);
+        if second.0 > CLEAR_SHARE * first.0 && second.1 > first.1 {
+            std::mem::swap(rows, others);
+            now = other;
+        }
+    }
+    let (f, width, _, _, x) = now;
+    read_italics(strips, rows, x, system, &all, (f, width), &known);
+}
+
+/// Drops the lines that go only over a part of the width and cannot be read well with the font of the others.
+fn drop_noise(strips: &[Strip], rows: &mut Vec<Row>, all: &[Vec<Letter>], (f, width, edge, bold, x): Print) {
+    /// Words of the other lines that show how well text is explained
+    const SAMPLES: usize = 24;
+    /// Compared with them
+    const GOOD: f32 = 0.75;
+    /// So many letters are certainly text if all of them are good.
+    const MIN_LETTERS: usize = 8;
+    if rows.iter().all(|r| r.own.is_none()) {
+        return;
+    }
+    let font = Font::new(printed(&stretched(&all[f], width), edge, bold));
+    let known = Known::new();
+    // How well a chunk is explained, whether it is a known word of several letters, and their number
+    let one = |r: &Row, c: &Chunk| {
+        let line = cut(&strips[r.strip], r, c, x);
+        let dy = read_level(&line, &font).1;
+        let (gain, hits) = read(&line, &font, &Fits::new(&line, &font, dy));
+        let text: String = hits.iter().map(|h| font.letters[h.letter].char).collect();
+        let word = text.trim_end_matches(|c| MARKS.contains(c));
+        let letters = word.chars().count();
+        (
+            gain / line.energy().max(1.0),
+            letters > 1 && known.contains(word),
+            letters,
+        )
+    };
+    let whole: Vec<(&Row, &Chunk)> = rows
+        .iter()
+        .filter(|r| r.own.is_none())
+        .flat_map(|r| r.chunks.iter().map(move |c| (r, c)))
+        .collect();
+    let some = whole.iter().step_by(whole.len().div_ceil(SAMPLES).max(1));
+    let mut scores: Vec<f32> = some.map(|(r, c)| one(r, c).0).collect();
+    scores.sort_by(f32::total_cmp);
+    let typical = scores.get(scores.len() / 2).copied().unwrap_or(0.0);
+    rows.retain(|r| {
+        let all: Vec<(f32, bool, usize)> = r.chunks.iter().map(|c| one(r, c)).collect();
+        let good = all.iter().filter(|c| c.0 > GOOD * typical).count();
+        // Words that run together are not known.
+        let letters: usize = all.iter().map(|c| c.2).sum();
+        let certain = all.iter().any(|c| c.1) || good == all.len() && letters >= MIN_LETTERS;
+        r.own.is_none() || all.len() > 1 && 3 * good >= 2 * all.len() && certain
+    });
+}
+
+/// Finds out how the letters are printed, with another possibility if it is not certain. `partial`: also with the lines
+/// that go only over a part of the width.
+fn find_print(strips: &[Strip], rows: &[Row], x: f32, all: &[Vec<Letter>], partial: bool) -> (Print, Option<Print>) {
     /// Chunks that decide on the font.
     const SAMPLES: usize = 14;
     /// Edge and widths of the letters that are tried first, see [`Print`]
@@ -37,6 +133,7 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
     };
     let long: Vec<(&Row, &Chunk)> = rows
         .iter()
+        .filter(|r| partial || r.own.is_none())
         .flat_map(|r| r.chunks.iter().map(move |c| (r, c)))
         .filter(|c| (2.0 * x..9.0 * x).contains(&width(c)))
         // Letters that were cut off a line are not quite whole.
@@ -47,7 +144,6 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
         .step_by(long.len().div_ceil(SAMPLES).max(1))
         .copied()
         .collect();
-    let all = fonts();
     // The lines of the last size
     let mut lines: (f32, Vec<Line>) = (0.0, Vec::new());
     // How far the samples are above or below their baselines is the same for all fonts.
@@ -74,7 +170,7 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
     let mut best: (f32, Print) = (f32::MIN, (0, 1.0, 0.2, 1.25, x));
     // Small letters decide, which saves time.
     let small = |mut letters: Vec<Letter>| {
-        letters.retain(|l| l.char.is_ascii_lowercase() || ".,!".contains(l.char));
+        letters.retain(is_small);
         letters
     };
     // The edges are soft, so that pieces are a bit higher than the letters.
@@ -110,6 +206,7 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
     }
     // In blurred print, several fonts fit about equally well, with widths of their own. The samples are too few to decide.
     let mut close = vec![best];
+    let mut sharp = (0.0, now);
     if now.2 > FIRST_EDGE {
         for f in 0..all.len() {
             let mut one = (0.0, now);
@@ -119,8 +216,15 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
             close.push(one);
         }
         close = close_ones(close);
+        // The edge that fits one font best can be too soft for another one, which may then explain clearly more.
+        for f in 0..all.len() {
+            for width in WIDTHS.into_iter().chain([1.1]) {
+                attempt(&mut sharp, (f, width, FIRST_EDGE, 1.0, now.4));
+            }
+        }
     }
-    for one in &mut close {
+    let sharper = (sharp.0 > 0.0).then_some(&mut sharp);
+    for one in close.iter_mut().chain(sharper) {
         for step in [0.08, 0.04] {
             for (dw, dx) in [(step, 0.0), (-step, 0.0), (0.0, step), (0.0, -step)] {
                 let p = one.1;
@@ -128,6 +232,7 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
             }
         }
     }
+    let near = close.iter().all(|c| CLEAR * sharp.0 > c.0);
     let known = Known::new();
     now = close[0].1;
     if close.len() > 1 {
@@ -152,26 +257,17 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
         let better = others.filter(|o| o.0 > usual).max_by(|a, b| a.0.total_cmp(&b.0));
         now = better.map_or(now, |o| o.1);
     }
-    let (f, width, edge, bold, x) = now;
-    let shapes = Shapes::new(&all, f, |l| printed(&stretched(l, width), edge, bold));
-    let level = Font::new(small(make(f, width, edge, bold)));
-    let lines: Vec<Vec<Line>> = rows
-        .iter()
-        .map(|r| r.chunks.iter().map(|c| cut(r, c, x)).collect())
-        .collect();
-    for (r, lines) in rows.iter_mut().zip(lines) {
-        for (c, line) in r.chunks.iter_mut().zip(lines) {
-            c.line = line;
-        }
-    }
-    learn(strips, rows, x, system, (shapes, &level), &known, Some(sung));
-    read_italics(strips, rows, x, system, &all, (f, width), &known);
+    (now, Some(sharp.1).filter(|s| near && s.0 != now.0))
+}
+
+/// Small letters and marks, which decide on the font
+fn is_small(l: &Letter) -> bool {
+    l.char.is_ascii_lowercase() || ".,!".contains(l.char)
 }
 
 /// The first one, or another one that is clearly better, and then all others that explain nearly as much of the samples as
 /// the best one, each font once. The samples are few, so that chance decides between them.
 fn close_ones(mut all: Vec<(f32, Print)>) -> Vec<(f32, Print)> {
-    const CLEAR: f32 = 1.035;
     const CLOSE: f32 = 0.94;
     const MOST: usize = 4;
     let mut first = all[0];
@@ -197,18 +293,15 @@ fn read_italics(
     main: (usize, f32),
     known: &Known,
 ) {
-    /// Place in the list of fonts.
-    const ITALIC: usize = 3;
     const MIN_WORDS: usize = 6;
-    const SAMPLES: usize = 12;
-    /// So much better than the words of the page do others have to be explained by the other font.
-    const BETTER: f32 = 1.25;
+    /// So many words show that a single line is printed in italics.
+    const MIN_LINE: usize = 4;
     if main.0 == ITALIC {
         return;
     }
     let typical = typical(rows);
     let poor = |c: &Chunk| c.score < 0.85 * typical && c.x1 - c.x0 > 1.2 * x;
-    let again = |r: &Row| -> Vec<Chunk> {
+    let again = |r: &Row| -> Row {
         let with_text_before = |(i, c): (usize, &Chunk)| {
             let before = i.checked_sub(1).map(|k| &r.chunks[k]).filter(|b| !poor(b));
             let text = |b: &Chunk| if b.hyphen { b.text.clone() } else { String::new() };
@@ -217,48 +310,81 @@ fn read_italics(
                 ..c.clone()
             })
         };
-        r.chunks.iter().enumerate().filter_map(with_text_before).collect()
-    };
-    let mut words: Vec<Row> = rows
-        .iter()
-        .map(|r| Row {
+        Row {
             strip: r.strip,
             baseline: r.baseline,
-            chunks: again(r),
-        })
-        .collect();
-    let sample: Vec<&Line> = words.iter().flat_map(|r| &r.chunks).map(|c| &c.line).collect();
-    if sample.len() < MIN_WORDS {
-        return;
+            own: r.own,
+            chunks: r.chunks.iter().enumerate().filter_map(with_text_before).collect(),
+        }
+    };
+    let mut words: Vec<Row> = rows.iter().map(again).collect();
+    let lines: Vec<&Line> = words.iter().flat_map(|r| &r.chunks).map(|c| &c.line).collect();
+    if lines.len() >= MIN_WORDS
+        && let Some((width, edge, bold)) = italics(lines, all, main, &[1.3])
+    {
+        let shapes = Shapes::new(all, ITALIC, |l| printed(&stretched(l, width), edge, bold));
+        let level = Font::new(printed(&stretched(&all[ITALIC], width), edge, bold));
+        learn(strips, &mut words, x, system, (shapes, &level), known, None);
+        for (r, words) in rows.iter_mut().zip(words) {
+            for (c, new) in r.chunks.iter_mut().filter(|c| poor(c)).zip(words.chunks) {
+                if new.score > c.score {
+                    *c = new;
+                }
+            }
+        }
     }
+    // A single line in italics is mostly an instruction, like "2nd time: cut", and hard to read. It is no lyrics then.
+    for r in rows.iter_mut() {
+        // Letters of the lines above and below it do not stand on its baseline.
+        let strip = &strips[r.strip];
+        let stands = |c: &&Chunk| {
+            let mut own = c.pieces.iter().map(|&i| &strip.pieces[i as usize - 1]);
+            own.any(|p| (p.y1 as f32 - r.baseline).abs() < 0.15 * x && p.height() > 0.8 * x)
+        };
+        let words: Vec<&Chunk> = r.chunks.iter().filter(stands).collect();
+        let count = words.iter().filter(|c| c.score < 0.85 * typical).count();
+        if words.len() >= MIN_LINE
+            && 3 * count >= 2 * words.len()
+            && italics(words.iter().map(|c| &c.line).collect(), all, main, &[1.3, 1.7]).is_some()
+        {
+            r.chunks.clear();
+        }
+    }
+}
+
+/// A font is certainly better than others if it explains so much more.
+const CLEAR: f32 = 1.035;
+/// The same after the letters of the page were learned.
+const CLEAR_SHARE: f32 = 1.04;
+
+/// Place of the italic letters in the list of fonts.
+const ITALIC: usize = 3;
+
+/// Width, edge and thickness of the italic letters if they explain these words much better than the font of the page,
+/// `main`, does. `bold`: how thick they may be.
+fn italics(sample: Vec<&Line>, all: &[Vec<Letter>], main: (usize, f32), bold: &[f32]) -> Option<(f32, f32, f32)> {
+    const SAMPLES: usize = 12;
+    /// So much better than the words of the page do others have to be explained by the other font.
+    const BETTER: f32 = 1.25;
     let sample: Vec<&Line> = sample.iter().step_by(sample.len().div_ceil(SAMPLES)).copied().collect();
-    let make = |f: usize, width: f32, edge: f32| printed(&stretched(&all[f], width), edge, 1.3);
-    let fit = |f: usize, width: f32, edge: f32| {
-        let font = Font::new(make(f, width, edge));
+    let make = |f: usize, width: f32, edge: f32, bold: f32| printed(&stretched(&all[f], width), edge, bold);
+    let fit = |f: usize, width: f32, edge: f32, bold: f32| {
+        let font = Font::new(make(f, width, edge, bold));
         let one = |l: &&Line| read(l, &font, &Fits::new(l, &font, l.dy)).0 / l.energy().max(1.0);
         sample.iter().map(one).sum::<f32>()
     };
     let best = |f: usize, widths: &[f32]| {
-        let all = widths
-            .iter()
-            .flat_map(|w| [0.2, 0.7].map(|edge| (fit(f, *w, edge), *w, edge)));
+        let prints = widths.iter().flat_map(|&w| {
+            [0.2, 0.7]
+                .into_iter()
+                .flat_map(move |edge| bold.iter().map(move |&b| (w, edge, b)))
+        });
+        let all = prints.map(|(w, edge, b)| (fit(f, w, edge, b), w, edge, b));
         all.max_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or_default()
     };
     let own = best(main.0, &[main.1]);
-    let (gain, width, edge) = best(ITALIC, &[0.72, 0.8, 0.88, 0.96, 1.04]);
-    if gain < BETTER * own.0.max(0.0) || gain < 0.1 * sample.len() as f32 {
-        return;
-    }
-    let shapes = Shapes::new(all, ITALIC, |l| printed(&stretched(l, width), edge, 1.3));
-    let level = Font::new(make(ITALIC, width, edge));
-    learn(strips, &mut words, x, system, (shapes, &level), known, None);
-    for (r, words) in rows.iter_mut().zip(words) {
-        for (c, new) in r.chunks.iter_mut().filter(|c| poor(c)).zip(words.chunks) {
-            if new.score > c.score {
-                *c = new;
-            }
-        }
-    }
+    let (gain, width, edge, bold) = best(ITALIC, &[0.72, 0.8, 0.88, 0.96, 1.04]);
+    (gain >= BETTER * own.0.max(0.0) && gain >= 0.1 * sample.len() as f32).then_some((width, edge, bold))
 }
 
 /// Reads all chunks several times and learns the shapes of the letters from the page in between. `level`: letters that
@@ -280,7 +406,9 @@ fn learn(
     let mut equal = None;
     for round in 0..ROUNDS {
         // Words that run together are read again, each for itself.
-        if round == 1 && sung.is_some_and(|sung| split_words(strips, rows, sung, true)) {
+        // At first only if all of them are known, because the letters of the page are not learned yet.
+        let again = if round == 1 { Again::Known } else { Again::All };
+        if round > 0 && sung.is_some_and(|sung| split_words(strips, rows, sung, again)) {
             for r in rows.iter_mut() {
                 for i in 0..r.chunks.len() {
                     if r.chunks[i].hits.is_empty() {
@@ -668,12 +796,22 @@ const ALIKE: [(&str, &str); 17] = [
 /// The own print may speak against the text that equal prints have in common by so much.
 const MAX_LOSS: f32 = 4.0;
 
+/// Are the parts of words that run together read again after they were divided?
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Again {
+    Never,
+    /// Yes, if all of them are known.
+    Known,
+    /// Yes, if the first one is known.
+    All,
+}
+
 /// Splits texts like "theway" that stand below two notes, if both parts are known and their gap is the largest one.
 /// `sung`: the notes of each staff.
 /// Splits chunks with several words, which can stand close together. `sung`: the notes of each staff and the staff
 /// spacing. `again`: the parts will be read again and lose their hits, so that only the first word has to be known.
 /// Returns whether there are any.
-pub(crate) fn split_words(strips: &[Strip], rows: &mut [Row], (sung, s): (&[Vec<Sung>], f32), again: bool) -> bool {
+pub(crate) fn split_words(strips: &[Strip], rows: &mut [Row], (sung, s): (&[Vec<Sung>], f32), again: Again) -> bool {
     let known = Known::new();
     let mut any = false;
     for row in rows {
@@ -689,7 +827,7 @@ pub(crate) fn split_words(strips: &[Strip], rows: &mut [Row], (sung, s): (&[Vec<
                 row.chunks.push(std::mem::replace(&mut c, rest));
             }
             row.chunks.push(c);
-            if again && row.chunks.len() > first + 1 {
+            if again != Again::Never && row.chunks.len() > first + 1 {
                 row.chunks[first..].iter_mut().for_each(|c| c.hits.clear());
                 any = true;
             }
@@ -827,7 +965,7 @@ fn split(
     events: &[Sung],
     known: &Known,
     (start, zoom): (f32, f32),
-    (s, again): (f32, bool),
+    (s, again): (f32, Again),
 ) -> Option<Chunk> {
     /// Compared with the other gaps, and in x-heights.
     const CLEAR: f32 = 1.6;
@@ -894,6 +1032,24 @@ fn split(
         let (a, b) = (at(c.x0, x)?, at(x, end)?);
         (word(&letters[..k]) && a != b && k > 1 && last > k + 1).then_some((k, (x, x)))
     };
+    // Two letters "m" that touch each other look like three of "n" or "u".
+    let doubled = |&k: &usize| {
+        let with_m = |text: &[char], before: bool| {
+            let m = if before {
+                [&['m'], text].concat()
+            } else {
+                [text, &['m']].concat()
+            };
+            word(&m)
+        };
+        let strokes = letters.get(k..k + 3)?.iter().all(|c| "nu".contains(*c));
+        if !strokes || k == 0 || !with_m(&letters[..k], false) || !with_m(letters.get(k + 3..)?, true) {
+            return None;
+        }
+        let end = c.hits.get(k + 3).map_or(c.x1, &place);
+        let middle = (place(&c.hits[k]) + end) / 2.0;
+        (note(c.x0, middle) != note(middle, c.x1)).then_some((k + 1, (middle, middle)))
+    };
     // An exclamation mark looks like an "l".
     let first = |k: usize| word(&letters[..k]) || k > 2 && letters[k - 1] == 'l' && word(&letters[..k - 1]);
     // If the parts are read again, the others need not be known, but both stand at their notes.
@@ -906,10 +1062,12 @@ fn split(
             .unwrap_or((x, x));
         let a = note(c.x0, gap.0)?;
         let left = events[a].distance(c.x0, gap.0, s);
-        let ends = [gap.1 + s, c.x1];
+        // If all of the rest are known words, the end of the first one is known, too.
+        let words = (k + 1..letters.len()).filter(|&n| rest[k] && rest[n] && word(&letters[k..n]));
+        let ends: Vec<f32> = words.map(|n| place(&c.hits[n])).chain([gap.1 + s, c.x1]).collect();
         let right = (0..events.len())
             .filter(|&e| e > a)
-            .flat_map(|e| ends.map(|end| events[e].distance(gap.1, end, s)))
+            .flat_map(|e| ends.iter().map(move |&end| events[e].distance(gap.1, end, s)))
             .fold(f32::MAX, f32::min);
         // Known words, a real gap and a long first word speak for this place.
         let known = if rest[k] { KNOWN } else { 0.0 } + LETTER * k as f32;
@@ -920,11 +1078,17 @@ fn split(
         // Otherwise it is only one word at two notes, unless it is very long or has a wide gap.
         let long = c.x1 - c.x0 > LONG * X_HEIGHT * zoom;
         let wide = |gap: (f32, f32)| gap.1 - gap.0 >= widest.max(WIDE * X_HEIGHT * zoom);
-        let all = (2..letters.len()).filter(|&k| again && first(k)).filter_map(begins);
-        let all = all.filter(|(_, (k, gap))| rest[*k] || k + 1 < letters.len() && (long || wide(*gap)));
+        let all = (2..letters.len())
+            .filter(|&k| again != Again::Never && first(k))
+            .filter_map(begins);
+        let all = all
+            .filter(|(_, (k, gap))| rest[*k] || again == Again::All && k + 1 < letters.len() && (long || wide(*gap)));
         all.min_by(|a, b| a.0.total_cmp(&b.0)).map(|b| b.1)
     };
-    let (k, gap) = loose()
+    let (k, gap) = (1..letters.len())
+        .filter(|_| again != Again::Never)
+        .find_map(|k| doubled(&k))
+        .or_else(loose)
         .or_else(|| (1..letters.len()).find_map(|k| good(&k, false)))
         .or_else(|| (1..letters.len()).find_map(|k| touching(&k)))
         .or_else(|| (2..letters.len() - 1).find_map(|k| good(&k, true)))?;
@@ -942,6 +1106,7 @@ fn split(
         follows: None,
         mark: c.mark.take(),
         around: (None, c.around.1.take()),
+        dy: c.dy,
         x0: gap.1,
         x1: c.x1,
         pieces: ids(after),
@@ -1122,8 +1287,17 @@ struct Evidence {
 impl Evidence {
     /// How likely the text is right. The weights come from transcribed pages. `score`: explained share of the ink.
     fn probability(&self, score: f32) -> f32 {
+        /// A letter can look more like another one even if it fits well, as a "c" that is almost closed.
+        const FITS: f32 = 0.8;
+        const LEAST: f32 = -1.0;
         let known = if self.known { 0.31 } else { 0.0 };
-        let sum = 1.04 * score + 0.38 * self.margin.min(6.0) + 0.73 * self.own.min(6.0) + 1.25 * self.worst.min(1.2);
+        let least = if self.known && self.worst > FITS {
+            LEAST
+        } else {
+            f32::MIN
+        };
+        let own = self.own.clamp(least, 6.0);
+        let sum = 1.04 * score + 0.38 * self.margin.min(6.0) + 0.73 * own + 1.25 * self.worst.min(1.2);
         1.0 / (1.0 + (1.9 - known - sum).exp())
     }
 }
@@ -1463,6 +1637,20 @@ mod tests {
             3
         );
         assert_eq!(known.bonus("led", (false, false)), Known::BONUS);
+    }
+
+    #[test]
+    fn known_words_whose_letters_fit_are_rather_certain() {
+        let sure = |known: bool, worst: f32| {
+            let evidence = Evidence {
+                margin: 0.5,
+                own: -2.0,
+                known,
+                worst,
+            };
+            evidence.probability(0.7)
+        };
+        assert!(sure(true, 0.86) > 0.3 && sure(true, 0.75) < 0.3 && sure(false, 0.86) < 0.3);
     }
 
     #[test]
