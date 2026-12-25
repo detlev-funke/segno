@@ -1338,32 +1338,39 @@ impl<'a> StaffFinder<'a> {
         }
     }
 
+    /// Are the upper ends of two stems connected? A thin beam can lie at the height of a ledger line for the most part: these
+    /// rows only count beside others.
+    fn is_beam_between(&self, a: &Stem, b: &Stem) -> bool {
+        const MIN_BEAM: f32 = 0.85;
+        const MIN_INK: f32 = 0.7;
+        let (s, cover) = (self.s, &self.staff.cover);
+        let (from, to) = (a.x.min(b.x) + 0.2 * s, a.x.max(b.x) - 0.2 * s);
+        let on_beam = |x: usize| {
+            let y = a.top + (b.top - a.top) * (x as f32 - a.x) / (b.x - a.x);
+            let end = ((y + 0.5 * s) as usize).min(cover.height());
+            let rows = ((y - 0.2 * s).max(0.0) as usize..end).filter(|&y| cover.at(x, y) >= MIN_INK);
+            let rows: Vec<usize> = rows.collect();
+            let known = |rows: &[usize]| rows.iter().filter(|&&y| cover.known(y)).count();
+            let whole = |run: &[usize]| known(run) >= 2 && run.len() >= 5;
+            known(&rows) >= 3 || rows.chunk_by(|a, b| b - a == 1).any(whole)
+        };
+        let all = from as usize..(to as usize).min(cover.width());
+        let n = all.len();
+        n > 0 && all.filter(|&x| on_beam(x)).count() as f32 >= MIN_BEAM * n as f32
+    }
+
     /// Small notes stand so close that signs touch their heads. A stem below the beam of other small notes has one, too.
     fn small_on_beam(&self, chords: &mut [Chord]) {
         const MIN_SCORE: f32 = 0.68;
-        const MIN_BEAM: f32 = 0.85;
         let s = self.s;
-        let cover = &self.staff.cover;
         let t = &self.cue;
         let small =
             |c: &Chord| !c.1.is_empty() && c.1.iter().all(|h| h.size < 0.9 && h.stem == Some(StemDirection::Up));
         let tips: Vec<Stem> = chords.iter().filter(|c| small(c)).map(|c| c.0).collect();
-        // The beam between the two tips, without the rows of staff lines
-        let joined = |a: &Stem, b: &Stem| {
-            let (from, to) = (a.x.min(b.x) + 0.2 * s, a.x.max(b.x) - 0.2 * s);
-            let on_beam = |x: usize| {
-                let y = a.top + (b.top - a.top) * (x as f32 - a.x) / (b.x - a.x);
-                let rows = ((y - 0.2 * s).max(0.0) as usize..(y + 0.5 * s) as usize).filter(|&y| cover.known(y));
-                rows.filter(|&y| cover.at(x, y) >= 0.7).count() >= 3
-            };
-            let all = from as usize..(to as usize).min(cover.width());
-            let n = all.len();
-            n > 0 && all.filter(|&x| on_beam(x)).count() as f32 >= MIN_BEAM * n as f32
-        };
         for (stem, heads) in chords.iter_mut().filter(|c| c.1.is_empty()) {
             let near =
                 |m: &&Stem| (0.6 * s..3.0 * s).contains(&(m.x - stem.x).abs()) && (m.top - stem.top).abs() < 0.8 * s;
-            if !tips.iter().filter(near).any(|m| joined(stem, m)) {
+            if !tips.iter().filter(near).any(|m| self.is_beam_between(stem, m)) {
                 continue;
             }
             let x = stem.x - 0.55 * t.width * t.size * s * self.staff.head_size;
@@ -5263,6 +5270,27 @@ mod tests {
         page.stem(700.0, 9, CUE_SIZE, 140.0);
         page.sign(AccidentalKind::Flat, 684.0, 9, CUE_SIZE);
         assert_eq!(notes(&page, 650.0..750.0), [(9, 4, StemDirection::Up)]);
+    }
+
+    #[test]
+    fn thin_beam_at_a_ledger_line() {
+        let mut page = Drawing::staff();
+        let line = page.y(10);
+        // The lower edge of the first beam is at the height of the line. At the second place, there is only a ledger line.
+        page.line((300.0, line - 1.0), (340.0, line - 1.0), 7.0);
+        page.line((500.0, line), (540.0, line), 2.0);
+        let (views, known) = (page.views(), Known::default());
+        let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+        let stem = |x: f32| {
+            let (x, top) = views[0].geometry.from_page(x, line - 4.0);
+            Stem {
+                x,
+                top,
+                bottom: top + 40.0,
+            }
+        };
+        assert!(finder.is_beam_between(&stem(300.0), &stem(340.0)));
+        assert!(!finder.is_beam_between(&stem(500.0), &stem(540.0)));
     }
 
     #[test]
