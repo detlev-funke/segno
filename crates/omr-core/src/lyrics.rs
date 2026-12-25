@@ -1503,7 +1503,9 @@ fn take_mark(strip: &Strip, pieces: &mut Vec<Piece>, baseline: f32, x: f32) -> O
     } else {
         return None;
     };
-    if !(apart && pair) {
+    // The end of a pale arm above a period looks like a colon, as in "by.".
+    let space = |p: &Piece| p.id == up.id || p.id == low.id || (left as f32 - p.x1 as f32) > APART * x;
+    if !(apart && pair) || ":;".contains(mark) && !pieces.iter().all(space) {
         return None;
     }
     let end = up.x1.max(low.x1) as f32;
@@ -1893,7 +1895,7 @@ mod tests {
         let mark = |blocks: &[(Range<usize>, Range<usize>)]| {
             let strip = drawn(&[&word, blocks].concat());
             let found = chunks(&strip, 50.0, 20.0, 0.34, &[], 20.0);
-            assert_eq!((found[0].x0, found[0].x1), (10.0, 45.0));
+            assert_eq!(found[0].x0, 10.0);
             let mut first = found[0].clone();
             first.text = "word".to_string();
             first.add_mark();
@@ -1915,6 +1917,8 @@ mod tests {
             ]),
             "word?"
         );
+        // The end of the arm of a "y" above a period
+        assert_eq!(read(&[(46..50, 30..50), (53..58, 30..38), (55..60, 45..50)]), "word");
         // A "y"
         assert_eq!(
             read(&[
