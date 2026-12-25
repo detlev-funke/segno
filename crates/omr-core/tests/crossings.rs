@@ -5,7 +5,7 @@ use omr_core::{
     AccidentalKind, Binarization, BinaryImage, HeadKind, Known, detect_barlines, detect_heads, detect_staves, level,
     recognize,
 };
-use omr_testkit::load;
+use omr_testkit::{TruthSign, load};
 
 /// Slurs that cross the end of a barline right above the staff
 #[test]
@@ -60,5 +60,33 @@ fn flats_of_the_next_staff() {
             h.x,
             h.y
         );
+    }
+}
+
+/// The flag or the stem of the note before can touch the upper end of a natural.
+#[test]
+fn naturals_below_a_flag() {
+    let mut page = load("ledger");
+    let naturals: Vec<_> = page
+        .accidentals
+        .iter()
+        .filter(|a| a.kind == TruthSign::Natural)
+        .copied()
+        .collect();
+    assert!(naturals.len() >= 8);
+    let lines = &page.staves[0].lines;
+    let s = (lines[4][0].1 - lines[0][0].1) / 4.0;
+    for a in &naturals {
+        let (x, y) = (a.x - 0.32 * s, a.y - 2.2 * s);
+        for (dx, dy) in (0..(0.15 * s) as u32).flat_map(|dx| (0..(1.0 * s) as u32).map(move |dy| (dx, dy))) {
+            page.image.put_pixel(x as u32 + dx, y as u32 + dy, image::Luma([0]));
+        }
+    }
+    let found = recognize(&page.image).accidentals;
+    for t in naturals {
+        let same = |a: &omr_core::Accidental| {
+            a.kind == AccidentalKind::Natural && a.staff == t.staff && a.step == t.step && (a.x - t.x).abs() < 0.5 * s
+        };
+        assert!(found.iter().any(same), "the sign at {:.0}, {:.0}", t.x, t.y);
     }
 }

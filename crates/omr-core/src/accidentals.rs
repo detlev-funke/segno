@@ -52,12 +52,16 @@ pub fn detect_accidentals(staves: &[CleanStaff], barlines: &[Barline], old: bool
     let mut all: Vec<Accidental> = Vec::new();
     let mut shapes = with_ends(true, if old { MIN_SCORE } else { MIN_PALE });
     shapes.slurs = !old;
+    if old {
+        shapes = shapes.also_with(LARGE);
+    }
     for (i, staff) in staves.iter().enumerate() {
         let bars: Vec<Barline> = barlines.iter().filter(|b| b.staff == i).copied().collect();
         let mut found = on_staff(staff, &shapes, i, &bars);
         if !old {
-            found.retain_mut(|a| (tell_natural(a, staff) || a.score >= MIN_SCORE) && !is_flag(a, staff));
+            found.retain_mut(|a| tell_natural(a, staff) || a.score >= MIN_SCORE);
         }
+        found.retain(|a| !is_flag(a, staff));
         all.extend(found);
     }
     // Signs between two staves show up in both views; the closer staff wins.
@@ -111,17 +115,24 @@ pub fn assign_accidentals(heads: &mut [NoteHead], signs: Vec<Accidental>, staves
         .collect()
 }
 
-/// Adds signs where they are expected, just before a note at the same height: flats with a pale stroke, sharps that
+/// Adds signs where they are expected, just before a note at the same height: flats with a pale stroke, signs that
 /// touch something above or below, and blurred or slanted signs. Thin strokes get pale there, but the shape still fits
-/// well for its own darkness.
-pub(crate) fn add_expected(heads: &[NoteHead], staves: &[CleanStaff], bars: &[Barline], signs: &mut Vec<Accidental>) {
+/// well for its own darkness. In old prints all strokes are black, so the signs have to match as well as elsewhere.
+pub(crate) fn add_expected(
+    heads: &[NoteHead],
+    staves: &[CleanStaff],
+    bars: &[Barline],
+    signs: &mut Vec<Accidental>,
+    old: bool,
+) {
     /// Kind, minimum quality and the same in relation to the ink.
     const MIN: [(AccidentalKind, f32, f32); 3] = [
         (AccidentalKind::Flat, 0.2, 0.0),
         (AccidentalKind::Natural, 0.24, 0.55),
         (AccidentalKind::Sharp, 0.24, 0.55),
     ];
-    const MIN_TOUCHED: f32 = 0.4;
+    /// The same without a look at the ends of the strokes, for signs that touch something above or below.
+    const MIN_TOUCHED: [(AccidentalKind, f32); 2] = [(AccidentalKind::Sharp, 0.4), (AccidentalKind::Natural, 0.55)];
     let mut whole = shapes();
     whole.slurs = true;
     let touched = with_ends(false, MIN_SCORE);
@@ -136,21 +147,25 @@ pub(crate) fn add_expected(heads: &[NoteHead], staves: &[CleanStaff], bars: &[Ba
         let columns = (x - 2.0 * s) as i32..(x - 0.9 * s) as i32;
         let find = |(kind, min, relative)| {
             let symbol = KINDS.iter().position(|&k| k == kind)?;
+            let min = if old { MIN_SCORE } else { min };
             let best = whole.best_above(min, staff, symbol, h.step, columns.clone());
-            best.filter(|m| m.score >= relative * m.ink)
+            best.filter(|m| old || m.score >= relative * m.ink)
         };
-        let best = MIN
+        let own = MIN
             .into_iter()
             .filter_map(find)
-            .max_by(|a, b| a.score.total_cmp(&b.score));
-        let sign = best.map(|m| Accidental::new(m, staff, h.staff)).or_else(|| {
-            let sharp = AccidentalKind::Sharp;
-            best_sign(staff, &touched, sharp, h.step, MIN_TOUCHED, columns.clone())
-        });
+            .map(|m| Accidental::new(m, staff, h.staff));
+        let touching = MIN_TOUCHED
+            .into_iter()
+            .filter(|&(kind, _)| !old || kind == AccidentalKind::Natural)
+            .filter_map(|(kind, min)| best_sign(staff, &touched, kind, h.step, min, columns.clone()));
+        let sign = own.chain(touching).max_by(|a, b| a.score.total_cmp(&b.score));
         let Some(mut sign) = sign else {
             continue;
         };
-        tell_natural(&mut sign, staff);
+        if !old {
+            tell_natural(&mut sign, staff);
+        }
         // The stroke is no stem of another note.
         let left = sign.view[0];
         let stem = |o: &NoteHead| {
@@ -275,6 +290,8 @@ const MIN_SCORE: f32 = 0.312;
 const MIN_PALE: f32 = 0.24;
 /// Signs with this quality explain ink beside a head.
 pub(crate) const CERTAIN: f32 = 0.45;
+/// Old prints have larger signs.
+const LARGE: f32 = 1.12;
 
 pub(crate) fn shapes() -> Shapes {
     with_ends(true, MIN_SCORE)
@@ -412,5 +429,56 @@ impl Accidental {
         let middle = |a: &Accidental, i: usize| (a.view[i] + a.view[i + 2]) / 2.0;
         let (w, h) = (self.view[2] - self.view[0], self.view[3] - self.view[1]);
         (middle(self, 0) - middle(other, 0)).abs() < 0.5 * w && (middle(self, 1) - middle(other, 1)).abs() < 0.5 * h
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::symbols::clean_staves;
+    use crate::{Binarization, BinaryImage, detect_staves, level};
+    use image::{GrayImage, Luma};
+
+    const SPACING: f32 = 20.0;
+
+    /// Empty staff with signs of a size at the given steps, from left to right.
+    fn staff_with(signs: &[(AccidentalKind, i32)], size: f32) -> GrayImage {
+        let mut page = GrayImage::from_pixel(1400, 400, Luma([255]));
+        for (k, x) in (0..5).flat_map(|k| (40..1360).map(move |x| (k, x))) {
+            (0..2).for_each(|dy| page.put_pixel(x, 160 + 20 * k + dy, Luma([0])));
+        }
+        for (i, &(kind, step)) in signs.iter().enumerate() {
+            let symbol = &symbols(true, MIN_SCORE)[kind as usize];
+            let (left, y) = (190.0 + 95.0 * i as f32, 201.0 - step as f32 * SPACING / 2.0);
+            let k = glyphs::PER_SPACE_FINE / (size * SPACING);
+            let (w, h) = (symbol.rows[0].len() as f32 / k, symbol.rows.len() as f32 / k);
+            for (dx, dy) in (0..h as u32).flat_map(|dy| (0..w as u32).map(move |dx| (dx, dy))) {
+                let (col, row) = ((dx as f32 * k) as usize, (dy as f32 * k) as usize);
+                if symbol.rows[row].as_bytes()[col] == b'#' {
+                    page.put_pixel(left as u32 + dx, (y - symbol.origin / k) as u32 + dy, Luma([0]));
+                }
+            }
+        }
+        page
+    }
+
+    fn views(page: &GrayImage) -> Vec<CleanStaff> {
+        let leveled = level(page, Binarization::Auto);
+        let staves = detect_staves(&BinaryImage::from_level(&leveled));
+        assert_eq!(staves.len(), 1);
+        clean_staves(&leveled, &staves)
+    }
+
+    #[test]
+    fn old_prints_have_larger_signs() {
+        use AccidentalKind::{Flat, Natural, Sharp};
+        let signs = [Flat, Natural, Sharp]
+            .map(|k| [-3, 0, 1, 4].map(|step| (k, step)))
+            .concat();
+        for size in [1.0, 1.13] {
+            let found = detect_accidentals(&views(&staff_with(&signs, size)), &[], true);
+            let found: Vec<_> = found.iter().map(|a| (a.kind, a.step)).collect();
+            assert_eq!(found, signs, "size {size}");
+        }
     }
 }

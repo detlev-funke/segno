@@ -78,6 +78,8 @@ pub(crate) struct Shapes {
     symbols: Vec<Symbol>,
     /// First the shape for the coarse search, then all sizes.
     sizes: Vec<(Arc<Shape>, Vec<Arc<Shape>>)>,
+    /// Second shape for the coarse search, or nothing.
+    second: Vec<Arc<Shape>>,
     /// A slur close to the end of a stroke does not continue it.
     pub slurs: bool,
 }
@@ -101,7 +103,15 @@ impl Shapes {
             symbols: symbols.to_vec(),
             sizes,
             slurs: false,
+            second: Vec::new(),
         }
+    }
+
+    /// Looks for a second size in the coarse search as well, for prints with larger symbols.
+    pub fn also_with(mut self, coarse: f32) -> Self {
+        let s = DewarpOptions::default().spacing;
+        self.second = self.symbols.iter().map(|k| Shape::shared(k, coarse, s)).collect();
+        self
     }
 
     /// Best place of a single symbol at the height of a step, with its center in the given columns.
@@ -170,7 +180,9 @@ pub(crate) fn find(
             let floats = symbols[symbol].floats;
             let reach: i32 = if floats { 3 } else { 2 };
             let mut scores = vec![0.0f32; columns.len()];
-            for dy in [0, -3].into_iter().take(1 + floats as usize) {
+            let offsets = || [0, -3].into_iter().take(1 + floats as usize);
+            let coarse = std::iter::once(coarse).chain(shapes.second.get(symbol));
+            for (coarse, dy) in coarse.flat_map(|c| offsets().map(move |dy| (c, dy))) {
                 let blank = coarse.blank(staff, y + dy, MIN_COARSE);
                 let mut ink = coarse.ink_at(staff, y + dy);
                 for (score, &x) in scores.iter_mut().zip(&columns).filter(|(_, x)| !blank(**x)) {

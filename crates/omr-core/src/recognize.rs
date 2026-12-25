@@ -407,10 +407,10 @@ impl Recognizer {
         if !old {
             complete_at_graces(views, &mut signs, &heads);
             without_sign_stems(&mut heads, &signs, views);
-            add_expected(&heads, views, &known.barlines, &mut signs);
-            let reach = |a: &Accidental| 0.45 * staves[a.staff].spacing_at(a.x);
-            signs.retain(|a| a.manual || !corrections::is_removed(&by_hand.accidentals, (a.x, a.y), reach(a)));
         }
+        add_expected(&heads, views, &known.barlines, &mut signs, old);
+        let reach = |a: &Accidental| 0.45 * staves[a.staff].spacing_at(a.x);
+        signs.retain(|a| a.manual || !corrections::is_removed(&by_hand.accidentals, (a.x, a.y), reach(a)));
         known.accidentals = assign_accidentals(&mut heads, signs, views);
         known.accidentals.extend(key_signs.iter().copied());
         known.accidentals.extend(new_keys.iter().copied());
