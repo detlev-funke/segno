@@ -549,7 +549,12 @@ fn evaluate(label: &str, page: &Page, result: omr_core::Page) -> Score {
             .iter()
             .enumerate()
             .filter(|(_, h)| h.staff == t.staff && h.step == t.step && (h.x - t.x).abs() < 0.6 * s)
-            .min_by(|a, b| (a.1.x - t.x).abs().total_cmp(&(b.1.x - t.x).abs()))
+            .min_by(|(_, a), (_, b)| {
+                // Two voices can share a head.
+                let other = |h: &NoteHead| (h.value, h.dots) != (t.value, t.dots);
+                let distance = |h: &NoteHead| (h.x - t.x).abs();
+                other(a).cmp(&other(b)).then(distance(a).total_cmp(&distance(b)))
+            })
             .map(|(i, _)| i);
         match hit {
             Some(i) => {
