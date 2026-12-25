@@ -120,7 +120,7 @@ export function notation(page) {
     if (d.mark === BREATH) groups.dynamics.push(`<path d="${comma(d)}"><title>Breath mark</title></path>`);
     else text('dynamics', d.x, d.y + 0.5 * d.h, 2 * d.h, d.mark, 'text-anchor="middle" font-style="italic" font-weight="700"');
   }
-  for (const d of page.directions) text('directions', d.x, d.y + 0.5 * d.h, 1.6 * d.h, d.text, 'text-anchor="middle" font-style="italic"');
+  for (const d of page.directions) text('directions', d.x, d.y + 0.5 * d.h, 1.6 * d.h, d.text.replaceAll('&', '&amp;').replaceAll('<', '&lt;'), 'text-anchor="middle" font-style="italic"');
   for (const a of page.articulations) groups.articulations.push(articulation(a));
   for (const k of page.keychanges) text('signatures', k.x, k.y - k.h - 0.3 * spacing(k.staff, k.x), 1.6 * spacing(k.staff, k.x), keySigns(k.key), 'text-anchor="middle" font-weight="700"');
   for (const { s, numbers, begins, closed, from: [x0, y0], to: [x1, y1] } of page.endings) {
