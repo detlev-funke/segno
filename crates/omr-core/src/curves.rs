@@ -999,6 +999,11 @@ fn joint(view: &CleanStaff, a: &Stroke, b: &Stroke, max_gap: f32, old: bool) -> 
         return None;
     }
     let columns: Vec<usize> = (end.0 as usize + 1..start.0 as usize).collect();
+    let is_empty = |x: usize| {
+        let y = value(&c, x as f32 + 0.5 - end.0) as i32;
+        let dark = |y: i32| (0..view.cover.height() as i32).contains(&y) && view.cover.at(x, y as usize) >= INK / 2.0;
+        !(y - 1..=y + 1).any(dark)
+    };
     if gap > GAP * s {
         // Only the top of a curve, or a very flat one, can run along a staff line for so long.
         let slope = |x: f32| (c[1] + 2.0 * c[2] * (x - end.0) / 20.0) / 20.0;
@@ -1023,15 +1028,21 @@ fn joint(view: &CleanStaff, a: &Stroke, b: &Stroke, max_gap: f32, old: bool) -> 
             })
         };
         let share = columns.iter().filter(hidden).count() as f32 / columns.len().max(1) as f32;
-        return ((top || level) && rest <= 0.05 * s && share >= 0.92).then_some(rest + 0.03 * gap);
+        if (top || level) && rest <= 0.05 * s && share >= 0.92 {
+            return Some(rest + 0.03 * gap);
+        }
+        // Where a hairpin runs close to the curve, both are one thick stroke.
+        let on_line = |x: usize| {
+            let y = value(&c, x as f32 + 0.5 - end.0) as i32;
+            (y - 1..=y + 1).any(|y| !known(y))
+        };
+        let merged = !columns.iter().any(|&x| on_line(x) || is_empty(x));
+        if !merged || gap > LEVEL_GAP * s || rest > 0.03 * s {
+            return None;
+        }
     }
     // Paper within the gap contradicts the curve.
-    let empty = columns.iter().filter(|&&x| {
-        let y = value(&c, x as f32 + 0.5 - end.0) as i32;
-        let dark = |y: i32| (0..view.cover.height() as i32).contains(&y) && view.cover.at(x, y as usize) >= INK / 2.0;
-        !(y - 1..=y + 1).any(dark)
-    });
-    let empty = empty.count() as f32;
+    let empty = columns.iter().filter(|&&x| is_empty(x)).count() as f32;
     // Old prints have gaps.
     if empty > if old { 0.6 } else { 0.12 } * s + 0.1 * gap {
         return None;
@@ -3303,6 +3314,32 @@ mod tests {
             },
             SPACING
         ));
+    }
+
+    #[test]
+    fn slur_that_touches_a_hairpin() {
+        let s = SPACING;
+        // `width`: of the place where both are one stroke
+        let count = |width: f32| {
+            let mut page = Drawing::staff();
+            let top = page.y(12);
+            let y = |d: f32| top + 0.02 * d * d * s;
+            let points = (-60..=60).map(|k| (600.0 + 0.1 * k as f32 * s, y(0.1 * k as f32)));
+            let points: Vec<(f32, f32)> = points.collect();
+            for p in points.windows(2) {
+                page.line(p[0], p[1], 3.0);
+            }
+            page.line(
+                (600.0 - width / 2.0 * s, top - 7.0),
+                (600.0 + width / 2.0 * s, top - 7.0),
+                13.0,
+            );
+            let view = &page.views()[0];
+            let taken = Taken::new(std::slice::from_ref(view), 0, &[], &Known::default(), &[]);
+            arcs(view, &taken).len()
+        };
+        // If more is hidden, the ends are too flat to be curves.
+        assert_eq!((count(2.8), count(6.0)), (1, 0));
     }
 
     #[test]
