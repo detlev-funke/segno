@@ -824,6 +824,9 @@ impl<'a> StaffFinder<'a> {
             self.without_heads_in_flags(&mut chords);
             self.without_dots_as_stems(&mut chords);
         }
+        if self.coarse {
+            self.without_edges_of_chords(&mut chords);
+        }
         self.divide_voices(&mut chords);
         let mut wholes = wholes;
         if !known.old {
@@ -3392,6 +3395,35 @@ impl<'a> StaffFinder<'a> {
         }
     }
 
+    /// The blurred edges of two heads on top of each other form a stroke at the side without the stem. It is no longer than the
+    /// two together, while the stem at the other side goes on.
+    fn without_edges_of_chords(&self, chords: &mut [Chord]) {
+        const CLEAR: f32 = 0.9;
+        const MARGIN: f32 = 1.5;
+        const MIN_STEM: f32 = 2.0;
+        let s = self.s;
+        let all = chords.to_vec();
+        for (edge, heads) in chords.iter_mut().filter(|c| !c.1.is_empty()) {
+            let side = |(stem, own): &Chord| {
+                let clear = own.len() >= 2
+                    && own
+                        .iter()
+                        .all(|h| h.score >= CLEAR && h.kind[0].value == HeadKind::Filled);
+                let (top, bottom) = own
+                    .iter()
+                    .fold((f32::MAX, f32::MIN), |r, h| (r.0.min(h.y), r.1.max(h.y)));
+                let middle = own.iter().map(|h| h.x).sum::<f32>() / own.len().max(1) as f32;
+                let across = (edge.x - middle) * (stem.x - middle) < 0.0 && (edge.x - middle).abs() < 0.9 * s;
+                let within = edge.top > top - MARGIN * s && edge.bottom < bottom + MARGIN * s;
+                let goes_on = top - stem.top > MIN_STEM * s || stem.bottom - bottom > MIN_STEM * s;
+                clear && across && within && goes_on
+            };
+            if all.iter().any(side) {
+                heads.clear();
+            }
+        }
+    }
+
     /// In small photos letters of the lyrics run into the heads above them and look like a second stem. They are only
     /// kept as such if there are other notes of a second voice nearby.
     fn without_letters(&self, chords: &mut [Chord]) {
@@ -3409,9 +3441,28 @@ impl<'a> StaffFinder<'a> {
         };
         // The lyrics are below the staff.
         let letter = |h: &NoteHead| h.stem == Some(StemDirection::Down) && is_twin(h) && !second_voice(h);
-        for (_, heads) in chords {
-            heads.retain(|h| !letter(h));
+        for (stem, heads) in chords {
+            heads.retain(|h| !letter(h) || self.stands_alone(stem, h.y));
         }
+    }
+
+    /// Is the part of the stem below a head a line of its own? Next to a stroke of a letter there is more ink. The slur of
+    /// the voice may begin at one side.
+    fn stands_alone(&self, stem: &Stem, y: f32) -> bool {
+        const MIN_LENGTH: f32 = 2.3;
+        const MAX_DARK: f32 = 0.1;
+        const MAX_SLUR: f32 = 0.65;
+        let (s, cover) = (self.s, &self.staff.cover);
+        let rows = (y + 0.9 * s) as usize..((stem.bottom + 0.3 * s) as usize).min(cover.height());
+        let rows: Vec<usize> = rows.filter(|&y| cover.known(y)).collect();
+        let dark = |side: f32| {
+            let columns = (3..=11).map(|k| (stem.x + side * 0.1 * k as f32 * s).max(0.0) as usize);
+            let columns: Vec<usize> = columns.filter(|&x| x < cover.width()).collect();
+            let ink = rows.iter().filter(|&&y| columns.iter().any(|&x| cover.at(x, y) >= 0.5));
+            ink.count() as f32 / rows.len().max(1) as f32
+        };
+        let (left, right) = (dark(-1.0), dark(1.0));
+        stem.bottom - y >= MIN_LENGTH * s && left.min(right) <= MAX_DARK && left.max(right) <= MAX_SLUR
     }
 
     fn play(&self) -> f32 {
@@ -4330,6 +4381,11 @@ impl<'a> StaffFinder<'a> {
         // Heads keep a distance to accidentals, but the space between a sign and a parenthesis looks like a hollow one.
         let at_sign = |h: &Hit| self.known.on_sign(self.staff.geometry.to_page(h.x - 0.45 * s, h.y));
         let clear = |h: &Hit| h.score >= 0.8 && white(h) > 0.3 && (self.known.old || !at_sign(h));
+        // Of a chord whose other heads are beyond doubt, it is the flag.
+        let beyond_doubt = |h: &&Hit| h.score >= 0.9 && white(h) <= 0.05;
+        if self.coarse && filled && main.iter().filter(|h| !short(h)).filter(beyond_doubt).count() >= 2 {
+            main.retain(|h| !short(h) || clear(h));
+        }
         if t.size == 1.0 && main.iter().any(|h| short(h) && !clear(h)) {
             return Vec::new();
         }
@@ -4625,7 +4681,33 @@ impl<'a> StaffFinder<'a> {
                 })
                 .collect::<Vec<_>>();
             covered.iter().map(|c| (c / FULL).min(1.0)).sum::<f32>() >= min_share * covered.len() as f32
-        })
+        }) && !self.hangs_below_ledger(h, t)
+    }
+
+    /// Does the last ledger line reach beyond the head at both sides, but nothing at the line position where the head
+    /// seems to be? Then its blurred edges were taken for a line, and the head is between the two.
+    fn hangs_below_ledger(&self, h: &Hit, t: &Template) -> bool {
+        const MIN_LINE: f32 = 0.4;
+        const MAX_BLUR: f32 = 0.2;
+        if self.known.old || t.size < 1.0 || t.width > 1.0 || h.step.abs() < 8 || h.step % 2 != 0 {
+            return false;
+        }
+        let cover = &self.staff.cover;
+        let reach = (0.16 * self.s) as i32;
+        let end = |step: i32, side: f32| {
+            let y = self.staff.step_y(step) as i32;
+            let columns = (0..5).map(|k| (h.x + side * (0.8 + 0.05 * k as f32) * self.s).max(0.0) as usize);
+            let line = |x: usize| {
+                let rows = (y - reach..=y + reach).filter(|&y| y >= 0 && (y as usize) < cover.height());
+                rows.map(|y| cover.at(x.min(cover.width() - 1), y as usize))
+                    .fold(0.0, f32::max)
+            };
+            columns.map(line).sum::<f32>() / 5.0
+        };
+        let last = h.step - 2 * h.step.signum();
+        [-1.0, 1.0]
+            .iter()
+            .all(|&side| end(last, side) >= MIN_LINE && end(h.step, side) <= MAX_BLUR)
     }
 
     /// Ledger lines are not always printed at the right distance. If one goes through the middle of a head between two
@@ -5379,6 +5461,109 @@ mod tests {
         };
         assert!(finder.is_beam_between(&stem(300.0), &stem(340.0)));
         assert!(!finder.is_beam_between(&stem(500.0), &stem(540.0)));
+    }
+
+    /// The same as [`notes`] in a small photo, with places of the large drawing
+    fn small_notes_of(page: &Drawing) -> Vec<(i32, u32, StemDirection)> {
+        let (views, mut known) = (page.small_views(), Known::default());
+        assert!(views[0].is_coarse());
+        let mut heads = detect_heads(&views, &known);
+        detect_durations(&views, &mut known, &mut heads);
+        heads.sort_by_key(|h| ((h.x / 7.0) as i32, -h.step));
+        heads.iter().map(|h| (h.step, h.value, h.stem.unwrap())).collect()
+    }
+
+    #[test]
+    fn second_stem_in_a_small_photo() {
+        let (up, down) = (StemDirection::Up, StemDirection::Down);
+        let read = |letters: bool| {
+            let mut page = Drawing::staff();
+            page.head(700.0, -3, 1.0);
+            page.stem(700.0, -3, 1.0, page.y(4));
+            let x = page.stem(700.0, -3, 1.0, page.y(-8));
+            if letters {
+                // Strokes of the lyrics at both sides
+                for d in [-0.7, 0.7] {
+                    let x = x + d * SPACING;
+                    page.line((x, page.y(-8)), (x, page.y(-6)), 0.25 * SPACING);
+                }
+            }
+            small_notes_of(&page)
+        };
+        let mut both = read(false);
+        both.sort_by_key(|n| n.2 == down);
+        assert_eq!(both, [(-3, 4, up), (-3, 4, down)]);
+        assert_eq!(read(true), [(-3, 4, up)]);
+    }
+
+    #[test]
+    fn head_below_the_last_ledger_line() {
+        for step in [-7, -8] {
+            let mut page = Drawing::staff();
+            page.head(700.0, step, 1.0);
+            let (views, known) = (page.small_views(), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let (x, y) = views[0]
+                .geometry
+                .from_page(700.0 * 6.8 / SPACING, page.y(step) * 6.8 / SPACING);
+            let hit = Hit {
+                step: -8,
+                x,
+                y,
+                score: 0.9,
+            };
+            assert_eq!(finder.hangs_below_ledger(&hit, &finder.normal), step == -7);
+        }
+    }
+
+    #[test]
+    fn edges_of_a_chord_are_no_stem() {
+        let page = Drawing::staff();
+        let (views, known) = (page.small_views(), Known::default());
+        let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+        let (s, y) = (finder.s, |step: i32| views[0].step_y(step));
+        let chord = |x: f32, steps: &[i32], stem: StemDirection, (top, bottom): (f32, f32)| {
+            let hit = |&step: &i32| Hit {
+                step,
+                x: 300.0,
+                y: y(step),
+                score: 0.95,
+            };
+            let kind = || {
+                vec![Candidate {
+                    value: HeadKind::Filled,
+                    p: 1.0,
+                }]
+            };
+            let note = |h: &i32| NoteHead {
+                kind: kind(),
+                ..finder.note(&hit(h), &finder.normal, Some(stem))
+            };
+            (Stem { x, top, bottom }, steps.iter().map(note).collect::<Vec<_>>())
+        };
+        let left = chord(300.0 - 0.55 * s, &[5, 3], StemDirection::Down, (y(5), y(-3)));
+        let heads = |bottom: f32, top: f32| {
+            let right = chord(300.0 + 0.55 * s, &[4], StemDirection::Up, (top, bottom));
+            let mut chords = vec![left.clone(), right];
+            finder.without_edges_of_chords(&mut chords);
+            [chords[0].1.len(), chords[1].1.len()]
+        };
+        assert_eq!(heads(y(2), y(6)), [2, 0]);
+        // A stem of its own
+        assert_eq!(heads(y(3), y(10)), [2, 1]);
+    }
+
+    #[test]
+    fn flag_at_the_end_of_a_chord_in_a_small_photo() {
+        let mut page = Drawing::staff();
+        page.head(700.0, 6, 1.0);
+        page.head(700.0, 4, 1.0);
+        let end = page.y(0) + 1.1 * SPACING;
+        let stem = page.stem(700.0, 6, 1.0, end);
+        page.line((stem, end), (stem + 0.9 * SPACING, page.y(0)), 0.45 * SPACING);
+        page.blot(700.0, page.y(0));
+        let steps: Vec<i32> = small_notes_of(&page).iter().map(|n| n.0).collect();
+        assert_eq!(steps, [6, 4]);
     }
 
     #[test]
