@@ -197,6 +197,7 @@ struct Wedge {
     tags: [String; 2],
     spacing: f32,
     above: bool,
+    is_hairpin: bool,
     starts: bool,
     stops: bool,
     /// Numbers of the event before which it starts and of the one after which it stops.
@@ -204,15 +205,26 @@ struct Wedge {
     stop: Option<usize>,
 }
 
+/// The part of the way to the next note where a hairpin still begins with the note before it
+const BEHIND: f32 = 0.3;
+
 impl Wedge {
     /// `places`: the events of the first voice, from left to right.
     fn settle(&mut self, places: &[f32]) {
         let (from, to) = (self.from, self.to);
         let last = places.len().saturating_sub(1);
-        let first = places
+        let mut first = places
             .iter()
             .position(|&x| x >= from - BEFORE * self.spacing)
             .unwrap_or(last);
+        // A hairpin can begin only behind the dynamics or the dots of its first note.
+        if self.is_hairpin
+            && let Some([before, next]) = places.get(..=first).and_then(|p| p.last_chunk())
+            && *next > from
+            && from - before < BEHIND * (next - before)
+        {
+            first -= 1;
+        }
         self.start = self.starts.then_some(first);
         let end = places
             .iter()
@@ -836,23 +848,24 @@ impl<'a> Writer<'a> {
             };
             let tag = |kind: &str| format!("<wedge type=\"{kind}\" number=\"{number}\"/>");
             let above = h.middle().1 < page.staves[staff].center_y(h.middle().0);
-            (h.from.0, h.to.0, above, [tag(kind), tag("stop")], [true, true])
+            (h.from.0, h.to.0, above, [tag(kind), tag("stop")], [true, true], true)
         });
         let lines = page.octaves.iter().filter(|o| o.staff == staff).map(|o| {
             // The notes are printed lower than they sound, or higher.
             let kind = if o.above { "down" } else { "up" };
             let tag = |kind: &str| format!("<octave-shift type=\"{kind}\" size=\"8\" number=\"{number}\"/>");
             let ends = [continued(page, o, false).is_none(), continued(page, o, true).is_none()];
-            (o.from.0, o.to.0, o.above, [tag(kind), tag("stop")], ends)
+            (o.from.0, o.to.0, o.above, [tag(kind), tag("stop")], ends, false)
         });
         let all = hairpins
             .chain(lines)
-            .map(|(from, to, above, tags, [starts, stops])| Wedge {
+            .map(|(from, to, above, tags, [starts, stops], is_hairpin)| Wedge {
                 from,
                 to,
                 tags,
                 spacing: page.staves[staff].spacing_at(from),
                 above,
+                is_hairpin,
                 starts: starts && at(from) == measure,
                 stops: stops && at(to).min(last) == measure,
                 start: None,
@@ -1339,6 +1352,28 @@ fn pitches(page: &Page, events: &[Event], key: i32) -> HashMap<usize, (i32, i32)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hairpin_behind_the_dynamics_of_its_first_note() {
+        let start = |from: f32, is_hairpin: bool| {
+            let mut wedge = Wedge {
+                from,
+                to: 300.0,
+                tags: Default::default(),
+                spacing: 10.0,
+                above: false,
+                is_hairpin,
+                starts: true,
+                stops: true,
+                start: None,
+                stop: None,
+            };
+            wedge.settle(&[100.0, 200.0, 300.0]);
+            wedge.start
+        };
+        assert_eq!((start(125.0, true), start(125.0, false)), (Some(0), Some(1)));
+        assert_eq!((start(150.0, true), start(195.0, true)), (Some(1), Some(1)));
+    }
 
     #[test]
     fn speed_within_words() {
