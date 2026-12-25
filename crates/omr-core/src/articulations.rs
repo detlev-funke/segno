@@ -213,7 +213,7 @@ fn stack(place: &Place, marks: &[Mark], above: bool, s: f32) -> Vec<usize> {
     for k in order {
         let distance = side * (marks[k].center().1 - from) / s;
         // An accent can stand beside the end of the stem, above the head.
-        let beside_tip = marks[k].kind == ArticulationKind::Accent
+        let beside_tip = matches!(marks[k].kind, ArticulationKind::Accent | ArticulationKind::Marcato)
             && out.is_empty()
             && distance > -0.6
             && place.tip.filter(|_| toward_stem).is_some_and(|t| {
@@ -418,7 +418,7 @@ fn is_text(c: &Component, o: &Component, kind: ArticulationKind, heads: &[&NoteH
 
 fn is_dot(c: &Component, s: f32) -> bool {
     let (w, h) = (c.width() / s, c.height() / s);
-    (0.24..0.62).contains(&w) && (0.24..0.62).contains(&h) && (0.65..1.55).contains(&(w / h)) && c.filled() >= 0.65
+    (0.24..0.62).contains(&w) && (0.24..0.62).contains(&h) && (0.65..1.55).contains(&(w / h)) && c.filled() >= 0.62
 }
 
 /// Kind, and whether it can only stand above (or below) a note.
