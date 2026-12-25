@@ -1605,9 +1605,14 @@ impl<'a> StaffFinder<'a> {
                         within && (t.0 - h.x).abs() < 1.3 * self.s
                     })
                 };
+                // The rim of a white head on the other side of the stroke
+                let rim = |o: &NoteHead, (x, end): (f32, f32)| {
+                    let along = (sign * (o.y - h.y) / self.s, sign * (o.y - end) / self.s);
+                    o.kind[0].value != HeadKind::Filled && (o.x - x).abs() < self.s && along.0 > 0.1 && along.1 < 0.7
+                };
                 let tip = self
                     .short_stem((h.x, h.y), d, 0.6..1.35)
-                    .filter(|_| !all.iter().any(other));
+                    .filter(|&t| !all.iter().any(|o| other(o) || rim(o, t)));
                 tip.map(|t| (d, t))
             }) else {
                 continue;
@@ -1629,7 +1634,8 @@ impl<'a> StaffFinder<'a> {
         near: std::ops::Range<f32>,
     ) -> Option<(f32, f32)> {
         const LONGEST: f32 = 4.0;
-        const MAX_WIDTH: f32 = 0.5;
+        /// Ink spreads most around the end of a short stem.
+        const MAX_WIDTH: f32 = 0.65;
         const MIN_DARK: f32 = 0.85;
         const MAX_GAP: f32 = 0.35;
         let (s, cover) = (self.s, &self.staff.cover);
@@ -5323,24 +5329,28 @@ mod tests {
             page.hollow_head(x, -1);
         }
         page.line((291.0, page.y(-1)), (291.0, page.y(-5)), 7.0);
+        // Ink that has spread
+        page.hollow_head(700.0, -1);
+        page.line((692.0, page.y(-1)), (692.0, page.y(-5)), 11.0);
+        // Whole notes beside each other: the rim of the left one is no stem.
+        page.hollow_head(900.0, 1);
+        page.hollow_head(866.0, -1);
         let (views, known) = (page.views(), Known::default());
         let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
-        let whole = |x: f32| {
-            let (x, y) = views[0].geometry.from_page(x, page.y(-1));
-            let hit = Hit {
-                x,
-                y,
-                step: -1,
-                score: 1.0,
-            };
+        let whole = |x: f32, step: i32| {
+            let (x, y) = views[0].geometry.from_page(x, page.y(step));
+            let hit = Hit { x, y, step, score: 1.0 };
             let mut head = finder.note(&hit, &finder.normal, None);
             without_stem(&mut head);
             head
         };
-        let mut found = [whole(300.0), whole(500.0)];
+        let mut found =
+            [(300.0, -1), (500.0, -1), (700.0, -1), (900.0, 1), (866.0, -1)].map(|(x, step)| whole(x, step));
         finder.halves_with_short_stem(&mut found);
         assert!(found[0].stem == Some(StemDirection::Down) && found[0].kind[0].value == HeadKind::Hollow);
         assert!(found[1].stem.is_none());
+        assert!(found[2].stem == Some(StemDirection::Down));
+        assert!(found[3].stem.is_none() && found[4].stem.is_none());
     }
 
     #[test]
