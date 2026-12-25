@@ -306,7 +306,14 @@ fn connect(layout: &Layout, pages: &[&Page], writers: &mut [Writer], i: usize) {
         lines.next()
     };
     let half = |page: usize, leaves: bool| {
-        let own = pages[page].open_curves.iter().filter(move |c| c.leaves == leaves);
+        // Within the page, there are only those that begin behind a jump.
+        let first = layout.staves[page].first();
+        let on_edge = move |c: &&OpenCurve| leaves || first.is_none_or(|f| f.contains(&Some(c.staff)));
+        let own = pages[page]
+            .open_curves
+            .iter()
+            .filter(move |c| c.leaves == leaves)
+            .filter(on_edge);
         own.map(move |c| (line(page, c.staff), c))
     };
     let mut ends: Vec<(Option<usize>, &OpenCurve)> = half(i, false).collect();

@@ -6,6 +6,7 @@
 //! are straight, beams are thick, and of everything else that is bent only ties and slurs begin and end at notes.
 
 use crate::accidentals::AccidentalKind;
+use crate::barlines::{Barline, BarlineKind};
 use crate::components::{Component, all_components, components, pale_components};
 use crate::document::lines;
 use crate::hairpins::Hairpin;
@@ -45,7 +46,7 @@ pub struct Curve {
     pub dashed: bool,
 }
 
-/// Half of a curve at the edge of a page. The other one is on the page before or after it.
+/// Half of a curve at the edge of a page. The other one is on the page before or after it, or in front of a jump to a system.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OpenCurve {
     pub staff: usize,
@@ -1703,6 +1704,17 @@ fn half_tie(view: &CleanStaff, taken: &Taken, head: (f32, f32), edge: Option<f32
     best
 }
 
+/// Can the music before the first note of a system be elsewhere than in the system before it? So it is at the top of the page and
+/// behind a repeat or the end of a part, because second endings and codas follow a jump.
+fn behind_jump(systems: &[System], barlines: &[Barline], i: usize) -> bool {
+    let Some(before) = i.checked_sub(1) else {
+        return true;
+    };
+    let last = |staff: usize| barlines.iter().rfind(|b| b.staff == staff).map(|b| b.kind);
+    let ends = |staff: usize| matches!(last(staff), Some(BarlineKind::RepeatEnd | BarlineKind::Final));
+    systems[before].staves.clone().all(ends)
+}
+
 /// Of the short halves of ties, those that have their other half: in the line before or after, or possibly on another page.
 /// A half alone can be anything.
 fn matching(
@@ -1713,6 +1725,7 @@ fn matching(
     views: &[CleanStaff],
     chords: &[Vec<Chord>],
     heads: &[NoteHead],
+    barlines: &[Barline],
 ) -> Vec<Found> {
     let line = |staff: usize| {
         let i = systems.iter().position(|s| s.staves.contains(&staff))?;
@@ -1725,7 +1738,13 @@ fn matching(
     };
     let on_edge = |f: &Found| {
         let i = systems.iter().position(|s| s.staves.contains(&f.staff));
-        i == Some(if f.to == End::Open { systems.len() - 1 } else { 0 })
+        i.is_some_and(|i| {
+            if f.to == End::Open {
+                i + 1 == systems.len()
+            } else {
+                behind_jump(systems, barlines, i)
+            }
+        })
     };
     let end = |f: &Found| if f.to == End::Open { f.from } else { f.to };
     let ends_at = |f: &Found, step: i32| {
@@ -1743,7 +1762,7 @@ fn matching(
             || found.iter().any(same)
     };
     let has_other = |(f, h): &(Found, usize)| {
-        let Some(staff) = other_staff(f) else {
+        let Some(staff) = other_staff(f).filter(|_| !on_edge(f)) else {
             return on_edge(f);
         };
         let step = heads[*h].step;
@@ -2070,7 +2089,16 @@ pub fn detect_curves(
         }
     }
     let lines = lines(systems, &known.clefs, heads);
-    found.extend(matching(halves, &found, systems, &lines, views, &all, heads));
+    found.extend(matching(
+        halves,
+        &found,
+        systems,
+        &lines,
+        views,
+        &all,
+        heads,
+        &known.barlines,
+    ));
     // Short dashed curves are only certain if the page has longer ones.
     if dashed.iter().filter(|d| d.1).count() < 2 {
         dashed.retain(|d| d.1);
@@ -2105,7 +2133,7 @@ pub fn detect_curves(
         let same = |k: &Found| k.staff == t.staff && overlap(&k.arc, &t.arc, views[t.staff].spacing);
         !kept.iter().any(same)
     });
-    let (mut out, open) = finish(views, systems, &lines, heads, &all, kept, known.old);
+    let (mut out, open) = finish(views, systems, &lines, heads, &all, kept, &known.barlines, known.old);
     for tie in lined {
         // The outer notes come first, unless they are tied already.
         let used = |&(a, b): &(usize, usize)| out.iter().any(|c| c.from == a && c.to == b && c.kind == CurveKind::Tie);
@@ -2871,6 +2899,7 @@ fn finish(
     heads: &[NoteHead],
     chords: &[Vec<Chord>],
     found: Vec<Found>,
+    barlines: &[Barline],
     old: bool,
 ) -> (Vec<Curve>, Vec<OpenCurve>) {
     /// Shorter open curves written by hand are dots of letters.
@@ -2968,12 +2997,11 @@ fn finish(
             halves.extend(half(&a, true));
         }
     }
-    let first = systems.first().map_or(0..0, |s| s.staves.clone());
-    halves.extend(
-        ends.iter()
-            .filter(|f| first.contains(&f.staff))
-            .filter_map(|f| half(f, false)),
-    );
+    let can_begin = |f: &Found| {
+        let i = systems.iter().position(|y| y.staves.contains(&f.staff));
+        i.is_some_and(|i| behind_jump(systems, barlines, i))
+    };
+    halves.extend(ends.iter().filter(|f| can_begin(f)).filter_map(|f| half(f, false)));
     let page = |f: &Found| on_page(&views[f.staff], &f.arc);
     let mut out = Vec::new();
     for (a, b) in pairs {
@@ -3287,6 +3315,29 @@ mod tests {
         let found = long_open_ties(&views[0], &taken, 0, &chords, &heads);
         assert_eq!(found.len(), 1);
         assert!(!found[0].0.above && found[0].0.to == End::Open);
+    }
+
+    #[test]
+    fn music_before_a_system_can_be_elsewhere() {
+        use crate::corrections::Joint;
+        let joints = [Joint::System, Joint::Separate, Joint::System];
+        let systems = System::from_joints(&joints);
+        let bar = |staff: usize, x: f32, kind: BarlineKind| Barline {
+            staff,
+            x,
+            y: 0.0,
+            kind,
+            u0: x,
+            u1: x,
+        };
+        let mut bars = vec![
+            bar(0, 500.0, BarlineKind::RepeatEnd),
+            bar(0, 900.0, BarlineKind::RepeatEnd),
+            bar(1, 900.0, BarlineKind::RepeatEnd),
+        ];
+        assert!(behind_jump(&systems, &[], 0) && behind_jump(&systems, &bars, 1));
+        bars[1].kind = BarlineKind::Single;
+        assert!(!behind_jump(&systems, &bars, 1));
     }
 
     #[test]
