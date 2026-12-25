@@ -56,6 +56,8 @@ const MIN_SMALL: f32 = 0.585;
 const MIN_COARSE: f32 = 0.68;
 /// A clef takes up at least this much of the start of the line.
 const CLEF_WIDTH: f32 = 2.6;
+/// The same for a mark with an s or a z: so many letters explain other blurred ink as well.
+const MIN_WITH_S: f32 = 0.7;
 /// The same for an "ff" of a book font in one piece and for two letters
 const MIN_LIGATURE: f32 = 0.7;
 const MIN_PAIR: f32 = 0.64;
@@ -860,6 +862,7 @@ fn best_mark(hits: &[Hit], blob: &Blob, s: f32, inside: bool) -> Option<(String,
                     "f" if slanted && inside => MIN_INSIDE,
                     "f" if slanted => MIN_SLANTED,
                     "p" | "f" => MIN_SINGLE,
+                    m if m.contains(['s', 'z']) => MIN_WITH_S,
                     "ff" if g.len() == 1 => MIN_LIGATURE,
                     // Beside an f, an "a" is similar to a second one, but not as much.
                     "ff" if g[0].text && g.iter().all(|l| l.score >= MIN_PAIR) => MIN_PAIR,
