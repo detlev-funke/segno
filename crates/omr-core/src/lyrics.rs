@@ -698,7 +698,7 @@ impl Chunk {
             let (top, bottom) = (baseline - p.y0 as f32, baseline - p.y1 as f32);
             (1.1 * x..1.8 * x).contains(&top)
                 && bottom > 0.6 * x
-                && p.height() > 0.35 * x
+                && p.height() > 0.3 * x
                 && p.width() < 0.6 * x
                 && alone(p)
         };
@@ -2135,6 +2135,9 @@ mod tests {
         assert_eq!(read("’Tis", &[mark, tall, tall, letter]), "’Tis");
         // A speck beside a whole word
         assert_eq!(read("the", &[mark, tall, tall, letter]), "the");
+        // A small one, and the dot of a letter
+        assert_eq!(read("an", &[letter, letter, (30, 23)]), "an’");
+        assert_eq!(read("an", &[letter, letter, (30, 25)]), "an");
         // A letter, a comma and a hyphen
         assert_eq!(read("an", &[letter, letter]), "an");
         assert_eq!(read("an", &[letter, letter, (4, -6)]), "an");
