@@ -73,7 +73,7 @@ Goal: recognize printed sheet music directly in the browser and in an app, **wit
 - Searched last, because all other symbols are known by then and can be masked
 - Ties: a flat arch between two neighboring heads of the same pitch, compared with a template
 - Slurs: thin strokes that follow a parabola, continued across the staff lines, then connected to the closest chords
-- At the end of a line, both halves are joined
+- At the end of a line, both halves are joined. Very short halves only count if the other one is there, too
 
 ### 10. Chord symbols
 - Ink above a system with small gaps is a candidate. It is read as a whole with the letters of a few fonts, but only as
@@ -87,6 +87,9 @@ Goal: recognize printed sheet music directly in the browser and in an app, **wit
 - Searched when the notes are known: small shapes that stand alone, directly above or below a head or the end of its stem
 - The shape alone is not enough: dots of an i, hyphens, single letters, ledger lines and the dots of dotted notes have to
   be told apart by what is around them
+- Trills: the letters "tr" above a note, compared with a template, without other letters beside them
+- Tremolos: two to four thick strokes between two notes without stems. Both notes have the shape of the time that they take
+  together
 
 ### 12. Tempo and expression
 - Last, on the paper that no other symbol needs: words above and below the staves are compared with a list of the usual terms
