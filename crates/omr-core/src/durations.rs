@@ -308,6 +308,10 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                 }
             }
         }
+        for (h, value) in shared_flags(heads, i, s).into_iter().filter(|_| !old) {
+            others[h].retain(|o| o.0 != value);
+            others[h].push((value, 1));
+        }
         // Most often a short beam belongs to a dotted neighbor.
         let dotted = |k: usize| {
             stems
@@ -411,6 +415,18 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
     for (k, dots) in rest_dots {
         known.rests[k].dots = dots;
     }
+}
+
+/// Quarters whose head has a flag in the other voice, with the value there. A flag that ends at the head is hard to see, but
+/// most often both voices have the same value.
+fn shared_flags(heads: &[NoteHead], staff: usize, s: f32) -> Vec<(usize, u32)> {
+    let own = |h: &&NoteHead| h.staff == staff;
+    let flagged = |h: &NoteHead| {
+        let mut others = heads.iter().filter(own).filter(|o| o.value >= 8 && !o.beam);
+        others.find(|o| unison(o, h, s)).map(|o| o.value)
+    };
+    let quarters = heads.iter().enumerate().filter(|(_, h)| own(h) && h.value == 4);
+    quarters.filter_map(|(k, h)| Some((k, flagged(h)?))).collect()
 }
 
 /// What counts as a dot.
@@ -1697,5 +1713,32 @@ impl Marks<'_> {
             next.extend([(dx - 1, dy), (dx + 1, dy), (dx, dy - 1), (dx, dy + 1)]);
         }
         sides[0] != sides[1]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drawing::{Drawing, SPACING};
+    use crate::heads::detect_heads;
+
+    #[test]
+    fn voices_with_one_head_share_the_flag() {
+        let mut page = Drawing::staff();
+        page.head(700.0, -3, 1.0);
+        page.stem(700.0, -3, 1.0, page.y(4));
+        let found = detect_heads(&page.views(), &Known::default());
+        let note = |stem: StemDirection, value: u32, beam: bool| NoteHead {
+            stem: Some(stem),
+            value,
+            beam,
+            ..found[0].clone()
+        };
+        let (up, down) = (StemDirection::Up, StemDirection::Down);
+        let shared = |upper: NoteHead| shared_flags(&[upper, note(down, 4, false)], 0, SPACING);
+        assert_eq!(shared(note(up, 8, false)), [(1, 8)]);
+        // A beam belongs to one voice only.
+        assert_eq!(shared(note(up, 8, true)), []);
+        assert_eq!(shared(note(up, 2, false)), []);
     }
 }
