@@ -97,7 +97,7 @@ struct Place {
 
 /// Searches all staves. Pages written by hand are left out.
 pub(crate) fn detect_articulations(views: &[CleanStaff], heads: &[NoteHead], known: &Known) -> Vec<Articulation> {
-    let mut out: Vec<Articulation> = Vec::new();
+    let mut out: Vec<(f32, Articulation)> = Vec::new();
     for (i, view) in views.iter().enumerate().filter(|(_, v)| !v.written) {
         let s = view.spacing;
         let all = all_components(view);
@@ -106,7 +106,7 @@ pub(crate) fn detect_articulations(views: &[CleanStaff], heads: &[NoteHead], kno
         let mut used = vec![false; marks.len()];
         for place in places(view, i, heads, &known.rests) {
             for above in [true, false] {
-                for k in stack(&place, &marks, above, s) {
+                for (k, distance) in stack(&place, &marks, above, s) {
                     if std::mem::replace(&mut used[k], true) {
                         continue;
                     }
@@ -116,7 +116,7 @@ pub(crate) fn detect_articulations(views: &[CleanStaff], heads: &[NoteHead], kno
                     let zoom = view.staff.spacing_at(x) / s;
                     let middles = [Some(place.x), place.tip.map(|t| t.0)].into_iter().flatten();
                     let off = middles.map(|m| (marks[k].center().0 - m).abs() / (BESIDE * s));
-                    out.push(Articulation {
+                    let found = Articulation {
                         staff: i,
                         kind: marks[k].kind,
                         x,
@@ -128,16 +128,16 @@ pub(crate) fn detect_articulations(views: &[CleanStaff], heads: &[NoteHead], kno
                         rest: place.rest,
                         score: 1.0 - off.fold(1.0, f32::min),
                         manual: false,
-                    });
+                    };
+                    out.push((distance, found));
                 }
             }
         }
     }
-    // Between two staves, the nearer one wins.
-    let far = |a: &Articulation| (a.y - views[a.staff].staff.center_y(a.x)).abs();
-    out.sort_by(|a, b| far(a).total_cmp(&far(b)));
+    // Between two staves, the nearer note wins: on ledger lines it can be far from its staff.
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut kept: Vec<Articulation> = Vec::new();
-    for a in out {
+    for (_, a) in out {
         if !kept.iter().any(|k| k.contains(a.x, a.y)) {
             kept.push(a);
         }
@@ -177,8 +177,8 @@ fn with_torn_accents(mut all: Vec<Component>, s: f32) -> Vec<Component> {
     all
 }
 
-/// Marks that belong to a note, from the inside to the outside.
-fn stack(place: &Place, marks: &[Mark], above: bool, s: f32) -> Vec<usize> {
+/// Marks that belong to a note, from the inside to the outside, with the distance to the note or its stem.
+fn stack(place: &Place, marks: &[Mark], above: bool, s: f32) -> Vec<(usize, f32)> {
     let side = if above { -1.0 } else { 1.0 };
     let toward_stem = match place.stem {
         Some(StemDirection::Up) => above,
@@ -190,6 +190,7 @@ fn stack(place: &Place, marks: &[Mark], above: bool, s: f32) -> Vec<usize> {
         Some(tip) if toward_stem => tip.1,
         _ => head,
     };
+    let note = from;
     let fits = |m: &Mark| {
         // The dots of small rests are no staccato dots.
         if place.rest.is_some() && m.kind != ArticulationKind::Fermata {
@@ -234,7 +235,7 @@ fn stack(place: &Place, marks: &[Mark], above: bool, s: f32) -> Vec<usize> {
         // The next one stands further outwards than both.
         let y = marks[k].center().1;
         from = if side * (y - from) > 0.0 { y } else { from };
-        out.push(k);
+        out.push((k, side * (y - note) / s));
     }
     out
 }
@@ -433,7 +434,11 @@ fn kind(c: &Component, s: f32) -> Option<(ArticulationKind, Option<bool>)> {
     if is_dot(c, s) {
         return Some((ArticulationKind::Staccato, None));
     }
-    if (0.85..1.8).contains(&w) && h < 0.4 && w >= 3.5 * h && c.filled() >= 0.6 {
+    // Single pixels at its edge make a rough one higher.
+    let thickness = c.filled() * h;
+    if (0.85..1.8).contains(&w)
+        && (h < 0.4 && w >= 3.5 * h && c.filled() >= 0.6 || h < 0.45 && w >= 4.0 * thickness && c.filled() >= 0.55)
+    {
         return Some((ArticulationKind::Tenuto, None));
     }
     // Extent of the ink in a part of the columns or rows, 0..1 of the box
