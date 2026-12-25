@@ -18,6 +18,47 @@ const MAX_BEAMS: usize = 4;
 const LIKELY: f32 = 0.15;
 const POSSIBLE: f32 = 0.03;
 
+/// Where a beam is bent, or a stem is broken, the beam looks like flags. Joins notes that are connected by ink, once their
+/// values are certain.
+pub fn join_beams(staves: &[CleanStaff], barlines: &[Barline], old: bool, heads: &mut [NoteHead]) {
+    const MAX_LENGTH: f32 = 8.0;
+    for (i, staff) in staves.iter().enumerate() {
+        let bars: Vec<&Barline> = barlines.iter().filter(|b| b.staff == i).collect();
+        let mut stems = stems(staff, i, heads);
+        stems.retain(|t| t.heads.iter().all(|&h| heads[h].value >= 8 && heads[h].grace.is_none()));
+        let s = staff.spacing;
+        let next = |k: usize| (k + 1..stems.len()).find(|&n| stems[k].may_share_beam(&stems[n], s));
+        let apart = |(a, b): &(usize, usize)| {
+            let (left, right) = (stems[*a].x, stems[*b].x);
+            let by_hand = [a, b].iter().any(|k| stems[**k].heads.iter().any(|&h| heads[h].manual));
+            let crosses = bars.iter().any(|m| m.u0 > left && m.u1 < right);
+            !by_hand && !crosses && right - left <= MAX_LENGTH * s && !stems[*a].heads.iter().any(|&h| heads[h].beam)
+        };
+        let pairs: Vec<(usize, usize)> = (0..stems.len())
+            .filter_map(|k| Some((k, next(k)?)))
+            .filter(apart)
+            .collect();
+        if pairs.is_empty() {
+            continue;
+        }
+        let marks = Marks {
+            staff,
+            bars: &bars,
+            old,
+            coarse: staff.staff.spacing_at((staff.staff.x0 + staff.staff.x1) / 2.0) < COARSE,
+        };
+        let found = marks.beams(&stems);
+        for (a, b) in pairs {
+            let count = [a, b].map(|k| heads[stems[k].heads[0]].value.ilog2() - 2);
+            let count = count[0].max(count[1]);
+            let joined = |from: usize, to: usize| marks.is_joined(&stems[from], found[from].at, &stems[to], count);
+            if joined(a, b) || joined(b, a) {
+                stems[a].heads.iter().for_each(|&h| heads[h].beam = true);
+            }
+        }
+    }
+}
+
 /// Sets `value`, `dots` and `beam` of the heads and `dots` of the rests, except for those set by hand.
 pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [NoteHead]) {
     let mut rest_dots = Vec::new();
@@ -471,6 +512,8 @@ struct Beams {
     count: u32,
     /// Number without the short extra beams, which are easy to mistake.
     doubt: Option<u32>,
+    /// Row of the outermost one at the stem
+    at: Option<f32>,
     /// Is there a beam to the next stem?
     next: bool,
     /// It may be a slur.
@@ -739,6 +782,7 @@ impl Marks<'_> {
                 count += 1;
             }
             out[i].count = count;
+            out[i].at = (count > 0).then_some(stem.tip + stem.sign * start);
             out[i].doubt = Some(left.max(right)).filter(|&n| n < count);
         }
         out
@@ -783,6 +827,62 @@ impl Marks<'_> {
             if bend > MIN_BEND * s && g.iter().all(|&k| sides[k].iter().all(|b| b.0 < 2)) {
                 g.iter().for_each(|&k| out[k].bow = true);
             }
+        }
+    }
+
+    /// Is there ink of a beam all the way from a stem, where it is at `y`, to another one? `count`: number of beams there
+    fn is_joined(&self, from: &Stem, y: Option<f32>, to: &Stem, count: u32) -> bool {
+        /// Rows with ink outside of the staff lines in nearly every column, and in half of them
+        const MIN_ROWS: f32 = 0.08;
+        const MIN_USUAL: f32 = 0.13;
+        /// The thick staff lines of old prints reach a little beyond their rows.
+        const MIN_OLD: f32 = 0.18;
+        const MAX_ROWS: f32 = 0.45;
+        const MIN_SHARE: f32 = 0.85;
+        /// How far the end of the stem can be from the beam, towards the head and beyond it
+        const REACH: std::ops::Range<f32> = -0.5..1.9;
+        let (s, cover) = (self.staff.spacing, &self.staff.cover);
+        let side = (to.x - from.x).signum();
+        // Several beams can touch the same staff line.
+        let max_rows = (BEAM + MAX_ROWS + (count - 1) as f32 * BEAM_DISTANCE) * s;
+        // Ink that touches a row. Nothing is known about the rows of the staff lines, so they only connect the others.
+        let run = |x: i32, y: f32| -> Option<(f32, f32)> {
+            let inside = |y: i32| x >= 0 && (x as usize) < cover.width() && y >= 0 && (y as usize) < cover.height();
+            let known = |y: i32| cover.known(y as usize);
+            let dark = |y: i32| inside(y) && (!known(y) || cover.at(x as usize, y as usize) >= DARK);
+            let start = [0, 1, -1, 2, -2, 3, -3]
+                .iter()
+                .map(|d| y as i32 + d)
+                .find(|&y| dark(y))?;
+            let up = (0..).map(|d| start - d).take_while(|&y| dark(y));
+            let down = (1..).map(|d| start + d).take_while(|&y| dark(y));
+            let (mut n, mut sum) = (0.0, 0.0);
+            for y in up.chain(down) {
+                if known(y) {
+                    (n, sum) = (n + 1.0, sum + y as f32);
+                }
+            }
+            (n > 0.0).then(|| (n, sum / n))
+        };
+        let follow = |start: f32| {
+            let (mut y, mut good, mut usual) = (start, 0, 0);
+            let n = ((to.x - from.x).abs() - 0.4 * s) as i32;
+            for d in 0..n {
+                let x = from.x + side * (0.2 * s + d as f32);
+                if let Some((rows, middle)) = run(x as i32, y).filter(|r| r.0 <= max_rows) {
+                    good += (rows >= MIN_ROWS * s) as i32;
+                    usual += (rows >= if self.old { MIN_OLD } else { MIN_USUAL } * s) as i32;
+                    y += (middle - y).clamp(-1.0, 1.0);
+                }
+            }
+            let gap = from.sign * (to.tip - y);
+            let fits = good as f32 >= MIN_SHARE * n as f32 && 2 * usual >= n && REACH.contains(&(gap / s));
+            fits && from.sign * (to.head - y) > 1.2 * s
+        };
+        let near = |y: f32| [0.0, 0.15, -0.15, 0.3, -0.3].into_iter().map(move |d| y + d * s);
+        match y {
+            Some(y) => near(y).any(follow),
+            None => near(from.tip + from.sign * 0.3 * s).any(follow),
         }
     }
 

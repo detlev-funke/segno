@@ -50,7 +50,7 @@ pub(crate) fn mark_graces(views: &[CleanStaff], heads: &mut [NoteHead], accident
             })
             .map(|&k| heads[k].measure)
             .collect();
-        let mut found: Vec<(usize, Grace, Option<u32>)> = Vec::new();
+        let mut found: Vec<(usize, Grace, Option<u32>, bool)> = Vec::new();
         let mut rest = own.as_slice();
         while let Some(start) = rest.iter().position(|&k| small(&heads[k])) {
             rest = &rest[start..];
@@ -97,11 +97,11 @@ pub(crate) fn mark_graces(views: &[CleanStaff], heads: &mut [NoteHead], accident
                 let mut values: Vec<u32> = group.iter().map(|&k| heads[k].value).collect();
                 values.sort_unstable();
                 let usual = (old || view.is_coarse() && count > 2).then(|| values[count / 2]);
-                found.extend(group.iter().map(|&k| (k, grace, usual)));
+                found.extend(group.iter().map(|&k| (k, grace, usual, k != group[count - 1])));
             }
         }
         // Those that were set by hand stay what they are.
-        for (k, grace, usual) in found {
+        for (k, grace, usual, leads_on) in found {
             if !heads[k].manual {
                 heads[k].grace = Some(grace);
                 heads[k].dots = 0;
@@ -110,6 +110,8 @@ pub(crate) fn mark_graces(views: &[CleanStaff], heads: &mut [NoteHead], accident
                 if grace == Grace::Slash {
                     heads[k].value = 8;
                 }
+                // The beam above belongs to the main notes.
+                heads[k].beam &= leads_on;
             }
         }
     }

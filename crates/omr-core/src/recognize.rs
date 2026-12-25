@@ -14,7 +14,7 @@ use crate::chords::{ChordSymbol, detect_chords};
 use crate::corrections::{self, Change, Corrections, StaffFrame, Titles};
 use crate::cross_staff::cross_staves;
 use crate::curves::{Curve, CurveKind, OpenCurve, detect_curves};
-use crate::durations::detect_durations;
+use crate::durations::{detect_durations, join_beams};
 use crate::dynamics::{Dynamic, detect_dynamics};
 use crate::endings::Ending;
 use crate::faint::find_staves;
@@ -459,6 +459,7 @@ impl Recognizer {
             printed,
             lengths,
         );
+        join_beams(views, &known.barlines, old, &mut heads);
         known.rests.retain(|r| !r.doubtful);
         known
             .rests

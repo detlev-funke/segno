@@ -63,7 +63,7 @@ pub use corrections::Corrections;
 pub use curves::{Curve, CurveKind, OpenCurve, detect_curves};
 pub use dewarp::{DewarpOptions, StaffImage, dewarp};
 pub use document::{document_to_musicxml, instruments, to_musicxml};
-pub use durations::detect_durations;
+pub use durations::{detect_durations, join_beams};
 pub use dynamics::{Dynamic, detect_dynamics};
 pub use endings::Ending;
 pub use faint::{find_staves, turned, turns};
