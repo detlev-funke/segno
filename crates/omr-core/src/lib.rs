@@ -39,6 +39,7 @@ pub mod lyrics;
 mod margin;
 pub mod musicxml;
 mod octaves;
+mod ornaments;
 mod reading;
 pub mod recognize;
 mod repeats;

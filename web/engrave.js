@@ -24,7 +24,7 @@ function condensed(mei) {
 onmessage = async ({ data: { id, musicxml } }) => {
   try {
     const tk = await toolkit;
-    tk.setOptions({ breaks: 'encoded', condense: 'none', pageWidth: 2100, pageHeight: 60000, adjustPageHeight: true, scale: 100, header: 'auto', footer: 'none', svgViewBox: true, svgAdditionalAttribute: ['arpeg@plist', 'slur@startid', 'slur@endid', 'tie@startid', 'tie@endid', 'verse@n', 'harm@staff', 'harm@tstamp', 'dir@staff', 'dir@tstamp', 'artic@artic', 'fermata@startid'] });
+    tk.setOptions({ breaks: 'encoded', condense: 'none', pageWidth: 2100, pageHeight: 60000, adjustPageHeight: true, scale: 100, header: 'auto', footer: 'none', svgViewBox: true, svgAdditionalAttribute: ['arpeg@plist', 'slur@startid', 'slur@endid', 'tie@startid', 'tie@endid', 'verse@n', 'harm@staff', 'harm@tstamp', 'dir@staff', 'dir@tstamp', 'artic@artic', 'fermata@startid', 'trill@startid'] });
     // Verovio prints added notes of a chord symbol even if they are hidden because its text contains them.
     if (!tk.loadData(musicxml.replace(/<degree print-object="no">.*?<\/degree>/g, ''))) throw new Error('Verovio could not read the notes');
     if (/<staff-details [^>]*print-object="no"/.test(musicxml)) {

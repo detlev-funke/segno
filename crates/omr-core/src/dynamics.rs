@@ -7,6 +7,7 @@ use crate::binarize::BinaryImage;
 use crate::components::{Component, components};
 use crate::dewarp::DewarpOptions;
 use crate::glyphs;
+use crate::heads::NoteHead;
 use crate::symbols::{CleanStaff, Cover, Span};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -33,7 +34,7 @@ impl Dynamic {
     }
 }
 
-const MARKS: [&str; 8] = ["p", "pp", "ppp", "mp", "mf", "f", "ff", "fff"];
+const MARKS: [&str; 11] = ["p", "pp", "ppp", "mp", "mf", "f", "ff", "fff", "sf", "sfz", "sffz"];
 const SIZES: [f32; 7] = [0.8, 0.88, 0.96, 1.05, 1.15, 1.25, 1.35];
 /// Minimum quality of a single letter and of a whole mark.
 const MIN_LETTER: f32 = 0.45;
@@ -55,14 +56,26 @@ const MIN_SMALL: f32 = 0.585;
 const MIN_COARSE: f32 = 0.68;
 /// A clef takes up at least this much of the start of the line.
 const CLEF_WIDTH: f32 = 2.6;
+/// The same for an "ff" of a book font in one piece and for two letters
+const MIN_LIGATURE: f32 = 0.7;
+const MIN_PAIR: f32 = 0.64;
+/// An f of a book font is tall. Flags, words and heads are not.
+const MIN_TEXT_HEIGHT: f32 = 2.0;
+/// Width of the shortest mark with an s, in staff spacings
+const MIN_SFORZATO: f32 = 2.4;
 /// Stands for something that only looks like a mark.
 const NO_MARK: &str = "";
 /// No heads look that much like letters.
 const CLEAR: f32 = 0.75;
 
+/// Stands for an "ff" whose letters are one piece of type.
+const LIGATURE: char = '\u{fb00}';
+
 /// Letter shape in one size, relative to its center.
 struct Letter {
     name: char,
+    /// From an italic book font
+    text: bool,
     size: f32,
     half: (f32, f32),
     ink: Vec<Span>,
@@ -87,6 +100,7 @@ impl Letter {
         let boxed = |x: f32, y: f32| x.abs() <= half.0 + margin && y.abs() <= half.1 + margin;
         Self {
             name,
+            text: false,
             size,
             half,
             ink: crate::symbols::spans(reach, |x, y| around.iter().all(|a| at(x + a.0, y + a.1))),
@@ -100,6 +114,7 @@ impl Letter {
 #[derive(Clone, Copy, Debug)]
 struct Hit {
     name: char,
+    text: bool,
     size: f32,
     x: f32,
     y: f32,
@@ -108,11 +123,26 @@ struct Hit {
 }
 
 fn letters() -> Vec<Letter> {
-    let in_size = |&size: &f32| {
-        [('p', &glyphs::P[..]), ('m', &glyphs::M[..]), ('f', &glyphs::F[..])]
-            .map(|(name, rows)| Letter::new(name, rows, size, DewarpOptions::default().spacing))
+    /// Smaller letters of a book font are those of words.
+    const MIN_TEXT: f32 = 0.95;
+    let music = [('p', &glyphs::P[..]), ('m', &glyphs::M[..]), ('f', &glyphs::F[..])];
+    // Many prints have the marks in an italic book font.
+    let text = [
+        ('f', &glyphs::TEXT_F[..]),
+        (LIGATURE, &glyphs::TEXT_FF[..]),
+        ('s', &glyphs::TEXT_S[..]),
+        ('z', &glyphs::TEXT_Z[..]),
+    ];
+    let in_size = |size: f32| {
+        let own = music
+            .into_iter()
+            .chain(text.into_iter().filter(move |_| size >= MIN_TEXT));
+        own.enumerate().map(move |(i, (name, rows))| Letter {
+            text: i >= music.len(),
+            ..Letter::new(name, rows, size, DewarpOptions::default().spacing)
+        })
     };
-    SIZES.iter().flat_map(in_size).collect()
+    SIZES.into_iter().flat_map(in_size).collect()
 }
 
 /// Where to look for marks
@@ -185,6 +215,19 @@ pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>
 pub(crate) fn detect_inside(staff: &CleanStaff, index: usize, taken: &[[f32; 4]]) -> Vec<Dynamic> {
     let rest = staff.without(taken);
     on_staff(&rest, &rest.ink, &letters(), index, Search::Inside)
+}
+
+/// In the staff, two flags at the end of a stem have the shape of an f.
+pub(crate) fn is_flag(mark: &Dynamic, heads: &[NoteHead], view: &CleanStaff) -> bool {
+    const REACH: f32 = 0.4;
+    let reach = REACH * view.staff.spacing_at(mark.x);
+    let at_end = |h: &NoteHead| {
+        let end = h.tip.map(|t| view.geometry.to_page(t.0, t.1));
+        end.is_some_and(|(x, y)| {
+            (x - mark.x).abs() < mark.half_width + reach && (y - mark.y).abs() < mark.half_height + reach
+        })
+    };
+    mark.mark == "f" && heads.iter().any(|h| h.staff == mark.staff && at_end(h))
 }
 
 /// Marks written by hand with a circle around them. Their letters vary too much for a comparison with fixed shapes:
@@ -396,7 +439,18 @@ fn on_staff(staff: &CleanStaff, ink: &BinaryImage, letters: &[Letter], index: us
         if (blob.x0 + blob.x1) / 2.0 < (DewarpOptions::default().margin_x + CLEF_WIDTH) * s {
             return None;
         }
-        let hits: Vec<Hit> = letters.iter().flat_map(|l| find(&staff.cover, blob, l, s)).collect();
+        let fitting = |rare: bool| {
+            let own = letters.iter().filter(move |l| matches!(l.name, 's' | 'z') == rare);
+            // In the staff, an f alone is certain at most.
+            let inside = search == Search::Inside;
+            let own = own.filter(move |l| !l.text || h >= MIN_TEXT_HEIGHT && (!inside || l.name == 'f'));
+            own.flat_map(|l| find(&staff.cover, blob, l, s))
+        };
+        let mut hits: Vec<Hit> = fitting(false).collect();
+        // They only stand beside an f.
+        if w >= MIN_SFORZATO && hits.iter().any(|h| h.name == 'f' && h.score >= MIN_MARK) {
+            hits.extend(fitting(true));
+        }
         let (mark, score) = best_mark(&hits, blob, s, search == Search::Inside)?;
         // In the staff, only two letters are certain: flags and rests can look like one.
         if mark == "p" && (search == Search::Inside || is_abbreviation(blob, &all, s)) {
@@ -437,7 +491,14 @@ fn on_staff(staff: &CleanStaff, ink: &BinaryImage, letters: &[Letter], index: us
             let mut mark = own[0].clone();
             own[1..n].iter().for_each(|b| mark.add(b));
             let lone = own.len() == n + 1 && accent(own[n]);
-            let clear = |d: &Dynamic| d.score >= MIN_SINGLE || lone && is_slanted(&mark, s, false);
+            let clear = |d: &Dynamic| {
+                let min = if lone && d.mark.len() > 1 {
+                    MIN_TOUCHING
+                } else {
+                    MIN_SINGLE
+                };
+                d.score >= min || lone && is_slanted(&mark, s, false)
+            };
             // Only a p alone looks like the first letter of a word.
             let sure = |d: &Dynamic| d.mark.ends_with('f') && (d.mark.len() > 1 || lone) || d.mark == "mp";
             read(&mark).filter(|d| clear(d) && sure(d))
@@ -468,11 +529,95 @@ impl Blob {
 
 /// Connected ink outside the staff (or inside of it), without specks and long symbols.
 fn blobs(staff: &CleanStaff, img: &BinaryImage, inside: bool) -> Vec<Blob> {
+    /// Largest size of a mark, in staff spacings
+    const SIZE: (f32, f32) = (6.5, 4.2);
+    /// The same with a slur that touches it
+    const MAX_HEIGHT: f32 = 6.0;
     let s = staff.spacing;
-    let (w, h) = (img.width(), img.height());
     // A head on the outermost line with its stem looks like a p.
     let margin = 0.8 * s;
     let (top, bottom) = (staff.step_y(4) - margin, staff.step_y(-4) + margin);
+    // Letters may touch the staff, but not lie on it.
+    let placed = |b: &Blob| {
+        let middle = (b.y0 + b.y1) / 2.0;
+        b.pixels.len() as f32 >= 0.05 * s * s && (top..=bottom).contains(&middle) == inside
+    };
+    let small = |b: &Blob| b.x1 - b.x0 < SIZE.0 * s && b.y1 - b.y0 < SIZE.1 * s;
+    let (mut out, large): (Vec<Blob>, Vec<Blob>) = pieces(img).into_iter().filter(placed).partition(small);
+    if inside {
+        return out;
+    }
+    let mut rest = BinaryImage::from_fn(img.width(), img.height(), |_, _| false);
+    let mut is_empty = true;
+    for blob in large.iter().filter(|b| b.y1 - b.y0 < MAX_HEIGHT * s) {
+        let others = without_curves(blob, s);
+        is_empty &= others.is_empty();
+        others.iter().for_each(|&(x, y)| rest.set(x as usize, y as usize, true));
+    }
+    if !is_empty {
+        out.extend(pieces(&rest).into_iter().filter(|b| placed(b) && small(b)));
+    }
+    out
+}
+
+/// The ink of a large blob without long thin lines, if there are any: a slur can touch a mark.
+fn without_curves(blob: &Blob, s: f32) -> Vec<(u32, u32)> {
+    const THICKNESS: f32 = 0.42;
+    const LENGTH: f32 = 2.5;
+    const GAP: f32 = 2.0;
+    let (w, h) = ((blob.x1 - blob.x0) as usize, (blob.y1 - blob.y0) as usize);
+    let place = |&(x, y): &(u32, u32)| (x as usize - blob.x0 as usize, y as usize - blob.y0 as usize);
+    let mut ink = BinaryImage::from_fn(w, h, |_, _| false);
+    blob.pixels.iter().map(place).for_each(|(x, y)| ink.set(x, y, true));
+    let mut thin = BinaryImage::from_fn(w, h, |_, _| false);
+    for x in 0..w {
+        let mut y = 0;
+        while y < h {
+            let start = y;
+            while y < h && ink.get(x, y) {
+                y += 1;
+            }
+            if y > start && (y - start) as f32 <= THICKNESS * s {
+                (start..y).for_each(|y| thin.set(x, y, true));
+            }
+            y += 1;
+        }
+    }
+    let long: Vec<Blob> = pieces(&thin)
+        .into_iter()
+        .filter(|b| b.x1 - b.x0 >= LENGTH * s)
+        .collect();
+    if long.is_empty() {
+        return Vec::new();
+    }
+    let lines = long.iter().flat_map(|b| &b.pixels);
+    lines.for_each(|&(x, y)| ink.set(x as usize, y as usize, false));
+    // The line goes on where the letters touch it.
+    let edge = |b: &Blob, x: f32| {
+        let own = b.pixels.iter().filter(|p| p.0 as f32 == x).map(|p| p.1 as f32);
+        own.fold((f32::MAX, 0.0f32), |a, y| (a.0.min(y), a.1.max(y)))
+    };
+    for a in &long {
+        for b in long.iter().filter(|b| b.x0 >= a.x1 && b.x0 - a.x1 < GAP * s) {
+            let (from, to) = (edge(a, a.x1 - 1.0), edge(b, b.x0));
+            for x in a.x1 as usize..b.x0 as usize {
+                let t = (x as f32 - a.x1 + 1.0) / (b.x0 - a.x1 + 1.0);
+                let (top, bottom) = (from.0 + t * (to.0 - from.0), from.1 + t * (to.1 - from.1));
+                let rows = (top.max(1.0) - 1.0) as usize..=(bottom as usize + 1).min(h - 1);
+                rows.for_each(|y| ink.set(x, y, false));
+            }
+        }
+    }
+    let kept = blob.pixels.iter().filter(|p| {
+        let (x, y) = place(p);
+        ink.get(x, y)
+    });
+    kept.copied().collect()
+}
+
+/// All connected ink
+fn pieces(img: &BinaryImage) -> Vec<Blob> {
+    let (w, h) = (img.width(), img.height());
     let mut seen = vec![false; w * h];
     let mut stack = Vec::new();
     let mut out = Vec::new();
@@ -498,22 +643,13 @@ fn blobs(staff: &CleanStaff, img: &BinaryImage, inside: bool) -> Vec<Blob> {
                 }
             }
         }
-        // Letters may touch the staff, but not lie on it.
-        let middle = (y0 + y1) as f32 / 2.0;
-        let size = |a: usize, b: usize| (b - a) as f32 / s;
-        if pixels.len() as f32 >= 0.05 * s * s
-            && size(x0, x1) < 6.5
-            && size(y0, y1) < 4.2
-            && (top..=bottom).contains(&middle) == inside
-        {
-            out.push(Blob {
-                x0: x0 as f32,
-                y0: y0 as f32,
-                x1: x1 as f32,
-                y1: y1 as f32,
-                pixels,
-            });
-        }
+        out.push(Blob {
+            x0: x0 as f32,
+            y0: y0 as f32,
+            x1: x1 as f32,
+            y1: y1 as f32,
+            pixels,
+        });
     }
     out
 }
@@ -538,6 +674,27 @@ fn clusters(mut blobs: Vec<Blob>, s: f32) -> Vec<Blob> {
         }
     }
     blobs
+}
+
+/// Best place in an area (left, top, right, bottom) where a shape fits: its box and the quality.
+pub(crate) fn best_place(
+    staff: &CleanStaff,
+    rows: &[&str],
+    sizes: &[f32],
+    [x0, y0, x1, y1]: [f32; 4],
+) -> Option<([f32; 4], f32)> {
+    let area = Blob {
+        x0,
+        y0,
+        x1,
+        y1,
+        pixels: Vec::new(),
+    };
+    let letters = sizes.iter().map(|&size| Letter::new(' ', rows, size, staff.spacing));
+    let hits = letters.flat_map(|l| find(&staff.cover, &area, &l, staff.spacing));
+    let best = hits.max_by(|a, b| a.score.total_cmp(&b.score))?;
+    let (x, y, half) = (best.x, best.y, best.half);
+    Some(([x - half.0, y - half.1, x + half.0, y + half.1], best.score))
 }
 
 /// Places in the blob where the letter fits.
@@ -565,6 +722,7 @@ fn find(cover: &Cover, blob: &Blob, l: &Letter, s: f32) -> Vec<Hit> {
             }
             let hit = Hit {
                 name: l.name,
+                text: l.text,
                 size: l.size,
                 x: x as f32,
                 y: y as f32,
@@ -600,6 +758,14 @@ fn is_abbreviation(p: &Blob, all: &[Blob], s: f32) -> bool {
     })
 }
 
+fn text(letters: &[Hit]) -> String {
+    letters
+        .iter()
+        .map(|l| l.name)
+        .collect::<String>()
+        .replace(LIGATURE, "ff")
+}
+
 /// Words like "rit." and "play" and measure numbers resemble marks as a whole, but not in every letter.
 fn is_word(g: &[Hit], s: f32) -> bool {
     /// A second "p" has at least this quality.
@@ -610,6 +776,8 @@ fn is_word(g: &[Hit], s: f32) -> bool {
         return false;
     };
     others.iter().any(|l| match (first.name, l.name) {
+        // The upper half of an f resembles a p, but above the other one.
+        ('p', 'p') if (l.y - first.y).abs() > 0.4 * s => true,
         (_, 'p') => l.score < MIN_P,
         ('m', 'f') => (l.y - first.y).abs() > 0.4 * s,
         _ => first.size < MIN_FF && l.size < MIN_FF,
@@ -652,7 +820,11 @@ fn best_mark(hits: &[Hit], blob: &Blob, s: f32, inside: bool) -> Option<(String,
     let follows = |a: &Hit, b: &Hit| {
         let gap = (b.x - b.half.0) - (a.x + a.half.0);
         let same_size = (a.size / b.size).max(b.size / a.size) < 1.2;
-        (-s..0.5 * s).contains(&gap) && b.x - a.x > 0.6 * s && (a.y - b.y).abs() < 0.9 * s && same_size
+        (-s..0.5 * s).contains(&gap)
+            && b.x - a.x > 0.6 * s
+            && (a.y - b.y).abs() < 0.9 * s
+            && same_size
+            && a.text == b.text
     };
     let quality = |g: &[Hit]| {
         let margin = 0.1 * s;
@@ -667,16 +839,22 @@ fn best_mark(hits: &[Hit], blob: &Blob, s: f32, inside: bool) -> Option<(String,
     let slanted = is_slanted(blob, s, inside);
     let mut best: Option<(String, f32)> = None;
     let mut groups: Vec<Vec<Hit>> = hits.iter().map(|h| vec![*h]).collect();
-    for _ in 0..3 {
+    for _ in 0..4 {
         for g in &groups {
-            let mark: String = g.iter().map(|l| l.name).collect();
-            if MARKS.contains(&mark.as_str()) {
+            let mark = text(g);
+            // Two letters of a book font in the staff can be a "pp" as well.
+            let allowed = !inside || g.len() == 1 || !g[0].text;
+            if allowed && MARKS.contains(&mark.as_str()) {
                 let q = quality(g);
                 let min = match mark.as_str() {
                     // Nothing else is as tall and as slanted, so that other fonts are possible.
                     "f" if slanted && inside => MIN_INSIDE,
                     "f" if slanted => MIN_SLANTED,
                     "p" | "f" => MIN_SINGLE,
+                    "ff" if g.len() == 1 => MIN_LIGATURE,
+                    // Beside an f, an "a" is similar to a second one, but not as much.
+                    "ff" if g[0].text && g.iter().all(|l| l.score >= MIN_PAIR) => MIN_PAIR,
+                    "ff" if g[0].text => MIN_LIGATURE,
                     // Short words with a "y" at the end.
                     "mf" => 0.6,
                     // Two letters of their own are certain, even with remains of a barline beside them.
@@ -694,11 +872,7 @@ fn best_mark(hits: &[Hit], blob: &Blob, s: f32, inside: bool) -> Option<(String,
                 let next = hits.iter().filter(|h| follows(g.last().unwrap(), h));
                 next.map(|h| [g.as_slice(), &[*h]].concat())
             })
-            .filter(|g| {
-                MARKS
-                    .iter()
-                    .any(|m| m.starts_with(&g.iter().map(|l| l.name).collect::<String>()))
-            })
+            .filter(|g| MARKS.iter().any(|m| m.starts_with(&text(g))))
             .collect();
     }
     best
@@ -708,6 +882,8 @@ fn best_mark(hits: &[Hit], blob: &Blob, s: f32, inside: bool) -> Option<(String,
 mod tests {
     use super::*;
     use crate::drawing::{Drawing, SPACING};
+    use crate::heads::Known;
+    use crate::{detect_durations, detect_heads};
 
     #[test]
     fn two_letters_in_the_staff() {
@@ -727,5 +903,40 @@ mod tests {
         assert_eq!(marks(Vec::new()), ["pp"]);
         // What belongs to other symbols is none.
         assert!(marks(vec![[0.0, 0.0, f32::MAX, f32::MAX]]).is_empty());
+    }
+
+    #[test]
+    fn marks_in_a_book_font() {
+        let mut page = Drawing::staff();
+        let y = page.y(-10);
+        page.letter(&glyphs::TEXT_FF, (400.0, y));
+        let views = page.views();
+        let found = detect_dynamics(views.iter().enumerate(), false);
+        let marks: Vec<&str> = found.iter().map(|d| &*d.mark).collect();
+        assert_eq!(marks, ["ff"]);
+    }
+
+    #[test]
+    fn flags_in_the_staff() {
+        let mut page = Drawing::staff();
+        page.head(400.0, 3, 1.0);
+        page.stem(400.0, 3, 1.0, page.y(-4));
+        let views = page.views();
+        let mut known = Known::default();
+        let mut heads = detect_heads(&views, &known);
+        detect_durations(&views, &mut known, &mut heads);
+        assert_eq!(heads.len(), 1);
+        let mark = |mark: &str, x: f32| Dynamic {
+            mark: mark.to_string(),
+            staff: 0,
+            x,
+            y: page.y(-3),
+            half_width: 0.5 * SPACING,
+            half_height: SPACING,
+            score: 1.0,
+        };
+        assert!(is_flag(&mark("f", 395.0), &heads, &views[0]));
+        assert!(!is_flag(&mark("f", 500.0), &heads, &views[0]));
+        assert!(!is_flag(&mark("pp", 395.0), &heads, &views[0]));
     }
 }

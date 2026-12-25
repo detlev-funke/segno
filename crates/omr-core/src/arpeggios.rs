@@ -98,6 +98,8 @@ pub(crate) fn detect_arpeggios(views: &[CleanStaff], heads: &[NoteHead]) -> Vec<
                 half_height: (bottom - top) / 2.0,
                 above: true,
                 head: Some(head),
+                to: None,
+                strokes: 0,
                 rest: None,
                 score: wave.regular,
                 manual: false,

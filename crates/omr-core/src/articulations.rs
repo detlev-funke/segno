@@ -20,6 +20,17 @@ pub enum ArticulationKind {
     Fermata,
     /// Wavy line in front of a chord, see [`crate::arpeggios`]
     Arpeggio,
+    /// The letters "tr", see [`crate::ornaments`]
+    Trill,
+    /// Strokes between two notes that alternate, or at the stem of one that is repeated
+    Tremolo,
+}
+
+impl ArticulationKind {
+    /// Tells how a note is played. The others are larger and stand for more than that.
+    pub(crate) fn is_articulation(self) -> bool {
+        matches!(self, Self::Staccato | Self::Tenuto | Self::Accent | Self::Marcato)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -35,6 +46,10 @@ pub struct Articulation {
     pub above: bool,
     /// Index of a head of the chord it belongs to, or of the rest.
     pub head: Option<usize>,
+    /// Index of a head of the second chord of a tremolo between two.
+    pub to: Option<usize>,
+    /// Number of strokes of a tremolo
+    pub strokes: u32,
     pub rest: Option<usize>,
     /// How well it is centered at its note, 0..1. Dirt and parts of letters can be anywhere.
     pub score: f32,
@@ -81,7 +96,7 @@ impl Mark {
             ArticulationKind::Staccato => 1.8,
             ArticulationKind::Tenuto => 2.1,
             ArticulationKind::Accent | ArticulationKind::Marcato => 3.4,
-            ArticulationKind::Arpeggio => 0.0,
+            ArticulationKind::Arpeggio | ArticulationKind::Trill | ArticulationKind::Tremolo => 0.0,
             ArticulationKind::Fermata => f32::MAX,
         }
     }
@@ -129,6 +144,8 @@ pub(crate) fn detect_articulations(views: &[CleanStaff], heads: &[NoteHead], kno
                         half_height: (bottom - top) / 2.0 * zoom,
                         above,
                         head: place.head,
+                        to: None,
+                        strokes: 0,
                         rest: place.rest,
                         score: 1.0 - off.fold(1.0, f32::min),
                         manual: false,

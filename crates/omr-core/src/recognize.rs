@@ -16,7 +16,7 @@ use crate::cross_staff::cross_staves;
 use crate::curves::{Curve, CurveKind, OpenCurve, detect_curves};
 use crate::directions::{Direction, detect_directions};
 use crate::durations::{detect_durations, join_beams};
-use crate::dynamics::{Dynamic, detect_dynamics, detect_inside};
+use crate::dynamics::{Dynamic, detect_dynamics, detect_inside, is_flag};
 use crate::endings::Ending;
 use crate::faint::find_staves;
 use crate::graces::mark_graces;
@@ -31,6 +31,7 @@ use crate::lyrics::{Syllable, Text, assign_lyrics, read_text};
 use crate::margin::Margins;
 use crate::musicxml::{sounds, usual_meter};
 use crate::octaves::{OctaveLine, detect_octaves};
+use crate::ornaments::{detect_tremolos, detect_trills};
 use crate::repeats::Repeats;
 use crate::rests::{Rest, detect_rests, free_doubtful, rests_in_empty_measures, without_dashes};
 use crate::rhythm::{LocalLength, Printed, Rhythm, check_rhythm};
@@ -442,7 +443,9 @@ impl Recognizer {
                     .dynamics
                     .iter()
                     .any(|o| o.contains(d.x, d.y) || d.contains(o.x, o.y));
-                is_new && !corrections::is_removed(&by_hand.dynamics, (d.x, d.y), reach)
+                is_new
+                    && !is_flag(d, &heads, &views[d.staff])
+                    && !corrections::is_removed(&by_hand.dynamics, (d.x, d.y), reach)
             });
             known.dynamics.extend(inside);
             known
@@ -481,6 +484,11 @@ impl Recognizer {
             !corrections::is_removed(&by_hand.rests, (r.x, r.y), reach)
         });
         known.rests.extend(late);
+        let tremolos = if old {
+            Vec::new()
+        } else {
+            detect_tremolos(views, &mut heads)
+        };
         let rhythm = check_rhythm(
             staves,
             &systems,
@@ -526,10 +534,16 @@ impl Recognizer {
         };
         found.retain(|a| !arpeggios.iter().any(|w| end(a, &w.0)));
         found.extend(arpeggios.iter().map(|a| a.0));
-        found.retain(|a| {
-            matches!(a.kind, ArticulationKind::Fermata | ArticulationKind::Arpeggio)
-                || !hairpins.iter().any(|h| inside(a, h))
+        // Their strokes and letters can look like other marks.
+        let mut ornaments = detect_trills(views, &heads);
+        ornaments.retain(|t| {
+            let mut marks = known.dynamics.iter();
+            !marks.any(|d| d.contains(t.x, t.y) || t.contains(d.x, d.y))
         });
+        ornaments.extend(tremolos);
+        found.retain(|a| !ornaments.iter().any(|o| o.contains(a.x, a.y)));
+        found.extend(ornaments);
+        found.retain(|a| !a.kind.is_articulation() || !hairpins.iter().any(|h| inside(a, h)));
         let marks = &mut known.articulations;
         corrections::articulations(marks, &by_hand.articulations, views, &heads, &known.rests);
         let (mut curves, open_curves) = detect_curves(views, &systems, &heads, &known, &hairpins, &rhythm);
@@ -542,14 +556,15 @@ impl Recognizer {
             .get_or_insert_with(|| read_text(&self.level, views, &systems, &heads, &known, &curves, &labels));
         corrections::chords(&mut chords, &by_hand.chords, views);
         let lyrics = assign_lyrics(text, views, &systems, &heads, &curves, &by_hand.lyrics);
-        // The top of a letter is no staccato dot.
+        // The top of a letter is no staccato dot, and a short syllable is no "tr".
         let in_text = |a: &Articulation, l: &Syllable| {
             let (dx, dy) = ((a.x - l.x).abs(), (a.y - l.y).abs());
-            !l.added && l.is_certain() && dx < l.half_width && dy < l.half_height
+            let certain = l.is_certain() || a.kind == ArticulationKind::Trill;
+            !l.added && certain && dx < l.half_width && dy < l.half_height
         };
         known.articulations.retain(|a| {
-            let large = matches!(a.kind, ArticulationKind::Fermata | ArticulationKind::Arpeggio);
-            a.manual || large || !lyrics.iter().any(|l| in_text(a, l))
+            let small = a.kind.is_articulation() || a.kind == ArticulationKind::Trill;
+            a.manual || !small || !lyrics.iter().any(|l| in_text(a, l))
         });
         let mut page = Page {
             rhythm,

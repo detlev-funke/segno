@@ -639,6 +639,50 @@ fn articulations() {
 }
 
 #[test]
+fn ornaments() {
+    let (_, mut recognizer) = start("marks", "clean");
+    let first = recognizer.run(&Corrections::default());
+    // Two neighboring notes of a measure with enough room between them
+    let next = |a: &NoteHead| {
+        let own = first.heads.iter();
+        let own = own.filter(|b| b.staff == a.staff && b.x > a.x + 1.0 && b.measure == a.measure);
+        own.min_by(|a, b| a.x.total_cmp(&b.x))
+    };
+    let wide = |a: &NoteHead, b: &NoteHead| b.x - a.x > 3.0 * first.staves[a.staff].spacing_at(a.x);
+    let pair = first
+        .heads
+        .iter()
+        .find_map(|a| Some((a, next(a).filter(|b| wide(a, b))?)));
+    let (a, b) = pair.expect("two notes");
+    let staff = &first.staves[a.staff];
+    let put = |x: f32, y: f32, kind| Change {
+        at: None,
+        new: Some(ArticulationAt {
+            on: on(staff, x),
+            y,
+            kind,
+        }),
+    };
+    let mut by_hand = Corrections::default();
+    let above = staff.y_at(-2.0, a.x);
+    by_hand.articulations.push(put(a.x, above, ArticulationKind::Trill));
+    let between = ((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+    by_hand
+        .articulations
+        .push(put(between.0, between.1, ArticulationKind::Tremolo));
+    let xml = to_musicxml(&recognizer.run(&by_hand));
+    let count = |tag: &str| xml.matches(tag).count();
+    assert_eq!(count("<trill-mark"), 1);
+    assert_eq!(count("<tremolo type=\"start\">3"), 1);
+    assert_eq!(count("<tremolo type=\"stop\">3"), 1);
+    // At its stem, it belongs to a single note.
+    by_hand.articulations.truncate(1);
+    by_hand.articulations.push(put(b.x, b.y, ArticulationKind::Tremolo));
+    let xml = to_musicxml(&recognizer.run(&by_hand));
+    assert_eq!(xml.matches("<tremolo type=\"single\">3").count(), 1);
+}
+
+#[test]
 fn breath_marks() {
     let (_, mut recognizer) = start("melody", "clean");
     let first = recognizer.run(&Corrections::default());

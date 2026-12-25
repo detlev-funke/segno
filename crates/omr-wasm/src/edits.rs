@@ -183,6 +183,8 @@ pub enum ArticulationName {
     Marcato,
     Fermata,
     Arpeggio,
+    Trill,
+    Tremolo,
 }
 
 /// Crescendo if it opens to the right.
@@ -295,8 +297,8 @@ pub enum StemName {
 }
 
 /// Marks that MusicXML knows as elements.
-const MARKS: [&str; 14] = [
-    "pppp", "ppp", "pp", "p", "mp", "mf", "f", "ff", "fff", "ffff", "sf", "sfz", "fp", "fz",
+const MARKS: [&str; 15] = [
+    "pppp", "ppp", "pp", "p", "mp", "mf", "f", "ff", "fff", "ffff", "sf", "sfz", "sffz", "fp", "fz",
 ];
 
 fn change<A, B>(at: Option<Point>, new: Option<A>, convert: impl Fn(A) -> B) -> Change<B> {
@@ -367,6 +369,8 @@ pub fn corrections(edits: Vec<Edit>) -> Corrections {
                     ArticulationName::Marcato => ArticulationKind::Marcato,
                     ArticulationName::Fermata => ArticulationKind::Fermata,
                     ArticulationName::Arpeggio => ArticulationKind::Arpeggio,
+                    ArticulationName::Trill => ArticulationKind::Trill,
+                    ArticulationName::Tremolo => ArticulationKind::Tremolo,
                 },
             })),
             Edit::Octaves { at, new } => out.octaves.push(change(at, new, |o| OctaveAt {

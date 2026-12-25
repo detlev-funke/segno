@@ -198,6 +198,8 @@ fn articulation_name(kind: ArticulationKind) -> &'static str {
         ArticulationKind::Marcato => "marcato",
         ArticulationKind::Fermata => "fermata",
         ArticulationKind::Arpeggio => "arpeggio",
+        ArticulationKind::Trill => "trill",
+        ArticulationKind::Tremolo => "tremolo",
     }
 }
 
@@ -226,7 +228,13 @@ fn marked_notes(musicxml: &str) -> Vec<String> {
 fn articulation_errors(label: &str, page: &Page, result: &omr_core::Page, s: f32) -> (usize, usize) {
     let mut found = result.articulations.clone();
     // Their place is not part of the truth.
-    found.retain(|a| page.exact && a.kind != ArticulationKind::Arpeggio);
+    found.retain(|a| {
+        page.exact
+            && !matches!(
+                a.kind,
+                ArticulationKind::Arpeggio | ArticulationKind::Trill | ArticulationKind::Tremolo
+            )
+    });
     if !page.exact {
         // On real pages, only the fermatas are part of the transcription, and only their order is known.
         let count = |xml: &str| xml.matches("<fermata").count();

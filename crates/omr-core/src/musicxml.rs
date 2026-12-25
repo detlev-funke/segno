@@ -929,8 +929,14 @@ impl<'a> Writer<'a> {
             }
         }
         let marks = self.page.articulations.iter();
-        let marks: Vec<&Articulation> = marks.filter(|a| a.head.is_some_and(|h| chord.contains(&h))).collect();
-        out.push_str(&articulations(&marks, chord.iter().any(|h| self.breaths.contains(h))));
+        let marks: Vec<&Articulation> = marks
+            .filter(|a| [a.head, a.to].into_iter().flatten().any(|h| chord.contains(&h)))
+            .collect();
+        out.push_str(&articulations(
+            &marks,
+            chord,
+            chord.iter().any(|h| self.breaths.contains(h)),
+        ));
         if !out.is_empty() || !tuplet.is_empty() {
             out = format!("<notations>{out}{tuplet}</notations>");
         }
@@ -973,7 +979,7 @@ impl<'a> Writer<'a> {
                 .iter()
                 .filter(|a| a.rest == Some(r))
                 .collect::<Vec<_>>();
-            let notations = match articulations(&marks, false) + at.tuplet {
+            let notations = match articulations(&marks, &[], false) + at.tuplet {
                 t if t.is_empty() => t,
                 t => format!("<notations>{t}</notations>"),
             };
@@ -994,6 +1000,11 @@ impl<'a> Writer<'a> {
             (false, false) => "",
         };
         *beamed = leads_on;
+        // Each of two notes that alternate has the shape of the time that both take.
+        let alternating = page.articulations.iter().any(|a| {
+            let both = [a.head, a.to];
+            a.to.is_some() && both.into_iter().flatten().any(|h| event.heads.contains(&h))
+        });
         for (i, (h, head)) in heads.iter().enumerate() {
             let Sound { pitch, alter, .. } = self.sounds[*h];
             let letter = LETTERS[pitch.rem_euclid(7) as usize];
@@ -1035,8 +1046,20 @@ impl<'a> Writer<'a> {
                 self.prefix,
                 if i > 0 { "<chord/>" } else { "" },
                 pitch.div_euclid(7),
-                kind(head.value, head.dots, event.cue),
-                if event.triplet { TRIPLET } else { "" },
+                kind(
+                    if alternating {
+                        (head.value / 2).max(1)
+                    } else {
+                        head.value
+                    },
+                    head.dots,
+                    event.cue
+                ),
+                match (event.triplet, alternating) {
+                    (true, _) => TRIPLET,
+                    (false, true) => ALTERNATING,
+                    (false, false) => "",
+                },
                 if head.cross { "<notehead>x</notehead>" } else { "" },
                 if i == 0 { beam } else { "" },
                 if i == 0 {
@@ -1049,11 +1072,11 @@ impl<'a> Writer<'a> {
     }
 }
 
-/// Articulations, breath mark and fermatas of a chord or a rest.
-fn articulations(marks: &[&Articulation], breath: bool) -> String {
+/// Articulations, ornaments, breath mark and fermatas of a chord or a rest.
+fn articulations(marks: &[&Articulation], chord: &[usize], breath: bool) -> String {
     let place = |a: &Articulation| if a.above { "above" } else { "below" };
     let mut inner = String::new();
-    let mut fermatas = String::new();
+    let (mut fermatas, mut ornaments) = (String::new(), String::new());
     for a in marks {
         let tag = match a.kind {
             ArticulationKind::Staccato => "staccato",
@@ -1065,6 +1088,19 @@ fn articulations(marks: &[&Articulation], breath: bool) -> String {
                 continue;
             }
             ArticulationKind::Arpeggio => continue,
+            ArticulationKind::Trill => {
+                let _ = write!(ornaments, "<trill-mark placement=\"{}\"/>", place(a));
+                continue;
+            }
+            ArticulationKind::Tremolo => {
+                let kind = match a.to {
+                    None => "single",
+                    Some(h) if chord.contains(&h) => "stop",
+                    Some(_) => "start",
+                };
+                let _ = write!(ornaments, "<tremolo type=\"{kind}\">{}</tremolo>", a.strokes);
+                continue;
+            }
             ArticulationKind::Fermata => {
                 let kind = if a.above { "upright" } else { "inverted" };
                 let _ = write!(fermatas, "<fermata type=\"{kind}\"/>");
@@ -1079,7 +1115,10 @@ fn articulations(marks: &[&Articulation], breath: bool) -> String {
     if !inner.is_empty() {
         inner = format!("<articulations>{inner}</articulations>");
     }
-    inner + &fermatas
+    if !ornaments.is_empty() {
+        ornaments = format!("<ornaments>{ornaments}</ornaments>");
+    }
+    ornaments + &inner + &fermatas
 }
 
 /// The smallest numbers with which slurs that overlap or meet at a note differ.
@@ -1117,6 +1156,10 @@ fn slur_numbers(page: &Page) -> Vec<usize> {
 
 const TRIPLET: &str =
     "<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>";
+
+/// Notes of a tremolo look twice as long as they are.
+const ALTERNATING: &str =
+    "<time-modification><actual-notes>2</actual-notes><normal-notes>1</normal-notes></time-modification>";
 
 /// Where triplets start and stop, for each event of a voice.
 fn tuplets(events: &[Event], voice: &[usize]) -> Vec<&'static str> {
@@ -1317,6 +1360,37 @@ mod tests {
         assert_eq!(words_xml("♩ = 120 swing"), after);
         // No number
         assert_eq!(words_xml("♩ = ♪"), "<words>♩ = ♪</words>");
+    }
+
+    #[test]
+    fn ornaments_of_a_chord() {
+        let mark = |kind, to| Articulation {
+            staff: 0,
+            kind,
+            x: 0.0,
+            y: 0.0,
+            half_width: 1.0,
+            half_height: 1.0,
+            above: true,
+            head: Some(0),
+            to,
+            strokes: if kind == ArticulationKind::Tremolo { 3 } else { 0 },
+            rest: None,
+            score: 1.0,
+            manual: false,
+        };
+        let trill = mark(ArticulationKind::Trill, None);
+        let accent = mark(ArticulationKind::Accent, None);
+        assert_eq!(
+            articulations(&[&accent, &trill], &[0], false),
+            "<ornaments><trill-mark placement=\"above\"/></ornaments>\
+             <articulations><accent placement=\"above\"/></articulations>"
+        );
+        let tremolo = |to, chord: &[usize]| articulations(&[&mark(ArticulationKind::Tremolo, to)], chord, false);
+        let xml = |kind: &str| format!("<ornaments><tremolo type=\"{kind}\">3</tremolo></ornaments>");
+        assert_eq!(tremolo(Some(1), &[0]), xml("start"));
+        assert_eq!(tremolo(Some(1), &[1]), xml("stop"));
+        assert_eq!(tremolo(None, &[0]), xml("single"));
     }
 
     #[test]

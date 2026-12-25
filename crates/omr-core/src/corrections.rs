@@ -668,6 +668,20 @@ pub(crate) fn directions(items: &mut Vec<Direction>, changes: &[Change<Direction
     items.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
 }
 
+/// The next notes to the left and to the right in the same measure, none of them closer than `least`.
+fn notes_around(heads: &[NoteHead], staff: usize, x: f32, least: f32) -> Option<(usize, usize)> {
+    let own = || {
+        heads
+            .iter()
+            .enumerate()
+            .filter(move |(_, h)| h.staff == staff && h.grace.is_none())
+    };
+    let left = own().filter(|(_, h)| h.x <= x).max_by(|a, b| a.1.x.total_cmp(&b.1.x))?;
+    let right = own().filter(|(_, h)| h.x > x).min_by(|a, b| a.1.x.total_cmp(&b.1.x))?;
+    let apart = (x - left.1.x).min(right.1.x - x) >= least;
+    (apart && left.1.measure == right.1.measure).then_some((left.0, right.0))
+}
+
 pub(crate) fn articulations(
     marks: &mut Vec<Articulation>,
     changes: &[Change<ArticulationAt>],
@@ -679,11 +693,36 @@ pub(crate) fn articulations(
     const REACH: f32 = 1.5;
     /// Notes this close to each other are played together.
     const TOGETHER: f32 = 0.5;
+    /// A tremolo closer than this to a note stands at its stem.
+    const TREMOLO: f32 = 1.0;
+    /// Usual number of strokes of a tremolo
+    const STROKES: u32 = 3;
     let distance = |a: &Articulation, p: Point| (a.x - p.0).hypot(a.y - p.1) / (0.7 * spacing(views, a.staff, a.x));
     let make = |old: Option<&Articulation>, new: &ArticulationAt, _: &[Articulation]| {
         let staff = on_view(views, new.on)?;
         let s = spacing(views, staff, new.on.0);
         // Center, head and rest of all that a mark can stand at
+        let kept = old.filter(|o| o.kind == new.kind);
+        // Between two notes that alternate, a tremolo belongs to both.
+        if new.kind == ArticulationKind::Tremolo
+            && let Some((from, to)) = notes_around(heads, staff, new.on.0, TREMOLO * s)
+        {
+            return Some(Articulation {
+                staff,
+                kind: new.kind,
+                x: new.on.0,
+                y: new.y,
+                half_width: kept.map_or(1.2 * s, |o| o.half_width),
+                half_height: kept.map_or(0.9 * s, |o| o.half_height),
+                above: true,
+                head: Some(from),
+                to: Some(to),
+                strokes: kept.map_or(STROKES, |o| o.strokes),
+                rest: None,
+                score: 1.0,
+                manual: true,
+            });
+        }
         let notes = heads.iter().enumerate().filter(|(_, h)| h.staff == staff);
         let notes = notes.map(|(i, h)| ((h.x, h.y), Some(i), None));
         let pauses = rests.iter().enumerate().filter(|(_, r)| r.staff == staff);
@@ -700,6 +739,8 @@ pub(crate) fn articulations(
             ArticulationKind::Marcato => (0.5, 0.55),
             ArticulationKind::Fermata => (1.2, 0.7),
             ArticulationKind::Arpeggio => (0.3, 2.0),
+            ArticulationKind::Trill => (0.9, 0.7),
+            ArticulationKind::Tremolo => (0.9, 0.8),
         };
         if new.kind == ArticulationKind::Arpeggio {
             // In front of the whole chord, wherever it was put.
@@ -718,12 +759,13 @@ pub(crate) fn articulations(
                 half_height: ((ends.2 - ends.1) / 2.0 + 0.6 * s).max(1.5 * s),
                 above: true,
                 head,
+                to: None,
+                strokes: 0,
                 rest: None,
                 score: 1.0,
                 manual: true,
             });
         }
-        let kept = old.filter(|o| o.kind == new.kind);
         Some(Articulation {
             staff,
             kind: new.kind,
@@ -733,6 +775,12 @@ pub(crate) fn articulations(
             half_height: kept.map_or(usual.1 * s, |o| o.half_height),
             above: new.y < place.1,
             head,
+            to: None,
+            strokes: if new.kind == ArticulationKind::Tremolo {
+                kept.map_or(STROKES, |o| o.strokes)
+            } else {
+                0
+            },
             rest,
             score: 1.0,
             manual: true,

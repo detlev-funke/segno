@@ -27,7 +27,7 @@ export function wedge({ from, to, opening, opens }) {
 }
 
 /** Articulation or fermata that fills its box. */
-function articulation({ kind, x, y, w, h, above }) {
+function articulation({ kind, x, y, w, h, above, strokes }) {
   const [l, t, r, b] = [x - w, y - h, x + w, y + h].map((v) => Number(v.toFixed(1)));
   const [tip, open] = above ? [t, b] : [b, t];
   const width = (k) => `fill="none" stroke-width="${Math.max(1, k).toFixed(1)}"`;
@@ -42,10 +42,18 @@ function articulation({ kind, x, y, w, h, above }) {
       return `<path d="M${x} ${t}${waves.join('')}" ${width(0.5 * w)}>`;
     },
     accent: () => `<path d="M${l} ${t}L${r} ${y}L${l} ${b}" ${width(0.24 * w)}>`,
+    // As many strokes as were read, rising to the right
+    tremolo: () => {
+      const n = strokes || 3;
+      const line = (2 * h) / (n + 1);
+      const at = (i) => t + (i + 0.5) * line;
+      return `<path d="${Array.from({ length: n }, (_, i) => `M${l} ${(at(i) + line).toFixed(1)}L${r} ${at(i).toFixed(1)}`).join('')}" ${width(0.5 * line)}>`;
+    },
+    trill: () => `<text x="${x}" y="${b}" font-size="${(2.6 * h).toFixed(1)}" text-anchor="middle" font-style="italic" font-weight="700">tr`,
     marcato: () => `<path d="M${l} ${open}L${x} ${tip}L${r} ${open}" ${width(0.36 * w)}>`,
     fermata: () => `<path d="M${l} ${open}C${l} ${2 * tip - open + (open - tip) * 0.66} ${r} ${2 * tip - open + (open - tip) * 0.66} ${r} ${open}M${x - 0.14 * w} ${open - (open - tip) * 0.15}h${(0.28 * w).toFixed(1)}" ${width(0.24 * w)}>`,
   }[kind]();
-  return `${shape}<title>${kind[0].toUpperCase()}${kind.slice(1)}</title></${shape.startsWith('<circle') ? 'circle' : 'path'}>`;
+  return `${shape}<title>${kind[0].toUpperCase()}${kind.slice(1)}</title></${/^<(\w+)/.exec(shape)[1]}>`;
 }
 
 /** SVG markup of a page, in groups by layer. */
