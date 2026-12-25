@@ -261,7 +261,7 @@ struct Shape {
 }
 
 /// How the symbols of a page are printed.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Print {
     font: usize,
     width: f32,
@@ -1408,16 +1408,23 @@ fn find_print(strips: &[Strip], fonts: &[Vec<Letter>], s: f32) -> Option<Print> 
     let mut sample: Vec<(f32, &Group)> = first.iter().filter(|f| fits(f.1, height)).copied().collect();
     sample.sort_by(|a, b| b.0.total_cmp(&a.0));
     sample.truncate(SAMPLES);
-    // The best one of some possibilities, compared with every `step`th group.
-    let choose = |options: Vec<Print>, step: usize| {
+    // The best one of some possibilities, compared with every `step`th group. The winner of the last time is always among
+    // them and does not have to be compared again.
+    let mut last: Option<(f32, Print, usize)> = None;
+    let mut choose = |options: Vec<Print>, step: usize| {
         let explained = |print: &Print| {
+            if let Some((score, ..)) = last.filter(|l| l.1 == *print && l.2 == step) {
+                return score;
+            }
             let mut alphabet = Alphabet::new(fonts, print);
             let own = sample.iter().step_by(step);
             let own = own.filter_map(|(_, g)| read_group(strips, g, &mut alphabet, print.height));
             own.map(|r| r.score).sum::<f32>()
         };
         let all = options.into_iter().map(|p| (explained(&p), p));
-        all.reduce(|a, b| if b.0 > a.0 { b } else { a }).map_or(plain, |b| b.1)
+        let best = all.reduce(|a, b| if b.0 > a.0 { b } else { a });
+        last = best.map(|(score, print)| (score, print, step));
+        best.map_or(plain, |b| b.1)
     };
     let now = Print { height, ..plain };
     let coarse = (0..fonts.len()).flat_map(|font| [0.9, 1.05, 1.2].map(|width| Print { font, width, ..now }));
