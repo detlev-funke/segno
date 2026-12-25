@@ -7,7 +7,9 @@ use crate::glyphs;
 use crate::heads::{COARSE, Known, NoteHead};
 use crate::samples::Sample;
 use crate::shapes::{self, Match, Shapes, Symbol};
+use crate::staff::Staff;
 use crate::symbols::{CleanStaff, Span};
+use crate::systems::System;
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
@@ -257,7 +259,15 @@ fn is_block(staff: &CleanStaff, m: &Match, min_corner: f32) -> bool {
     let goes_on = |x0: f32, x1: f32| {
         let rows = (y0.round() as i32..=y1.round() as i32).map(|dy| dy as f32);
         let mut rows = rows.filter(|&y| known(y, y + 1.0));
-        rows.any(|y| mean(x0, x1, y, y + 1.0) > max_row)
+        // What a thick staff line leaves beside its height goes on farther away at both sides.
+        let line = |y: f32| {
+            let beyond = [(-w - 2.0 * s, -w - s), (w + s, w + 2.0 * s)];
+            beyond
+                .map(|(a, b)| mean(a, b, y, y + 1.0))
+                .into_iter()
+                .fold(1.0, f32::min)
+        };
+        rows.any(|y| mean(x0, x1, y, y + 1.0) - line(y) > max_row)
     };
     let tie = goes_on(-w - 0.6 * s, -w - 0.15 * s) && goes_on(w + 0.15 * s, w + 0.6 * s);
     // A dot has white on both sides.
@@ -379,6 +389,19 @@ pub(crate) fn rests_in_empty_measures(
         }
     }
     out
+}
+
+/// Two doubtful half rests at the same place in two staves of a system confirm each other.
+pub(crate) fn confirm_together(rests: &mut [Rest], systems: &[System], staves: &[Staff]) {
+    const REACH: f32 = 0.5;
+    let system = |r: &Rest| systems.iter().position(|s| s.staves.contains(&r.staff));
+    let half: Vec<Rest> = rests.iter().filter(|r| r.value == 2).copied().collect();
+    for r in rests.iter_mut().filter(|r| r.doubtful && r.value == 2) {
+        let reach = REACH * staves[r.staff].spacing_at(r.x);
+        let same =
+            |o: &Rest| o.staff != r.staff && o.step == r.step && system(o) == system(r) && (o.x - r.x).abs() < reach;
+        r.doubtful = !half.iter().any(same);
+    }
 }
 
 /// Moves the doubtful rests out of `rests` if nothing else is printed there.
@@ -683,4 +706,57 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
     }
     out.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::corrections::Joint;
+    use crate::drawing::{Drawing, SPACING};
+
+    #[test]
+    fn half_rests_confirm_each_other() {
+        let mut page = Drawing::staff();
+        let y = page.y(0);
+        page.line((693.0, y - 5.0), (707.0, y - 5.0), 9.0);
+        let views = page.views();
+        let own = detect_rests(&views, &[], false)[0];
+        let at = |staff: usize, dx: f32| Rest {
+            staff,
+            x: own.x + dx,
+            doubtful: true,
+            ..own
+        };
+        let staves: Vec<Staff> = (0..3).map(|_| views[0].staff.clone()).collect();
+        let doubtful = |mut rests: Vec<Rest>| -> Vec<bool> {
+            let systems = System::from_joints(&[Joint::System, Joint::Separate]);
+            confirm_together(&mut rests, &systems, &staves);
+            rests.iter().map(|r| r.doubtful).collect()
+        };
+        assert_eq!(doubtful(vec![at(0, 0.0), at(1, 4.0)]), [false, false]);
+        assert_eq!(doubtful(vec![at(0, 0.0), at(1, 40.0)]), [true, true]);
+        // In another system
+        assert_eq!(doubtful(vec![at(1, 0.0), at(2, 0.0)]), [true, true]);
+    }
+
+    #[test]
+    fn a_thick_line_goes_on_beside_a_half_rest() {
+        let found = |beside: f32| {
+            let mut page = Drawing::staff();
+            let y = page.y(0);
+            page.line((700.0 - 7.0, y - 5.0), (700.0 + 7.0, y - 5.0), 9.0);
+            // Every third point of the row below the line
+            for k in 0..(beside * SPACING / 3.0) as i32 {
+                for x in [715.0 + 3.0 * k as f32, 685.0 - 3.0 * k as f32] {
+                    page.line((x, y + 3.0), (x, y + 3.0), 1.0);
+                }
+            }
+            let rests = detect_rests(&page.views(), &[], false);
+            rests.iter().map(|r| (r.value, r.step)).collect::<Vec<_>>()
+        };
+        assert_eq!(found(0.0), [(2, 0)]);
+        assert_eq!(found(20.0), [(2, 0)]);
+        // The thin ends of a tie
+        assert!(found(0.9).is_empty());
+    }
 }

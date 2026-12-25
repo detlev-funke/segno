@@ -33,7 +33,7 @@ use crate::musicxml::{sounds, usual_meter};
 use crate::octaves::{OctaveLine, detect_octaves};
 use crate::ornaments::{detect_tremolos, detect_trills};
 use crate::repeats::Repeats;
-use crate::rests::{Rest, detect_rests, free_doubtful, rests_in_empty_measures, without_dashes};
+use crate::rests::{Rest, confirm_together, detect_rests, free_doubtful, rests_in_empty_measures, without_dashes};
 use crate::rhythm::{LocalLength, Printed, Rhythm, check_rhythm};
 use crate::sharpen::sharpened;
 use crate::signatures::{
@@ -341,6 +341,7 @@ impl Recognizer {
         let meters = || meter.iter().chain(meter_changes.iter().map(|c| &c.meter));
         let on_meter = |r: &Rest| meters().any(|m| m.contains(r.x, r.y));
         rests.retain(|r| !on_clef(r.x, r.y) && !on_meter(r) && !on_chord(r.x, r.y));
+        confirm_together(&mut rests, &systems, staves);
         let doubtful: Vec<Rest> = rests.extract_if(.., |r| r.doubtful).collect();
         corrections::rests(&mut rests, &by_hand.rests, views, &barlines);
         let breaths = detect_breaths(views, &rests, &signs, old);
