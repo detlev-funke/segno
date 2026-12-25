@@ -101,6 +101,8 @@ const MAX_COST: f32 = 2.2;
 /// By hand, curves are drawn flatter and farther from the notes.
 const WRITTEN_ARCH: (f32, f32) = (0.08, 0.025);
 const WRITTEN_COST: f32 = 3.2;
+/// The same for a short slur in print that a staff line hides in part.
+const MAX_PRINTED_COST: f32 = 0.8;
 /// Lengths of the slurs by hand that are searched as a whole.
 const SHORT: Range<f32> = 0.9..3.4;
 
@@ -1578,6 +1580,16 @@ pub fn detect_curves(
             let short: Vec<Found> = short.into_iter().filter(new).collect();
             own.extend(short);
         }
+        if !view.written && !known.old && !view.is_coarse() {
+            // Short slurs that lie on a staff line for the most part
+            let short = short_slurs(view, &taken, staff, &all[staff]);
+            let new = |f: &Found| {
+                let covered = !own.iter().any(|o| overlap(&f.arc, &o.arc, view.spacing));
+                covered && f.cost <= MAX_PRINTED_COST && on_outer_line(view, &f.arc)
+            };
+            let short: Vec<Found> = short.into_iter().filter(new).collect();
+            own.extend(short);
+        }
         if view.written || view.is_coarse() || known.old {
             // Slurs of old prints can lie right on a beam, but the beam is straight.
             let bent = |a: &Stroke| known.old && a.arch().abs() > 0.35 * view.spacing;
@@ -1764,6 +1776,16 @@ fn overlap(a: &Stroke, b: &Stroke, s: f32) -> bool {
 
 /// Short slurs between neighboring notes of a handwritten staff. They are too steep at their ends to be followed
 /// column by column, and a staff line can hide their middle. But they stand alone between the two notes.
+fn on_outer_line(view: &CleanStaff, arc: &Stroke) -> bool {
+    let line = view.geometry.line_y(if arc.arch() < 0.0 { 0 } else { LINES - 1 });
+    let near = arc
+        .points
+        .iter()
+        .filter(|p| (p.1 - line).abs() < 0.4 * view.spacing)
+        .count();
+    near as f32 >= 0.5 * arc.points.len() as f32
+}
+
 fn short_slurs(view: &CleanStaff, taken: &Taken, staff: usize, chords: &[Chord]) -> Vec<Found> {
     let s = view.spacing;
     let free = |c: &Component| {
