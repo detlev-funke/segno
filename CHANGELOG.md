@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0
+
+- **New signs:** trills, tremolos between two whole notes, and the dynamics sf, sfz and sffz. Trills and tremolos can also be
+  set by hand, the latter at a single note as well.
+- **Found more often:** dynamics in a book font, arpeggios with a straight line that swells, short slurs, ties cut off at the
+  start or end of a line, and accents beside dynamics.
+- **Lyrics:** more apostrophes and exclamation marks, and a more careful choice between similar fonts.
+- **Faster:** about a fifth less computing time for a page, and about a third less after a correction by hand.
+
 ## 0.1.0
 
 First release. [Open segno](https://detlev-funke.github.io/segno/) in the browser: it reads scans, photos and PDF files of
