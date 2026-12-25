@@ -161,12 +161,23 @@ fn read_italics(
     }
     let typical = typical(rows);
     let poor = |c: &Chunk| c.score < 0.85 * typical && c.x1 - c.x0 > 1.2 * x;
+    let again = |r: &Row| -> Vec<Chunk> {
+        let with_text_before = |(i, c): (usize, &Chunk)| {
+            let before = i.checked_sub(1).map(|k| &r.chunks[k]).filter(|b| !poor(b));
+            let text = |b: &Chunk| if b.hyphen { b.text.clone() } else { String::new() };
+            poor(c).then(|| Chunk {
+                follows: before.map(text),
+                ..c.clone()
+            })
+        };
+        r.chunks.iter().enumerate().filter_map(with_text_before).collect()
+    };
     let mut words: Vec<Row> = rows
         .iter()
         .map(|r| Row {
             strip: r.strip,
             baseline: r.baseline,
-            chunks: r.chunks.iter().filter(|c| poor(c)).cloned().collect(),
+            chunks: again(r),
         })
         .collect();
     let sample: Vec<&Line> = words.iter().flat_map(|r| &r.chunks).map(|c| &c.line).collect();
@@ -331,6 +342,8 @@ struct Kind {
 }
 
 const MARKS: &str = ",.!;:?";
+/// An apostrophe can stand for them.
+const VOWELS: [char; 5] = ['a', 'e', 'i', 'o', 'u'];
 
 impl Known {
     /// Common ones may explain so much less ink.
@@ -369,9 +382,15 @@ impl Known {
             }
         }
         let small = |t: &str| t.replace('\'', "’").to_lowercase();
-        let pairs = known_syllables()
+        let mut pairs: HashSet<(String, String)> = known_syllables()
             .filter_map(|s| Some((small(s.text), small(s.next?))))
             .collect();
+        // As in "ev-’ry"
+        let short: Vec<(String, String)> = pairs
+            .iter()
+            .filter_map(|(first, second)| Some((first.clone(), format!("’{}", second.strip_prefix(VOWELS)?))))
+            .collect();
+        pairs.extend(short.into_iter().filter(|p| p.1.chars().count() > 2));
         Known { all, pairs, page: 0 }
     }
 
@@ -402,12 +421,15 @@ impl Known {
     /// `part`: it has a hyphen, so that it is no word of its own.
     fn bonus(&self, text: &str, part: bool) -> f32 {
         let mark = if text.ends_with(['.', ',']) { Known::MARK } else { 0.0 };
-        // An apostrophe can stand for a letter, as in “list’ning”.
+        // An apostrophe can stand for a letter, as in “list’ning” and “ev’ry”.
         let word = text.trim_end_matches(|c| MARKS.contains(c));
-        let kind = self
-            .all
-            .get(word)
-            .or_else(|| self.all.get(word.strip_prefix('’')?).filter(|k| part && k.part));
+        let shortened = || {
+            let rest = word.strip_prefix('’').filter(|r| part && r.chars().count() > 1)?;
+            let whole = VOWELS.iter().map(|v| format!("{v}{rest}"));
+            let mut kinds = whole.chain([rest.to_string()]).filter_map(|t| self.all.get(&t));
+            kinds.find(|k| k.part)
+        };
+        let kind = self.all.get(word).or_else(shortened);
         mark + match kind {
             // As in "Weih-nacht", or a noun without its capital
             Some(kind) if !kind.usual && !part && kind.common && kind.part => Known::ENDING,
@@ -811,6 +833,7 @@ fn split(
     let (before, after) = (side(false), side(true));
     let ids = |pieces: Vec<Piece>| pieces.iter().map(|p| p.id).collect();
     let rest = Chunk {
+        follows: None,
         x0: gap.1,
         x1: c.x1,
         pieces: ids(after),
@@ -1070,8 +1093,11 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
         .map(|o| o.first().map_or(String::new(), |r| core(&r.text)))
         .collect();
     // The syllables before and behind one within a word
-    let before = |i: usize| (!starts[i] && chunks[i - 1].hyphen).then(|| i - 1);
-    let behind = |i: usize| (chunks[i].hyphen && !starts.get(i + 1).unwrap_or(&true)).then_some(i + 1);
+    let before = |i: usize| (!starts[i] && chunks[i].follows.is_none() && chunks[i - 1].hyphen).then(|| i - 1);
+    let behind = |i: usize| {
+        let next = chunks.get(i + 1).filter(|c| !starts[i + 1] && c.follows.is_none());
+        next.filter(|_| chunks[i].hyphen).map(|_| i + 1)
+    };
     let pairs: Vec<(usize, &String, &String)> = (0..chunks.len())
         .filter_map(|i| Some((i, &said[before(i)?], &said[i])))
         .filter(|(_, first, _)| known.contains(first))
@@ -1153,6 +1179,7 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
             };
             if before(i).is_some_and(|b| again(&said[b]) || maybe(b).any(|b| known_pair(&b, &text_core)))
                 || behind(i).is_some_and(|b| maybe(b).any(|b| known_pair(&text_core, &b)))
+                || chunks[i].follows.as_ref().is_some_and(|b| known_pair(b, &text_core))
             {
                 total += AGAIN;
             }
@@ -1265,6 +1292,9 @@ mod tests {
         assert!(pair("lu", "ia") && pair("weih", "nacht"));
         // The other way round, and across two words
         assert!(!pair("ia", "lu") && !pair("the", "night"));
+        // An apostrophe stands for the vowel.
+        assert!(pair("ev", "’ry") && !pair("ev", "’ty"));
+        assert_eq!(known.bonus("’ry", true), Known::BONUS);
     }
 
     #[test]

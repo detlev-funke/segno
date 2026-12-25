@@ -477,6 +477,8 @@ pub(crate) struct Chunk {
     pub(crate) hyphen: bool,
     /// Is it only a part of a word, judging by the hyphens on both sides?
     pub(crate) part: bool,
+    /// The syllable before it if that one is not read again as well, or nothing if it begins a word.
+    pub(crate) follows: Option<String>,
 }
 
 impl Chunk {
@@ -1345,6 +1347,7 @@ fn chunks(strip: &Strip, baseline: f32, x: f32, gap: f32, events: &[Sung], s: f3
             Chunk {
                 x0,
                 x1,
+                follows: None,
                 line,
                 pieces,
                 hits: Vec::new(),
@@ -1616,6 +1619,7 @@ mod tests {
         Chunk {
             x0,
             x1,
+            follows: None,
             pieces: Vec::new(),
             line: no_line(),
             hits: Vec::new(),
