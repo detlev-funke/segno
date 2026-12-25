@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0
+
+- **Lyrics:** quotation marks and brackets around sung words, small apostrophes, words that two voices share between their
+  lines, and hyphens that are missing in one voice but printed in the others. An "s" that looks different from the one of the
+  font is no longer read as "c".
+- **Signs:** dashed slurs that begin steeply or go on in the next line, and dynamics that touch a rest.
+- **Notes:** in old prints, black heads that two voices share and short thick stems, and thin beams at the height of ledger
+  lines.
+- **Faster:** 11 to 18 percent less computing time for a page.
+
 ## 0.3.0
 
 - **Printed words:** names of voices and players above the staves, such as "Solo.", "SOPRANOS and ALTOS" or "S. A. T. B.",
