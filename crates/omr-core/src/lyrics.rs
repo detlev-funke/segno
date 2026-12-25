@@ -629,7 +629,7 @@ impl Chunk {
     /// staff begins, `s`: its spacing.
     fn is_margin(&self, left: f32, s: f32) -> bool {
         const CLEF: f32 = 2.2;
-        const READ: f32 = 0.5;
+        const READ: f32 = 0.25;
         let sign = self.text.chars().filter(|c| c.is_alphabetic()).count() < 2;
         sign && self.sure < READ && (self.x0 + self.x1) / 2.0 < left + CLEF * s
     }
@@ -1282,9 +1282,9 @@ impl Row {
     /// Is it a direction for the musicians like "poco rit."? They stand alone and are not divided into syllables.
     fn is_direction(&self) -> bool {
         const MAX_WORDS: usize = 7;
-        const TERMS: &str = " accel allargando cres cresc decresc dim diminuendo crescendo div espr espress legato marc marcato \
-            meno molto mosso piu più poco rall rit ritard ritardando sempre senza sim simile sost sotto stacc staccato subito tenuto tempo tutti \
-            unis ";
+        const TERMS: &str = " accel adagio allargando allegretto allegro andante andantino cres cresc decresc dim diminuendo crescendo div espr espress legato marc marcato maestoso \
+            meno moderato molto mosso piu più poco rall rit ritard ritardando sempre senza sim simile sost sotto stacc staccato subito tenuto tempo tutti \
+            unis vivace ";
         let word = |c: &Chunk| c.text.trim_matches(|c: char| !c.is_alphabetic()).to_lowercase();
         // They are often printed in italics, where some letters look like others.
         let plain = |word: &str| {
@@ -1843,7 +1843,8 @@ mod tests {
         };
         assert!(margin("U", 98.0, 0.2) && margin("U", 60.0, 0.2));
         // A word can begin below the clef.
-        assert!(!margin("A", 98.0, 0.9) && !margin("ret", 98.0, 0.2) && !margin("U", 130.0, 0.2));
+        assert!(!margin("A", 98.0, 0.3) && !margin("A", 98.0, 0.9));
+        assert!(!margin("ret", 98.0, 0.2) && !margin("U", 130.0, 0.2));
     }
 
     #[test]
@@ -1916,6 +1917,8 @@ mod tests {
         assert!(is_direction(&["mit.", "o", "temoo."], false));
         assert!(is_direction(&["Slow", "ly", "(dictated)"], false));
         assert!(!is_direction(&["Slow", "ly", "falls"], true));
+        assert!(is_direction(&["Allegro"], false));
+        assert!(!is_direction(&["all", "aglow"], false));
         assert!(!is_direction(&["they", "roll."], false));
         assert!(!is_direction(&["la", "la", "la"], false));
         // "in tem-po-re"

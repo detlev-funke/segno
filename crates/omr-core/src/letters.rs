@@ -949,7 +949,7 @@ pub struct Fits {
     gains: Vec<Vec<f32>>,
     /// The most that any letters can gain from each column to the right end.
     right: Vec<f32>,
-    /// For each letter, the shape of the same letter that fits best at the beginning: capitals have several ones.
+    /// For each letter, the shape of the same letter that a text begins with, see [`choose_capitals`].
     first: Vec<usize>,
 }
 
@@ -966,7 +966,7 @@ impl Fits {
             });
             right[x] = best.fold(right[x + 1], f32::max);
         }
-        let first = (0..gains.len()).map(|i| best_first(&font.letters, &gains, i)).collect();
+        let first = (0..gains.len()).collect();
         Fits { gains, right, first }
     }
 
@@ -976,18 +976,43 @@ impl Fits {
     }
 }
 
-/// See [`Fits::first`]; without a better one, it is the letter `i` itself.
-fn best_first(letters: &[Letter], gains: &[Vec<f32>], i: usize) -> usize {
-    let start = |k: usize| {
-        gains[k]
-            .iter()
-            .take(X_HEIGHT as usize)
-            .copied()
-            .fold(f32::MIN, f32::max)
+/// Lets the lines be compared with the capitals of another font if those fit clearly better than the own ones on the whole
+/// page. All of them come from one font: with the best "B" and the best "H" of many fonts, it would be a matter of luck
+/// which one looks more like a pale letter.
+pub fn choose_capitals(fits: &mut [Fits], letters: &[Letter]) {
+    /// So much more the capitals of the other font have to gain.
+    const BETTER: f32 = 1.07;
+    let start = |gains: &[f32]| gains.iter().take(X_HEIGHT as usize).copied().fold(0.0, f32::max);
+    let count = letters.iter().map(|l| l.font as usize + 1).max().unwrap_or(0);
+    let mut sums = vec![0.0f32; count];
+    for f in fits.iter() {
+        let mut capitals = vec![0.0f32; count];
+        let mut small = 0.0f32;
+        for (letter, gains) in letters.iter().zip(&f.gains) {
+            let best = if letter.char.is_uppercase() {
+                &mut capitals[letter.font as usize]
+            } else {
+                &mut small
+            };
+            *best = best.max(start(gains));
+        }
+        if capitals.iter().any(|&c| c > small) {
+            sums.iter_mut().zip(capitals).for_each(|(sum, c)| *sum += c);
+        }
+    }
+    let Some(own) = letters.iter().find(|l| l.char.is_uppercase()) else {
+        return;
     };
-    let same = (0..letters.len()).filter(|&k| k != i && letters[k].char == letters[i].char);
-    let better = same.map(|k| (start(k), k)).max_by(|a, b| a.0.total_cmp(&b.0));
-    better.filter(|b| b.0 > start(i)).map_or(i, |b| b.1)
+    let all = sums.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1));
+    let Some((best, _)) = all.filter(|b| *b.1 > BETTER * sums[own.font as usize]) else {
+        return;
+    };
+    for (i, letter) in letters.iter().enumerate().filter(|l| l.1.char.is_uppercase()) {
+        let same = |l: &Letter| l.char == letter.char && l.font as usize == best;
+        if let Some(other) = letters.iter().position(same) {
+            fits.iter_mut().for_each(|f| f.first[i] = other);
+        }
+    }
 }
 
 /// Texts that a line is compared with, as a tree, so that those with the same beginning share it.
@@ -1762,11 +1787,32 @@ mod tests {
     }
 
     #[test]
-    fn the_first_letter_has_the_shape_that_fits_best() {
-        let letters: Vec<Letter> = "AbA".chars().map(|c| Letter::new(c, 1, 2, vec![1.0; 2])).collect();
-        let gains = [vec![1.0, 0.0], vec![5.0, 0.0], vec![0.0, 2.0]];
-        let first: Vec<usize> = (0..3).map(|i| best_first(&letters, &gains, i)).collect();
-        assert_eq!(first, [2, 1, 2]);
+    fn capitals_come_from_one_font() {
+        let shape = |(char, font)| Letter {
+            font,
+            ..Letter::new(char, 1, 2, vec![1.0; 2])
+        };
+        let letters = [('B', 1), ('H', 1), ('b', 1), ('B', 0), ('H', 0), ('B', 2), ('H', 2)].map(shape);
+        let chosen = |lines: &[[f32; 7]]| {
+            let fits = |gains: &[f32; 7]| Fits {
+                gains: gains.iter().map(|g| vec![0.0, *g]).collect(),
+                right: Vec::new(),
+                first: (0..7).collect(),
+            };
+            let mut fits: Vec<Fits> = lines.iter().map(fits).collect();
+            choose_capitals(&mut fits, &letters);
+            assert!(fits.iter().all(|f| f.first == fits[0].first));
+            fits.swap_remove(0).first
+        };
+        // The "B" of the second font fits one line best, but the other one fits both.
+        let other = [[2.0, 5.0, 1.0, 9.0, 1.0, 6.0, 8.0], [2.0, 5.0, 1.0, 1.0, 1.0, 6.0, 8.0]];
+        assert_eq!(chosen(&other), [5, 6, 2, 5, 6, 5, 6]);
+        // A little better can be luck.
+        let near = [[2.0, 5.0, 1.0, 1.0, 1.0, 1.0, 5.2]];
+        assert_eq!(chosen(&near), [0, 1, 2, 3, 4, 5, 6]);
+        // The other fonts have only capitals, which tell nothing about lines with small letters.
+        let small = [[2.0, 5.0, 9.0, 1.0, 1.0, 1.0, 8.0], [2.0, 5.0, 1.0, 1.0, 1.0, 1.0, 5.1]];
+        assert_eq!(chosen(&small), [0, 1, 2, 3, 4, 5, 6]);
     }
 
     #[test]

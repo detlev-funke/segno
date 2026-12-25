@@ -3,8 +3,9 @@
 //! prints decide together.
 
 use crate::letters::{
-    Fits, Font, HALO, Hit, LANGUAGES, Letter, Line, Shapes, Texts, X_HEIGHT, explained, fonts, known_syllables,
-    mark_behind, printed, read, read_as, read_far, read_level, rise, similar, stretched, with_narrow_capitals,
+    Fits, Font, HALO, Hit, LANGUAGES, Letter, Line, Shapes, Texts, X_HEIGHT, choose_capitals, explained, fonts,
+    known_syllables, mark_behind, printed, read, read_as, read_far, read_level, rise, similar, stretched,
+    with_narrow_capitals,
 };
 use crate::lyrics::{Chunk, Piece, Row, Strip, Sung, is_vowel};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -314,6 +315,10 @@ fn learn(
             }
             c.set(gain, hits, &font);
             fits.push(own);
+        }
+        // Later the shapes of the page are known.
+        if round == 0 {
+            choose_capitals(&mut fits, &font.letters);
         }
         let typical = typical(rows);
         let equal = equal.get_or_insert_with(|| equal_prints(strips, rows, system, x));
@@ -749,7 +754,7 @@ pub(crate) fn name_strokes(strips: &[Strip], rows: &mut [Row], sung: &[Vec<Sung>
                 chunks.push(c);
                 continue;
             }
-            if own(i) && c.text != "!" {
+            if own(i) && c.text != "!" && !dotted(&c.line) {
                 c.text.replace_range(..1, "I");
                 chunks.push(c);
                 continue;
@@ -757,7 +762,7 @@ pub(crate) fn name_strokes(strips: &[Strip], rows: &mut [Row], sung: &[Vec<Sung>
             match chunks.last_mut() {
                 Some(last)
                     if c.x0 - last.x1 < 1.5 * near
-                        && c.text != "i"
+                        && (c.text != "i" || dotted(&c.line))
                         && last.text.ends_with(char::is_alphabetic)
                         && (known.contains(&last.text) || c.x0 - last.x1 > 0.5 * near)
                         && !known.contains(&format!("{}l", last.text)) =>
@@ -771,6 +776,19 @@ pub(crate) fn name_strokes(strips: &[Strip], rows: &mut [Row], sung: &[Vec<Sung>
         }
         row.chunks = chunks;
     }
+}
+
+/// Is there a gap between a stroke and the dot below it, as in an exclamation mark?
+fn dotted(line: &Line) -> bool {
+    let dark = |up: i32| {
+        let row = usize::try_from(line.baseline + line.dy - up).unwrap_or(usize::MAX);
+        line.ink
+            .chunks(line.width.max(1))
+            .nth(row)
+            .map_or(0.0, |r| r.iter().copied().fold(0.0, f32::max))
+    };
+    let gap = (3..=9).map(dark).fold(f32::MAX, f32::min);
+    gap < 0.5 * dark(12).min(dark(1).max(dark(2)))
 }
 
 /// Moves the first letter of a word to the one before if only then both can be words, as in "pe nsleigh".
@@ -1321,6 +1339,28 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exclamation_marks_have_a_dot_below_their_stroke() {
+        // One column. `gap`: the rows without ink, counted from the baseline up
+        let line = |gap: std::ops::Range<usize>| {
+            let ink: Vec<f32> = (0..20)
+                .map(|r| f32::from((1..18).contains(&(20 - r)) && !gap.contains(&(20 - r))))
+                .collect();
+            Line {
+                width: 1,
+                height: 20,
+                baseline: 20,
+                dy: 0,
+                faint: ink.clone(),
+                ink,
+            }
+        };
+        assert!(dotted(&line(6..8)));
+        // The word "I", and ink that does not reach the baseline
+        assert!(!dotted(&line(0..0)));
+        assert!(!dotted(&line(0..6)));
+    }
 
     #[test]
     fn clear_print_beats_less_common_words() {
