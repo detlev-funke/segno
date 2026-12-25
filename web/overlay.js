@@ -12,6 +12,7 @@ export const LAYERS = [
   ['keychanges', 'Key changes'],
   ['accidentals', 'Accidentals'],
   ['dynamics', 'Dynamics'],
+  ['directions', 'Tempo and expression'],
   ['articulations', 'Articulations, arpeggios'],
   ['hairpins', 'Crescendo and diminuendo'],
   ['octaves', 'Octave lines'],
@@ -69,6 +70,7 @@ export const SHAPES = {
   changes: centered,
   keychanges: centered,
   dynamics: centered,
+  directions: centered,
   articulations: centered,
   rests: centered,
   lyrics: centered,
@@ -88,11 +90,11 @@ export function shade(sure) {
 export function draw(svg, page) {
   svg.replaceChildren();
   if (!page) return;
-  for (const name of ['measures', 'staves', 'barlines', 'curves', 'hairpins', 'octaves', 'endings', 'signatures', 'changes', 'keychanges', 'dynamics', 'articulations', 'jumps', 'chords', 'lyrics', 'rests', 'accidentals', 'notes']) {
+  for (const name of ['measures', 'staves', 'barlines', 'curves', 'hairpins', 'octaves', 'endings', 'signatures', 'changes', 'keychanges', 'dynamics', 'directions', 'articulations', 'jumps', 'chords', 'lyrics', 'rests', 'accidentals', 'notes']) {
     const line = ['staves', 'barlines', 'curves', 'hairpins', 'octaves', 'endings'].includes(name);
     const g = el('g', { id: `layer-${name}`, stroke: `var(--${name})`, fill: line ? 'none' : `var(--${name})`, 'stroke-width': 2 });
     for (const item of page[name]) {
-      const shape = { lyrics: syllable, chords: chord, endings: ending, jumps: labeled((j) => j.kind), keychanges: labeled((k) => keySigns(k.key)) }[name]?.(item) ?? SHAPES[name](item);
+      const shape = { lyrics: syllable, chords: chord, endings: ending, jumps: labeled((j) => j.kind), directions: labeled((d) => d.text), keychanges: labeled((k) => keySigns(k.key)) }[name]?.(item) ?? SHAPES[name](item);
       if (item.sure !== undefined) shape.style.setProperty('--sure', shade(item.sure));
       g.append(shape);
     }
@@ -158,6 +160,7 @@ const DISTANCE = {
   keychanges: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   jumps: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   articulations: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
+  directions: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   dynamics: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   lyrics: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   chords: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
@@ -278,6 +281,7 @@ export function ghost(svg, page, layer, place) {
     articulations: () => centered({ x, y, w: 0.8 * s, h: 0.5 * s }),
     dynamics: () => centered({ x, y, w: 1.2 * s, h: 0.9 * s }),
     chords: () => centered({ x, y, w: 1.2 * s, h: 0.9 * s }),
+    directions: () => centered({ x, y, w: 1.8 * s, h: 0.9 * s }),
     jumps: () => centered({ x, y, w: 1.2 * s, h: 0.9 * s }),
     keychanges: () => centered({ x, y: centerY(staff, x), w: s, h: 2 * s }),
     changes: () => centered({ x, y: centerY(staff, x), w: s, h: 2 * s }),

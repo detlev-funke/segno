@@ -55,7 +55,7 @@ export function notation(page) {
     const at = (line) => line.reduce((a, b) => (Math.abs(b[0] - x) < Math.abs(a[0] - x) ? b : a))[1];
     return (at(lines[4]) - at(lines[0])) / 4;
   };
-  const groups = { staves: [], barlines: [], signatures: [], rests: [], accidentals: [], notes: [], curves: [], dynamics: [], articulations: [], hairpins: [], octaves: [], repeats: [], chords: [], lyrics: [], measures: [] };
+  const groups = { staves: [], barlines: [], signatures: [], rests: [], accidentals: [], notes: [], curves: [], dynamics: [], directions: [], articulations: [], hairpins: [], octaves: [], repeats: [], chords: [], lyrics: [], measures: [] };
   const glyph = (layer, name, x, y, s, title) => {
     const k = s / UNITS;
     groups[layer].push(`<path transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${k.toFixed(4)} ${(-k).toFixed(4)})" d="${OUTLINES[name]}"><title>${title}</title></path>`);
@@ -120,6 +120,7 @@ export function notation(page) {
     if (d.mark === BREATH) groups.dynamics.push(`<path d="${comma(d)}"><title>Breath mark</title></path>`);
     else text('dynamics', d.x, d.y + 0.5 * d.h, 2 * d.h, d.mark, 'text-anchor="middle" font-style="italic" font-weight="700"');
   }
+  for (const d of page.directions) text('directions', d.x, d.y + 0.5 * d.h, 1.6 * d.h, d.text, 'text-anchor="middle" font-style="italic"');
   for (const a of page.articulations) groups.articulations.push(articulation(a));
   for (const k of page.keychanges) text('signatures', k.x, k.y - k.h - 0.3 * spacing(k.staff, k.x), 1.6 * spacing(k.staff, k.x), keySigns(k.key), 'text-anchor="middle" font-weight="700"');
   for (const { s, numbers, begins, closed, from: [x0, y0], to: [x1, y1] } of page.endings) {

@@ -80,7 +80,7 @@ const triplet = (item, change) => {
   return choice('Triplet', options, item.triplet, (v) => change({ triplet: v }));
 };
 /**
- * Text field of a syllable or a chord symbol. Enter saves it and goes on to the next one. `shown` is the text that was not typed by the
+ * Text field of a syllable, a chord symbol or other words. Enter saves it and goes on to the next one. `shown` is the text that was not typed by the
  * user, `save(text, next)` stores the current one.
  */
 function textField(text, save, name = 'Text') {
@@ -183,6 +183,15 @@ export function inspector(page, selection, act) {
       select('Mark', (MARKS.includes(item.mark) ? MARKS : [item.mark, ...MARKS]).map((m) => [m, m === BREATH ? 'Breath mark' : m]), item.mark, (mark) => change({ mark })),
       row(button('Delete mark', remove, 'delete')),
     ],
+    directions: () => {
+      const saveText = (text) => text.trim() && text !== item.text && change({ text });
+      const sure = item.manual ? 'set by hand' : `confidence ${item.sure} %`;
+      return [
+        heading('Tempo or expression', `${place(item)}, ${sure}. It applies from the note below or above its beginning.`),
+        textField(item.text, saveText, 'Words, such as rit. or dolce'),
+        row(button('Delete words', remove, 'delete')),
+      ];
+    },
     articulations: () => {
       const note = page.notes[item.note];
       const side = item.kind === 'arpeggio' ? 'in front of' : item.above ? 'above' : 'below';

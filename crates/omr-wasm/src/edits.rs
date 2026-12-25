@@ -1,8 +1,8 @@
 //! Corrections as they come from the editor: one list in the order in which they were made.
 
 use omr_core::corrections::{
-    AccidentalAt, ArticulationAt, Change, ChordAt, ClefAt, Corrections, CurveAt, DynamicAt, EndingAt, HairpinAt, Joint,
-    JumpAt, NoteAt, OctaveAt, Point, RestAt, StaffFrame, SyllableAt, Titles,
+    AccidentalAt, ArticulationAt, Change, ChordAt, ClefAt, Corrections, CurveAt, DirectionAt, DynamicAt, EndingAt,
+    HairpinAt, Joint, JumpAt, NoteAt, OctaveAt, Point, RestAt, StaffFrame, SyllableAt, Titles,
 };
 use omr_core::{
     AccidentalKind, ArticulationKind, BREATH, BarlineKind, ClefKind, CurveKind, Grace, HairpinKind, JumpKind,
@@ -95,6 +95,11 @@ pub enum Edit {
     Chords {
         at: Option<Point>,
         new: Option<Chord>,
+    },
+    /// Words beside a staff, such as those for the tempo.
+    Directions {
+        at: Option<Point>,
+        new: Option<Direction>,
     },
     Titles {
         title: String,
@@ -216,6 +221,13 @@ pub struct Jump {
     on: Point,
     y: f32,
     kind: String,
+}
+
+#[derive(Deserialize)]
+pub struct Direction {
+    on: Point,
+    y: f32,
+    text: String,
 }
 
 #[derive(Deserialize)]
@@ -424,6 +436,11 @@ pub fn corrections(edits: Vec<Edit>) -> Corrections {
                 place: c.place,
                 text: c.text,
             })),
+            Edit::Directions { at, new } => out.directions.push(change(at, new, |d| DirectionAt {
+                on: d.on,
+                y: d.y,
+                text: d.text,
+            })),
             Edit::Titles { title, composer, parts } => out.titles = Titles { title, composer, parts },
         }
     }
@@ -492,6 +509,7 @@ mod tests {
             {"layer":"keychanges","at":null,"new":{"on":[1,2],"key":-3}},
             {"layer":"lyrics","at":[5,6],"new":{"on":[1,2],"verse":1,"text":"Glo","hyphen":true}},
             {"layer":"chords","at":null,"new":{"on":[1,2],"place":null,"text":"Bb7"}},
+            {"layer":"directions","at":[5,6],"new":{"on":[1,2],"y":3,"text":"poco rit."}},
             {"layer":"clefs","on":[1,2],"clef":"C4"},
             {"layer":"meter","meter":"6/8"},
             {"layer":"staves","at":null,"new":{"left":[1,2,3],"right":[9,2,3]}},
@@ -519,6 +537,10 @@ mod tests {
         assert_eq!(
             c.chords[0].new.as_ref().map(|c| (c.text.as_str(), c.place)),
             Some(("Bb7", None))
+        );
+        assert_eq!(
+            c.directions[0].new.as_ref().map(|d| (d.text.as_str(), d.y)),
+            Some(("poco rit.", 3.0))
         );
         assert_eq!(c.clefs[0], ((1.0, 2.0), ClefKind::C, 2));
         assert_eq!((c.meter, c.staves.len()), (Some(Some((6, 8, None))), 1));
