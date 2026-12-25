@@ -654,6 +654,12 @@ impl Chunk {
         matches!(self.text.trim_matches(|c: char| !c.is_alphabetic()), "l" | "I")
     }
 
+    /// A single letter that explains hardly any of the ink
+    fn is_speck(&self) -> bool {
+        const MIN_SCORE: f32 = 0.2;
+        self.text.chars().count() < 2 && self.score < MIN_SCORE
+    }
+
     pub(crate) fn set(&mut self, gain: f32, hits: Vec<Hit>, font: &Font) {
         self.gain = gain;
         self.score = gain / self.line.energy().max(1.0);
@@ -1365,8 +1371,8 @@ impl Row {
     /// Lyrics stand below the notes and can be read; other text and symbols do not.
     fn is_sung(&self, places: &[Option<usize>], events: &[Sung], typical: f32) -> bool {
         let near = places.iter().filter(|p| p.is_some()).count();
-        // Single strokes without a note, like stems, are no words.
-        let stray = |(c, p): &(&Chunk, &Option<usize>)| p.is_none() && c.is_stroke();
+        // Single strokes without a note, like stems, are no words, nor are single signs that hardly look like a letter.
+        let stray = |(c, p): &(&Chunk, &Option<usize>)| p.is_none() && (c.is_stroke() || c.is_speck());
         let count = places.len() - self.words().zip(places).filter(stray).count();
         // Some words are torn.
         let most = events.len() + 2 + count / 10;
@@ -1888,6 +1894,30 @@ mod tests {
         // The dots of held notes, those of an i, specks and strokes
         assert!(!hyphen(50..58, -1..7) && !hyphen(50..57, 24..31));
         assert!(!hyphen(50..53, 8..11) && !hyphen(50..54, 4..15));
+    }
+
+    #[test]
+    fn specks_do_not_count_as_words() {
+        let row = |speck: f32| Row {
+            strip: 0,
+            baseline: 0.0,
+            chunks: [("t", speck, 0.3), ("Its", 0.7, 0.9), ("a", 0.8, 1.0)]
+                .map(|(text, score, sure)| Chunk {
+                    score,
+                    sure,
+                    ..chunk(text, 0.0, 10.0)
+                })
+                .into(),
+        };
+        let sung = |x: f32| Sung {
+            x,
+            head: 0,
+            held: false,
+        };
+        let events = [0.0, 20.0, 40.0].map(sung);
+        let is_sung = |speck: f32| row(speck).is_sung(&[None, Some(1), Some(2)], &events, 0.8);
+        // Two of three single letters would be fingerings.
+        assert!(is_sung(0.05) && !is_sung(0.7));
     }
 
     #[test]
