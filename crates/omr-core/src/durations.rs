@@ -3,7 +3,7 @@
 use crate::barlines::{Barline, BarlineKind};
 use crate::components::{Component, components};
 use crate::heads::{Alternative, COARSE, HeadKind, Known, NoteHead, StemDirection, unison};
-use crate::symbols::{CleanStaff, Span, spans};
+use crate::symbols::{CleanStaff, Span, floor, spans};
 use std::ops::Range;
 
 /// Coverage from which a pixel counts as ink.
@@ -1125,12 +1125,12 @@ impl Marks<'_> {
             let y = a.1 + slope * (x as f32 - a.0);
             n += 1;
             dark += [-half, 0.0, half].iter().all(|d| {
-                let y = (y + d).floor();
-                let inside = x >= 0 && (x as usize) < cover.width() && y >= 0.0 && (y as usize) < cover.height();
+                let y = floor(y + d);
+                let inside = x >= 0 && (x as usize) < cover.width() && y >= 0 && (y as usize) < cover.height();
                 inside
                     && (!self.coarse && cover.at(x as usize, y as usize) >= DARK
-                        || self.coarse && cover.mean_all(x, y as i32, &GRAINY) >= DARK
-                        || self.old && cover.mean_all(x, y as i32, &DOTTED) >= DARK_DOTTED)
+                        || self.coarse && cover.mean_all(x, y, &GRAINY) >= DARK
+                        || self.old && cover.mean_all(x, y, &DOTTED) >= DARK_DOTTED)
             }) as i32;
             if (n - dark) as f32 > max_light + 0.001 {
                 return false;

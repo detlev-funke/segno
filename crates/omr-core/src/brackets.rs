@@ -69,22 +69,31 @@ fn has_bracket(staff: &CleanStaff, notes: &[&NoteHead]) -> bool {
         let inside = x >= 0.0 && y >= 0.0 && (x as usize) < cover.width() && (y as usize) < cover.height();
         if inside { cover.at(x as usize, y as usize) } else { 0.0 }
     };
-    // Share of the columns with a line at this height, which may rise by `slope`, or with ink next to it.
+    // Share of the columns with a line at this height, which may rise by `slope`, or with ink next to it. 0 as soon as
+    // it is certain that it is less than `least`.
     let middle = (x0 + x1) / 2.0;
-    let share = |from: f32, to: f32, y: f32, slope: f32, reach: i32, limit: f32| {
+    let share = |from: f32, to: f32, y: f32, slope: f32, reach: i32, least: f32| {
         let n = ((to - from) / 2.0) as i32;
         let hit = |k: &i32| {
             let x = from + 2.0 * *k as f32;
             let y = y + slope * (x - middle) / (x1 - x0);
-            (-reach..=reach).any(|d| ink(x, y + d as f32) >= limit)
+            (-reach..=reach).any(|d| ink(x, y + d as f32) >= DARK)
         };
-        (0..n).filter(hit).count() as f32 / n.max(1) as f32
+        let share = |empty: i32| (n - empty) as f32 / n.max(1) as f32;
+        let mut empty = 0;
+        for _ in (0..n).filter(|k| !hit(k)) {
+            empty += 1;
+            if share(empty) < least {
+                return 0.0;
+            }
+        }
+        share(empty)
     };
     let is_line = |from: f32, to: f32, y: f32, slope: f32| {
-        share(from, to, y, slope, 1, DARK) >= MIN_LINE
+        share(from, to, y, slope, 1, MIN_LINE) >= MIN_LINE
             && [-0.35, 0.35]
                 .iter()
-                .all(|d| share(from, to, y + d * s, slope, 0, DARK) <= MAX_BESIDE)
+                .all(|d| share(from, to, y + d * s, slope, 0, 0.0) <= MAX_BESIDE)
     };
     let digit = |x: f32, y: f32| {
         let rows = (-0.5 * s) as i32..=(0.5 * s) as i32;

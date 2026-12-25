@@ -8,7 +8,7 @@ use crate::components::{Component, components};
 use crate::dewarp::DewarpOptions;
 use crate::glyphs;
 use crate::heads::NoteHead;
-use crate::symbols::{CleanStaff, Cover, Span};
+use crate::symbols::{CleanStaff, Cover, Span, floor};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -90,8 +90,9 @@ impl Letter {
         let k = glyphs::PER_SPACE / (size * spacing);
         let (w, h) = (rows[0].len() as f32, rows.len() as f32);
         let at = |x: f32, y: f32| {
-            let (col, row) = ((x * k + w / 2.0).floor(), (y * k + h / 2.0).floor());
-            col >= 0.0 && row >= 0.0 && col < w && row < h && rows[row as usize].as_bytes()[col as usize] == b'#'
+            let (col, row) = (floor(x * k + w / 2.0), floor(y * k + h / 2.0));
+            let inside = col >= 0 && row >= 0 && (col as f32) < w && (row as f32) < h;
+            inside && rows[row as usize].as_bytes()[col as usize] == b'#'
         };
         let half = (w / 2.0 / k, h / 2.0 / k);
         let margin = 0.15 * spacing;

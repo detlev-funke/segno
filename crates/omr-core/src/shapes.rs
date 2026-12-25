@@ -6,7 +6,7 @@
 use crate::barlines::Barline;
 use crate::dewarp::DewarpOptions;
 use crate::glyphs;
-use crate::symbols::{CleanStaff, Span, spans};
+use crate::symbols::{CleanStaff, Span, floor, spans};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -297,12 +297,16 @@ struct Fields {
 impl Fields {
     fn new(reach: i32, above: f32, below: f32, contains: impl Fn(f32, f32) -> bool) -> Self {
         let quarter = (above + below) / 4.0;
-        let part = |x: f32, y: f32| (x > 0.0) as usize + 2 * (((y + above) / quarter).clamp(0.0, 3.0) as usize);
-        let parts: Vec<Vec<Span>> = (0..8)
-            .map(|i| spans(reach, |x, y| contains(x, y) && part(x, y) == i))
-            .collect();
-        let size = |p: &[Span]| p.iter().map(|s| s.x1 - s.x0).sum::<i32>();
+        let row = |y: f32| ((y + above) / quarter).clamp(0.0, 3.0) as usize;
         let all = spans(reach, contains);
+        let mut parts: Vec<Vec<Span>> = vec![Vec::new(); 8];
+        for s in &all {
+            let sides = [(s.x0, s.x1.min(1)), (s.x0.max(1), s.x1)];
+            for (side, (x0, x1)) in sides.into_iter().enumerate().filter(|(_, s)| s.0 < s.1) {
+                parts[side + 2 * row(s.dy as f32)].push(Span { x0, x1, ..*s });
+            }
+        }
+        let size = |p: &[Span]| p.iter().map(|s| s.x1 - s.x0).sum::<i32>();
         // Fields with a few pixels only say nothing.
         let min = size(&all) / 25;
         Self {
@@ -339,8 +343,9 @@ impl Shape {
         let k = glyphs::PER_SPACE_FINE / (size * spacing);
         let (w, h) = (rows[0].len() as f32, rows.len() as f32);
         let at = |x: f32, y: f32| {
-            let (col, row) = ((x * k + w / 2.0).floor(), (y * k + origin).floor());
-            col >= 0.0 && row >= 0.0 && col < w && row < h && rows[row as usize].as_bytes()[col as usize] == b'#'
+            let (col, row) = (floor(x * k + w / 2.0), floor(y * k + origin));
+            let inside = col >= 0 && row >= 0 && (col as f32) < w && (row as f32) < h;
+            inside && rows[row as usize].as_bytes()[col as usize] == b'#'
         };
         let (half_width, above, below) = (w / 2.0 / k, origin / k, (h - origin) / k);
         let margin = 0.15 * spacing;
@@ -503,5 +508,30 @@ impl Shape {
             0.1
         };
         (average + missing - extra) / 2.0 - cut
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fields_divide_the_shape() {
+        let (above, below) = (9.0, 7.0);
+        let ring = |x: f32, y: f32| (4.0..7.0).contains(&x.hypot(y)) || x.abs() < 1.5;
+        let fields = Fields::new(10, above, below, |x, y| ring(x, y) && (-above..below).contains(&y));
+        let pixels = |spans: &[Span]| -> Vec<(i32, i32)> {
+            let all = spans.iter().flat_map(|s| (s.x0..s.x1).map(|x| (s.dy, x)));
+            all.collect()
+        };
+        assert_eq!(fields.parts.len(), 8);
+        for (i, part) in fields.parts.iter().enumerate() {
+            let own = |&(y, x): &(i32, i32)| {
+                let row = ((y as f32 + above) / 4.0) as usize;
+                2 * row.min(3) + usize::from(x > 0) == i
+            };
+            let expected: Vec<_> = pixels(&fields.all).into_iter().filter(own).collect();
+            assert_eq!(pixels(part), expected, "field {i}");
+        }
     }
 }

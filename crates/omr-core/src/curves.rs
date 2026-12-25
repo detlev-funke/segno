@@ -381,7 +381,9 @@ impl Taken {
     }
 
     fn contains(&self, (x, y): (f32, f32)) -> bool {
-        let head = |h: &[f32; 4]| ((x - h[0]) / h[2]).powi(2) + ((y - h[1]) / h[3]).powi(2) < 1.0;
+        // Most heads are far away.
+        let near = |h: &[f32; 4]| (x - h[0]).abs() < h[2];
+        let head = |h: &[f32; 4]| near(h) && ((x - h[0]) / h[2]).powi(2) + ((y - h[1]) / h[3]).powi(2) < 1.0;
         let tie = |t: &Stroke| {
             let i = t.points.partition_point(|p| p.0 < x);
             t.points.get(i).is_some_and(|p| i > 0 && (p.1 - y).abs() < self.reach)
