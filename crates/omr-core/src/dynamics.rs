@@ -162,11 +162,11 @@ pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>
         if staff.written {
             circled(staff, i)
         } else {
-            let mut found = on_staff(staff, &staff.ink, &letters, i, Search::Outside);
+            let mut found = on_staff(staff, &staff.ink, &letters, i, Search::Outside, old);
             if staff.is_small() {
                 let min = if staff.is_coarse() { MIN_COARSE } else { MIN_SMALL };
                 found.retain(|d| d.mark == NO_MARK || d.mark == "p" || d.mark.contains('f') || d.score >= min);
-                let outside = on_staff(staff, &without_staff(staff), &letters, i, Search::Outside);
+                let outside = on_staff(staff, &without_staff(staff), &letters, i, Search::Outside, old);
                 // Above the staff, an f whose tail is cut off looks like a p.
                 let is_cut = |d: &Dynamic| {
                     let top = staff.staff.y_at(-2.0, d.x);
@@ -186,6 +186,7 @@ pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>
                     &letters,
                     i,
                     Search::Stemless,
+                    old,
                 );
                 found.extend(
                     single
@@ -214,7 +215,7 @@ pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>
 /// can be one. `taken`: areas of the other symbols of the staff.
 pub(crate) fn detect_inside(staff: &CleanStaff, index: usize, taken: &[[f32; 4]]) -> Vec<Dynamic> {
     let rest = staff.without(taken);
-    on_staff(&rest, &rest.ink, &letters(), index, Search::Inside)
+    on_staff(&rest, &rest.ink, &letters(), index, Search::Inside, true)
 }
 
 /// In the staff, two flags at the end of a stem have the shape of an f.
@@ -419,10 +420,17 @@ fn has_stems(staff: &CleanStaff, blob: &Blob) -> bool {
     stems(up - LENGTH * s, up) >= 2 || stems(down, down + LENGTH * s) >= 2
 }
 
-fn on_staff(staff: &CleanStaff, ink: &BinaryImage, letters: &[Letter], index: usize, search: Search) -> Vec<Dynamic> {
+fn on_staff(
+    staff: &CleanStaff,
+    ink: &BinaryImage,
+    letters: &[Letter],
+    index: usize,
+    search: Search,
+    old: bool,
+) -> Vec<Dynamic> {
     let s = staff.spacing;
     let stemless = search == Search::Stemless;
-    let all = blobs(staff, ink, search == Search::Inside);
+    let all = blobs(staff, ink, search == Search::Inside, old);
     let mut parts = all.clone();
     if stemless {
         // Stems that are cut off at the edge of the view or by a line are too short to be removed from the ink.
@@ -528,7 +536,7 @@ impl Blob {
 }
 
 /// Connected ink outside the staff (or inside of it), without specks and long symbols.
-fn blobs(staff: &CleanStaff, img: &BinaryImage, inside: bool) -> Vec<Blob> {
+fn blobs(staff: &CleanStaff, img: &BinaryImage, inside: bool, old: bool) -> Vec<Blob> {
     /// Largest size of a mark, in staff spacings
     const SIZE: (f32, f32) = (6.5, 4.2);
     /// The same with a slur that touches it
@@ -544,7 +552,8 @@ fn blobs(staff: &CleanStaff, img: &BinaryImage, inside: bool) -> Vec<Blob> {
     };
     let small = |b: &Blob| b.x1 - b.x0 < SIZE.0 * s && b.y1 - b.y0 < SIZE.1 * s;
     let (mut out, large): (Vec<Blob>, Vec<Blob>) = pieces(img).into_iter().filter(placed).partition(small);
-    if inside {
+    // Slurs touch marks in old prints. Elsewhere, this would take notes apart whose beam is thin.
+    if inside || !old {
         return out;
     }
     let mut rest = BinaryImage::from_fn(img.width(), img.height(), |_, _| false);
