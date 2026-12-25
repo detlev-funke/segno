@@ -185,11 +185,10 @@ export function inspector(page, selection, act) {
     ],
     directions: () => {
       const saveText = (text) => text.trim() && text !== item.text && change({ text });
-      const sure = item.manual ? 'set by hand' : `confidence ${item.sure} %`;
       return [
         item.framed
-          ? heading('Rehearsal mark', `${place(item)}, ${sure}. It belongs to the beginning of the measure.`)
-          : heading('Tempo or expression', `${place(item)}, ${sure}. It applies from the note below or above its beginning.`),
+          ? heading('Rehearsal mark', `${place(item)}. It belongs to the beginning of the measure.`)
+          : heading('Tempo or expression', `${place(item)}. It applies from the note below or above its beginning.`),
         textField(item.text, saveText, item.framed ? 'Number or letter' : 'Words, such as rit. or dolce'),
         choice(
           'Kind',
