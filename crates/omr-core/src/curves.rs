@@ -503,6 +503,19 @@ fn ledger_line(view: &CleanStaff, stroke: &Stroke) -> bool {
     on as f32 > 0.7 * stroke.points.len() as f32 && bottom - top < 0.25 * view.spacing
 }
 
+/// Is a dash a piece of a ledger line that goes on beside a head? `heads`: left, top, right and bottom of each one
+fn beside_head(view: &CleanStaff, dash: &Stroke, heads: &[[f32; 4]]) -> bool {
+    const MAX_OFF: f32 = 0.2;
+    const REACH: f32 = 0.9;
+    const MAX_SLOPE: f32 = 0.2;
+    let s = view.spacing;
+    let ((a, b), (_, y)) = ((dash.first(), dash.last()), dash.middle());
+    let beyond = (view.geometry.line_y(0) - y).max(y - view.geometry.line_y(LINES - 1)) / s;
+    let level = (b.1 - a.1).abs() < MAX_SLOPE * (b.0 - a.0);
+    let beside = |h: &[f32; 4]| h[0] - REACH * s < b.0 && a.0 < h[2] + REACH * s && (h[1]..h[3]).contains(&y);
+    level && beyond > 0.5 && (beyond - beyond.round()).abs() < MAX_OFF && heads.iter().any(beside)
+}
+
 /// Slurs from the first grace note to the main note that are too pale or too close to a staff line to be followed as a
 /// stroke: a curve is moved to all places where they can be.
 fn grace_slurs(view: &CleanStaff, taken: &Taken, staff: usize, chords: &[Chord], known: &mut [Found]) -> Vec<Found> {
@@ -792,7 +805,7 @@ fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, usize)> {
         .iter()
         .filter(|c| outside(c.top, c.bottom))
         .filter_map(|c| dash(c, &SHAPE, s))
-        .filter(|d| !taken.contains(d.middle()))
+        .filter(|d| !taken.contains(d.middle()) && !beside_head(view, d, &taken.heads))
         .collect();
     let bits: Vec<Stroke> = all
         .iter()
@@ -2223,6 +2236,9 @@ pub fn detect_curves(
             dashed: false,
         });
     }
+    if !known.old {
+        partner_ties(views, heads, &all, &mut out);
+    }
     separate(&mut out, views, heads, &all);
     out.sort_by_key(|c| (c.from, c.to));
     out.dedup_by_key(|c| (c.from, c.to, c.kind == CurveKind::Tie));
@@ -3109,6 +3125,128 @@ fn finish(
     (out, halves)
 }
 
+/// If one note of a chord is tied over a line break, others are mostly tied as well. A staff line can hide the greater part of
+/// such a tie, so that its visible points are compared with the shape of the one that was found.
+fn partner_ties(views: &[CleanStaff], heads: &[NoteHead], chords: &[Vec<Chord>], curves: &mut Vec<Curve>) {
+    const MIN_LENGTH: f32 = 2.5;
+    let known: Vec<Curve> = curves.iter().filter(|c| c.kind == CurveKind::Tie).cloned().collect();
+    for tie in known {
+        let staves = [tie.from, tie.to].map(|h| heads[h].staff);
+        let view = &views[staves[0]];
+        if staves[0] == staves[1] || view.written || view.is_coarse() {
+            continue;
+        }
+        let chord = |staff: usize, head: usize| chords[staff].iter().find(|c| c.heads.contains(&head));
+        let (Some(first), Some(last)) = (chord(staves[0], tie.from), chord(staves[1], tie.to)) else {
+            continue;
+        };
+        let shape = |k: usize| -> Vec<(f32, f32)> {
+            let own = tie.parts[k]
+                .iter()
+                .map(|p| views[staves[k]].geometry.from_page(p.0, p.1));
+            let y = heads[[tie.from, tie.to][k]].view.1;
+            own.map(|p| (p.0, p.1 - y)).collect()
+        };
+        let arc = shape(0);
+        if arc.len() < 3 || arc[arc.len() - 1].0 - arc[0].0 < MIN_LENGTH * view.spacing {
+            continue;
+        }
+        for &from in &first.heads {
+            let to = last.heads.iter().find(|&&h| heads[h].step == heads[from].step);
+            let Some(&to) = to.filter(|&&h| !is_tied(curves, from, h)) else {
+                continue;
+            };
+            let others: Vec<Vec<(f32, f32)>> = curves
+                .iter()
+                .filter(|c| c.staff == staves[0])
+                .map(|c| c.parts[0].iter().map(|p| view.geometry.from_page(p.0, p.1)).collect())
+                .collect();
+            let Some((above, points)) = same_arc(view, &arc, heads[from].view.1, &others) else {
+                continue;
+            };
+            let on_page = |view: &CleanStaff, points: &[(f32, f32)]| -> Vec<(f32, f32)> {
+                points.iter().map(|p| view.geometry.to_page(p.0, p.1)).collect()
+            };
+            let mut parts = vec![on_page(view, &points)];
+            if tie.parts.len() > 1 {
+                let side = if above == tie.above { 1.0 } else { -1.0 };
+                let y = heads[to].view.1;
+                let rest: Vec<(f32, f32)> = shape(1).iter().map(|p| (p.0, y + side * p.1)).collect();
+                parts.push(on_page(&views[staves[1]], &rest));
+            }
+            curves.push(Curve {
+                above,
+                from,
+                to,
+                parts,
+                ..tie.clone()
+            });
+        }
+    }
+}
+
+fn is_tied(curves: &[Curve], from: usize, to: usize) -> bool {
+    let mut ties = curves.iter().filter(|c| c.kind == CurveKind::Tie);
+    ties.any(|c| c.from == from || c.to == to)
+}
+
+/// Finds an arc of this shape above or below the height `y`. `others`: arcs that are already known.
+fn same_arc(
+    view: &CleanStaff,
+    shape: &[(f32, f32)],
+    y: f32,
+    others: &[Vec<(f32, f32)>],
+) -> Option<(bool, Vec<(f32, f32)>)> {
+    /// Largest shift up or down, in staff spacings
+    const REACH: f32 = 0.6;
+    const MIN_DARK: f32 = 0.88;
+    /// So much of it is not on the height of a staff line.
+    const MIN_SEEN: f32 = 0.3;
+    const MAX_BESIDE: f32 = 0.25;
+    let s = view.spacing;
+    let ink = |x: f32, y: f32| {
+        let (x, y) = (x.round() as i32, y.round() as i32);
+        let inside = x >= 0 && y >= 0 && x < view.cover.width() as i32 && y < view.cover.height() as i32;
+        (inside && view.cover.known(y as usize)).then(|| view.cover.at(x as usize, y as usize))
+    };
+    let reach = (REACH * s) as i32;
+    let mut best: Option<(f32, bool, Vec<(f32, f32)>)> = None;
+    let curved_up = shape[shape.len() / 2].1 < shape[0].1;
+    for (side, shift) in [1.0f32, -1.0]
+        .into_iter()
+        .flat_map(|side| (-reach..=reach).map(move |d| (side, d)))
+    {
+        let points: Vec<(f32, f32)> = shape.iter().map(|p| (p.0, y + side * p.1 + shift as f32)).collect();
+        let is_known = |o: &Vec<(f32, f32)>| {
+            let near = |p: &&(f32, f32)| {
+                o.iter()
+                    .any(|q| (q.0 - p.0).abs() < 0.5 * s && (q.1 - p.1).abs() < 0.3 * s)
+            };
+            points.iter().filter(near).count() * 2 > points.len()
+        };
+        let (mut seen, mut dark, mut beside) = (0.0, 0.0, 0.0);
+        for (a, b) in points.iter().zip(&points[1..]) {
+            let n = (b.0 - a.0).max(1.0) as usize;
+            for t in (0..n).map(|k| k as f32 / n as f32) {
+                let (x, y) = (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1));
+                let Some(c) = ink(x, y) else { continue };
+                seen += 1.0;
+                let near = [y - 1.0, y + 1.0].map(|y| ink(x, y).unwrap_or(0.0));
+                dark += f32::from(c.max(near[0]).max(near[1]) >= 0.5);
+                let clear = [y - 0.35 * s, y + 0.35 * s].map(|y| ink(x, y).unwrap_or(0.0));
+                beside += f32::from(clear[0].max(clear[1]) >= 0.5);
+            }
+        }
+        let length = shape[shape.len() - 1].0 - shape[0].0;
+        let score = dark / f32::max(seen, 1.0) - 0.5 * beside / f32::max(seen, 1.0) + 0.1 * seen / length;
+        let clear = seen >= MIN_SEEN * length && dark >= MIN_DARK * seen && beside <= MAX_BESIDE * seen;
+        if clear && best.as_ref().is_none_or(|b| score > b.0) && !others.iter().any(is_known) {
+            best = Some((score, curved_up == (side > 0.0), points));
+        }
+    }
+    best.map(|b| (b.1, b.2))
+}
+
 /// Does the next note begin while this one still sounds? There are measures with three voices, in which the order of the
 /// notes does not tell which ones follow each other. But behind a longer note, its own voice never goes on right away.
 fn sounds_on(chords: &[Chord], i: usize, s: f32) -> bool {
@@ -3205,6 +3343,68 @@ mod tests {
         let taken = Taken::new(&views, 0, &heads, &known, &[]);
         let chords = chords(&views[0], 0, &heads, &[], WHOLE);
         (views, chords, taken)
+    }
+
+    #[test]
+    fn ties_of_a_chord_look_alike() {
+        let mut page = Drawing::staff();
+        // From the middle of the lowest head: one arc below it, one that lies on a line for the most part, and one upside down
+        let shape: Vec<(f32, f32)> = (0..=40)
+            .map(|k| {
+                (
+                    600.0 + 5.0 * k as f32,
+                    12.0 + 12.0 * (1.0 - (k as f32 / 20.0 - 1.0).powi(2)),
+                )
+            })
+            .collect();
+        let mut draw = |step: i32, side: f32| {
+            let y = page.y(step);
+            for w in shape.windows(2) {
+                page.line((w[0].0, y + side * w[0].1), (w[1].0, y + side * w[1].1), 3.0);
+            }
+        };
+        draw(-5, 1.0);
+        draw(-1, 1.0);
+        draw(3, -1.0);
+        let view = &page.views()[0];
+        let shift = view.geometry.from_page(600.0, page.y(0)).0 - 600.0;
+        let shape: Vec<(f32, f32)> = shape.iter().map(|p| (p.0 + shift, p.1)).collect();
+        let at = |step: i32, others: &[Vec<(f32, f32)>]| same_arc(view, &shape, view.step_y(step), others);
+        assert!(!at(-5, &[]).unwrap().0);
+        let (above, found) = at(-1, &[]).unwrap();
+        assert!(!above);
+        assert!(at(3, &[]).unwrap().0);
+        assert!(at(-1, &[found]).is_none());
+        // Only the line of the staff
+        assert!(at(1, &[]).is_none() && at(-8, &[]).is_none());
+    }
+
+    #[test]
+    fn ledger_lines_beside_a_head_are_no_dashes() {
+        let view = &Drawing::staff().views()[0];
+        let at = |x: f32, step: i32, rise: f32| Stroke {
+            points: vec![
+                (x, view.step_y(step)),
+                (x + 6.0, view.step_y(step) - rise / 2.0),
+                (x + 12.0, view.step_y(step) - rise),
+            ],
+        };
+        // A head on the first ledger line above the staff
+        let y = view.step_y(6);
+        let heads = [[400.0, y - 10.0, 425.0, y + 10.0]];
+        let is_piece = |dash: &Stroke| beside_head(view, dash, &heads);
+        assert!(is_piece(&at(384.0, 6, 0.0)) && is_piece(&at(429.0, 6, 1.0)));
+        // Far away, above the head, at another height, steep
+        assert!(
+            ![
+                at(340.0, 6, 0.0),
+                at(405.0, 8, 0.0),
+                at(384.0, 7, 0.0),
+                at(384.0, 6, 8.0)
+            ]
+            .iter()
+            .any(is_piece)
+        );
     }
 
     #[test]
