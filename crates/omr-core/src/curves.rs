@@ -2971,13 +2971,16 @@ fn finish(
         }
     }
     let mut halves = Vec::new();
+    let prints: Vec<(usize, bool, bool)> = starts.iter().map(|f| (f.staff, f.above, f.dashed)).collect();
     for a in starts {
         let Some(i) = systems.iter().position(|y| y.staves.contains(&a.staff)) else {
             continue;
         };
         let line = lines[i].iter().position(|&staff| staff == Some(a.staff));
         let next = line.and_then(|line| *lines.get(i + 1)?.get(line)?);
-        let same = |b: &Found| Some(b.staff) == next && b.above == a.above;
+        // A dashed curve goes on dashed if there are both kinds.
+        let print = |b: &Found| b.dashed == a.dashed || !prints.contains(&(a.staff, a.above, b.dashed));
+        let same = |b: &Found| Some(b.staff) == next && b.above == a.above && print(b);
         // Of several ones the closest in height
         let height = |f: &Found, p: (f32, f32)| (p.1 - views[f.staff].step_y(0)) / views[f.staff].spacing;
         let far = |b: &Found| (height(b, b.arc.first()) - height(&a, a.arc.last())).abs();
@@ -3385,6 +3388,66 @@ mod tests {
         assert_eq!(slur(250.0, 615.0), Some((0, 5)));
         assert_eq!(slur(150.0, 615.0), None);
         assert_eq!(slur(250.0, 495.0), None);
+    }
+
+    #[test]
+    fn dashed_halves_go_on_dashed() {
+        use crate::corrections::Joint;
+        let mut page = Drawing::staff();
+        for x in [300.0, 1200.0] {
+            page.head(x, 1, 1.0);
+            page.stem(x, 1, 1.0, page.y(8));
+        }
+        let (view, _, _) = chords_of(&page);
+        let views = [view.clone(), view].concat();
+        // Each staff is a system, and both are at the same place, which does not matter here.
+        let mut heads = detect_heads(&views[..1], &Known::default());
+        detect_durations(&views[..1], &mut Known::default(), &mut heads);
+        let below: Vec<NoteHead> = heads.iter().map(|h| NoteHead { staff: 1, ..h.clone() }).collect();
+        heads.extend(below);
+        let chords: Vec<Vec<Chord>> = (0..2).map(|k| chords(&views[k], k, &heads, &[], WHOLE)).collect();
+        let half = |staff: usize, y: f32, dashed: bool| {
+            let (from, to, x) = if staff == 0 {
+                (End::Chord(1), End::Open, 1220.0)
+            } else {
+                (End::Open, End::Chord(0), 200.0)
+            };
+            let y = views[staff].step_y(1) + y;
+            let points = (0..5).map(|k| (x + 20.0 * k as f32, y)).collect();
+            Found {
+                staff,
+                arc: Stroke { points },
+                from,
+                to,
+                cost: 0.1,
+                above: false,
+                dashed,
+            }
+        };
+        let joints = [Joint::Separate];
+        let page = Lines {
+            systems: &System::from_joints(&joints),
+            lines: &[vec![Some(0)], vec![Some(1)]],
+            barlines: &[],
+        };
+        // The dashed half of the first line is closer to the other one of the second line.
+        let found = vec![
+            half(0, 25.0, true),
+            half(0, 15.0, false),
+            half(1, 27.0, false),
+            half(1, 60.0, true),
+        ];
+        let (out, _) = finish(&views, &page, &heads, &chords, found, false);
+        let mut prints: Vec<(bool, f32)> = out
+            .iter()
+            .map(|c| (c.dashed, c.parts[1][0].1 - c.parts[0][0].1))
+            .collect();
+        prints.sort_by_key(|p| p.0);
+        assert_eq!(prints.len(), 2);
+        assert!(
+            !prints[0].0 && (prints[0].1 - 12.0).abs() < 3.0 && prints[1].0 && (prints[1].1 - 35.0).abs() < 3.0,
+            "{prints:?}"
+        );
     }
 
     #[test]
