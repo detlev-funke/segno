@@ -1,10 +1,10 @@
 //! Compares the lyrics in the MusicXML output with the original score.
 
-use crate::pages::read;
+use crate::pages::{read, real};
 use omr_core::{recognize, to_musicxml};
 use omr_testkit::parallel::parallel;
 use omr_testkit::score::{Lyric, lyrics};
-use omr_testkit::{CASES, Page, load_drafts, load_real, println};
+use omr_testkit::{CASES, Page, load_drafts, println};
 use std::collections::{BTreeMap, BTreeSet};
 
 struct Score {
@@ -105,8 +105,8 @@ fn printed_lyrics() {
 /// Needs the private pages.
 #[test]
 fn real_lyrics() {
-    parallel(load_real(), |(name, page)| {
-        let score = measure(&name, &page, &recognize(&page.image));
+    parallel(real(), |r| {
+        let score = measure(&r.name, &r.page, r.result());
         assert!(score.letters < 0.1 && score.misplaced < 0.1 && score.hyphens < 0.1);
     });
 }

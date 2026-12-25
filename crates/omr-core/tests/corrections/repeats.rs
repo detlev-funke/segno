@@ -1,8 +1,8 @@
 //! Endings, signs and words for repeats and key changes that are set by hand on a page without any.
 
+use crate::start;
 use omr_core::corrections::{Change, EndingAt, JumpAt};
-use omr_core::{Corrections, JumpKind, Page, Recognizer, Until, sounds, to_musicxml};
-use omr_testkit::load;
+use omr_core::{Corrections, JumpKind, Page, Until, sounds, to_musicxml};
 use omr_testkit::score::structure;
 
 /// Middle and right end of a measure of the first staff
@@ -19,9 +19,7 @@ fn added(before: &Page, after: &Page) -> Vec<(usize, String)> {
 
 #[test]
 fn by_hand() {
-    let truth = load("melody");
-    let mut recognizer = Recognizer::new(&truth.image);
-    let first = recognizer.run(&Corrections::default());
+    let (_, mut recognizer, first) = start("melody", "clean");
     assert!(first.endings.is_empty() && first.jumps.is_empty() && first.key_changes.is_empty());
     let staff = first.staves[0].clone();
     let s = staff.spacing_at(staff.x0);
@@ -90,9 +88,7 @@ fn by_hand() {
 /// Two flats from the second measure on, also in the next line.
 #[test]
 fn key_changes_by_hand() {
-    let truth = load("melody");
-    let mut recognizer = Recognizer::new(&truth.image);
-    let first = recognizer.run(&Corrections::default());
+    let (_, mut recognizer, first) = start("melody", "clean");
     let x = measure(&first, 1).0;
     let place = (x, first.staves[0].center_y(x));
     let mut by_hand = Corrections::default();

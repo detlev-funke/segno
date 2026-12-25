@@ -1,14 +1,12 @@
 //! Words for tempo and expression that are set by hand on a page without any.
 
+use crate::start;
 use omr_core::corrections::{Change, DirectionAt};
-use omr_core::{Corrections, Direction, Recognizer, to_musicxml};
-use omr_testkit::load;
+use omr_core::{Corrections, Direction, to_musicxml};
 
 #[test]
 fn by_hand() {
-    let truth = load("melody");
-    let mut recognizer = Recognizer::new(&truth.image);
-    let first = recognizer.run(&Corrections::default());
+    let (_, mut recognizer, first) = start("melody", "clean");
     assert!(first.directions.is_empty());
     let staff = first.staves[0].clone();
     let s = staff.spacing_at(staff.x0);
@@ -58,8 +56,7 @@ fn by_hand() {
 
 #[test]
 fn measure_without_notes() {
-    let truth = load("piano");
-    let mut page = Recognizer::new(&truth.image).run(&Corrections::default());
+    let (_, _, mut page) = start("piano", "clean");
     page.curves.clear();
     page.articulations.clear();
     // The left hand does not play in the second measure.

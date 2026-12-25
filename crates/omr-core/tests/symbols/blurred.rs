@@ -1,13 +1,9 @@
 //! Signs that small or blurred photos leave only a part of, on synthetic pages.
 
+use crate::pages::read;
 use image::{GrayImage, Luma, imageops};
 use omr_core::{BREATH, recognize};
-use omr_testkit::{HARDER, Page, load};
-
-fn distorted(fixture: &str, case: &str) -> Page {
-    let (_, distort) = HARDER.iter().find(|c| c.0 == case).expect("known case");
-    distort(load(fixture))
-}
+use omr_testkit::{load, println};
 
 /// Blurs a part of the picture until its lines are only a little darker than the paper around them.
 fn blur(image: &mut GrayImage, (x, y): (f32, f32), (w, h): (f32, f32), sigma: f32, strength: f32) {
@@ -60,10 +56,10 @@ fn blurred_sign_of_a_key() {
 #[test]
 fn blurred_chord_symbols() {
     const LARGER: f32 = 1.12;
-    let page = load("chords");
+    let (page, result) = read("chords", "clean");
     let lines = &page.staves[0].lines;
     let s = (lines[4][0].1 - lines[0][0].1) / 4.0;
-    let clear = recognize(&page.image).chords;
+    let clear = &result.chords;
     let mut image = page.image.clone();
     let chosen: Vec<_> = clear.iter().skip(1).step_by(5).collect();
     for c in &chosen {
@@ -89,8 +85,8 @@ fn blurred_chord_symbols() {
 /// Of the breath marks, only the dark part with the start of the tail is left.
 #[test]
 fn breath_marks_in_small_photos() {
-    let page = distorted("melody", "bad-messenger");
-    let found = recognize(&page.image).dynamics;
+    let (page, result) = read("melody", "bad-messenger");
+    let found = &result.dynamics;
     let truth = page.dynamics.iter().filter(|d| d.mark == BREATH);
     let missing: Vec<_> = truth
         .filter(|t| {
@@ -112,8 +108,8 @@ fn breath_marks_in_small_photos() {
 /// One of the marks touches the lowest line, and with it the note.
 #[test]
 fn dynamics_in_small_photos() {
-    let page = distorted("melody", "messenger");
-    let found = recognize(&page.image).dynamics;
+    let (page, result) = read("melody", "messenger");
+    let found = &result.dynamics;
     let is_found = |mark: &str, at: (f32, f32)| found.iter().any(|f| f.mark == mark && near((f.x, f.y), at, 12.0));
     let missing: Vec<_> = page
         .dynamics
@@ -122,15 +118,15 @@ fn dynamics_in_small_photos() {
         .collect();
     assert!(missing.is_empty(), "{missing:?}");
     // Two heads high above the staff look like letters.
-    let marks = recognize(&distorted("ledger", "messenger").image).dynamics;
+    let marks = &read("ledger", "messenger").1.dynamics;
     assert!(marks.is_empty(), "{marks:?}");
 }
 
 /// Strokes through their stems, short beams and heads of nearly the usual size
 #[test]
 fn grace_notes_in_small_photos() {
-    let page = distorted("graces", "messenger");
-    let found = recognize(&page.image).heads;
+    let (page, result) = read("graces", "messenger");
+    let found = &result.heads;
     let truth: Vec<_> = page.heads.iter().filter(|t| t.grace.is_some()).collect();
     let is_found = |t: &&&omr_testkit::TruthHead| {
         found

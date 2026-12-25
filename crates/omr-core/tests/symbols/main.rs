@@ -1,5 +1,7 @@
 //! Measures all symbols except the staves against the ground truth, with a single recognition per page.
 
+mod beams;
+mod blurred;
 mod chords;
 mod lyrics;
 mod pages;
@@ -709,10 +711,8 @@ fn marks() {
 /// Photos sent by messenger are small. Marks and accidentals are only a few pixels large there.
 #[test]
 fn marks_in_a_small_photo() {
-    let (_, distortion) = HARDER.iter().find(|c| c.0 == "messenger").expect("known case");
-    let page = distortion(load("marks"));
-    let result = recognize(&page.image);
-    let r = evaluate("marks/messenger", &page, result);
+    let (page, result) = pages::read("marks", "messenger");
+    let r = evaluate("marks/messenger", &page, omr_core::Page::clone(&result));
     assert!(r.articulation_errors.0 as f32 <= 0.15 * page.articulations.len() as f32);
     assert_eq!(r.articulation_errors.1, 0, "spurious articulations");
     assert_eq!(r.accidental_errors, 0);
@@ -721,10 +721,9 @@ fn marks_in_a_small_photo() {
 /// There, breath marks lose their tips, and the heads of grace notes look as large as others.
 #[test]
 fn breath_marks_and_grace_notes_in_a_small_photo() {
-    let (_, distortion) = HARDER.iter().find(|c| c.0 == "messenger").expect("known case");
     parallel(vec!["melody", "graces"], |name| {
-        let page = distortion(load(name));
-        let r = evaluate(&format!("{name}/messenger"), &page, recognize(&page.image));
+        let (page, result) = pages::read(name, "messenger");
+        let r = evaluate(&format!("{name}/messenger"), &page, omr_core::Page::clone(&result));
         assert!(r.dynamics_errors <= 1, "{name}: breath marks");
         assert!(r.score_missing <= 0.12, "{name}: grace notes");
     });
@@ -733,10 +732,9 @@ fn breath_marks_and_grace_notes_in_a_small_photo() {
 /// Out of focus, stems and staff lines get so wide and pale that every value would be wrong.
 #[test]
 fn photos_out_of_focus() {
-    let (_, distortion) = HARDER.iter().find(|c| c.0 == "blur-2").expect("known case");
     parallel(vec!["rhythm", "trio", "marks"], |name| {
-        let page = distortion(load(name));
-        let r = evaluate(&format!("{name}/blur-2"), &page, recognize(&page.image));
+        let (page, result) = pages::read(name, "blur-2");
+        let r = evaluate(&format!("{name}/blur-2"), &page, omr_core::Page::clone(&result));
         assert!(
             r.recall() == 1.0 && r.precision() == 1.0 && r.values() >= 0.99,
             "{name}: notes"
@@ -754,12 +752,12 @@ fn ornaments() {
 
 #[test]
 fn real_pages() {
-    let pages = load_real();
-    if pages.is_empty() {
+    if pages::real().is_empty() {
         println!("testdata/private is missing, skipping real pages");
     }
-    parallel(pages, |(name, page)| {
-        let r = evaluate(&name, &page, recognize(&page.image));
+    parallel(pages::real(), |real| {
+        let (name, page) = (&real.name, &real.page);
+        let r = evaluate(name, page, real.result().clone());
         assert!(
             r.recall() >= 0.99
                 && r.precision() >= 0.99

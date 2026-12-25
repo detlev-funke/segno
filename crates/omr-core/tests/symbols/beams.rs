@@ -1,9 +1,10 @@
 //! Groups of notes under a beam, on synthetic pages.
 
+use crate::pages::read;
 use image::Luma;
 use omr_core::symbols::clean_staves;
 use omr_core::{Binarization, NoteHead, StemDirection, join_beams, level, recognize, to_musicxml};
-use omr_testkit::{CASES, FIXTURES, load, parallel::parallel};
+use omr_testkit::{FIXTURES, parallel::parallel};
 
 /// Number of chords in each group of notes and of grace notes, for each measure. The order of the voices does not matter.
 fn groups(musicxml: &str) -> Vec<Vec<usize>> {
@@ -35,10 +36,9 @@ fn groups_in_measure(musicxml: &str) -> Vec<usize> {
 
 #[test]
 fn groups_of_notes() {
-    let (_, distort) = CASES.iter().find(|c| c.0 == "photo").expect("known case");
     parallel(FIXTURES, |fixture| {
-        let page = distort(load(fixture));
-        let found = groups(&to_musicxml(&recognize(&page.image)));
+        let (page, result) = read(fixture, "photo");
+        let found = groups(&to_musicxml(&result));
         // The score can go on after the page.
         let mut expected = groups(&page.musicxml);
         expected.truncate(found.len());
@@ -50,11 +50,11 @@ fn groups_of_notes() {
 /// The gap makes them look like flags, but the ink goes on from stem to stem.
 #[test]
 fn beams_on_broken_stems() {
-    for fixture in ["melody", "rhythm"] {
-        let page = load(fixture);
+    parallel(["melody", "rhythm"], |fixture| {
+        let (page, result) = read(fixture, "clean");
         let lines = &page.staves[0].lines;
         let s = (lines[4][0].1 - lines[0][0].1) / 4.0;
-        let whole = recognize(&page.image).heads;
+        let whole = &result.heads;
         let mut image = page.image.clone();
         for (k, h) in whole.iter().enumerate() {
             let before = |o: &NoteHead| o.beam && o.staff == h.staff && h.x - o.x < 7.0 * s;
@@ -85,5 +85,5 @@ fn beams_on_broken_stems() {
             let expected = whole.iter().find(|w| same(w, h)).is_some_and(|w| w.beam);
             assert_eq!(h.beam, expected, "{fixture}: the note at {:.0}, {:.0}", h.x, h.y);
         }
-    }
+    });
 }

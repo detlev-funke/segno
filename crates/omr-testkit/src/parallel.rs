@@ -33,8 +33,7 @@ impl Drop for Place {
 
 /// Results in the order of the cases. What a case prints with [`println!`](crate::println) stays together.
 pub fn parallel<T: Send, R: Send>(cases: impl IntoIterator<Item = T>, run: impl Fn(T) -> R + Sync) -> Vec<R> {
-    let run = |case: T| {
-        let _place = Place::wait();
+    let run = |case: T, _place: Place| {
         OUTPUT.set(Some(String::new()));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(case)));
         std::print!("{}", OUTPUT.take().unwrap_or_default());
@@ -42,7 +41,12 @@ pub fn parallel<T: Send, R: Send>(cases: impl IntoIterator<Item = T>, run: impl 
     };
     let run = &run;
     std::thread::scope(|scope| {
-        let all: Vec<_> = cases.into_iter().map(|c| scope.spawn(move || run(c))).collect();
+        // Only threads that have a place are started: each one keeps memory of its own.
+        let start = |c: T| {
+            let place = Place::wait();
+            scope.spawn(move || run(c, place))
+        };
+        let all: Vec<_> = cases.into_iter().map(start).collect();
         let finish = |t: std::thread::ScopedJoinHandle<R>| t.join().unwrap_or_else(|p| std::panic::resume_unwind(p));
         all.into_iter().map(finish).collect()
     })
