@@ -2562,10 +2562,10 @@ impl<'a> StaffFinder<'a> {
                 })
                 .collect()
             };
-            // Both voices can also share a half note; the lower stem then reaches up to it.
+            // Both voices can also share a note; the lower stem then reaches up to it, though a stem never goes on beyond the
+            // last head on its other side.
             let last = &all[cut - 1];
             let both = self.known.old
-                && last.kind[0].value == HeadKind::Hollow
                 && all[cut].y - last.y >= 2.0 * s
                 && (down.top - last.y).abs() < 0.6 * s
                 && (up.bottom - last.y).abs() < 0.8 * s;
@@ -5313,6 +5313,31 @@ mod tests {
         finder.halves_with_short_stem(&mut found);
         assert!(found[0].stem == Some(StemDirection::Down) && found[0].kind[0].value == HeadKind::Hollow);
         assert!(found[1].stem.is_none());
+    }
+
+    #[test]
+    fn black_head_of_two_voices_with_a_chord() {
+        let mut page = Drawing::staff();
+        page.head(400.0, 1, 1.0);
+        page.stem(400.0, 1, 1.0, page.y(8));
+        page.head(400.0, -6, 1.0);
+        page.stem(400.0, 1, 1.0, page.y(-12));
+        // Here, the lower stem does not reach the upper head.
+        page.head(700.0, 1, 1.0);
+        page.stem(700.0, 1, 1.0, page.y(8));
+        page.head(700.0, -6, 1.0);
+        page.stem(700.0, -6, 1.0, page.y(-12));
+        let steps = |x: f32| {
+            let mut own: Vec<(i32, bool)> = old_heads(&page)
+                .iter()
+                .filter(|h| (h.x - x).abs() < 1.5 * SPACING)
+                .map(|h| (h.step, h.stem == Some(StemDirection::Up)))
+                .collect();
+            own.sort();
+            own
+        };
+        assert_eq!(steps(400.0), [(-6, false), (1, false), (1, true)]);
+        assert_eq!(steps(700.0), [(-6, false), (1, true)]);
     }
 
     #[test]
