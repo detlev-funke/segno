@@ -481,7 +481,7 @@ fn without_other_staves(page: &Page, result: omr_core::Page) -> omr_core::Page {
             let near = t.lines[2]
                 .iter()
                 .min_by(|a, b| (a.0 - x).abs().total_cmp(&(b.0 - x).abs()));
-            near.is_some_and(|p| (p.0 - x).abs() < 20.0 && (p.1 - y).abs() < 2.0 * s.spacing_at(x))
+            near.is_some_and(|p| (p.0 - x).abs() < 3.5 * s.spacing_at(x) && (p.1 - y).abs() < 2.0 * s.spacing_at(x))
         })
     };
     let others = result.staves.iter().filter(|s| !known(s));
