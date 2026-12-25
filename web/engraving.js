@@ -57,7 +57,7 @@ function directionOf(page, g) {
   const text = letters(g.textContent);
   const same = (d) => page.staves[d.staff].system === system && d.measure === index && letters(d.text) === text;
   const own = page.directions.flatMap((d, i) => (same(d) ? [i] : []));
-  const shown = [...g.closest('.measure').querySelectorAll('.dir, .tempo')].filter((o) => letters(o.textContent) === text);
+  const shown = [...g.closest('.measure').querySelectorAll('.dir, .tempo, .reh')].filter((o) => letters(o.textContent) === text);
   const staff = (o) => Number(o.dataset.staff);
   const place = shown.sort((a, b) => staff(a) - staff(b)).indexOf(g);
   return own.sort((a, b) => page.directions[a].staff - page.directions[b].staff || page.directions[a].x - page.directions[b].x)[place] ?? -1;
@@ -235,7 +235,7 @@ export function hitEngraved(root, page, x, y, reach) {
       const r = b.getBoundingClientRect();
       return x > r.left - reach - 2 && x < r.right + reach + 2 && y > r.top && y < r.bottom;
     });
-  const g = near.map((n) => n.closest('[id^="note-"], [id^="rest-"], .barLine, .dynam, .breath, .hairpin, .octave, .harm, .dir, .tempo, .repeatMark, .voltaBracket, .clef, .keySig, .meterSig')).find(Boolean) ?? bar();
+  const g = near.map((n) => n.closest('[id^="note-"], [id^="rest-"], .barLine, .dynam, .breath, .hairpin, .octave, .harm, .dir, .tempo, .reh, .repeatMark, .voltaBracket, .clef, .keySig, .meterSig')).find(Boolean) ?? bar();
   if (!g) return null;
   const box = g.getBoundingClientRect();
   if (g.id.startsWith('note-') || g.id.startsWith('rest-')) {
@@ -245,7 +245,7 @@ export function hitEngraved(root, page, x, y, reach) {
     const index = jumpOf(page, g);
     if (index >= 0) return { layer: 'jumps', index, box };
   }
-  if (g.matches('.dir, .tempo')) {
+  if (g.matches('.dir, .tempo, .reh')) {
     const index = directionOf(page, g);
     if (index >= 0) return { layer: 'directions', index, box };
   }
@@ -371,7 +371,7 @@ export function* elements(root, page) {
     const i = jumpOf(page, g);
     if (i >= 0) yield ['jumps', i, g];
   }
-  for (const g of root.querySelectorAll('.dir, .tempo')) {
+  for (const g of root.querySelectorAll('.dir, .tempo, .reh')) {
     const i = directionOf(page, g);
     if (i >= 0) yield ['directions', i, g];
   }

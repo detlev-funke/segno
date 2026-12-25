@@ -6,6 +6,7 @@ use crate::letters::{Fits, Font, Hit, Letter, Texts, fonts, printed, read, read_
 use crate::lyrics::Syllable;
 use crate::margin::{Blob, INK, Margin, Margins};
 use crate::recognize::Page;
+use crate::rehearsals::{Rehearsal, rehearsals, signs as rehearsal_signs};
 use crate::speed::{Signs, Speed, speeds as speeds_on};
 use crate::staff::Staff;
 use crate::symbols::CleanStaff;
@@ -25,6 +26,9 @@ pub struct Direction {
     pub half_width: f32,
     pub half_height: f32,
     pub score: f32,
+    /// A rehearsal mark, which stands in a frame
+    #[serde(default)]
+    pub framed: bool,
     /// Set by hand, see [`crate::corrections`].
     pub manual: bool,
 }
@@ -35,9 +39,12 @@ impl Direction {
         measure_index(barlines, self.staff, self.start(staves))
     }
 
-    /// Middle of its first letter
+    /// Middle of its first letter. A frame stands around the barline or at one side of it.
     pub(crate) fn start(&self, staves: &[Staff]) -> f32 {
         let letter = 0.5 * staves[self.staff].spacing_at(self.x);
+        if self.framed {
+            return self.x + self.half_width + letter;
+        }
         self.x - self.half_width + letter.min(self.half_width)
     }
 
@@ -536,7 +543,8 @@ pub(crate) fn detect_directions(
     let mut found: Vec<TextLine> = Vec::new();
     let mut blobs: Vec<Vec<Blob>> = Vec::new();
     let mut speeds: Vec<(usize, Speed)> = Vec::new();
-    let signs = OnceCell::new();
+    let mut frames: Vec<(usize, Rehearsal)> = Vec::new();
+    let (signs, in_frames) = (OnceCell::new(), OnceCell::new());
     let stray = stray(&page.lyrics, &page.staves);
     let lyrics = page.lyrics.iter().zip(&stray);
     let lyrics: Vec<&Syllable> = lyrics
@@ -547,8 +555,10 @@ pub(crate) fn detect_directions(
         let s = m.spacing;
         let all = m.blobs();
         let own = speeds_on(m, &all, || signs.get_or_init(Signs::new));
+        let framed = rehearsals(m, &all, || in_frames.get_or_init(rehearsal_signs));
         // The number is not a word that makes a sentence of the others.
-        let in_speed = |b: &Blob| own.iter().any(|p| p.all.with(*b) == p.all);
+        let speeds_and_frames = || own.iter().map(|p| &p.all).chain(framed.iter().map(|f| &f.all));
+        let in_speed = |b: &Blob| speeds_and_frames().any(|p| p.with(*b) == *p);
         let left = all.into_iter().filter(|b| {
             let (x, y) = m.to_page(views, (b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0);
             let size = b.height().max(b.width());
@@ -561,6 +571,7 @@ pub(crate) fn detect_directions(
         let system = systems.iter().position(|y| y.staves.contains(lower));
         blobs.push(left.collect());
         speeds.extend(own.into_iter().map(|p| (k, p)));
+        frames.extend(framed.into_iter().map(|f| (k, f)));
         for line in lines(&blobs[k], s) {
             found.push(TextLine {
                 margin: k,
@@ -655,7 +666,11 @@ pub(crate) fn detect_directions(
         }
     }
     let mut out: Vec<Direction> = Vec::new();
-    for (margin, (text, all, score)) in read {
+    let read = read.into_iter().map(|(margin, words)| (margin, words, false));
+    let frames = frames
+        .into_iter()
+        .map(|(margin, f)| (margin, (f.text, f.all, f.score), true));
+    for (margin, (text, all, score), framed) in read.chain(frames) {
         // `lower`: the staff below this paper
         let (lower, m) = margins[margin];
         let (x0, y0) = m.to_page(views, all.x0 as f32, all.y0 as f32);
@@ -679,6 +694,7 @@ pub(crate) fn detect_directions(
             half_width: (x1 - x0) / 2.0,
             half_height: (y1 - y0) / 2.0,
             score,
+            framed,
             manual: false,
         };
         // A word of the lyrics can look a little like a term.

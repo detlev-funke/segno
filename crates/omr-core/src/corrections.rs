@@ -87,6 +87,8 @@ pub struct DirectionAt {
     /// Height of the middle of the words, which tells whether they stand above or below the staff.
     pub y: f32,
     pub text: String,
+    /// A rehearsal mark
+    pub framed: bool,
 }
 
 /// Articulation or fermata of the closest note or rest.
@@ -650,7 +652,7 @@ pub(crate) fn directions(items: &mut Vec<Direction>, changes: &[Change<Direction
         let text = new.text.split_whitespace().collect::<Vec<_>>().join(" ");
         let s = spacing(views, staff, new.on.0);
         let usual = (0.5 * LETTER * text.chars().count() as f32 * s, HALF * s);
-        let same = old.filter(|o| o.text == text);
+        let same = old.filter(|o| o.text == text && o.framed == new.framed);
         let size = same.map_or(usual, |o| (o.half_width, o.half_height));
         (!text.is_empty()).then_some(Direction {
             staff,
@@ -660,6 +662,7 @@ pub(crate) fn directions(items: &mut Vec<Direction>, changes: &[Change<Direction
             half_width: size.0,
             half_height: size.1,
             score: 1.0,
+            framed: new.framed,
             manual: true,
         })
     };

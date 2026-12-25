@@ -1,7 +1,7 @@
 //! Marks for the speed such as "♩ = 60": a small note, an equals sign and a number, also in brackets or with "ca.". They are
 //! only read as a whole, because a wrong number is worse than none.
 
-use crate::letters::{chord_fonts, fonts};
+use crate::letters::{Letter, chord_fonts, fonts};
 use crate::margin::{Blob, INK, Margin, Picture};
 
 /// A mark for the speed. `text` is what is printed, with a note from Unicode.
@@ -16,7 +16,10 @@ pub(crate) struct Signs(Vec<(char, Picture)>);
 impl Signs {
     pub fn new() -> Signs {
         let known = |c: char| c.is_ascii_digit() || c == 'c' || c == 'a';
-        let all = fonts().into_iter().chain(chord_fonts()).flatten();
+        Signs::of(fonts().into_iter().chain(chord_fonts()).flatten(), known)
+    }
+
+    pub fn of(all: impl Iterator<Item = Letter>, known: impl Fn(char) -> bool) -> Signs {
         Signs(
             all.filter(|l| known(l.char))
                 .map(|l| (l.char, Picture::of_letter(&l)))
@@ -26,7 +29,7 @@ impl Signs {
 
     /// The most similar of these signs, if it is certain. `least`: how similar it has to be. It can be a little less if
     /// all others are far less similar, as in an old print with its own shapes.
-    fn read(&self, m: &Margin, b: &Blob, of: &str, least: f32) -> Option<(char, f32)> {
+    pub fn read(&self, m: &Margin, b: &Blob, of: &str, least: f32) -> Option<(char, f32)> {
         const BETTER: f32 = 0.05;
         const LESS: f32 = 0.12;
         const MUCH_BETTER: f32 = 0.15;
@@ -276,7 +279,6 @@ fn beat(m: &Margin, note: &Blob) -> Option<(char, Blob)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::letters::Letter;
 
     const SPACING: i32 = 12;
     const BASELINE: i32 = 40;

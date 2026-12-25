@@ -230,6 +230,9 @@ pub struct Direction {
     on: Point,
     y: f32,
     text: String,
+    /// Missing in corrections that were stored before rehearsal marks were read.
+    #[serde(default)]
+    framed: bool,
 }
 
 #[derive(Deserialize)]
@@ -444,6 +447,7 @@ pub fn corrections(edits: Vec<Edit>) -> Corrections {
                 on: d.on,
                 y: d.y,
                 text: d.text,
+                framed: d.framed,
             })),
             Edit::Titles { title, composer, parts } => out.titles = Titles { title, composer, parts },
         }

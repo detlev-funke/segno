@@ -130,6 +130,12 @@ export function notation(page) {
   }
   // Words lie on the printed ones: their box has letters that reach below the line or not.
   for (const d of page.directions) {
+    if (d.framed) {
+      const content = d.text.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
+      groups.directions.push(`<rect x="${(d.x - d.w).toFixed(1)}" y="${(d.y - d.h).toFixed(1)}" width="${(2 * d.w).toFixed(1)}" height="${(2 * d.h).toFixed(1)}" fill="none" stroke="currentColor" stroke-width="${(0.12 * d.h).toFixed(1)}"/>`);
+      text('directions', d.x, d.y + 0.45 * d.h, 1.3 * d.h, content, 'text-anchor="middle" font-weight="700"');
+      continue;
+    }
     const below = /[gjpqy,]/.test(d.text) ? 0.22 : 0.01;
     const size = (2 * d.h) / (0.7 + below);
     const content = d.text.replaceAll('&', '&amp;').replaceAll('<', '&lt;');

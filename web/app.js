@@ -118,7 +118,7 @@ let stale = false;
 /** Name of the open file without its extension, for the download. */
 let name = '';
 /** Settings for the next new symbol: those of the last one. */
-const last = { notes: { value: 4, dots: 0 }, rests: { value: 4, dots: 0 }, accidentals: { kind: 'sharp' }, dynamics: { mark: 'mf' }, articulations: { kind: 'accent' }, hairpins: { opens: true }, barlines: { kind: 'single' }, lyrics: { verse: 0 }, chords: { text: 'C' }, keychanges: { key: 0 }, jumps: { kind: 'segno' }, directions: { text: 'rit.' } };
+const last = { notes: { value: 4, dots: 0 }, rests: { value: 4, dots: 0 }, accidentals: { kind: 'sharp' }, dynamics: { mark: 'mf' }, articulations: { kind: 'accent' }, hairpins: { opens: true }, barlines: { kind: 'single' }, lyrics: { verse: 0 }, chords: { text: 'C' }, keychanges: { key: 0 }, jumps: { kind: 'segno' }, directions: { text: 'rit.', framed: false } };
 
 function status(text, working = false) {
   $('status').textContent = text;
@@ -457,7 +457,7 @@ const NEW = {
   rests: (r) => ({ on: on(page, r.staff, r.x), step: r.step, value: r.value, dots: r.dots, triplet: r.triplet ?? false }),
   accidentals: (a) => ({ on: on(page, a.staff, a.x), step: a.step, kind: a.kind }),
   dynamics: (d) => ({ on: on(page, d.staff, d.x), y: d.y, mark: d.mark }),
-  directions: (d) => ({ on: on(page, d.staff, d.x), y: d.y, text: d.text }),
+  directions: (d) => ({ on: on(page, d.staff, d.x), y: d.y, text: d.text, framed: d.framed ?? false }),
   articulations: (a) => ({ on: on(page, a.staff, a.x), y: a.y, kind: a.kind }),
   barlines: (b) => ({ on: on(page, b.staff, b.x), kind: b.kind }),
   changes: (c) => ({ on: on(page, c.staff, c.x), clef: c.clef }),

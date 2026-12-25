@@ -306,7 +306,7 @@ pub fn to_json(page: &Page) -> String {
         .iter()
         .zip(&sure.directions)
         .map(|(d, &c)| {
-            json!({"sure": percent(c), "manual": d.manual, "staff": d.staff, "measure": d.measure(&page.staves, &page.barlines), "x": round(d.x), "y": round(d.y), "w": round(d.half_width), "h": round(d.half_height), "text": d.text})
+            json!({"sure": percent(c), "manual": d.manual, "staff": d.staff, "measure": d.measure(&page.staves, &page.barlines), "x": round(d.x), "y": round(d.y), "w": round(d.half_width), "h": round(d.half_height), "text": d.text, "framed": d.framed})
         })
         .collect();
     let key_changes: Vec<Value> = page

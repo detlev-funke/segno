@@ -899,7 +899,14 @@ impl<'a> Writer<'a> {
         };
         let words = page.directions.iter().filter_map(|d| {
             let x = d.start(&page.staves);
-            own(x, d.staff).then(|| mark(x, d.y, words_xml(&d.text)))
+            let xml = || {
+                if d.framed {
+                    format!("<rehearsal enclosure=\"rectangle\">{}</rehearsal>", escape(&d.text))
+                } else {
+                    words_xml(&d.text)
+                }
+            };
+            own(x, d.staff).then(|| mark(x, d.y, xml()))
         });
         let marks = page.dynamics.iter().filter(|d| d.mark != BREATH && own(d.x, d.staff));
         let dynamics = marks.map(|d| mark(d.x, d.y, format!("<dynamics><{}/></dynamics>", d.mark)));

@@ -107,6 +107,7 @@ Goal: recognize printed sheet music directly in the browser and in an app, **wit
   even if they cannot be read alone. A part of them may touch a slur or reach into the staff
 - Speeds such as "♩ = 60" are only read as a whole, from the note and the equals sign to the last digit. The stem of the
   note may be broken, and two digits may touch
+- Rehearsal marks are a number or a single letter in a frame: four whole lines with nothing else inside
 
 ### 13. Output
 - Generate MusicXML

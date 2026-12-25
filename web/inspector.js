@@ -187,9 +187,20 @@ export function inspector(page, selection, act) {
       const saveText = (text) => text.trim() && text !== item.text && change({ text });
       const sure = item.manual ? 'set by hand' : `confidence ${item.sure} %`;
       return [
-        heading('Tempo or expression', `${place(item)}, ${sure}. It applies from the note below or above its beginning.`),
-        textField(item.text, saveText, 'Words, such as rit. or dolce'),
-        row(button('Delete words', remove, 'delete')),
+        item.framed
+          ? heading('Rehearsal mark', `${place(item)}, ${sure}. It belongs to the beginning of the measure.`)
+          : heading('Tempo or expression', `${place(item)}, ${sure}. It applies from the note below or above its beginning.`),
+        textField(item.text, saveText, item.framed ? 'Number or letter' : 'Words, such as rit. or dolce'),
+        choice(
+          'Kind',
+          [
+            [false, 'Words'],
+            [true, 'In a frame', 'Rehearsal mark in a frame'],
+          ],
+          item.framed,
+          (framed) => change({ framed }),
+        ),
+        row(button(item.framed ? 'Delete mark' : 'Delete words', remove, 'delete')),
       ];
     },
     articulations: () => {

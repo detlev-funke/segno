@@ -42,6 +42,7 @@ mod octaves;
 mod ornaments;
 mod reading;
 pub mod recognize;
+mod rehearsals;
 mod repeats;
 pub mod rests;
 pub mod rhythm;

@@ -18,6 +18,7 @@ fn by_hand() {
         on: (x, staff.center_y(x)),
         y: staff.y_at(line, x),
         text: text.into(),
+        framed: false,
     };
     let mut by_hand = Corrections::default();
     let new = words(note + 3.0 * s, -5.0, "poco  rit. ");
@@ -46,9 +47,22 @@ fn by_hand() {
     let xml = to_musicxml(&recognizer.run(&by_hand));
     assert!(xml.contains("<direction placement=\"below\"><direction-type><words>slow &amp; soft</words>"));
     assert!(!xml.contains("poco rit."));
-    // And none again
+    // A rehearsal mark in a frame, a little before the barline
     by_hand.directions.push(Change {
         at: Some((note, staff.y_at(5.0, note))),
+        new: Some(DirectionAt {
+            framed: true,
+            ..words(bars[0] - 0.5 * s, -5.0, "B")
+        }),
+    });
+    let page = recognizer.run(&by_hand);
+    assert_eq!(page.directions[0].measure(&page.staves, &page.barlines), 1);
+    let xml = to_musicxml(&page);
+    let own = "<direction placement=\"above\"><direction-type><rehearsal enclosure=\"rectangle\">B</rehearsal></direction-type>";
+    assert!(xml.split("<measure ").nth(2).unwrap().contains(own));
+    // And none again
+    by_hand.directions.push(Change {
+        at: Some((bars[0] - 0.5 * s, staff.y_at(-5.0, bars[0]))),
         new: None,
     });
     assert_eq!(to_musicxml(&recognizer.run(&by_hand)), to_musicxml(&first));
@@ -75,6 +89,7 @@ fn measure_without_notes() {
         half_width: 2.0 * s,
         half_height: s,
         score: 1.0,
+        framed: false,
         manual: true,
     });
     let xml = to_musicxml(&page);
