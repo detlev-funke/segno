@@ -1420,8 +1420,9 @@ fn tie_between(view: &CleanStaff, taken: &Taken, a: (f32, f32), b: (f32, f32)) -
 }
 
 /// Ties between neighboring chords of a staff.
-/// Is this only the rough edge of a staff line between two heads? Ties that lie on a line are bent more.
-fn on_line_edge(view: &CleanStaff, arc: &Stroke) -> bool {
+/// Is this only the rough edge of a staff line between two heads? A flat tie that lies on a line is dark all along.
+fn on_line_edge(view: &CleanStaff, arc: &Stroke, score: f32) -> bool {
+    const MAX_SCORE: f32 = 0.85;
     const MAX_AWAY: f32 = 0.32;
     const MAX_BOW: f32 = 0.3;
     let away = |y: f32| {
@@ -1430,7 +1431,7 @@ fn on_line_edge(view: &CleanStaff, arc: &Stroke) -> bool {
     };
     let heights = || arc.points.iter().map(|p| p.1);
     let bow = heights().fold(f32::MIN, f32::max) - heights().fold(f32::MAX, f32::min);
-    bow < MAX_BOW * view.spacing && heights().all(|y| away(y) < MAX_AWAY)
+    score < MAX_SCORE && bow < MAX_BOW * view.spacing && heights().all(|y| away(y) < MAX_AWAY)
 }
 
 fn ties(
@@ -1465,7 +1466,9 @@ fn ties(
                 a.beam && near(a, heads[h].view.1) && near(&chords[j], heads[o].view.1)
             };
             let tie = tie_between(view, taken, heads[h].view, heads[o].view);
-            if let Some((score, above, arc)) = tie.filter(|t| (!t.1 || !on_beam(&t.2)) && !on_line_edge(view, &t.2)) {
+            if let Some((score, above, arc)) =
+                tie.filter(|t| (!t.1 || !on_beam(&t.2)) && !on_line_edge(view, &t.2, t.0))
+            {
                 let found = Found {
                     staff,
                     arc,
