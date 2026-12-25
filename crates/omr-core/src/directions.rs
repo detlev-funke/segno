@@ -8,7 +8,7 @@ use crate::recognize::Page;
 use crate::speed::{Signs, Speed, speeds as speeds_on};
 use crate::staff::Staff;
 use crate::symbols::CleanStaff;
-use crate::words::{Size, Words, cut, slanted};
+use crate::words::{Size, Words, cut, slanted, smaller};
 use image::GrayImage;
 use serde::{Deserialize, Serialize};
 use std::cell::OnceCell;
@@ -51,10 +51,16 @@ const TERMS: &str = "allegro allegretto andante andantino adagio larghetto largo
     sostenuto sost. staccato stacc. tenuto semplice simile sim. sempre cresc. cres. crescendo decresc. decrescendo dim. \
     diminuendo morendo calando smorzando allargando rit. riten. ritard. ritardando ritenuto rall. rallentando accel. \
     accelerando stringendo tutti unis. div. gliss. pizz. arco ped. slowly calm fade langsam ruhig bewegt lebhaft \
-    gehaucht geflüstert intro refrain";
+    gehaucht geflüstert intro refrain glock. tpts.";
 /// Those that only stand beside another one
 const SMALL: &str = "a poco molto meno mosso piu assai non troppo ma con moto brio senza sotto voce mezza primo e in \
-    gradual subito zart sehr nicht to nothing tempo";
+    gradual subito zart sehr nicht to nothing tempo and und";
+/// Those who sing or play, which are printed in capital letters. They can end with a period.
+const VOICES: &str = "solo soli chorus choir soprano sopranos alto altos tenor tenors bass basses";
+/// The same voices with their initials, from the highest to the lowest one
+const INITIALS: &str = "S. A. T. B. S.A. A.B. T.B. S.A.B. S.A.T.B.";
+/// What stands between them
+const BETWEEN: &str = "and or und oder";
 /// Words that often stand together. Each of them makes the other one more likely.
 const PAIRS: &str = "sotto voce|mezza voce|a tempo|tempo primo|molto rit.|poco rit.|senza rit.|un poco|poco a|a poco|\
     gradual cresc.|sempre cresc.|sempre dim.|poco cresc.|molto cresc.|con moto|con brio|piu mosso|meno mosso|\
@@ -64,11 +70,12 @@ const PAIRS: &str = "sotto voce|mezza voce|a tempo|tempo primo|molto rit.|poco r
 struct Print {
     font: Font,
     terms: Texts,
-    comma: Option<usize>,
+    /// What can stand behind a term
+    end: Option<usize>,
 }
 
 impl Print {
-    fn new(letters: &[Letter], terms: &[String]) -> Print {
+    fn new(letters: &[Letter], terms: &[String], end: char) -> Print {
         const EDGE: f32 = 0.35;
         const BOLD: f32 = 1.2;
         let used = |l: &&Letter| l.char.is_ascii_alphabetic() || ".,ü".contains(l.char);
@@ -77,7 +84,7 @@ impl Print {
         let all = terms.iter().filter_map(|t| t.chars().map(place).collect()).collect();
         Print {
             terms: Texts::new(all),
-            comma: place(','),
+            end: place(end),
             font: Font::without_prices(printed(&letters, EDGE, BOLD)),
         }
     }
@@ -104,7 +111,14 @@ struct Reading {
 
 impl Reading {
     fn plain(&self) -> String {
-        self.text.trim_end_matches(',').to_lowercase()
+        let text = self.text.trim_matches(['(', ')', ',']).to_lowercase();
+        let voice = text.trim_end_matches('.');
+        let known = VOICES.split_whitespace().chain(BETWEEN.split_whitespace());
+        if known.into_iter().any(|v| v == voice) {
+            voice.to_string()
+        } else {
+            text
+        }
     }
 
     /// Share of what any letters explain
@@ -119,12 +133,26 @@ impl Reading {
     /// Terms that differ in a letter explain nearly as much. Those with the same meaning are compared less strictly.
     fn is_distinct(&self, most: f32) -> bool {
         const SAME_MEANING: [&str; 2] = ["leggiero", "leggero"];
-        let known = SAME_MEANING.contains(&self.plain().as_str()) && SAME_MEANING.contains(&self.second.as_str());
-        self.other <= if known { 0.98 } else { most } * self.score
+        let own = self.plain();
+        let is_voice = |t: &str| VOICES.split_whitespace().any(|v| v == t);
+        // One or several of the same voice
+        let several = is_voice(&own) && is_voice(&self.second) && own[..3] == self.second[..3];
+        let known = SAME_MEANING.contains(&own.as_str()) && SAME_MEANING.contains(&self.second.as_str()) || several;
+        // The same in two languages
+        let between = |t: &str| BETWEEN.split_whitespace().any(|b| b == t);
+        let most = match known {
+            true => 0.98,
+            false if between(&own) && between(&self.second) => 0.99,
+            false => most,
+        };
+        self.other <= most * self.score
     }
 
     /// Another word is explained better by other letters, and one that is hardly explained can be anything.
     fn is_clear(&self) -> bool {
+        if self.initials().is_some() {
+            return false;
+        }
         // Anything is explained by one letter.
         let least = if self.plain().chars().count() == 1 { 0.4 } else { 0.24 };
         self.score >= least && self.share() >= 0.88 && self.is_distinct(0.88)
@@ -135,9 +163,30 @@ impl Reading {
         self.score >= 0.2 && self.share() >= 0.72 && self.is_distinct(0.97)
     }
 
+    fn is_voice(&self) -> bool {
+        let text = self.plain();
+        VOICES.split_whitespace().any(|v| v == text)
+    }
+
+    fn is_between(&self) -> bool {
+        let text = self.plain();
+        BETWEEN.split_whitespace().any(|v| v == text)
+    }
+
     fn is_small(&self) -> bool {
         let text = self.plain();
-        SMALL.split_whitespace().any(|t| t == text)
+        self.is_between() || SMALL.split_whitespace().any(|t| t == text)
+    }
+
+    /// The voices if these are only initials, as numbers from the highest one on. They are only right beside others: on
+    /// another staff at the same place, those of higher or lower voices.
+    fn initials(&self) -> Option<(usize, usize)> {
+        let text = self.plain().to_uppercase();
+        let number = |c: char| "SATB".find(c);
+        let known = INITIALS.split_whitespace().any(|t| t == text);
+        let mut voices = text.chars().filter(|c| *c != '.').filter_map(number);
+        let first = voices.next().filter(|_| known)?;
+        Some((first, voices.last().unwrap_or(first)))
     }
 
     /// Do the two words often stand together?
@@ -147,6 +196,13 @@ impl Reading {
     }
 }
 
+/// The word with a capital letter
+fn capital(word: &str) -> String {
+    let mut out = word.to_string();
+    out[..1].make_ascii_uppercase();
+    out
+}
+
 /// Which readings are needed. All of them have to explain at least this share of the ink.
 #[derive(Clone, Copy)]
 enum Wanted {
@@ -154,25 +210,26 @@ enum Wanted {
     All(f32),
 }
 
+/// How a font can be used: the letters as they are, slanted, or only capitals, of which all but the first one can be
+/// smaller. The last style is for the initials of voices.
+const STYLES: usize = 5;
+const CAPITALS: usize = 2;
+const LETTERS: usize = 4;
+
 struct Reader {
     fonts: Vec<Vec<Letter>>,
     terms: Vec<String>,
-    /// The upright fonts and then the slanted ones, each prepared when it is needed first
+    /// Each font in all styles, prepared when it is needed first
     prints: Vec<OnceCell<Print>>,
 }
 
 impl Reader {
     fn new() -> Reader {
-        let capital = |t: &str| {
-            let mut out = t.to_string();
-            out[..1].make_ascii_uppercase();
-            out
-        };
         let all = TERMS.split_whitespace().chain(SMALL.split_whitespace());
         let fonts = fonts();
         Reader {
             terms: all.flat_map(|t| [t.to_string(), capital(t)]).collect(),
-            prints: (0..2 * fonts.len()).map(|_| OnceCell::new()).collect(),
+            prints: (0..STYLES * fonts.len()).map(|_| OnceCell::new()).collect(),
             fonts,
         }
     }
@@ -180,14 +237,64 @@ impl Reader {
     fn print(&self, k: usize) -> &Print {
         // Such words are often slanted.
         const SLANT: f32 = 0.2;
+        const SMALLER: f32 = 0.7;
         self.prints[k].get_or_init(|| {
             let letters = &self.fonts[k % self.fonts.len()];
-            let slant = if k < self.fonts.len() { 0.0 } else { SLANT };
-            Print::new(
-                &letters.iter().map(|l| slanted(l, slant)).collect::<Vec<_>>(),
-                &self.terms,
-            )
+            let style = k / self.fonts.len();
+            if style < CAPITALS {
+                let slant = if style == 0 { 0.0 } else { SLANT };
+                let letters: Vec<Letter> = letters.iter().map(|l| slanted(l, slant)).collect();
+                return Print::new(&letters, &self.terms, ',');
+            }
+            let (voices, between) = (VOICES.split_whitespace(), BETWEEN.split_whitespace());
+            let large = letters.iter().filter(|l| !l.char.is_lowercase()).cloned();
+            if style == LETTERS {
+                let terms: Vec<String> = INITIALS.split_whitespace().map(str::to_string).collect();
+                return Print::new(&large.collect::<Vec<_>>(), &terms, ',');
+            }
+            if style > CAPITALS {
+                let terms: Vec<String> = voices.chain(between).map(str::to_uppercase).collect();
+                return Print::new(&large.collect::<Vec<_>>(), &terms, '.');
+            }
+            let small = letters.iter().filter(|l| l.char.is_ascii_uppercase());
+            let small = small.map(|l| Letter {
+                char: l.char.to_ascii_lowercase(),
+                ..smaller(l, SMALLER)
+            });
+            let terms: Vec<String> = voices.map(capital).chain(between.map(str::to_string)).collect();
+            Print::new(&large.chain(small).collect::<Vec<_>>(), &terms, '.')
         })
+    }
+
+    /// Reads a word of capital letters, or only initials.
+    fn read_capitals(&self, m: &Margin, words: &Words, initials: bool) -> Option<Reading> {
+        const SIZES: [f32; 2] = [1.5, 1.65];
+        /// They are often printed wide.
+        const WIDE: [f32; 3] = [1.0, 1.15, 1.3];
+        const WORTH_IT: f32 = 0.15;
+        let words = &level(m, words);
+        let size = |capital: f32| {
+            WIDE.map(|wide| Size {
+                capital,
+                wide,
+                raised: 0.0,
+            })
+        };
+        let sizes = SIZES.map(size);
+        let fonts = self.fonts.len();
+        let own = if initials {
+            LETTERS * fonts..STYLES * fonts
+        } else {
+            CAPITALS * fonts..LETTERS * fonts
+        };
+        let found = self.all(
+            m,
+            words,
+            sizes.as_flattened(),
+            |f| own.contains(&f),
+            Wanted::Best(WORTH_IT),
+        );
+        self.refined(m, words, &best(found)?)
     }
 
     fn read(&self, m: &Margin, words: &Words) -> Option<Reading> {
@@ -224,7 +331,8 @@ impl Reader {
             return None;
         }
         let least = 0.6 * first.score;
-        let mut found = self.all(m, words, &[first.size], |_| true, Wanted::All(least));
+        let usual = |f: usize| f < CAPITALS * self.fonts.len();
+        let mut found = self.all(m, words, &[first.size], usual, Wanted::All(least));
         found.push(first);
         found.sort_by(|a, b| b.score.total_cmp(&a.score));
         let text = found[0].plain();
@@ -313,7 +421,7 @@ impl Reader {
                 if fits.most() <= least * energy {
                     continue;
                 }
-                for (gain, hits) in read_as(&line, &p.font, &fits, &p.terms, p.comma, count, least * energy) {
+                for (gain, hits) in read_as(&line, &p.font, &fits, &p.terms, p.end, count, least * energy) {
                     let score = gain / energy;
                     if let Wanted::Best(_) = wanted {
                         least = least.max(score);
@@ -361,13 +469,15 @@ const SAME: f32 = 0.97;
 fn best(mut found: Vec<Reading>) -> Option<Reading> {
     found.sort_by(|a, b| b.score.total_cmp(&a.score));
     let own = found.first()?.plain();
+    // A period behind it is hardly to be seen.
+    let own = own.trim_end_matches('.').to_string();
     // An l is as high as an L. Headings begin with a capital.
     let capital = |r: &Reading| r.text.starts_with(char::is_uppercase);
     let least = SAME * found[0].score;
     let first = found
         .iter()
-        .position(|r| r.score >= least && r.plain() == own && capital(r));
-    let other = found.iter().find(|r| r.plain() != own);
+        .position(|r| r.score >= least && r.plain().trim_end_matches('.') == own && capital(r));
+    let other = found.iter().find(|r| r.plain().trim_end_matches('.') != own);
     let (other, second) = other.map_or((0.0, String::new()), |r| (r.score, r.plain()));
     let mut best = found.swap_remove(first.unwrap_or(0));
     (best.other, best.second) = (other, second);
@@ -424,8 +534,26 @@ pub(crate) fn detect_directions(
         .filter(|(_, p)| p.clear)
         .filter_map(|(l, p)| Some((l.system, l.margin, p.reading.as_ref()?.plain(), p.words.all.x0 as f32)))
         .collect();
-    for l in &mut found {
+    // The initials of the voices stand at all of their staves.
+    let initials = |l: &TextLine, p: &Part| {
+        let r = p.reading.as_ref().filter(|r| r.is_likely() && r.score > 0.35)?;
+        Some(Initials {
+            system: l.system,
+            margin: l.margin,
+            voices: r.initials()?,
+            x: p.words.all.x0 as f32,
+        })
+    };
+    let voices: Vec<Vec<Option<Initials>>> = found
+        .iter()
+        .map(|l| l.parts.iter().map(|p| initials(l, p)).collect())
+        .collect();
+    for (l, own) in found.iter_mut().zip(&voices) {
         let s = margins[l.margin].1.spacing;
+        for (p, own) in l.parts.iter_mut().zip(own) {
+            let others = || voices.iter().flatten().flatten();
+            p.clear |= own.as_ref().is_some_and(|i| others().any(|o| i.goes_with(o, s)));
+        }
         for p in l.parts.iter_mut().filter(|p| !p.clear) {
             let same = |r: &Reading| {
                 clear.iter().any(|(system, margin, text, x)| {
@@ -435,6 +563,7 @@ pub(crate) fn detect_directions(
             };
             p.clear = p.reading.as_ref().is_some_and(|r| r.is_likely() && same(r));
         }
+        let voice = |p: &Part| p.clear && p.reading.as_ref().is_some_and(Reading::is_voice);
         let pair = |a: &Part, b: &Part| match (&a.reading, &b.reading) {
             (Some(a), Some(b)) => a.goes_before(b),
             _ => false,
@@ -443,6 +572,8 @@ pub(crate) fn detect_directions(
             let before = k > 0 && l.parts[k - 1].clear;
             let after = l.parts.get(k + 1).is_some_and(|p| p.clear);
             let expected = before && after
+                // "and Altos" can stand alone in the second line.
+                || l.parts.get(k + 1).is_some_and(voice) && l.parts[k].reading.as_ref().is_some_and(Reading::is_between)
                 || before && pair(&l.parts[k - 1], &l.parts[k])
                 || after && pair(&l.parts[k], &l.parts[k + 1]);
             if expected {
@@ -463,6 +594,7 @@ pub(crate) fn detect_directions(
         .map(|m| m.1)
         .zip(blobs.iter().map(Vec::as_slice))
         .collect();
+    join_lines(&mut read);
     const LIKE: f32 = 0.78;
     read.extend(repeated(&read, &found, &paper, LIKE));
     read.extend(frequent(&read, &found, &paper));
@@ -518,6 +650,27 @@ pub(crate) fn detect_directions(
     out
 }
 
+/// Initials of voices at a staff
+struct Initials {
+    system: usize,
+    margin: usize,
+    voices: (usize, usize),
+    x: f32,
+}
+
+impl Initials {
+    /// Are the others at the same place of another staff? Each staff has its own voices, the higher ones above.
+    fn goes_with(&self, other: &Initials, s: f32) -> bool {
+        let (upper, lower) = if self.margin < other.margin {
+            (self, other)
+        } else {
+            (other, self)
+        };
+        let ordered = upper.margin < lower.margin && upper.voices.1 < lower.voices.0;
+        ordered && self.system == other.system && (self.x - other.x).abs() < 1.5 * s
+    }
+}
+
 /// Line of text on the paper of a margin
 #[derive(Clone)]
 struct TextLine {
@@ -559,9 +712,41 @@ fn parts(reader: &Reader, m: &Margin, line: &[Words]) -> Vec<Part> {
         let (width, height) = (w.all.width() / s, w.height() / s);
         (1.2..18.0).contains(&width) && (0.55..3.0).contains(&height) && w.letters.len() < LETTERS
     };
+    /// Capital letters are all rather similar.
+    const CAPITALS_LEAST: f32 = 0.3;
     // Headings are larger.
     let small = |w: &Words, r: &Reading| (0.6..1.4).contains(&(w.height() / s / r.size.capital));
-    let read = |w: &Words| reader.read(m, w).filter(|r| small(w, r));
+    let plain = |w: &Words| reader.read(m, w).filter(|r| small(w, r));
+    let one = |w: &Words| {
+        if w.has_initials() {
+            let initials = reader.read_capitals(m, w, true);
+            return initials.filter(|r| r.is_likely() && small(w, r)).or_else(|| plain(w));
+        }
+        let own = plain(w);
+        if own.as_ref().is_some_and(Reading::is_clear) || !w.is_even() {
+            return own;
+        }
+        let capitals = reader
+            .read_capitals(m, w, false)
+            .filter(|r| r.is_clear() && (r.is_between() || r.score > CAPITALS_LEAST) && small(w, r));
+        capitals.or(own)
+    };
+    let read = |w: &Words| {
+        let own = one(w);
+        let within = w.without_parentheses().and_then(|(open, inner, close)| {
+            let mut found = one(&inner).filter(Reading::is_clear)?;
+            // The lower end of a parenthesis is no period.
+            let dot = inner.letters.last().is_some_and(|b| b.height() < 0.4 * inner.height());
+            if close && !dot {
+                found.text = found.text.trim_end_matches(['.', ',']).to_string();
+            }
+            let sign = |on: bool, sign: &'static str| if on { sign } else { "" };
+            found.text = format!("{}{}{}", sign(open, "("), found.text, sign(close, ")"));
+            Some(found)
+        });
+        let quality = own.as_ref().filter(|r| r.is_clear()).map_or(0.0, Reading::quality);
+        within.filter(|r| r.quality() > quality).or(own)
+    };
     let is_curve = |w: &Words| {
         const LONG: f32 = 4.0;
         const HEIGHT: f32 = 1.6;
@@ -649,6 +834,31 @@ impl Part {
 
 /// Terms beside each other, with the box around them and their score
 type Phrase = (String, Blob, f32);
+
+/// "Sopranos / and Altos" in two lines is one text.
+fn join_lines(read: &mut Vec<(usize, Phrase)>) {
+    let is_rest = |text: &str| {
+        let first = text.split(' ').next().unwrap_or("").to_lowercase();
+        text.contains(' ') && BETWEEN.split_whitespace().any(|b| b == first)
+    };
+    let mut k = 0;
+    while k < read.len() {
+        let (margin, (text, all, score)) = read[k].clone();
+        let above = |(m, (_, a, _)): &(usize, Phrase)| {
+            let gap = all.y0 as f32 - a.y1 as f32;
+            let near = (-0.2..1.0).contains(&(gap / a.height())) && a.x0 < all.x1 && all.x0 < a.x1;
+            *m == margin && near
+        };
+        match read.iter().position(above).filter(|_| is_rest(&text)) {
+            Some(i) => {
+                let (_, (before, a, own)) = &mut read[i];
+                (*before, *a, *own) = (format!("{before} {text}"), a.with(all), own.min(score));
+                read.remove(k);
+            }
+            None => k += 1,
+        }
+    }
+}
 
 /// The same words are printed in the same way everywhere on a page. Some of them are hard to read, but they look like
 /// those that were read. `paper`: each margin with the ink that belongs to nothing else
@@ -884,7 +1094,12 @@ fn phrases(line: &TextLine, s: f32) -> Vec<Phrase> {
         let end = k + parts[k..].iter().take_while(|p| p.clear).count();
         let run = &parts[k..end];
         let readings: Vec<&Reading> = run.iter().filter_map(|p| p.reading.as_ref()).collect();
-        let text: Vec<&str> = readings.iter().map(|r| r.text.as_str()).collect();
+        let mut text: Vec<String> = readings.iter().map(|r| r.text.clone()).collect();
+        // Small capitals all look the same in a word without a large one.
+        if text.iter().any(|t| t.contains(char::is_lowercase)) {
+            let between = text.iter_mut().zip(&readings).filter(|(_, r)| r.is_between());
+            between.for_each(|(t, _)| *t = t.to_lowercase());
+        }
         // Beside other words, it is more likely part of a sentence. Only the speed often stands behind it.
         let is_word = |p: &&Part| {
             let w = &p.words;
@@ -907,6 +1122,9 @@ fn phrases(line: &TextLine, s: f32) -> Vec<Phrase> {
         let gap = |from: usize| parts[from..].iter().position(|p| p.clear);
         let incomplete = gap(end).is_some_and(|n| parts[end..end + n].iter().any(|p| is_word(&p)))
             || k > 0 && parts[k - 1..k].iter().any(|p| is_word(&p)) && parts[..k].iter().any(|p| p.clear);
+        // The rest of what stands in parentheses could not be read.
+        let count = |c: char| text.iter().filter(|t| t.contains(c)).count();
+        let incomplete = incomplete || count('(') != count(')');
         // Two small words can make a term, such as "a tempo", but not "a poco".
         let long = |a: &Reading, b: &Reading| a.text.len() + b.text.len() > 6 || b.plain() == "tempo";
         let known = readings.windows(2).any(|r| r[0].goes_before(r[1]) && long(r[0], r[1]));
@@ -998,11 +1216,14 @@ mod tests {
 
     /// Paper with lines of text at a staff spacing as large as an `x`
     fn print(font: usize, texts: &[&str]) -> Margin {
+        print_with(&fonts()[font], texts)
+    }
+
+    fn print_with(letters: &[Letter], texts: &[&str]) -> Margin {
         const HEIGHT: usize = 42;
         const BASELINE: usize = 30;
         let (width, height) = (1200, HEIGHT * texts.len());
         let mut ink = vec![0.0f32; width * height];
-        let letters = &fonts()[font];
         for (n, text) in texts.iter().enumerate() {
             let mut x = 6;
             for c in text.chars() {
@@ -1105,6 +1326,84 @@ mod tests {
         assert_eq!(found_again(&cut(16)).len(), 1);
         // Too little is left of it.
         assert!(found_again(&cut(21)).is_empty());
+    }
+
+    fn read_text(m: &Margin) -> Vec<String> {
+        let mut read = Vec::new();
+        for l in text_lines(m) {
+            read.extend(phrases(&l, m.spacing).into_iter().map(|p| p.0));
+        }
+        read
+    }
+
+    #[test]
+    fn voices_in_capitals() {
+        assert_eq!(read_text(&print(2, &["TENORS"])), ["TENORS"]);
+        // Other words in capitals, and a small one alone
+        assert!(read_text(&print(2, &["NIGHT", "HARBOR", "OR"])).is_empty());
+        // Small letters with the shape of capitals
+        let own = &fonts()[1];
+        let small = own.iter().filter(|l| l.char.is_ascii_uppercase()).map(|l| Letter {
+            char: l.char.to_ascii_lowercase(),
+            ..smaller(l, 0.7)
+        });
+        let letters: Vec<Letter> = own
+            .iter()
+            .filter(|l| !l.char.is_lowercase())
+            .cloned()
+            .chain(small)
+            .collect();
+        assert_eq!(read_text(&print_with(&letters, &["Chorus."])), ["Chorus."]);
+        assert_eq!(
+            read_text(&print_with(&letters, &["Alto  (or  Bass)  Solo."])),
+            ["Alto (or Bass) Solo."]
+        );
+    }
+
+    #[test]
+    fn half_a_parenthesis_is_incomplete() {
+        assert_eq!(read_text(&print(1, &["(dolce)"])), ["(dolce)"]);
+        assert!(read_text(&print(1, &["(dolce"])).is_empty());
+    }
+
+    #[test]
+    fn initials_stand_at_several_staves() {
+        let m = print(1, &["S.", "B."]);
+        let parts: Vec<Part> = text_lines(&m).into_iter().flat_map(|l| l.parts).collect();
+        let voices: Vec<_> = parts
+            .iter()
+            .map(|p| p.reading.as_ref().unwrap().initials().unwrap())
+            .collect();
+        assert_eq!(voices, [(0, 0), (3, 3)]);
+        // One of them alone could be anything.
+        assert!(parts.iter().all(|p| !p.clear));
+        let place = |margin: usize, voice: usize, x: f32| Initials {
+            system: 0,
+            margin,
+            voices: (voices[voice].0, voices[voice].1),
+            x,
+        };
+        let (high, low) = (place(1, 0, 50.0), place(2, 1, 55.0));
+        assert!(high.goes_with(&low, 12.0) && low.goes_with(&high, 12.0));
+        assert!(!place(2, 0, 50.0).goes_with(&place(1, 1, 50.0), 12.0));
+        assert!(!high.goes_with(&place(2, 1, 300.0), 12.0));
+    }
+
+    #[test]
+    fn a_second_line_continues_the_first_one() {
+        let at = |y0: usize| Blob {
+            x0: 10,
+            x1: 90,
+            y0,
+            y1: y0 + 20,
+        };
+        let one = |text: &str, y: usize| (0, (text.to_string(), at(y), 0.5));
+        let mut read = vec![one("SOPRANOS", 0), one("and ALTOS", 30)];
+        join_lines(&mut read);
+        assert!(read.len() == 1 && read[0].1.0 == "SOPRANOS and ALTOS" && read[0].1.1.y1 == 50);
+        let mut read = vec![one("SOPRANOS", 0), one("and ALTOS", 80)];
+        join_lines(&mut read);
+        assert_eq!(read.len(), 2);
     }
 
     #[test]

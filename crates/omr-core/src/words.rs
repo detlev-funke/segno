@@ -26,6 +26,64 @@ impl Words {
         })
     }
 
+    /// Are all letters about as high as each other, like capitals? The first one can be larger. Dots do not count.
+    pub fn is_even(&self) -> bool {
+        const DOT: f32 = 0.4;
+        const LARGEST: f32 = 1.7;
+        const LEAST: f32 = 0.85;
+        let height = self.height();
+        let mut large = self.letters.iter().map(Blob::height).filter(|h| *h > DOT * height);
+        let first = large.next().unwrap_or(0.0);
+        let highest = large.clone().fold(0.0, f32::max);
+        highest > 0.0 && (LEAST..LARGEST).contains(&(first / highest)) && large.all(|h| h > LEAST * highest)
+    }
+
+    /// Is there a dot behind each letter? A comma can follow.
+    pub fn has_initials(&self) -> bool {
+        const DOT: f32 = 0.35;
+        const LARGE: f32 = 0.8;
+        let height = self.height();
+        let small = |b: &Blob| b.height() < DOT * height && b.y0 as f32 > self.all.y0 as f32 + 0.5 * height;
+        let pair = |p: &[Blob]| p.len() == 2 && p[0].height() > LARGE * height && small(&p[1]);
+        let comma = |p: &[Blob]| p.len() == 1 && p[0].height() < 0.5 * height;
+        let pairs = self.letters.chunks(2);
+        let count = self.letters.len() / 2;
+        count > 0
+            && pairs
+                .enumerate()
+                .all(|(k, p)| if k < count { pair(p) } else { comma(p) })
+    }
+
+    /// The letters between parentheses, and whether there is one before and behind them
+    pub fn without_parentheses(&self) -> Option<(bool, Words, bool)> {
+        const WIDTH: f32 = 0.45;
+        const BELOW: f32 = 0.08;
+        const LOWER: f32 = 0.1;
+        let n = self.letters.len();
+        if n < 2 {
+            return None;
+        }
+        // The other end can be one as well.
+        let middle = if n > 2 { 1..n - 1 } else { 0..n };
+        let is_sign = |k: usize| {
+            let others = middle.clone().filter(|i| *i != k).map(|i| self.letters[i]);
+            let (b, Some(all)) = (self.letters[k], others.reduce(Blob::with)) else {
+                return false;
+            };
+            // It is as high as the letters and reaches further down.
+            let (above, below) = (all.y0 as f32 - b.y0 as f32, b.y1 as f32 - all.y1 as f32);
+            let large = above > -LOWER * all.height() && below > BELOW * all.height();
+            large && b.width() < WIDTH * b.height()
+        };
+        let (open, close) = (is_sign(0), is_sign(n - 1));
+        let inner = &self.letters[open as usize..n - close as usize];
+        if open || close {
+            Some((open, Words::new(inner)?, close))
+        } else {
+            None
+        }
+    }
+
     /// The same for a single word. It has few letters, so one like p or g would bend the line. It is straight.
     pub fn straight(mut self) -> Self {
         const MAX_SLOPE: f32 = 0.05;
@@ -162,6 +220,32 @@ pub(crate) fn slanted(letter: &Letter, slant: f32) -> Letter {
     Letter {
         width: to - from,
         ink: ink.chunks(width).flat_map(|row| &row[from..to]).copied().collect(),
+        ..letter.clone()
+    }
+}
+
+/// The letter in a smaller size on the same line
+pub(crate) fn smaller(letter: &Letter, size: f32) -> Letter {
+    let scaled = |v: usize| (v as f32 * size).round().max(1.0) as usize;
+    let (width, height) = (scaled(letter.width), scaled(letter.height));
+    let mut ink = vec![0.0; width * height];
+    // Mean of what the pixel covers, from left to right and then from top to bottom
+    let share = |i: usize, k: usize, to: usize, from: usize| {
+        let step = from as f32 / to as f32;
+        let (a, b) = (i as f32 * step, (i + 1) as f32 * step);
+        (b.min(k as f32 + 1.0) - a.max(k as f32)).max(0.0) / step
+    };
+    for (i, v) in ink.iter_mut().enumerate() {
+        for (k, own) in letter.ink.iter().enumerate() {
+            let across = share(i % width, k % letter.width, width, letter.width);
+            *v += own * across * share(i / width, k / letter.width, height, letter.height);
+        }
+    }
+    Letter {
+        top: (letter.top as f32 * size).round() as i32,
+        width,
+        height,
+        ink,
         ..letter.clone()
     }
 }

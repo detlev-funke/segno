@@ -98,6 +98,9 @@ Goal: recognize printed sheet music directly in the browser and in an app, **wit
 - Last, on the paper that no other symbol needs: words above and below the staves are compared with a list of the usual terms
 - A term is only right if its letters explain the word nearly as well as any row of letters does, and clearly better than every
   other term. Words like "sotto" only count beside others that they usually stand with
+- The names of voices, such as "Sopranos and Altos", are also read in capital letters, large and small ones. Initials like
+  "S." and "B." are only right if other voices stand at the same place of another staff, in their order. All of them are
+  words above the staff; names to the left of the first system are not read
 - What stands within a sentence, a name or a heading is left out: a wrong word is worse than a missing one
 - The same words are printed in the same way everywhere on a page: others that look like a word that was read are the same,
   even if they cannot be read alone. A part of them may touch a slur or reach into the staff
