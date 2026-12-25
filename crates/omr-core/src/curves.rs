@@ -722,7 +722,6 @@ fn crossing_dash(
     })
 }
 
-/// How far a stroke is from a smooth curve.
 /// Dashed curves: short strokes of their own, one after the other on an arc, and whether there are enough of them. A few
 /// ones can be parts of letters.
 fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, bool)> {
@@ -1761,8 +1760,7 @@ fn overlap(a: &Stroke, b: &Stroke, s: f32) -> bool {
     a.points.iter().any(near)
 }
 
-/// Short slurs between neighboring notes of a handwritten staff. They are too steep at their ends to be followed
-/// column by column, and a staff line can hide their middle. But they stand alone between the two notes.
+/// Does the arc lie on the first or last line of the staff for the most part?
 fn on_outer_line(view: &CleanStaff, arc: &Stroke) -> bool {
     let line = view.geometry.line_y(if arc.arch() < 0.0 { 0 } else { LINES - 1 });
     let near = arc
@@ -1773,6 +1771,8 @@ fn on_outer_line(view: &CleanStaff, arc: &Stroke) -> bool {
     near as f32 >= 0.5 * arc.points.len() as f32
 }
 
+/// Short slurs between neighboring notes, by hand or on an outer staff line. They are too steep at their ends to be followed
+/// column by column, and a staff line can hide their middle. But they stand alone between the two notes.
 fn short_slurs(view: &CleanStaff, taken: &Taken, staff: usize, chords: &[Chord]) -> Vec<Found> {
     let s = view.spacing;
     let free = |c: &Component| {
@@ -2038,7 +2038,8 @@ fn has_corner(arc: &Stroke, s: f32) -> bool {
 /// Steep and almost straight, with a gap: strokes of two letters.
 fn across_letters(arc: &Stroke, s: f32) -> bool {
     const MIN_SLOPE: f32 = 0.42;
-    const MIN_GAP: f32 = 0.25;
+    // Slurs at the end of a line can have a smaller one where they cross a staff line.
+    const MIN_GAP: f32 = 0.4;
     const MAX_BOW: f32 = 0.25;
     let (Some(&a), Some(&b)) = (arc.points.first(), arc.points.last()) else {
         return false;
@@ -2398,4 +2399,24 @@ fn tied(
         () => 3.0,
     };
     (best.0 < max).then_some((best.1, best.2))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strokes_of_letters_have_a_wide_gap() {
+        // Two pieces of a slanted line, `gap` is the part between them.
+        let pieces = |gap: f32| {
+            let side = (1.0 - gap) / 2.0;
+            let own = (0..=10).map(move |k| k as f32 / 10.0 * side);
+            let points = own.clone().chain(own.map(|t| t + side + gap));
+            Stroke {
+                points: points.map(|t| (30.0 * t, 15.0 * t)).collect(),
+            }
+        };
+        assert!(across_letters(&pieces(0.45), 20.0));
+        assert!(!across_letters(&pieces(0.33), 20.0));
+    }
 }
