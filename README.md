@@ -16,7 +16,7 @@ slurs and endings may reach over the end of a line or page. Still missing: handw
 
 ## Correcting a page
 
-On the test page, every step of the recognition can be corrected by hand: staves, barlines, clefs, key and time
+On the web page, every step of the recognition can be corrected by hand: staves, barlines, clefs, key and time
 signatures, accidentals, rests, dynamics, breath marks, notes, articulations, arpeggios, fermatas, ties, slurs, hairpins, octave
 lines, lyrics,
 chord symbols, tempo and expression, clef and key changes, endings, and the signs and words for repeats. Symbols are moved by drag and drop,
@@ -32,7 +32,7 @@ it and earlier corrections stay valid, see `crates/omr-core/src/corrections.rs`.
 | `crates/omr-core` | Recognition, without file I/O, meant to build for WASM too |
 | `crates/omr-pdf` | Draws the pages of PDF files, for the command line and the browser |
 | `crates/omr-cli` | Command line tool `segno`: MusicXML and debug images |
-| `crates/omr-wasm`, `web` | Test page that runs the recognition in the browser, with the editor |
+| `crates/omr-wasm`, `web` | Web page that runs the recognition in the browser, with the editor |
 | `crates/omr-testkit` | Loads test pages and distorts them (rotation, curl, perspective, noise, shadow) |
 | `testdata/fixtures` | Synthetic pages: MusicXML, PNG and the true positions of lines, barlines and heads |
 | `testdata/private` | Real scans and photos, not checked in because they may be copyrighted |
@@ -53,7 +53,7 @@ folder, and `out/score.musicxml` contains all of them.
 cargo run --release --bin segno -- page-1.jpg page-2.jpg out
 ```
 
-The test page does the same: open several images at once or a PDF, correct each page, and download them as one score.
+The web page does the same: open several images at once or a PDF, correct each page, and download them as one score.
 
 ```bash
 cargo test --workspace
@@ -71,7 +71,9 @@ Builds the browser version into `dist/`; a local web server such as `python3 -m 
 tools/build-web.sh
 ```
 
-Every push to `main` runs the tests and then deploys this page to GitHub Pages, see `.github/workflows/pages.yml`.
+Every push runs the tests, see `.github/workflows/pages.yml`. A release needs a new `version` in `Cargo.toml` and a section
+about it in [CHANGELOG.md](CHANGELOG.md): once that is on `main` and the tests pass, this page is deployed to GitHub Pages, and
+the [release](https://github.com/detlev-funke/segno/releases) is created with its tag, the changes and the page as a ZIP file.
 In the repository settings, *Pages → Source* has to be set to *GitHub Actions* once.
 
 Draws the recognized notation on top of the original pages, as one HTML file:
@@ -88,5 +90,5 @@ node tools/testdata/overlay.mjs review.html "Title" page.jpg
 
 The letter and symbol shapes in `crates/omr-core/src/glyphs.rs` and `web/shapes.js` are drawn from the music font
 [Leipzig](https://github.com/rism-digital/leipzig), SIL Open Font License 1.1.
-The test page engraves the result with [Verovio](https://www.verovio.org), LGPL 3, which is copied unchanged from its npm
+The web page engraves the result with [Verovio](https://www.verovio.org), LGPL 3, which is copied unchanged from its npm
 package when the page is built. PDF files are drawn by [hayro](https://github.com/LaurenzV/hayro), Apache 2.0 or MIT.

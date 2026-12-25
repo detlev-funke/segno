@@ -1,4 +1,5 @@
-name: Test and deploy to GitHub Pages
+# Tests every push. If the version in Cargo.toml has no release yet, main is also deployed to GitHub Pages and released.
+name: Test and release
 
 on:
   push:
@@ -14,6 +15,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      new: ${{ steps.version.outputs.new }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=v$(tools/version.sh)
+          # Fails if the changelog says nothing about this version.
+          tools/version.sh notes > /dev/null
+          tags=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq '.[].ref')
+          if grep -qx "refs/tags/$tag" <<< "$tags"; then new=false; else new=true; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -61,8 +82,8 @@ jobs:
           path: dist
 
   deploy:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: [lint, test, build]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.version.outputs.new == 'true'
+    needs: [version, lint, test, build]
     runs-on: ubuntu-latest
     permissions:
       pages: write
@@ -73,3 +94,27 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+
+  release:
+    needs: [version, deploy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      # The same files that were just deployed
+      - uses: actions/download-artifact@v4
+        with:
+          name: github-pages
+      - run: |
+          mkdir "segno-web-$TAG"
+          tar -xf artifact.tar -C "segno-web-$TAG"
+          zip -qr "segno-web-$TAG.zip" "segno-web-$TAG"
+          tools/version.sh notes > notes.md
+      # Also creates the tag.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$TAG" "segno-web-$TAG.zip" --target "$GITHUB_SHA" --title "segno $TAG" --notes-file notes.md

@@ -6,6 +6,8 @@ cargo build --profile web -p omr-wasm -p omr-pdf --target wasm32-unknown-unknown
 rm -rf dist
 mkdir -p dist/examples
 cp web/* dist/
+sed -i "s/Development version\./Version $(tools/version.sh)./" dist/index.html
+grep -q "Version $(tools/version.sh)\." dist/index.html
 cp target/wasm32-unknown-unknown/web/omr_{wasm,pdf}.wasm dist/
 # Verovio engraves the result in the browser.
 [ -d tools/testdata/node_modules/verovio ] || (cd tools/testdata && npm ci)
