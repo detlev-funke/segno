@@ -1054,8 +1054,8 @@ impl Row {
     /// Is it a direction for the musicians like "poco rit."? They stand alone and are not divided into syllables.
     fn is_direction(&self) -> bool {
         const MAX_WORDS: usize = 7;
-        const TERMS: &str = " accel cresc decresc dim diminuendo crescendo div espr espress legato marc marcato meno molto \
-            mosso piu più poco rall rit ritard ritardando sempre senza sim simile sost sotto stacc staccato subito tenuto tempo tutti \
+        const TERMS: &str = " accel allargando cres cresc decresc dim diminuendo crescendo div espr espress legato marc marcato \
+            meno molto mosso piu più poco rall rit ritard ritardando sempre senza sim simile sost sotto stacc staccato subito tenuto tempo tutti \
             unis ";
         let word = |c: &Chunk| c.text.trim_matches(|c: char| !c.is_alphabetic()).to_lowercase();
         // They are often printed in italics, where some letters look like others.
@@ -1064,6 +1064,7 @@ impl Row {
             let parts = word
                 .replace("cl", "d")
                 .replace("ol", "d")
+                .replace("al", "d")
                 .replace("jo", "p")
                 .replace('’', "");
             plain(&parts)
@@ -1430,6 +1431,8 @@ mod tests {
         assert!(is_direction(&["cresc."], true));
         // Italics that were misread, and a page
         assert!(is_direction(&["olim."], false));
+        assert!(is_direction(&["alim."], false));
+        assert!(is_direction(&["allargando"], false));
         assert!(is_direction(&["cut", "to", "(p.", "12)"], false));
         assert!(is_direction(&["Sw.", "roll."], false));
         assert!(!is_direction(&["they", "roll."], false));
