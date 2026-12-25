@@ -12,6 +12,9 @@ pub(crate) struct Rehearsal {
     pub score: f32,
 }
 
+/// A line of the frame is somewhere within this distance from the edge, in staff spacings.
+const LINE: f32 = 0.35;
+
 const DIGITS: &str = "0123456789";
 const LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
@@ -33,14 +36,15 @@ fn is_frame(m: &Margin, b: &Blob) -> bool {
     /// In staff spacings
     const HEIGHT: std::ops::Range<f32> = 1.6..4.5;
     const WIDTH: std::ops::Range<f32> = 1.6..7.0;
-    const LINE: f32 = 0.35;
     const MIN_LINE: f32 = 0.95;
+    /// Its thin lines can be paler than other strokes.
+    const PALE: f32 = 0.6 * INK;
     let s = m.spacing;
     if !HEIGHT.contains(&(b.height() / s)) || !WIDTH.contains(&(b.width() / s)) || b.width() < 0.7 * b.height() {
         return false;
     }
     let (w, h) = ((b.x1 - b.x0) as i32, (b.y1 - b.y0) as i32);
-    let dark = |x: i32, y: i32| m.at(b.x0 as i32 + x, b.y0 as i32 + y) >= INK;
+    let dark = |x: i32, y: i32| m.at(b.x0 as i32 + x, b.y0 as i32 + y) >= PALE;
     // The lines can lean a little.
     let reach = (LINE * s) as i32;
     let whole = |length: i32, at: &dyn Fn(i32, i32) -> bool| {
@@ -68,7 +72,10 @@ fn rehearsal(m: &Margin, blobs: &[Blob], frame: &Blob, signs: &Signs) -> Option<
     let s = m.spacing;
     let is_inside = |b: &&Blob| {
         let size = b.width().max(b.height());
-        b.x0 > frame.x0 && b.x1 < frame.x1 && b.y0 > frame.y0 && b.y1 < frame.y1 && size > DIRT * s
+        // A pale line can fall apart.
+        let of_line = |from: usize, to: usize, a: usize, z: usize| ((z - from).min(to - a) as f32) < LINE * s;
+        let within = b.x0 > frame.x0 && b.x1 < frame.x1 && b.y0 > frame.y0 && b.y1 < frame.y1 && size > DIRT * s;
+        within && !of_line(frame.x0, frame.x1, b.x0, b.x1) && !of_line(frame.y0, frame.y1, b.y0, b.y1)
     };
     let mut inside: Vec<&Blob> = blobs.iter().filter(is_inside).collect();
     inside.sort_by_key(|b| b.x0);
@@ -86,7 +93,11 @@ fn rehearsal(m: &Margin, blobs: &[Blob], frame: &Blob, signs: &Signs) -> Option<
         DIGITS.into()
     };
     let read: Option<Vec<(char, f32)>> = inside.iter().map(|b| signs.read(m, b, &of, SIMILAR)).collect();
-    let read = read?;
+    let mut read = read?;
+    // A bold B without serifs differs from an 8 mainly in its straight left edge.
+    if let [(sign @ '8', _)] = &mut read[..] {
+        *sign = if has_stem(m, first) { 'B' } else { '8' };
+    }
     let text: String = read.iter().map(|r| r.0).collect();
     (!text.starts_with('0')).then_some(Rehearsal {
         text,
@@ -95,17 +106,32 @@ fn rehearsal(m: &Margin, blobs: &[Blob], frame: &Blob, signs: &Signs) -> Option<
     })
 }
 
+/// Is the left edge of a sign straight from top to bottom?
+fn has_stem(m: &Margin, b: &Blob) -> bool {
+    /// Compared with the width of the sign
+    const DEEP: f32 = 0.12;
+    const MIN_ROWS: f32 = 0.88;
+    let reach = b.x0..b.x0 + (DEEP * b.width()).ceil() as usize;
+    let dark = |y: &usize| reach.clone().any(|x| m.at(x as i32, *y as i32) >= INK);
+    (b.y0..b.y1).filter(dark).count() as f32 >= MIN_ROWS * b.height()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::letters::Letter;
 
     /// Paper with a text of one of the fonts and lines around it: left, top, right, bottom
     fn print(font: usize, text: &str, lines: [bool; 4]) -> Margin {
+        print_with(&fonts()[font], text, lines)
+    }
+
+    fn print_with(letters: &[Letter], text: &str, lines: [bool; 4]) -> Margin {
         let (width, height) = (200, 60);
         let mut ink = vec![0.0f32; width * height];
         let mut x = 60;
         for c in text.chars() {
-            let l = fonts()[font].iter().find(|l| l.char == c).cloned().unwrap();
+            let l = letters.iter().find(|l| l.char == c).unwrap();
             for (i, v) in l.ink.iter().enumerate() {
                 let y = 38 - l.top + (i / l.width) as i32;
                 ink[y as usize * width + x + i % l.width] = *v;
@@ -153,11 +179,41 @@ mod tests {
     }
 
     #[test]
+    fn tells_a_letter_from_a_digit_by_its_edge() {
+        let all = [fonts(), chord_fonts()].concat();
+        for sign in ["8", "B"] {
+            let found = all.iter().flat_map(|f| read(&print_with(f, sign, [true; 4])));
+            let found: Vec<String> = found.collect();
+            assert!(found.len() > 4 && found.iter().all(|t| t == sign), "{sign}: {found:?}");
+        }
+    }
+
+    #[test]
     fn needs_a_whole_frame() {
         assert!(read(&print(0, "16", [false; 4])).is_empty());
         assert!(read(&print(0, "16", [true, true, false, true])).is_empty());
         // An empty one, and more than a number
         assert!(read(&print(0, "", [true; 4])).is_empty());
         assert!(read(&print(0, "1629", [true; 4])).is_empty());
+    }
+
+    #[test]
+    fn reads_a_mark_in_a_frame_with_a_pale_line() {
+        let mut m = print(0, "B", [true; 4]);
+        let frame = *m.blobs().iter().max_by_key(|b| b.x1 - b.x0).unwrap();
+        let mut paint = |ink: f32| {
+            for y in frame.y0 + 3..frame.y1 - 3 {
+                (frame.x1 - 2..frame.x1).for_each(|x| m.ink[y * m.width + x] = ink);
+            }
+            read(&m)
+        };
+        assert!(paint(0.3 * INK).is_empty());
+        assert_eq!(paint(0.7 * INK), ["B"]);
+        // A piece of it is darker.
+        for y in frame.y0 + 12..frame.y0 + 18 {
+            m.ink[y * m.width + frame.x1 - 2] = 1.0;
+        }
+        assert_eq!(m.blobs().len(), 3);
+        assert_eq!(read(&m), ["B"]);
     }
 }
