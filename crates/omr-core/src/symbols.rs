@@ -31,22 +31,27 @@ pub struct CleanStaff {
 impl CleanStaff {
     /// The same without the ink in some areas: left, top, right and bottom edge each.
     pub(crate) fn without(&self, areas: &[[f32; 4]]) -> Self {
-        let white = |x: usize, y: usize| {
-            let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
-            areas
-                .iter()
-                .any(|a| (a[0]..a[2]).contains(&x) && (a[1]..a[3]).contains(&y))
-        };
-        let copy = |cover: &Cover| {
-            let value = |x: usize, y: usize| if white(x, y) { 0.0 } else { cover.at(x, y) };
-            Cover::new(cover.width, cover.height, cover.known.clone(), value)
-        };
-        let ink = |x: usize, y: usize| self.ink.get(x, y) && !white(x, y);
+        let (w, h) = (self.cover.width, self.cover.height);
+        let mut white = vec![false; w * h];
+        for a in areas {
+            // The pixels whose center is inside
+            let inside = |from: f32, to: f32, size: usize| {
+                let near = (from.max(0.0) as usize).min(size)..(to.max(0.0) as usize).saturating_add(1).min(size);
+                near.filter(move |i| (from..to).contains(&(*i as f32 + 0.5)))
+            };
+            for y in inside(a[1], a[3], h) {
+                inside(a[0], a[2], w).for_each(|x| white[y * w + x] = true);
+            }
+        }
+        let value = |cover: &Cover, x: usize, y: usize| if white[y * w + x] { 0.0 } else { cover.at(x, y) };
+        let known = &self.cover.known;
         Self {
-            ink: BinaryImage::from_fn(self.ink.width(), self.ink.height(), ink),
-            cover: copy(&self.cover),
-            cover_solid: copy(&self.cover_solid),
-            ..self.clone()
+            staff: self.staff.clone(),
+            geometry: self.geometry.clone(),
+            ink: BinaryImage::from_fn(w, h, |x, y| self.ink.get(x, y) && !white[y * w + x]),
+            cover: Cover::new(w, h, known.clone(), |x, y| value(&self.cover, x, y)),
+            cover_solid: Cover::without_area(w, h, known.clone(), |x, y| value(&self.cover_solid, x, y)),
+            ..*self
         }
     }
 }
@@ -290,13 +295,13 @@ impl CleanStaff {
 
     fn with_options(level: &GrayImage, staff: &Staff, verticals: &Verticals, options: &DewarpOptions) -> Self {
         let mut geometry = dewarp(level, staff, verticals, options);
-        sharpen(&mut geometry);
+        let unchanged = sharpen(&mut geometry);
         let raw = BinaryImage::from_level(&geometry.image);
         let (w, h) = (raw.width(), raw.height());
         let spacing = geometry.spacing;
         let mid = (staff.x0 + staff.x1) / 2.0;
         let thickness = staff.thickness * spacing / staff.spacing_at(mid);
-        let gray = coverage(&geometry.image, spacing);
+        let gray = unchanged.unwrap_or_else(|| coverage(&geometry.image, spacing));
         // Fill holes first: the thin edge of half noteheads often coincides with a staff line and would
         // disappear along with it. Pale edges count here too, otherwise the hole would leak.
         let closed = BinaryImage::from_fn(w, h, |x, y| raw.get(x, y) || gray[y * w + x] >= 0.3);
@@ -410,8 +415,9 @@ pub(crate) fn coverage(img: &GrayImage, spacing: f32) -> Vec<f32> {
     out
 }
 
-/// Undoes the blur of photos and enlarged scans, as far as the staff lines show it.
-fn sharpen(staff: &mut StaffImage) {
+/// Undoes the blur of photos and enlarged scans, as far as the staff lines show it. Returns the [`coverage`] if nothing was
+/// changed, which is the usual case.
+fn sharpen(staff: &mut StaffImage) -> Option<Vec<f32>> {
     /// Thickness of the lines in clean scans, in staff spacings.
     const SHARP: f32 = 0.24;
     const STRENGTH: f32 = 12.0;
@@ -422,7 +428,7 @@ fn sharpen(staff: &mut StaffImage) {
     let width = line_width(&cover, |k| staff.line_y(k), 0.45) / staff.spacing;
     let amount = (STRENGTH * (width - SHARP)).clamp(0.0, MAX_AMOUNT);
     if amount == 0.0 {
-        return;
+        return Some(gray);
     }
     // Two box filters in each direction come close to a Gaussian.
     let radius = (0.45 * width * staff.spacing).round().max(1.0) as usize;
@@ -433,6 +439,7 @@ fn sharpen(staff: &mut StaffImage) {
     for (v, soft) in staff.image.iter_mut().zip(soft) {
         *v = (*v as f32 + amount * (*v as f32 - soft)).clamp(0.0, 255.0) as u8;
     }
+    None
 }
 
 /// Mean over a square with the given radius.
