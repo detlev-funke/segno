@@ -82,8 +82,19 @@ impl Drawing {
     pub fn sign(&mut self, kind: AccidentalKind, x: f32, step: i32, size: f32) {
         let (origin, rows) = accidentals::drawing(kind);
         let k = glyphs::PER_SPACE_FINE / (size * SPACING);
+        self.glyph(rows, k, (x, self.y(step) - origin / k));
+    }
+
+    /// Letter of a dynamic mark around a point
+    pub fn letter(&mut self, rows: &[&str], (x, y): (f32, f32)) {
+        let k = glyphs::PER_SPACE / SPACING;
+        self.glyph(rows, k, (x, y - rows.len() as f32 / k / 2.0));
+    }
+
+    /// `k`: rows per pixel, `(x, top)`: middle of the upper edge
+    fn glyph(&mut self, rows: &[&str], k: f32, (x, top): (f32, f32)) {
         let (w, h) = (rows[0].len() as f32 / k, rows.len() as f32 / k);
-        let (left, top) = (x - w / 2.0, self.y(step) - origin / k);
+        let left = x - w / 2.0;
         for (dx, dy) in (0..h as u32).flat_map(|dy| (0..w as u32).map(move |dx| (dx, dy))) {
             let (col, row) = ((dx as f32 * k) as usize, (dy as f32 * k) as usize);
             if rows[row].as_bytes()[col] == b'#' {

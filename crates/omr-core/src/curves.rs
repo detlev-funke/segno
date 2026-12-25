@@ -1578,8 +1578,24 @@ pub fn detect_curves(
         }
         if view.written || view.is_coarse() || known.old {
             // Slurs of old prints can lie right on a beam, but the beam is straight.
-            let bent = |a: &Stroke| known.old && a.arch().abs() > 0.35 * view.spacing;
+            let s = view.spacing;
+            let bent = |a: &Stroke| known.old && a.arch().abs() > 0.35 * s && a.last().0 - a.first().0 > 5.0 * s;
             own.retain(|f| bent(&f.arc) || !on_beam(&f.arc, view, &beams));
+            // The beam with the slur of the same notes beside it is none itself.
+            let slurs: Vec<(Stroke, bool, End, End)> =
+                own.iter().map(|f| (f.arc.clone(), f.above, f.from, f.to)).collect();
+            own.retain(|f| {
+                let (a, b) = (f.arc.first().0, f.arc.last().0);
+                let middle = |a: &Stroke| a.points[a.points.len() / 2].1;
+                let slur = |(o, above, from, to): &(Stroke, bool, End, End)| {
+                    let common = b.min(o.last().0) - a.max(o.first().0);
+                    let outside = (middle(&f.arc) - middle(o)) * if *above { 1.0 } else { -1.0 };
+                    let over_it = *above == f.above && common > 0.7 * (b - a) && (0.5 * s..3.0 * s).contains(&outside);
+                    let other_side = *above != f.above && *from == f.from && *to == f.to;
+                    (over_it || other_side) && share_on_beam(o, view, &beams) < 0.2
+                };
+                !known.old || share_on_beam(&f.arc, view, &beams) < 0.4 || !slurs.iter().any(slur)
+            });
         }
         if view.is_coarse() {
             own.retain(|f| {
@@ -1723,6 +1739,10 @@ fn on_bracket(f: &Found, chords: &[Chord], heads: &[NoteHead], s: f32) -> bool {
 
 /// Beams drawn by hand can be as thin as curves.
 fn on_beam(arc: &Stroke, view: &CleanStaff, beams: &[Beam]) -> bool {
+    share_on_beam(arc, view, beams) > 0.7
+}
+
+fn share_on_beam(arc: &Stroke, view: &CleanStaff, beams: &[Beam]) -> f32 {
     // The ends of the stems are less exact in small photos.
     let reach = if view.is_coarse() { 0.6 } else { 0.4 };
     // Stems by hand can be drawn beyond the beam, but only the beam itself is straight.
@@ -1741,7 +1761,7 @@ fn on_beam(arc: &Stroke, view: &CleanStaff, beams: &[Beam]) -> bool {
             (a.0 - 0.3 * s..b.0 + 0.3 * s).contains(&x) && ((y - level).abs() < reach * s || inside)
         })
     };
-    arc.points.iter().filter(close).count() as f32 > 0.7 * arc.points.len() as f32
+    arc.points.iter().filter(close).count() as f32 / arc.points.len() as f32
 }
 
 /// Of two voices, the upper one has its curves above and the lower one below. Costs more if it is not that one.

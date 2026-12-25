@@ -61,6 +61,8 @@ const MIN_LENGTH: f32 = 2.6;
 const MIN_SCORE: f32 = 0.6;
 /// Steepest line.
 const MAX_SLOPE: f32 = 0.45;
+/// Largest distance of the points of a line from it, and the same in old prints and drawn by hand.
+const MAX_OFF: (f32, f32) = (0.09, 0.16);
 /// Distance of both lines at the closed and at the open end.
 const CLOSED: f32 = 0.4;
 /// The same if they go on as a single line from there.
@@ -121,14 +123,15 @@ impl Line {
     }
 }
 
-/// Searches all staves.
-pub(crate) fn detect_hairpins<'a>(views: impl Iterator<Item = (usize, &'a CleanStaff)>) -> Vec<Hairpin> {
+/// Searches all staves. `old`: see [`crate::clefs::Clef::old`].
+pub(crate) fn detect_hairpins<'a>(views: impl Iterator<Item = (usize, &'a CleanStaff)>, old: bool) -> Vec<Hairpin> {
     let mut out: Vec<Hairpin> = Vec::new();
     for (i, view) in views {
         let (top, bottom) = (view.step_y(5), view.step_y(-5));
         let height = view.cover.height() as f32;
         for rows in [bottom..height, 0.0..top] {
-            let lines = lines(view, rows.start as usize..rows.end as usize);
+            let loose = old || view.written;
+            let lines = lines(view, rows.start as usize..rows.end as usize, loose);
             for new in pairs(view, i, &lines) {
                 let s = view.staff.spacing_at(new.from.0);
                 let same = |h: &Hairpin| {
@@ -167,7 +170,7 @@ pub(crate) fn assign_hairpins(hairpins: &mut [Hairpin], views: &[CleanStaff], sy
 }
 
 /// All straight, thin lines within some rows.
-fn lines(view: &CleanStaff, rows: std::ops::Range<usize>) -> Vec<Line> {
+fn lines(view: &CleanStaff, rows: std::ops::Range<usize>, loose: bool) -> Vec<Line> {
     let s = view.spacing;
     let thick = if view.written { THICK.1 } else { THICK.0 } * s;
     let cover = &view.cover;
@@ -215,11 +218,11 @@ fn lines(view: &CleanStaff, rows: std::ops::Range<usize>) -> Vec<Line> {
     let mut pieces: Vec<Line> = done
         .into_iter()
         .filter(|l| l[l.len() - 1].0 - l[0].0 >= min && l.len() as f32 >= 0.7 * min)
-        .flat_map(|l| straight(l, s, view.written))
+        .flat_map(|l| straight(l, s, if loose { MAX_OFF.1 } else { MAX_OFF.0 }))
         .collect();
     pieces.sort_by(|a, b| a.x0().total_cmp(&b.x0()));
     // Joins what is interrupted by other symbols.
-    let max_off = max_off(view.written) * s;
+    let max_off = if view.written { MAX_OFF.1 } else { MAX_OFF.0 } * s;
     let mut i = 0;
     while i < pieces.len() {
         let next = (i + 1..pieces.len()).find_map(|k| {
@@ -252,14 +255,10 @@ fn lines(view: &CleanStaff, rows: std::ops::Range<usize>) -> Vec<Line> {
     pieces
 }
 
-fn max_off(written: bool) -> f32 {
-    if written { 0.16 } else { 0.09 }
-}
-
 /// The straight parts of a traced line, which can be joined with a slur or a letter at its end.
-fn straight(points: Vec<(f32, f32)>, s: f32, written: bool) -> Vec<Line> {
+fn straight(points: Vec<(f32, f32)>, s: f32, max_off: f32) -> Vec<Line> {
     let whole = Line::new(points);
-    if whole.off <= max_off(written) * s {
+    if whole.off <= max_off * s {
         return vec![whole];
     }
     let points = whole.points;
@@ -273,7 +272,7 @@ fn straight(points: Vec<(f32, f32)>, s: f32, written: bool) -> Vec<Line> {
     let mut out = Vec::new();
     for part in [&points[..cut], &points[cut..]] {
         if part.len() as f32 >= MIN_PIECE * s {
-            out.extend(straight(part.to_vec(), s, written));
+            out.extend(straight(part.to_vec(), s, max_off));
         }
     }
     out
@@ -376,4 +375,24 @@ fn pairs(view: &CleanStaff, staff: usize, lines: &[Line]) -> Vec<Hairpin> {
         free
     };
     out.into_iter().filter(free).map(|h| h.0).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drawing::{Drawing, SPACING};
+
+    #[test]
+    fn lines_of_old_prints_can_be_bent() {
+        let mut page = Drawing::staff();
+        let (x, y, s) = (500.0, page.y(-10), SPACING);
+        // The upper line rises a little first.
+        let bend = (x + 5.0 * s, y - 0.56 * s);
+        page.line((x, y - 0.5 * s), bend, 2.0);
+        page.line(bend, (x + 15.0 * s, y), 2.0);
+        page.line((x, y + 0.5 * s), (x + 15.0 * s, y), 2.0);
+        let views = page.views();
+        let count = |old| detect_hairpins(views.iter().enumerate(), old).len();
+        assert_eq!((count(false), count(true)), (0, 1));
+    }
 }

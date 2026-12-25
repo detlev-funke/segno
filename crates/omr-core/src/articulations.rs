@@ -52,6 +52,8 @@ impl Articulation {
 const BESIDE: f32 = 0.55;
 /// The same for dots, which stand very close to the head.
 const BESIDE_DOT: f32 = 0.35;
+/// Dots inside of the staff are at least this far from the lines, in steps.
+const OFF_LINE: f32 = 0.6;
 /// Marks further inwards touch the head.
 const MIN_DISTANCE: f32 = 0.75;
 
@@ -190,6 +192,17 @@ fn stack(place: &Place, marks: &[Mark], above: bool, s: f32) -> Vec<(usize, f32)
         Some(tip) if toward_stem => tip.1,
         _ => head,
     };
+    // A stem can seem to go on through a line right behind its end.
+    let through = |m: &&Mark| {
+        let ([left, top, right, bottom], near) = (m.edges, 0.1 * s);
+        let tip = place.tip.filter(|_| toward_stem && m.kind == ArticulationKind::Tenuto);
+        let inside =
+            |(x, y): (f32, f32)| (left - near..right + near).contains(&x) && (top - near..bottom + near).contains(&y);
+        side * (m.center().1 - head) >= 2.0 * s && tip.is_some_and(inside)
+    };
+    if let Some(m) = marks.iter().find(through) {
+        from = m.center().1 - side * 0.5 * s;
+    }
     let note = from;
     let fits = |m: &Mark| {
         // The dots of small rests are no staccato dots.
@@ -319,7 +332,7 @@ fn marks(view: &CleanStaff, all: &[Component], staff: usize, heads: &[&NoteHead]
             if inside.contains(&i) || ragged(c) {
                 None
             } else {
-                kind(c, s)
+                kind(c, s).or((known.old && is_heavy_line(c, view)).then_some((ArticulationKind::Tenuto, None)))
             }
         })
         .collect();
@@ -369,7 +382,11 @@ fn marks(view: &CleanStaff, all: &[Component], staff: usize, heads: &[&NoteHead]
                     let beside = (0.7 * s..2.0 * s).contains(&(x - h.view.0));
                     h.dots > 0 && beside && (y - h.view.1).abs() < 0.75 * s
                 };
-                heads.iter().any(dotted) || is_top_of_letter(i)
+                // The end of a slur that crosses a line. Dots stand in the middle of a space.
+                let step = 2.0 * (view.step_y(0) - y) / s;
+                let above_line = step.rem_euclid(2.0);
+                let at_line = step.abs() < 4.0 && above_line.min(2.0 - above_line) < OFF_LINE;
+                heads.iter().any(dotted) || is_top_of_letter(i) || at_line
             }
             // A ledger line of a head further outwards, or the lowest part of a slur right below a staff line
             ArticulationKind::Tenuto => {
@@ -413,8 +430,8 @@ fn is_text(c: &Component, o: &Component, kind: ArticulationKind, heads: &[&NoteH
         let near = |a: f32, from: f32, to: f32| (from - 0.2 * s..to + 0.2 * s).contains(&a);
         near(h.view.0, o.left, o.right) && near(h.view.1, o.top, o.bottom)
     };
-    // The dot of an i, in a word whose letters can touch
-    let below = kind == ArticulationKind::Staccato && gap < 0.0 && (0.0..0.6 * s).contains(&(o.top - c.bottom));
+    // The dot of an i, in a word whose letters can touch, also a taller one beside it
+    let below = kind == ArticulationKind::Staccato && gap < 0.0 && (-0.1 * s..0.6 * s).contains(&(o.top - c.bottom));
     let widest = if below { 5.0 } else { 2.6 };
     if o.height() > 2.6 * s || !(0.12 * s..widest * s).contains(&o.width()) || heads.iter().any(head) {
         return false;
@@ -430,13 +447,27 @@ fn is_dot(c: &Component, s: f32) -> bool {
     (0.24..0.62).contains(&w) && (0.24..0.62).contains(&h) && (0.65..1.55).contains(&(w / h)) && c.filled() >= 0.62
 }
 
-/// Kind, and whether it can only stand above (or below) a note.
+/// Old prints have tenuto lines that are as thick as beams, but outside of the staff.
+fn is_heavy_line(c: &Component, view: &CleanStaff) -> bool {
+    let (s, y) = (view.spacing, c.center().1);
+    let (w, h) = (c.width() / s, c.height() / s);
+    let thickness = c.filled() * h;
+    let outside = y < view.step_y(4) - 0.4 * s || y > view.step_y(-4) + 0.4 * s;
+    outside
+        && (1.1..1.7).contains(&w)
+        && h < 0.8
+        && (0.25..0.55).contains(&thickness)
+        && w >= 2.6 * thickness
+        && c.filled() >= 0.65
+}
+
 /// Is this the dot in the arch of a fermata? Small photos blur it, and it grows with the arch.
 fn is_dot_of(c: &Component, arch: &Component) -> bool {
     let (w, h) = (c.width() / arch.width(), c.height() / arch.width());
     (0.1..0.3).contains(&w) && (0.1..0.3).contains(&h) && (0.55..1.8).contains(&(w / h)) && c.filled() >= 0.55
 }
 
+/// Kind, and whether it can only stand above (or below) a note.
 fn kind(c: &Component, s: f32) -> Option<(ArticulationKind, Option<bool>)> {
     let (w, h) = (c.width() / s, c.height() / s);
     if is_dot(c, s) {
@@ -576,6 +607,26 @@ mod tests {
             area,
             rows,
         }
+    }
+
+    #[test]
+    fn heavy_lines_are_outside_of_the_staff() {
+        let view = &crate::drawing::Drawing::staff().views()[0];
+        let s = view.spacing;
+        let line = |step: i32, width: f32, height: f32| {
+            let top = (view.step_y(step) - height * s / 2.0) as usize;
+            component(
+                (top..top + (height * s) as usize)
+                    .map(|y| (y, 100, 100 + (width * s) as usize))
+                    .collect(),
+            )
+        };
+        assert!(is_heavy_line(&line(-7, 1.4, 0.45), view));
+        assert!(is_heavy_line(&line(6, 1.4, 0.45), view));
+        // Pieces of beams and flags in the staff, ledger lines, heads
+        assert!(!is_heavy_line(&line(1, 1.4, 0.45), view));
+        assert!(!is_heavy_line(&line(-7, 1.4, 0.1), view));
+        assert!(!is_heavy_line(&line(-7, 1.4, 0.9), view));
     }
 
     #[test]

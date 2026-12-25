@@ -15,7 +15,7 @@ use crate::corrections::{self, Change, Corrections, StaffFrame, Titles};
 use crate::cross_staff::cross_staves;
 use crate::curves::{Curve, CurveKind, OpenCurve, detect_curves};
 use crate::durations::{detect_durations, join_beams};
-use crate::dynamics::{Dynamic, detect_dynamics};
+use crate::dynamics::{Dynamic, detect_dynamics, detect_inside};
 use crate::endings::Ending;
 use crate::faint::find_staves;
 use crate::graces::mark_graces;
@@ -119,7 +119,7 @@ pub struct Recognizer {
 struct Cache {
     barlines: Memo<(), Vec<Barline>>,
     dynamics: Memo<(), Vec<Dynamic>>,
-    hairpins: Memo<(), Vec<Hairpin>>,
+    hairpins: Memo<bool, Vec<Hairpin>>,
     octaves: Memo<(Vec<System>, Vec<Clef>), Vec<OctaveLine>>,
     chords: Memo<Vec<System>, Vec<ChordSymbol>>,
     /// Taller views of some staves.
@@ -418,6 +418,21 @@ impl Recognizer {
         cross_staves(views, &mut systems, !by_hand.joints.is_empty(), &mut known, &mut heads);
         mark_brackets(views, &mut heads);
         mark_graces(views, &mut heads, &known.accidentals, old);
+        if old {
+            let mut inside = detect_inside(views, &areas_of_symbols(views, &heads, &known));
+            inside.retain(|d| {
+                let reach = staves[d.staff].spacing_at(d.x);
+                let is_new = !known
+                    .dynamics
+                    .iter()
+                    .any(|o| o.contains(d.x, d.y) || d.contains(o.x, o.y));
+                is_new && !corrections::is_removed(&by_hand.dynamics, (d.x, d.y), reach)
+            });
+            known.dynamics.extend(inside);
+            known
+                .dynamics
+                .sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
+        }
         let printed = known.meter.as_ref().map(|m| Printed {
             length: m.length(),
             certain: by_hand.meter.is_some(),
@@ -464,7 +479,7 @@ impl Recognizer {
         known
             .rests
             .sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
-        let mut hairpins = cache.hairpins.get((), |_| detect_hairpins(all_views()));
+        let mut hairpins = cache.hairpins.get(old, |&old| detect_hairpins(all_views(), old));
         assign_hairpins(&mut hairpins, views, &systems);
         corrections::hairpins(&mut hairpins, &by_hand.hairpins, views);
         let input = (systems.clone(), clefs.clone());
@@ -472,35 +487,33 @@ impl Recognizer {
             detect_octaves(&self.level, printed_views, systems, clefs)
         });
         corrections::octaves(&mut octaves, &by_hand.octaves, views);
-        if !old {
-            known.articulations = detect_articulations(views, &heads, &known);
-            // Pieces of the lines of hairpins are no tenuto lines.
-            let inside = |a: &Articulation, h: &Hairpin| {
-                let (s, y) = (staves[a.staff].spacing_at(a.x), (h.from.1 + h.to.1) / 2.0);
-                let beside = (a.x - h.from.0).min(h.to.0 - a.x) >= -0.7 * s;
-                beside && (a.y - y).abs() <= h.opening / 2.0 + 0.2 * s
-            };
-            // Neither are dashes of octave lines, and their 8 is no wedge.
-            let dash = |a: &Articulation, o: &OctaveLine| {
-                let s = staves[a.staff].spacing_at(a.x);
-                let near = (a.y - o.middle().1).abs() < (o.from.1 - o.to.1).abs() / 2.0 + 0.4 * s;
-                let number = (o.from.0..o.from.0 + 1.5 * s).contains(&a.x) && (a.y - o.from.1).abs() < 2.0 * s;
-                number || near && (o.from.0..o.to.0 + 0.2 * s).contains(&a.x)
-            };
-            let found = &mut known.articulations;
-            found.retain(|a| a.kind == ArticulationKind::Fermata || !octaves.iter().any(|o| dash(a, o)));
-            // The ends of a wavy line look like small wedges.
-            let end = |a: &Articulation, w: &Articulation| {
-                let (dx, dy) = ((a.x - w.x).abs(), (a.y - w.y).abs());
-                a.staff == w.staff && dx < 2.0 * w.half_width && dy < w.half_height + 2.0 * a.half_height
-            };
-            found.retain(|a| !arpeggios.iter().any(|w| end(a, &w.0)));
-            found.extend(arpeggios.iter().map(|a| a.0));
-            found.retain(|a| {
-                matches!(a.kind, ArticulationKind::Fermata | ArticulationKind::Arpeggio)
-                    || !hairpins.iter().any(|h| inside(a, h))
-            });
-        }
+        known.articulations = detect_articulations(views, &heads, &known);
+        // Pieces of the lines of hairpins are no tenuto lines.
+        let inside = |a: &Articulation, h: &Hairpin| {
+            let (s, y) = (staves[a.staff].spacing_at(a.x), (h.from.1 + h.to.1) / 2.0);
+            let beside = (a.x - h.from.0).min(h.to.0 - a.x) >= -0.7 * s;
+            beside && (a.y - y).abs() <= h.opening / 2.0 + 0.2 * s
+        };
+        // Neither are dashes of octave lines, and their 8 is no wedge.
+        let dash = |a: &Articulation, o: &OctaveLine| {
+            let s = staves[a.staff].spacing_at(a.x);
+            let near = (a.y - o.middle().1).abs() < (o.from.1 - o.to.1).abs() / 2.0 + 0.4 * s;
+            let number = (o.from.0..o.from.0 + 1.5 * s).contains(&a.x) && (a.y - o.from.1).abs() < 2.0 * s;
+            number || near && (o.from.0..o.to.0 + 0.2 * s).contains(&a.x)
+        };
+        let found = &mut known.articulations;
+        found.retain(|a| a.kind == ArticulationKind::Fermata || !octaves.iter().any(|o| dash(a, o)));
+        // The ends of a wavy line look like small wedges.
+        let end = |a: &Articulation, w: &Articulation| {
+            let (dx, dy) = ((a.x - w.x).abs(), (a.y - w.y).abs());
+            a.staff == w.staff && dx < 2.0 * w.half_width && dy < w.half_height + 2.0 * a.half_height
+        };
+        found.retain(|a| !arpeggios.iter().any(|w| end(a, &w.0)));
+        found.extend(arpeggios.iter().map(|a| a.0));
+        found.retain(|a| {
+            matches!(a.kind, ArticulationKind::Fermata | ArticulationKind::Arpeggio)
+                || !hairpins.iter().any(|h| inside(a, h))
+        });
         let marks = &mut known.articulations;
         corrections::articulations(marks, &by_hand.articulations, views, &heads, &known.rests);
         let (mut curves, open_curves) = detect_curves(views, &systems, &heads, &known, &hairpins, &rhythm);
@@ -612,6 +625,37 @@ fn add_written_meters(page: &mut Page, views: &[CleanStaff], keys: &[Accidental]
         }
     }
     page.meter_changes.sort_by_key(|c| (c.system, c.measure));
+}
+
+/// Areas of the notes, barlines, rests and accidentals of each staff in its view: left, top, right and bottom edge
+fn areas_of_symbols(views: &[CleanStaff], heads: &[NoteHead], known: &Known) -> Vec<Vec<[f32; 4]>> {
+    let mut out = vec![Vec::new(); views.len()];
+    for h in heads {
+        let (s, (x, y)) = (views[h.staff].spacing, h.view);
+        out[h.staff].push([x - 0.78 * s, y - 0.55 * s, x + 0.78 * s, y + 0.55 * s]);
+        if let Some((u, v)) = h.tip {
+            out[h.staff].push([u - 0.15 * s, y.min(v), u + 0.15 * s, y.max(v)]);
+        }
+    }
+    for b in &known.barlines {
+        let margin = 0.05 * views[b.staff].spacing;
+        out[b.staff].push([b.u0 - margin, 0.0, b.u1 + margin, f32::MAX]);
+    }
+    for r in &known.rests {
+        let (s, (x, y)) = (views[r.staff].spacing, r.view);
+        let (w, h) = (r.view_half_width, 1.5 * s);
+        out[r.staff].push([x - w, y - h, x + w, y + h]);
+    }
+    for a in &known.accidentals {
+        let view = &views[a.staff];
+        let ((x, y), k) = (
+            view.geometry.from_page(a.x, a.y),
+            view.spacing / view.staff.spacing_at(a.x),
+        );
+        let (w, above, below) = (a.half_width * k, a.above * k, a.below * k);
+        out[a.staff].push([x - w, y - above, x + w, y + below]);
+    }
+    out
 }
 
 /// Drops whole and half rests outside the staff that are the middle of a tie or slur.

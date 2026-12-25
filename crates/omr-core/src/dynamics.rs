@@ -44,6 +44,8 @@ const MIN_SINGLE: f32 = 0.675;
 const MIN_SLANTED: f32 = 0.56;
 /// The same for every mark that touches a stem.
 const MIN_TOUCHING: f32 = 0.6;
+/// The same for two letters in the staff.
+const MIN_INSIDE: f32 = 0.45;
 /// The same for a mark that is cut off from the notes above it.
 const MIN_CUT: f32 = 0.68;
 /// A mark that ends closer than this to the highest line can go on inside of the staff, in staff spaces.
@@ -105,25 +107,36 @@ struct Hit {
     score: f32,
 }
 
+fn letters() -> Vec<Letter> {
+    let in_size = |&size: &f32| {
+        [('p', &glyphs::P[..]), ('m', &glyphs::M[..]), ('f', &glyphs::F[..])]
+            .map(|(name, rows)| Letter::new(name, rows, size, DewarpOptions::default().spacing))
+    };
+    SIZES.iter().flat_map(in_size).collect()
+}
+
+/// Where to look for marks
+#[derive(Clone, Copy, PartialEq)]
+enum Search {
+    Outside,
+    /// The same without the stems.
+    Stemless,
+    Inside,
+}
+
 /// Dynamics of all staves, sorted from top to bottom and left to right.
 /// `old`: see [`crate::clefs::Clef::old`].
 pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>, old: bool) -> Vec<Dynamic> {
-    let letters: Vec<Letter> = SIZES
-        .iter()
-        .flat_map(|&size| {
-            [('p', &glyphs::P[..]), ('m', &glyphs::M[..]), ('f', &glyphs::F[..])]
-                .map(|(name, rows)| Letter::new(name, rows, size, DewarpOptions::default().spacing))
-        })
-        .collect();
+    let letters = letters();
     let find = |(i, staff): (usize, &CleanStaff)| {
         if staff.written {
             circled(staff, i)
         } else {
-            let mut found = on_staff(staff, &staff.ink, &letters, i, false);
+            let mut found = on_staff(staff, &staff.ink, &letters, i, Search::Outside);
             if staff.is_small() {
                 let min = if staff.is_coarse() { MIN_COARSE } else { MIN_SMALL };
                 found.retain(|d| d.mark == NO_MARK || d.mark == "p" || d.mark.contains('f') || d.score >= min);
-                let outside = on_staff(staff, &without_staff(staff), &letters, i, false);
+                let outside = on_staff(staff, &without_staff(staff), &letters, i, Search::Outside);
                 // Above the staff, an f whose tail is cut off looks like a p.
                 let is_cut = |d: &Dynamic| {
                     let top = staff.staff.y_at(-2.0, d.x);
@@ -137,7 +150,13 @@ pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>
             }
             if !old && !staff.is_coarse() {
                 // Stems often touch an f. Heads look like a p.
-                let single = on_staff(staff, &without_stems(&staff.ink, staff.spacing), &letters, i, true);
+                let single = on_staff(
+                    staff,
+                    &without_stems(&staff.ink, staff.spacing),
+                    &letters,
+                    i,
+                    Search::Stemless,
+                );
                 found.extend(
                     single
                         .into_iter()
@@ -159,6 +178,17 @@ pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>
     kept.retain(|d| d.mark != NO_MARK);
     kept.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
     kept
+}
+
+/// Marks that lie in the staff, which old prints have where there is no room above it. Only what no other symbol explains
+/// can be one. `taken`: areas of the other symbols of each staff.
+pub(crate) fn detect_inside(staves: &[CleanStaff], taken: &[Vec<[f32; 4]>]) -> Vec<Dynamic> {
+    let letters = letters();
+    let find = |(i, (staff, taken)): (usize, (&CleanStaff, &Vec<[f32; 4]>))| {
+        let rest = staff.without(taken);
+        on_staff(&rest, &rest.ink, &letters, i, Search::Inside)
+    };
+    staves.iter().zip(taken).enumerate().flat_map(find).collect()
 }
 
 /// Marks written by hand with a circle around them. Their letters vary too much for a comparison with fixed shapes:
@@ -350,9 +380,10 @@ fn has_stems(staff: &CleanStaff, blob: &Blob) -> bool {
     stems(up - LENGTH * s, up) >= 2 || stems(down, down + LENGTH * s) >= 2
 }
 
-fn on_staff(staff: &CleanStaff, ink: &BinaryImage, letters: &[Letter], index: usize, stemless: bool) -> Vec<Dynamic> {
+fn on_staff(staff: &CleanStaff, ink: &BinaryImage, letters: &[Letter], index: usize, search: Search) -> Vec<Dynamic> {
     let s = staff.spacing;
-    let all = blobs(staff, ink);
+    let stemless = search == Search::Stemless;
+    let all = blobs(staff, ink, search == Search::Inside);
     let mut parts = all.clone();
     if stemless {
         // Stems that are cut off at the edge of the view or by a line are too short to be removed from the ink.
@@ -370,12 +401,13 @@ fn on_staff(staff: &CleanStaff, ink: &BinaryImage, letters: &[Letter], index: us
             return None;
         }
         let hits: Vec<Hit> = letters.iter().flat_map(|l| find(&staff.cover, blob, l, s)).collect();
-        let (mark, score) = best_mark(&hits, blob, s)?;
-        if mark == "p" && is_abbreviation(blob, &all, s) {
+        let (mark, score) = best_mark(&hits, blob, s, search == Search::Inside)?;
+        // In the staff, only two letters are certain: flags and rests can look like one.
+        if mark == "p" && (search == Search::Inside || is_abbreviation(blob, &all, s)) {
             return None;
         }
         // The neighboring view may end right below the heads, so it has to know about them.
-        let doubtful = score < CLEAR && mark.len() > 1 && !mark.contains('f');
+        let doubtful = search != Search::Inside && score < CLEAR && mark.len() > 1 && !mark.contains('f');
         let (mark, score) = if doubtful && has_stems(staff, blob) {
             (NO_MARK.to_string(), f32::MAX)
         } else {
@@ -409,7 +441,7 @@ fn on_staff(staff: &CleanStaff, ink: &BinaryImage, letters: &[Letter], index: us
             let mut mark = own[0].clone();
             own[1..n].iter().for_each(|b| mark.add(b));
             let lone = own.len() == n + 1 && accent(own[n]);
-            let clear = |d: &Dynamic| d.score >= MIN_SINGLE || lone && is_slanted(&mark, s);
+            let clear = |d: &Dynamic| d.score >= MIN_SINGLE || lone && is_slanted(&mark, s, false);
             // Only a p alone looks like the first letter of a word.
             let sure = |d: &Dynamic| d.mark.ends_with('f') && (d.mark.len() > 1 || lone) || d.mark == "mp";
             read(&mark).filter(|d| clear(d) && sure(d))
@@ -438,8 +470,8 @@ impl Blob {
     }
 }
 
-/// Connected ink outside the staff, without specks and long symbols.
-fn blobs(staff: &CleanStaff, img: &BinaryImage) -> Vec<Blob> {
+/// Connected ink outside the staff (or inside of it), without specks and long symbols.
+fn blobs(staff: &CleanStaff, img: &BinaryImage, inside: bool) -> Vec<Blob> {
     let s = staff.spacing;
     let (w, h) = (img.width(), img.height());
     // A head on the outermost line with its stem looks like a p.
@@ -476,7 +508,7 @@ fn blobs(staff: &CleanStaff, img: &BinaryImage) -> Vec<Blob> {
         if pixels.len() as f32 >= 0.05 * s * s
             && size(x0, x1) < 6.5
             && size(y0, y1) < 4.2
-            && !(top..=bottom).contains(&middle)
+            && (top..=bottom).contains(&middle) == inside
         {
             out.push(Blob {
                 x0: x0 as f32,
@@ -589,7 +621,7 @@ fn is_word(g: &[Hit], s: f32) -> bool {
 }
 
 /// Does the blob have the outline of an f: tall, from the lower left to the upper right corner?
-fn is_slanted(blob: &Blob, s: f32) -> bool {
+fn is_slanted(blob: &Blob, s: f32, inside: bool) -> bool {
     let (w, h) = (blob.x1 - blob.x0, blob.y1 - blob.y0);
     // Mean position of the ink of a third of the height, 0..1.
     let place = |k: f32| {
@@ -603,7 +635,8 @@ fn is_slanted(blob: &Blob, s: f32) -> bool {
         (xs.iter().sum::<f32>() / xs.len().max(1) as f32 - blob.x0) / w
     };
     let [top, middle, bottom] = [2.0, 1.0, 0.0].map(|k| place(2.0 - k));
-    (2.3..3.1).contains(&(h / s))
+    let lowest = if inside { 2.1 } else { 2.3 };
+    (lowest..3.1).contains(&(h / s))
         && (1.8..2.6).contains(&(w / s))
         && top - bottom > 0.35
         && (0.35..0.65).contains(&middle)
@@ -619,7 +652,7 @@ fn has_head(blob: &Blob, s: f32) -> bool {
 }
 
 /// The mark that explains the ink best, with its quality.
-fn best_mark(hits: &[Hit], blob: &Blob, s: f32) -> Option<(String, f32)> {
+fn best_mark(hits: &[Hit], blob: &Blob, s: f32, inside: bool) -> Option<(String, f32)> {
     let follows = |a: &Hit, b: &Hit| {
         let gap = (b.x - b.half.0) - (a.x + a.half.0);
         let same_size = (a.size / b.size).max(b.size / a.size) < 1.2;
@@ -635,7 +668,7 @@ fn best_mark(hits: &[Hit], blob: &Blob, s: f32) -> Option<(String, f32)> {
         let explained = blob.pixels.iter().filter(inside).count() as f32 / blob.pixels.len() as f32;
         g.iter().map(|l| l.score).sum::<f32>() / g.len() as f32 - 1.5 * (1.0 - explained)
     };
-    let slanted = is_slanted(blob, s);
+    let slanted = is_slanted(blob, s, inside);
     let mut best: Option<(String, f32)> = None;
     let mut groups: Vec<Vec<Hit>> = hits.iter().map(|h| vec![*h]).collect();
     for _ in 0..3 {
@@ -645,10 +678,13 @@ fn best_mark(hits: &[Hit], blob: &Blob, s: f32) -> Option<(String, f32)> {
                 let q = quality(g);
                 let min = match mark.as_str() {
                     // Nothing else is as tall and as slanted, so that other fonts are possible.
+                    "f" if slanted && inside => MIN_INSIDE,
                     "f" if slanted => MIN_SLANTED,
                     "p" | "f" => MIN_SINGLE,
                     // Short words with a "y" at the end.
                     "mf" => 0.6,
+                    // Two letters of their own are certain, even with remains of a barline beside them.
+                    "pp" if inside => MIN_INSIDE,
                     _ => MIN_MARK,
                 };
                 if q >= min && !is_word(g, s) && best.as_ref().is_none_or(|b| q > b.1) {
@@ -670,4 +706,27 @@ fn best_mark(hits: &[Hit], blob: &Blob, s: f32) -> Option<(String, f32)> {
             .collect();
     }
     best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drawing::{Drawing, SPACING};
+
+    #[test]
+    fn two_letters_in_the_staff() {
+        let mut page = Drawing::staff();
+        let y = page.y(3);
+        page.letter(&glyphs::P, (400.0, y));
+        page.letter(&glyphs::P, (400.0 + 1.3 * SPACING, y));
+        // A single one can be a flag or a rest.
+        page.letter(&glyphs::P, (800.0, y));
+        let views = page.views();
+        let marks = |taken: Vec<[f32; 4]>| -> Vec<String> {
+            detect_inside(&views, &[taken]).into_iter().map(|d| d.mark).collect()
+        };
+        assert_eq!(marks(Vec::new()), ["pp"]);
+        // What belongs to other symbols is none.
+        assert!(marks(vec![[0.0, 0.0, f32::MAX, f32::MAX]]).is_empty());
+    }
 }

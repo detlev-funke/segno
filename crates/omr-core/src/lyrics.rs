@@ -6,6 +6,7 @@
 use crate::chords::ChordSymbol;
 use crate::corrections::{self, Change, SyllableAt};
 use crate::curves::{Curve, CurveKind};
+use crate::dynamics::Dynamic;
 use crate::heads::{Known, NoteHead, StemDirection};
 use crate::letters::{Font, Hit, Line, X_HEIGHT};
 use crate::reading::{is_known, is_word, name_strokes, read_rows, split_words, typical};
@@ -344,7 +345,12 @@ fn taken(
             out.push(around(h.staff, x, y, 0.35 * s, y - a + 0.2 * s, b - y + 0.2 * s));
         }
     }
-    for d in known.dynamics.iter().filter(|d| near(d.staff)) {
+    // Marks in a staff only reach into the strip with an edge. Text is not read there.
+    let in_staff = |d: &Dynamic| {
+        let (staff, margin) = (&views[d.staff].staff, 0.8 * s(d.staff, d.x));
+        (staff.y_at(-2.0, d.x) - margin..staff.y_at(2.0, d.x) + margin).contains(&d.y)
+    };
+    for d in known.dynamics.iter().filter(|d| near(d.staff) && !in_staff(d)) {
         out.push(around(d.staff, d.x, d.y, d.half_width, d.half_height, d.half_height));
     }
     for c in chords.iter().filter(|c| near(c.staff)) {
