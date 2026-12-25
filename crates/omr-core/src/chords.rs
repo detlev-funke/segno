@@ -609,6 +609,18 @@ struct Group {
 }
 
 impl Group {
+    /// A symbol begins with a letter. Smaller pieces before it are dirt.
+    fn drop_dirt(&mut self, height: f32) {
+        const MIN_HEIGHT: f32 = 0.6;
+        let first = self.pieces.iter().position(|p| p.height() >= MIN_HEIGHT * height);
+        let Some(first) = first.filter(|f| *f > 0) else { return };
+        self.pieces.drain(..first);
+        let rows = |f: fn(&Piece) -> usize| self.pieces.iter().map(f);
+        self.x0 = rows(|p| p.x0).min().unwrap_or(self.x0);
+        self.y0 = rows(|p| p.y0).min().unwrap_or(self.y0);
+        self.y1 = rows(|p| p.y1).max().unwrap_or(self.y1);
+    }
+
     /// The first piece that is high enough for a letter; parentheses are higher.
     fn root(&self) -> &Piece {
         let high = self.pieces.iter().map(Piece::height).fold(0.0, f32::max);
@@ -648,6 +660,9 @@ fn groups(strips: &[Strip], height: Option<f32>) -> Vec<Group> {
             }
         }
         out.extend(open);
+    }
+    if let Some(height) = height {
+        out.iter_mut().for_each(|g| g.drop_dirt(height));
     }
     out
 }
@@ -829,7 +844,13 @@ fn read(line: &Line, alphabet: &mut Alphabet) -> Option<(f32, Vec<Hit>)> {
                 if let Some(price) = state.last {
                     let end = c.x + alphabet.shapes[c.shape].letter.width;
                     let total = c.total - price - (inked[line.width] - inked[end]);
-                    if best.is_none_or(|b| total > b.0) {
+                    // Parentheses around the symbol come in pairs.
+                    let mut first = c;
+                    while let Some(b) = first.before {
+                        first = cells[b];
+                    }
+                    let pair = (first.state == 0) == (k + 1 == grammar.len());
+                    if pair && best.is_none_or(|b| total > b.0) {
                         best = Some((total, cells.len()));
                     }
                 }
@@ -928,14 +949,15 @@ pub fn detect_chords(level: &GrayImage, views: &[CleanStaff], systems: &[System]
     let mut alphabet = Alphabet::new(&fonts, &print);
     let all = groups(&strips, Some(print.height));
     let read = |alphabet: &mut Alphabet, min_score: f32| {
+        let learned = min_score > MIN_LEARNED;
         let one = |g: &Group| {
             let fits = fits(g, print.height);
             fits.then(|| read_group(&strips, g, alphabet, print.height)).flatten()
         };
         let mut read: Vec<Option<Reading>> = all.iter().map(one).collect();
         same_print(&mut read, min_score);
-        without_text(&all, &mut read, min_score);
-        settle_pairs(&strips, &all, &mut read, alphabet, print.height);
+        without_text(&all, &mut read, min_score, learned);
+        settle_pairs(&strips, &all, &mut read, alphabet, print.height, learned);
         read
     };
     for _ in 0..ROUNDS {
@@ -1042,7 +1064,14 @@ fn same_print(read: &mut [Option<Reading>], min_score: f32) {
 }
 
 /// Letters that differ in a detail are told apart on the whole page: the same letters look the same everywhere.
-fn settle_pairs(strips: &[Strip], groups: &[Group], read: &mut [Option<Reading>], alphabet: &Alphabet, height: f32) {
+fn settle_pairs(
+    strips: &[Strip],
+    groups: &[Group],
+    read: &mut [Option<Reading>],
+    alphabet: &Alphabet,
+    height: f32,
+    learned: bool,
+) {
     const PAIRS: [[char; 2]; 3] = [['C', 'G'], ['E', 'F'], ['2', '4']];
     /// Two letters are in the print if those of one kind have so much more in common than those of both.
     const MIN_CONTRAST: f32 = 0.07;
@@ -1175,8 +1204,15 @@ fn settle_pairs(strips: &[Strip], groups: &[Group], read: &mut [Option<Reading>]
                 let item = &items[i];
                 // The font can decide by itself if the shapes are clear enough.
                 let own = item.gains[letter] - item.gains[1 - letter];
+                // The most similar one can be clearly the other letter. While the shapes are learned, that is no help.
+                let others = (0..n).filter(|&j| j != i);
+                let twin = others.max_by(|&p, &q| common[i][p].total_cmp(&common[i][q]));
+                let twin_differs = twin.is_some_and(|j| {
+                    let [mine, other] = [letter, 1 - letter].map(|l| items[j].gains[l]);
+                    other - mine > CLEAR_GROUP
+                });
                 let sure = match (mean(&[i], &kinds[k]), mean(&[i], &kinds[1 - k])) {
-                    (Some(a), Some(b)) => a - b > MIN_CONTRAST,
+                    (Some(a), Some(b)) => a - b > MIN_CONTRAST && !(learned && twin_differs),
                     _ => false,
                 };
                 let letter = if own < -CLEAR && !sure { 1 - letter } else { letter };
@@ -1189,10 +1225,12 @@ fn settle_pairs(strips: &[Strip], groups: &[Group], read: &mut [Option<Reading>]
 }
 
 /// Leaves only readings with a good score that do not stand in a line of other text.
-fn without_text(groups: &[Group], read: &mut [Option<Reading>], min_score: f32) {
+fn without_text(groups: &[Group], read: &mut [Option<Reading>], min_score: f32, learned: bool) {
     /// A few words can stand beside them.
     const MIN_WORDS: usize = 4;
-    const NEAR_GOOD: f32 = 0.8;
+    /// While the shapes are learned, only the better ones of them help.
+    const NEAR_LEARNED: f32 = 0.8;
+    const NEAR_GOOD: f32 = 0.7;
     /// Words like "hin" look a bit like "hm", so that small letters count only if they fit well.
     const CLEAR: f32 = 0.65;
     let small = |r: &Reading| r.text.trim_start_matches('(').starts_with(char::is_lowercase);
@@ -1219,12 +1257,13 @@ fn without_text(groups: &[Group], read: &mut [Option<Reading>], min_score: f32) 
     };
     let kept: Vec<bool> = (0..groups.len()).map(keep).collect();
     // Beside a good one, less is enough.
+    let share = if learned { NEAR_GOOD } else { NEAR_LEARNED };
     let beside = |i: usize, o: usize| {
         let (g, o) = (&groups[i], &groups[o]);
         g.strip == o.strip && (o.root().y1 as f32 - g.root().y1 as f32).abs() < 0.3 * g.root().height()
     };
     let near = |i: usize| {
-        let enough = read[i].as_ref().is_some_and(|r| r.score >= NEAR_GOOD * min_score);
+        let enough = read[i].as_ref().is_some_and(|r| r.score >= share * min_score);
         enough && (0..groups.len()).any(|o| kept[o] && beside(i, o))
     };
     let kept: Vec<bool> = (0..groups.len()).map(|i| kept[i] || near(i)).collect();
@@ -1290,7 +1329,7 @@ fn find_print(strips: &[Strip], fonts: &[Vec<Letter>], s: f32) -> Option<Print> 
         let own = own.filter_map(|a| read_group(strips, g, a, height));
         readings.push(own.max_by(|a, b| a.score.total_cmp(&b.score)));
     }
-    without_text(&all, &mut readings, MIN_FIRST);
+    without_text(&all, &mut readings, MIN_FIRST, false);
     let first: Vec<(f32, &Group)> = readings
         .iter()
         .zip(&all)
