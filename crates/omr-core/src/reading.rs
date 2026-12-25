@@ -856,6 +856,8 @@ struct Voter {
     weight: f32,
     /// In the same place of another line of the same system, where the text is the same in most cases
     aligned: bool,
+    /// In the same place of another verse, where the text differs in most cases
+    verse: bool,
 }
 
 /// The chunks with (almost) the same print as each one. `system`: the one of each staff.
@@ -874,10 +876,16 @@ fn equal_prints(strips: &[Strip], rows: &[Row], system: &[usize], x: f32) -> Vec
                 continue;
             }
             let aligned = s == t && r != q && (a.x0 + a.x1 - b.x0 - b.x1).abs() < 1.5 * x;
+            let verse = aligned && rows[*r].strip == rows[*q].strip;
             let (low, high) = if aligned { (0.5, 0.75) } else { (0.72, 0.91) };
             let weight = ((likeness(&a.line, &b.line) - low) / (high - low)).clamp(0.0, 1.0);
             if weight > 0.0 {
-                let voter = |chunk: usize| Voter { chunk, weight, aligned };
+                let voter = |chunk: usize| Voter {
+                    chunk,
+                    weight,
+                    aligned,
+                    verse,
+                };
                 voters[i].push(voter(j));
                 voters[j].push(voter(i));
             }
@@ -898,6 +906,8 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
     const ALIKE: f32 = 2.0;
     /// Difference of the ink that two texts explain if one of them is clearly better
     const CLEAR: f32 = 1.0;
+    /// Weight of prints that look the same
+    const SAME: f32 = 0.9;
     /// Smaller than any real difference
     const TIE: f32 = 0.3;
     let mut index: HashMap<char, usize> = HashMap::new();
@@ -946,13 +956,15 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
         // The ink decides for the others, and the bonus counts only once.
         let most = |k: usize| own[k].iter().map(|r| r.gain).fold(0.0, f32::max);
         let best = most(i);
-        // Prints that clearly say something else are other words, however similar they look, like "him" and "bim".
+        // Prints that clearly say something else are other words, however similar they look, like "or" and "er". If they look
+        // the same, the difference is only a speck, except for verses in the same place, like "him" and "bim".
         let clearest = |k: usize| own[k].iter().max_by(|a, b| a.gain.total_cmp(&b.gain));
         let other = |v: &Voter| {
             let (Some(mine), Some(its)) = (clearest(i), clearest(v.chunk)) else {
                 return false;
             };
-            core(&mine.text) != core(&its.text)
+            (v.weight < SAME || v.verse)
+                && core(&mine.text) != core(&its.text)
                 && mine.gain - gain(i, &its.text).0 > CLEAR
                 && its.gain - gain(v.chunk, &mine.text).0 > CLEAR
         };
