@@ -51,10 +51,12 @@ const TERMS: &str = "allegro allegretto andante andantino adagio larghetto largo
     sostenuto sost. staccato stacc. tenuto semplice simile sim. sempre cresc. cres. crescendo decresc. decrescendo dim. \
     diminuendo morendo calando smorzando allargando rit. riten. ritard. ritardando ritenuto rall. rallentando accel. \
     accelerando stringendo tutti unis. div. gliss. pizz. arco ped. slowly calm fade langsam ruhig bewegt lebhaft \
-    gehaucht geflüstert intro refrain glock. tpts.";
+    gehaucht geflüstert intro refrain glock. tpts. gt. sw. ch. hands.";
 /// Those that only stand beside another one
 const SMALL: &str = "a poco molto meno mosso piu assai non troppo ma con moto brio senza sotto voce mezza primo e in \
-    gradual subito zart sehr nicht to nothing tempo and und";
+    gradual subito zart sehr nicht to nothing tempo and und both";
+/// Words that look like a short term, but are none. The term has to explain the ink clearly better than these.
+const SIMILAR: &str = "oh ah chr.";
 /// Those who sing or play, which are printed in capital letters. They can end with a period.
 const VOICES: &str = "solo soli chorus choir soprano sopranos alto altos tenor tenors bass basses";
 /// The same voices with their initials, from the highest to the lowest one
@@ -113,8 +115,8 @@ impl Reading {
     fn plain(&self) -> String {
         let text = self.text.trim_matches(['(', ')', ',']).to_lowercase();
         let voice = text.trim_end_matches('.');
-        let known = VOICES.split_whitespace().chain(BETWEEN.split_whitespace());
-        if known.into_iter().any(|v| v == voice) {
+        let mut known = VOICES.split_whitespace().chain(BETWEEN.split_whitespace());
+        if known.any(|v| v == voice) {
             voice.to_string()
         } else {
             text
@@ -140,17 +142,19 @@ impl Reading {
         let known = SAME_MEANING.contains(&own.as_str()) && SAME_MEANING.contains(&self.second.as_str()) || several;
         // The same in two languages
         let between = |t: &str| BETWEEN.split_whitespace().any(|b| b == t);
-        let most = match known {
-            true => 0.98,
-            false if between(&own) && between(&self.second) => 0.99,
-            false => most,
+        let most = if known {
+            0.98
+        } else if between(&own) && between(&self.second) {
+            0.99
+        } else {
+            most
         };
         self.other <= most * self.score
     }
 
     /// Another word is explained better by other letters, and one that is hardly explained can be anything.
     fn is_clear(&self) -> bool {
-        if self.initials().is_some() {
+        if self.initials().is_some() || self.is_other() {
             return false;
         }
         // Anything is explained by one letter.
@@ -160,7 +164,13 @@ impl Reading {
 
     /// The same for words that are expected, because they stand between others or in the other staves as well
     fn is_likely(&self) -> bool {
-        self.score >= 0.2 && self.share() >= 0.72 && self.is_distinct(0.97)
+        self.score >= 0.2 && self.share() >= 0.72 && self.is_distinct(0.97) && !self.is_other()
+    }
+
+    /// Is it a word that only looks like a term?
+    fn is_other(&self) -> bool {
+        let text = self.plain();
+        SIMILAR.split_whitespace().any(|t| t == text)
     }
 
     fn is_voice(&self) -> bool {
@@ -186,7 +196,7 @@ impl Reading {
         let known = INITIALS.split_whitespace().any(|t| t == text);
         let mut voices = text.chars().filter(|c| *c != '.').filter_map(number);
         let first = voices.next().filter(|_| known)?;
-        Some((first, voices.last().unwrap_or(first)))
+        Some((first, voices.next_back().unwrap_or(first)))
     }
 
     /// Do the two words often stand together?
@@ -225,7 +235,7 @@ struct Reader {
 
 impl Reader {
     fn new() -> Reader {
-        let all = TERMS.split_whitespace().chain(SMALL.split_whitespace());
+        let all = [TERMS, SMALL, SIMILAR].into_iter().flat_map(str::split_whitespace);
         let fonts = fonts();
         Reader {
             terms: all.flat_map(|t| [t.to_string(), capital(t)]).collect(),
@@ -1404,6 +1414,15 @@ mod tests {
         let mut read = vec![one("SOPRANOS", 0), one("and ALTOS", 80)];
         join_lines(&mut read);
         assert_eq!(read.len(), 2);
+    }
+
+    #[test]
+    fn organ() {
+        assert_eq!(read_line(1, "Ch."), ["Ch."]);
+        assert_eq!(read_line(1, "Gt. both hands."), ["Gt. both hands."]);
+        for other in ["Chr.", "Oh,", "On.", "both"] {
+            assert_eq!(read_line(1, other), Vec::<String>::new(), "{other}");
+        }
     }
 
     #[test]
