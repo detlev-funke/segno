@@ -485,7 +485,7 @@ pub fn check_rhythm(
                 }
             }
             Some(n) if fits(&m.events, n) => Fit::Exact,
-            Some(n) if held(&m.events, n).is_some() => Fit::Partial,
+            Some(n) if held(&m.events, n).is_some() || pauses_below_small(&m.events, n) => Fit::Partial,
             Some(n)
                 if correct_until(
                     |e| fits(e, n),
@@ -1140,6 +1140,13 @@ fn second_voice_pauses(events: &[Event], length: u32) -> bool {
     main_voice_fills(events, length) || small_voice(events, length)
 }
 
+/// Do small notes and the notes of one direction fill the measure, each on their own? Then the other normal notes are a third
+/// voice with pauses, and no value has to change.
+fn pauses_below_small(events: &[Event], length: u32) -> bool {
+    let (cue, normal): (Vec<Event>, Vec<Event>) = events.iter().cloned().partition(|e| e.cue);
+    cue.iter().map(|e| e.duration).sum::<u32>() == length && main_voice_fills(&normal, length)
+}
+
 /// Do small notes join two other voices in the middle of the measure and go on until its end?
 fn small_voice(events: &[Event], length: u32) -> bool {
     let (cue, normal): (Vec<Event>, Vec<Event>) = events.iter().cloned().partition(|e| e.cue);
@@ -1378,7 +1385,9 @@ pub(crate) fn voices(events: &[Event], length: u32, staff: &Staff) -> Vec<Vec<us
         out.push(vec![third]);
         return out;
     }
-    if !fits(events, length) && !main_voice_fills(events, length) && small_voice(events, length) {
+    let small =
+        || !main_voice_fills(events, length) && small_voice(events, length) || pauses_below_small(events, length);
+    if !fits(events, length) && small() {
         let of = |cue: bool| -> Vec<usize> { (0..events.len()).filter(|&i| events[i].cue == cue).collect() };
         let normal = of(false);
         let others: Vec<Event> = normal.iter().map(|&i| events[i].clone()).collect();
@@ -1494,6 +1503,42 @@ mod tests {
         assert!(second_voice_pauses(&events, WHOLE));
         events.pop();
         assert!(!second_voice_pauses(&events, WHOLE));
+    }
+
+    #[test]
+    fn a_third_voice_pauses_below_small_notes() {
+        use crate::drawing::Drawing;
+        let (up, down) = (Some(StemDirection::Up), Some(StemDirection::Down));
+        let small = |x: f32| Event {
+            x,
+            cue: true,
+            ..event(up, 4, 0)
+        };
+        let at = |x: f32, e: Event| Event { x, ..e };
+        let rest = Event {
+            rest: Some(0),
+            ..event(None, 4, 0)
+        };
+        let mut events = vec![
+            small(100.0),
+            at(103.0, event(up, 4, 0)),
+            at(101.0, event(down, 4, 0)),
+            small(200.0),
+            at(203.0, event(up, 4, 0)),
+            at(201.0, event(down, 4, 0)),
+            small(300.0),
+            at(301.0, event(down, 4, 0)),
+            small(400.0),
+            at(401.0, rest),
+        ];
+        assert!(pauses_below_small(&events, WHOLE) && !fits(&events, WHOLE));
+        let staff = &Drawing::staff().views()[0].staff;
+        assert_eq!(
+            voices(&events, WHOLE, staff),
+            [vec![2, 5, 7, 9], vec![1, 4], vec![0, 3, 6, 8]]
+        );
+        events.pop();
+        assert!(!pauses_below_small(&events, WHOLE));
     }
 
     #[test]
