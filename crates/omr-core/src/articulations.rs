@@ -310,10 +310,18 @@ fn marks(view: &CleanStaff, all: &[Component], staff: usize, heads: &[&NoteHead]
             });
         }
     }
+    // In small photos, a bit of a frame or of a letter looks like a dot with noise.
+    let ragged = |c: &Component| view.is_coarse() && is_dot(c, s) && c.filled() < 0.65;
     let kinds: Vec<Option<(ArticulationKind, Option<bool>)>> = all
         .iter()
         .enumerate()
-        .map(|(i, c)| if inside.contains(&i) { None } else { kind(c, s) })
+        .map(|(i, c)| {
+            if inside.contains(&i) || ragged(c) {
+                None
+            } else {
+                kind(c, s)
+            }
+        })
         .collect();
     // The top of a pale letter can look like a dot in small photos. Below a dot there is nothing or another mark.
     let is_top_of_letter = |i: usize| {
