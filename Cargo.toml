@@ -16,6 +16,8 @@ image = { version = "0.25", default-features = false }
 # Unoptimized image processing is too slow for the tests.
 [profile.dev]
 opt-level = 3
+# Enough for backtraces. With all of it, the test programs are more than three times as large.
+debug = "line-tables-only"
 
 # The page downloads this program and waits for it.
 [profile.web]
