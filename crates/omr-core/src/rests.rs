@@ -214,6 +214,8 @@ fn is_block(staff: &CleanStaff, m: &Match, min_corner: f32) -> bool {
     /// Old prints have very thin stems.
     const MIN_STEM: f32 = 0.35;
     const MAX_BEYOND: f32 = 0.4;
+    /// Darkness of all corners that a tie never has
+    const SHARP: f32 = 0.97;
     let s = staff.spacing;
     let mean = |x0: f32, x1: f32, y0: f32, y1: f32| {
         let rows = (y0.round() as i32..y1.round() as i32).map(|dy| Span {
@@ -234,6 +236,11 @@ fn is_block(staff: &CleanStaff, m: &Match, min_corner: f32) -> bool {
             || [-w + inset, w - inset - size]
                 .iter()
                 .all(|&x| mean(x, x + size, y, y + size) >= min_corner)
+    });
+    // The middle of a tie is round below or above.
+    let sharp = [top + inset, bottom - inset - size].iter().all(|&y| {
+        let ends = [-w + inset, w - inset - size];
+        known(y, y + size) && ends.iter().all(|&x| mean(x, x + size, y, y + size) >= SHARP)
     });
     // A little higher than the block, so that slanted beams do not slip past.
     let (y0, y1) = (top - 0.3 * s, bottom + 0.3 * s);
@@ -259,13 +266,14 @@ fn is_block(staff: &CleanStaff, m: &Match, min_corner: f32) -> bool {
     let goes_on = |x0: f32, x1: f32| {
         let rows = (y0.round() as i32..=y1.round() as i32).map(|dy| dy as f32);
         let mut rows = rows.filter(|&y| known(y, y + 1.0));
-        // What a thick staff line leaves beside its height goes on farther away at both sides.
+        // What a thick staff line leaves beside its height goes on farther away at both sides, without a gap.
         let line = |y: f32| {
-            let beyond = [(-w - 2.0 * s, -w - s), (w + s, w + 2.0 * s)];
-            beyond
-                .map(|(a, b)| mean(a, b, y, y + 1.0))
-                .into_iter()
-                .fold(1.0, f32::min)
+            if !sharp {
+                return 0.0;
+            }
+            let parts = (0..5).map(|k| (w + (1.0 + 0.2 * k as f32) * s, w + (1.2 + 0.2 * k as f32) * s));
+            let both = parts.flat_map(|(a, b)| [(a, b), (-b, -a)]);
+            both.map(|(a, b)| mean(a, b, y, y + 1.0)).fold(1.0, f32::min)
         };
         rows.any(|y| mean(x0, x1, y, y + 1.0) - line(y) > max_row)
     };
