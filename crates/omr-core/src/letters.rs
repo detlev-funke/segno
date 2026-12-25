@@ -235,7 +235,11 @@ impl Language {
         let mut pairs = vec![0.0f32; n * n];
         let mut single = vec![1.0f32; n];
         let mut before = 0;
-        for c in SYLLABLES.iter().flat_map(|t| t.chars()) {
+        for c in SYLLABLES
+            .iter()
+            .flat_map(|t| lines(t))
+            .flat_map(|(_, line)| line.chars().chain(['\n']))
+        {
             let k = class(c);
             if before != 0 || k != 0 {
                 pairs[before * n + k] += 1.0;
@@ -364,15 +368,22 @@ impl Font {
     }
 
     /// The same letters with the shapes that they have on the page, as far as they were read often enough.
-    pub fn adapted(&self, built_in: &[Letter], read: &[(&Line, &[Hit])]) -> Vec<Letter> {
+    /// The first `sure` lines of `read` are known words.
+    pub fn adapted(&self, built_in: &[Letter], read: &[(&Line, &[Hit])], sure: usize) -> Vec<Letter> {
         /// Weight of the built-in shape compared to one letter of the page.
         const BUILT_IN: f32 = 5.0;
         const MIN_COUNT: usize = 3;
+        /// So many letters from known words are enough without the others.
+        const MIN_SURE: usize = 4;
         /// More say nothing new.
         const MAX_COUNT: usize = 25;
         let mut samples: Vec<Vec<Vec<f32>>> = vec![Vec::new(); self.letters.len()];
-        for (line, hits) in read {
-            for h in hits.iter().filter(|h| h.gain > 0.0) {
+        let mut enough = vec![false; self.letters.len()];
+        for (i, (line, hits)) in read.iter().enumerate() {
+            if i == sure {
+                enough = samples.iter().map(|s| s.len() >= MIN_SURE).collect();
+            }
+            for h in hits.iter().filter(|h| h.gain > 0.0 && !enough[h.letter]) {
                 let (l, own) = (&self.letters[h.letter], &mut samples[h.letter]);
                 if own.len() < MAX_COUNT {
                     let at = |i: usize| {
@@ -1332,25 +1343,59 @@ pub struct KnownSyllable {
     pub word: bool,
     /// Words end with it.
     pub last: bool,
+    /// The languages of these words, one bit for each of [`LANGUAGES`]
+    pub languages: u8,
+    /// It begins a German noun, which always has a capital.
+    pub noun: bool,
+    /// Words begin with it.
+    pub first: bool,
+    /// The syllable that follows in the same word
+    pub next: Option<&'static str>,
+}
+
+pub const LANGUAGES: [&str; 3] = ["de", "en", "la"];
+
+/// Lines of a list with their languages. Each one begins with these and a colon.
+fn lines(list: &'static str) -> impl Iterator<Item = (u8, &'static str)> {
+    let bit = |name: &str| LANGUAGES.iter().position(|l| *l == name).map_or(0, |i| 1 << i);
+    list.lines().filter_map(move |line| {
+        let (names, words) = line.split_once(": ")?;
+        Some((names.split(' ').map(bit).sum(), words))
+    })
 }
 
 /// The syllables of songs and common words, and then those of less common ones.
 pub fn known_syllables() -> impl Iterator<Item = KnownSyllable> {
     let lists = SYLLABLES.iter().map(|t| (*t, true)).chain([(VOCABULARY, false)]);
-    let words = lists.flat_map(|(t, common)| {
-        let words = t.split(|c: char| !(c.is_alphabetic() || c == '\'' || c == '-'));
-        words.map(move |w| (w, common))
+    let lines = lists.flat_map(|(t, common)| lines(t).map(move |(languages, line)| (languages, line, common)));
+    let words = lines.flat_map(|(languages, line, common)| {
+        let words = line.split(|c: char| !(c.is_alphabetic() || c == '\'' || c == '-'));
+        words.filter(|w| !w.is_empty()).map(move |w| {
+            let before = line[..w.as_ptr() as usize - line.as_ptr() as usize].trim_end();
+            // The first word of a sentence has a capital as well.
+            let first = before.is_empty() || before.ends_with(['.', '!', '?', ':']);
+            let noun = languages == 1 && !first && w.starts_with(char::is_uppercase);
+            (w, common, languages, noun)
+        })
     });
-    words.flat_map(|(w, common)| {
+    words.flat_map(|(w, common, languages, noun)| {
         let word = !w.contains('-');
         let syllables = w.split('-').filter(|t| !t.is_empty());
         let end = w.rsplit('-').next();
-        syllables.map(move |text| KnownSyllable {
-            text,
-            common,
-            word,
-            last: end == Some(text),
-        })
+        let next = syllables.clone().skip(1).map(Some).chain([None]);
+        syllables
+            .zip(next)
+            .enumerate()
+            .map(move |(i, (text, next))| KnownSyllable {
+                text,
+                common,
+                word,
+                last: end == Some(text),
+                languages,
+                noun: noun && i == 0,
+                first: i == 0,
+                next,
+            })
     })
 }
 

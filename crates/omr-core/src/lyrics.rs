@@ -251,6 +251,27 @@ impl Strip {
         *p = self.piece(area);
     }
 
+    /// Where a hyphen begins that touches the letter before it, at the end of this piece
+    fn attached_hyphen(&self, p: &Piece, baseline: f32, x: f32) -> Option<usize> {
+        /// Largest height, and between which lengths, in x-heights
+        const THIN: f32 = 0.35;
+        const LENGTH: std::ops::Range<f32> = 0.35..0.9;
+        /// Height of its middle above the baseline. The arm of an `r` is higher.
+        const MIDDLE: std::ops::Range<f32> = 0.3..0.8;
+        let row = |c: usize| {
+            let own = |y: &usize| {
+                let i = y * self.width + c;
+                self.owner[i] == p.id && self.ink[i] >= INK
+            };
+            let (first, last) = ((p.y0..p.y1).find(own)?, (p.y0..p.y1).rev().find(own)?);
+            let (height, middle) = ((last + 1 - first) as f32, baseline - (first + last + 1) as f32 / 2.0);
+            Some((height / x, middle / x))
+        };
+        let flat = |c: &usize| row(*c).is_some_and(|(height, middle)| height <= THIN && MIDDLE.contains(&middle));
+        let length = (p.x0..p.x1).rev().take_while(flat).count();
+        (LENGTH.contains(&(length as f32 / x)) && length < p.width() as usize / 2 + 1).then(|| p.x1 - length)
+    }
+
     /// Some pieces of a text line, scaled so that the letters have the usual size.
     pub(crate) fn line(&self, pieces: &[u32], x0: f32, x1: f32, baseline: f32, x_height: f32) -> Line {
         let mut own = vec![false; self.pieces.len() + 1];
@@ -476,6 +497,22 @@ struct Word {
 }
 
 /// Reads the text below all staves. The symbols are needed to tell letters from them.
+/// Removes headings and names of voices among lyrics in a language that the lists cover: none of their words is known.
+fn drop_unknown(rows: &mut Vec<Row>) {
+    let is_known = |c: &&Chunk| is_known(bare(&c.text)) || is_known(&bare(&c.text).to_lowercase());
+    let known = |r: &Row| r.words().filter(is_known).count();
+    let all: usize = rows.iter().map(known).sum();
+    let count: usize = rows.iter().map(|r| r.words().count()).sum();
+    if 2 * all > count {
+        rows.retain(|r| r.words().count() < 3 || known(r) > 0);
+    }
+}
+
+/// The word without the marks around it
+fn bare(text: &str) -> &str {
+    text.trim_matches(|c: char| !c.is_alphabetic())
+}
+
 pub(crate) fn read_text(
     level: &GrayImage,
     views: &[CleanStaff],
@@ -543,6 +580,7 @@ pub(crate) fn read_text(
         r.chunks
             .retain(|c| c.hyphen || c.text.chars().count() < 3 || c.has_letters());
     }
+    drop_unknown(&mut rows);
     let typical = typical(&rows);
     /// From the staff to its first verse, in staff spacings.
     const MAX_DISTANCE: f32 = 10.5;
@@ -1226,10 +1264,18 @@ fn chunks(strip: &Strip, baseline: f32, x: f32, gap: f32, events: &[Sung], s: f3
         .map(|(g, hyphen)| {
             let (x0, x1) = (g[0].x0 as f32, g.iter().map(|p| p.x1).max().unwrap_or(0) as f32);
             let pieces: Vec<u32> = g.iter().map(|p| p.id).collect();
+            let last = g.iter().max_by_key(|p| p.x1);
+            let attached = last.and_then(|p| strip.attached_hyphen(p, baseline, x));
+            let (x1, hyphen) = attached.map_or((x1, hyphen), |end| (end as f32, true));
+            let mut line = strip.line(&pieces, x0 - 0.25 * x, x1 + 0.25 * x, baseline, x);
+            if attached.is_some() {
+                let end = ((x1 - x0) / x + 0.25) * X_HEIGHT;
+                line.clear(end.ceil() as usize..line.width);
+            }
             Chunk {
                 x0,
                 x1,
-                line: strip.line(&pieces, x0 - 0.25 * x, x1 + 0.25 * x, baseline, x),
+                line,
                 pieces,
                 hits: Vec::new(),
                 text: String::new(),
@@ -1318,6 +1364,61 @@ mod tests {
         assert!(!is_direction(&["la", "la", "la"], false));
         // "in tem-po-re"
         assert!(!is_direction(&["in", "tempo", "re"], true));
+    }
+
+    #[test]
+    fn rows_without_a_known_word_are_no_lyrics() {
+        let left = |texts: &[&str]| {
+            let row = |t: &&str| Row {
+                strip: 0,
+                baseline: 0.0,
+                chunks: t.split(' ').map(|w| chunk(w, 0.0, 10.0)).collect(),
+            };
+            let mut rows: Vec<Row> = texts.iter().map(row).collect();
+            drop_unknown(&mut rows);
+            rows.len()
+        };
+        let lyrics = "When the night is dark, and all the world";
+        assert_eq!(left(&[lyrics, "Onuxus. Sopxano. sotro"]), 1);
+        assert_eq!(left(&[lyrics, "Onuxus. the sotro"]), 2);
+        // One word can be a rare one, and the lists do not have all languages.
+        assert_eq!(left(&[lyrics, "Onuxus."]), 2);
+        assert_eq!(left(&["Qxa zwu vrk", "Onuxus. Sopxano. sotro"]), 2);
+    }
+
+    #[test]
+    fn hyphen_can_touch_the_last_letter() {
+        // A letter of 20 by 20 pixels, and a bar of this length and height with its middle so far above the baseline
+        let start = |length: usize, height: usize, middle: usize| {
+            let (width, rows, baseline) = (20 + length, 60, 50);
+            let inside = |i: usize| {
+                let (x, y) = (i % width, i / width);
+                let top = baseline - middle - height / 2;
+                x < 20 && (30..50).contains(&y) || x >= 20 && (top..top + height).contains(&y)
+            };
+            let piece = Piece {
+                x0: 0,
+                x1: width,
+                y0: 30,
+                y1: 50,
+                id: 1,
+            };
+            let strip = Strip {
+                staff: 0,
+                top: 0.0,
+                width,
+                height: rows,
+                ink: (0..width * rows).map(|i| f32::from(inside(i))).collect(),
+                owner: (0..width * rows).map(|i| u32::from(inside(i))).collect(),
+                pieces: Vec::new(),
+            };
+            strip.attached_hyphen(&piece, baseline as f32, 20.0)
+        };
+        assert_eq!(start(10, 4, 10), Some(20));
+        // The end of a letter, a line below the word, and something thick
+        assert_eq!(start(4, 4, 10), None);
+        assert_eq!(start(10, 4, 2), None);
+        assert_eq!(start(10, 12, 10), None);
     }
 
     #[test]

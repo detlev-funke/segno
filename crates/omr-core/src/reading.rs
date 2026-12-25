@@ -3,11 +3,11 @@
 //! prints decide together.
 
 use crate::letters::{
-    Fits, Font, HALO, Hit, Letter, Line, Shapes, Texts, X_HEIGHT, explained, fonts, known_syllables, mark_behind,
-    printed, read, read_as, read_level, rise, similar, stretched, with_narrow_capitals,
+    Fits, Font, HALO, Hit, LANGUAGES, Letter, Line, Shapes, Texts, X_HEIGHT, explained, fonts, known_syllables,
+    mark_behind, printed, read, read_as, read_level, rise, similar, stretched, with_narrow_capitals,
 };
 use crate::lyrics::{Chunk, Piece, Row, Strip, Sung, is_vowel};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Paper beside a chunk, in x-heights.
 const MARGIN: f32 = 0.35;
@@ -18,10 +18,15 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
     /// Chunks that decide on the font.
     const SAMPLES: usize = 14;
     let cut = |r: &Row, c: &Chunk, x: f32| cut(&strips[r.strip], r, c, x);
+    // With a hyphen that touches the last letter
+    let width = |(r, c): &(&Row, &Chunk)| {
+        let ends = c.pieces.iter().map(|&i| strips[r.strip].pieces[i as usize - 1].x1);
+        ends.max().map_or(c.x1, |end| c.x1.max(end as f32)) - c.x0
+    };
     let long: Vec<(&Row, &Chunk)> = rows
         .iter()
         .flat_map(|r| r.chunks.iter().map(move |c| (r, c)))
-        .filter(|(_, c)| (2.0 * x..9.0 * x).contains(&(c.x1 - c.x0)))
+        .filter(|c| (2.0 * x..9.0 * x).contains(&width(c)))
         .collect();
     let sample: Vec<(&Row, &Chunk)> = long
         .iter()
@@ -186,6 +191,7 @@ fn learn(
     sung: Option<(&[Vec<Sung>], f32)>,
 ) {
     const ROUNDS: usize = 3;
+    let mut known = known.clone();
     let mut font = Font::new(shapes.letters.clone());
     let mut equal = None;
     for round in 0..ROUNDS {
@@ -205,7 +211,8 @@ fn learn(
         for r in rows.iter_mut() {
             let mut before = false;
             for c in &mut r.chunks {
-                c.part = c.hyphen || std::mem::replace(&mut before, c.hyphen);
+                c.part = before || c.hyphen;
+                before = c.hyphen;
             }
         }
         let mut fits: Vec<Fits> = Vec::new();
@@ -220,11 +227,20 @@ fn learn(
         }
         let typical = typical(rows);
         let equal = equal.get_or_insert_with(|| equal_prints(strips, rows, system, x));
-        decide(rows, &font, &fits, known, equal, round + 1 == ROUNDS);
+        decide(rows, &font, &fits, &known, equal, round + 1 == ROUNDS);
+        let words = rows
+            .iter()
+            .flat_map(|r| &r.chunks)
+            .filter(|c| !c.part && c.score > 0.75 * typical);
+        known.find_languages(words.map(|c| c.text.as_str()));
         if round + 1 < ROUNDS {
             let good = rows.iter().flat_map(|r| &r.chunks).filter(|c| c.score > 0.75 * typical);
+            // Letters of known words were hardly misread.
+            let (sure, others): (Vec<&Chunk>, Vec<&Chunk>) = good.partition(|c| known.contains(&c.text));
+            let count = sure.len();
+            let good = sure.into_iter().chain(others);
             let good: Vec<(&Line, &[Hit])> = good.map(|c| (&c.line, c.hits.as_slice())).collect();
-            let mut letters = font.adapted(&shapes.letters, &good);
+            let mut letters = font.adapted(&shapes.letters, &good, count);
             let hits: Vec<&[Hit]> = good.iter().map(|g| g.1).collect();
             shapes.choose(&mut letters, &hits, round > 0);
             font = Font::new(letters);
@@ -264,13 +280,25 @@ pub(crate) fn is_known(text: &str) -> bool {
 }
 
 /// Syllables that occur in many songs are more likely than others.
-struct Known(BTreeMap<String, Kind>);
+#[derive(Clone)]
+struct Known {
+    all: BTreeMap<String, Kind>,
+    /// Which syllables follow one another within a word, in small letters
+    pairs: HashSet<(String, String)>,
+    /// The languages of the page, see [`LANGUAGES`]; 0 if not known yet
+    page: u8,
+}
 
 #[derive(Clone, Copy, Default)]
 struct Kind {
     common: bool,
     word: bool,
     last: bool,
+    /// Part of a longer word
+    part: bool,
+    languages: u8,
+    /// Words begin with it, and not only nouns that lack their capital.
+    usual: bool,
 }
 
 const MARKS: &str = ",.!;:?";
@@ -284,8 +312,12 @@ impl Known {
     /// The same for less common words and their syllables, so that they only decide between letters that look nearly alike.
     const VOCABULARY: f32 = 0.85;
     const PART: f32 = 0.3;
+    /// The same for common syllables that are only known from another language than that of the page
+    const FOREIGN: f32 = 2.2;
     /// Periods and commas have hardly more ink than any letter has to explain.
     const MARK: f32 = 0.3;
+    /// Price of r and n in a syllable that is not known
+    const RN: f32 = 0.5;
     /// Price of a syllable that no word has.
     const IMPOSSIBLE: f32 = 3.0;
 
@@ -297,30 +329,70 @@ impl Known {
             let Some(first) = chars.next() else { continue };
             let small: String = first.to_lowercase().chain(chars.clone()).collect();
             let capital: String = first.to_uppercase().chain(chars).collect();
-            for t in [small, capital] {
+            for (t, usual) in [(small, s.first && !s.noun), (capital, true)] {
                 let kind = all.entry(t).or_default();
+                kind.languages |= s.languages;
+                kind.usual |= usual;
                 kind.common |= s.common;
                 kind.word |= s.word;
                 kind.last |= s.last;
+                kind.part |= !s.word;
             }
         }
-        Known(all)
+        let small = |t: &str| t.replace('\'', "’").to_lowercase();
+        let pairs = known_syllables()
+            .filter_map(|s| Some((small(s.text), small(s.next?))))
+            .collect();
+        Known { all, pairs, page: 0 }
+    }
+
+    /// Finds the languages of the page from the words that were read well.
+    fn find_languages<'a>(&mut self, words: impl Iterator<Item = &'a str>) {
+        /// So many words are enough, and so large is the share of each language.
+        const MIN_WORDS: usize = 8;
+        const MIN_SHARE: f32 = 0.2;
+        // Short words occur in several languages, and that by mistake.
+        const MIN_LETTERS: usize = 3;
+        let mut counts = [0; LANGUAGES.len()];
+        for word in words {
+            let word = word.trim_end_matches(|c| MARKS.contains(c));
+            let kind = self.all.get(word).filter(|k| k.word && k.languages.count_ones() == 1);
+            if let Some(kind) = kind.filter(|_| word.chars().count() >= MIN_LETTERS) {
+                counts[kind.languages.trailing_zeros() as usize] += 1;
+            }
+        }
+        let sum: usize = counts.iter().sum();
+        let has = |i: &usize| sum >= MIN_WORDS && counts[*i] as f32 >= MIN_SHARE * sum as f32;
+        self.page = (0..counts.len()).filter(has).map(|i| 1 << i).sum();
     }
 
     fn contains(&self, text: &str) -> bool {
-        self.0.contains_key(text.trim_end_matches(|c| MARKS.contains(c)))
+        self.all.contains_key(text.trim_end_matches(|c| MARKS.contains(c)))
     }
 
     /// `part`: it has a hyphen, so that it is no word of its own.
     fn bonus(&self, text: &str, part: bool) -> f32 {
         let mark = if text.ends_with(['.', ',']) { Known::MARK } else { 0.0 };
-        let kind = self.0.get(text.trim_end_matches(|c| MARKS.contains(c)));
+        let kind = self.all.get(text.trim_end_matches(|c| MARKS.contains(c)));
         mark + match kind {
+            // As in "Weih-nacht", or a noun without its capital
+            Some(kind) if !kind.usual && !part && kind.common && kind.part => Known::ENDING,
+            Some(kind) if !kind.usual && !part => Known::PART,
+            // Words of another language than the page has. The lists do not have all syllables of each language.
+            Some(kind) if self.page & kind.languages == 0 && self.page != 0 => {
+                if part && kind.common {
+                    Known::FOREIGN
+                } else {
+                    Known::PART
+                }
+            }
             Some(kind) if kind.common && !kind.last && !part => Known::BEGINNING,
             Some(kind) if kind.common && !kind.word && !part => Known::ENDING,
             Some(kind) if kind.common => Known::BONUS,
             Some(kind) if kind.word && !part => Known::VOCABULARY,
             Some(_) => Known::PART,
+            // An m looks almost like that.
+            None if possible(text) && text.contains("rn") => -Known::RN,
             None if possible(text) => 0.0,
             None => -Known::IMPOSSIBLE,
         }
@@ -354,7 +426,7 @@ fn look_alikes(text: &str, part: bool, known: &Known) -> Vec<String> {
     ];
     const MAX_CHANGES: usize = 2;
     let bare = |text: &str| text.trim_end_matches(|c| MARKS.contains(c)).to_string();
-    let is_word = |text: &str| known.0.get(&bare(text)).is_some_and(|kind| kind.word);
+    let is_word = |text: &str| known.all.get(&bare(text)).is_some_and(|kind| kind.word);
     if known.contains(text) && (part || is_word(text)) {
         return Vec::new();
     }
@@ -407,6 +479,9 @@ fn by_height(line: &Line, font: &Font, hits: &[Hit]) -> Option<String> {
         let share = rise(line, font, h, false);
         let new = if i == 0 && SAME_SHAPE.contains(small) && share > 0.06 {
             small.to_ascii_uppercase()
+        } else if i == 0 && old == 'n' && share > 0.09 {
+            // Below its stem, an h looks like an n.
+            'h'
         } else if SAME_SHAPE.contains(small) && share < 0.03 {
             small
         } else if let Some(d) = DOTS.iter().find(|d| d.0 == old || d.1 == old) {
@@ -932,6 +1007,8 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
     const MAX_AGAINST: f32 = 6.0;
     /// Known words may explain so much less ink than unknown ones that look alike, besides the bonus.
     const ALIKE: f32 = 2.0;
+    /// The same for a syllable that follows after the same one in a known word, or elsewhere on the page
+    const AGAIN: f32 = 1.5;
     /// Difference of the ink that two texts explain if one of them is clearly better
     const CLEAR: f32 = 1.0;
     /// Weight of prints that look the same
@@ -942,7 +1019,8 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
     for (i, l) in font.letters.iter().enumerate() {
         index.entry(l.char).or_insert(i);
     }
-    let texts = Texts::new(known.0.keys().filter_map(|t| spelled(t, &index)).collect());
+    let texts = Texts::new(known.all.keys().filter_map(|t| spelled(t, &index)).collect());
+    let starts: Vec<bool> = rows.iter().flat_map(|r| (0..r.chunks.len()).map(|i| i == 0)).collect();
     let chunks: Vec<&mut Chunk> = rows.iter_mut().flat_map(|r| &mut r.chunks).collect();
     let own: Vec<Vec<Reading>> = chunks
         .iter()
@@ -952,6 +1030,27 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
             false => readings(c, font, fits, known, &texts, &index, last_round),
         })
         .collect();
+    let core = |t: &str| t.trim_end_matches(|c| MARKS.contains(c)).to_string();
+    let said: Vec<String> = own
+        .iter()
+        .map(|o| o.first().map_or(String::new(), |r| core(&r.text)))
+        .collect();
+    // The syllables before and behind one within a word
+    let before = |i: usize| (!starts[i] && chunks[i - 1].hyphen).then(|| i - 1);
+    let behind = |i: usize| (chunks[i].hyphen && !starts.get(i + 1).unwrap_or(&true)).then_some(i + 1);
+    let pairs: Vec<(usize, &String, &String)> = (0..chunks.len())
+        .filter_map(|i| Some((i, &said[before(i)?], &said[i])))
+        .filter(|(_, first, _)| known.contains(first))
+        .collect();
+    // Everything that they can be about as well
+    let maybe = |i: usize| {
+        let total = |r: &Reading| r.gain + r.bonus;
+        let most = own[i].first().map_or(0.0, total);
+        own[i]
+            .iter()
+            .filter(move |r| total(r) > most - AGAIN)
+            .map(|r| core(&r.text))
+    };
     let mut chosen: Vec<(Vec<Hit>, f32, Evidence)> = Vec::new();
     for i in 0..chunks.len() {
         let equal = equal[i].iter().filter(|v| !own[v.chunk].is_empty());
@@ -982,7 +1081,6 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
             let found = found.filter(|f| by_height(line, font, &f.1).is_none());
             found.map_or((0.0, Vec::new()), |(_, hits)| (explained(line, font, &hits), hits))
         };
-        let core = |t: &str| t.trim_end_matches(|c| MARKS.contains(c)).to_string();
         // The ink decides for the others, and the bonus counts only once.
         let most = |k: usize| own[k].iter().map(|r| r.gain).fold(0.0, f32::max);
         let best = most(i);
@@ -1012,6 +1110,17 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
             let mut total = own_gain + known.bonus(text, chunks[i].part) + votes.sum::<f32>();
             if alike.iter().any(|t| t == text) {
                 total += ALIKE;
+            }
+            let text_core = core(text);
+            let known_pair = |a: &str, b: &str| known.pairs.contains(&(a.to_lowercase(), b.to_lowercase()));
+            let again = |before: &String| {
+                let mut others = pairs.iter().filter(|p| p.0 != i);
+                others.any(|(_, first, second)| *first == before && **second == text_core)
+            };
+            if before(i).is_some_and(|b| again(&said[b]) || maybe(b).any(|b| known_pair(&b, &text_core)))
+                || behind(i).is_some_and(|b| maybe(b).any(|b| known_pair(&text_core, &b)))
+            {
+                total += AGAIN;
             }
             if own_gain > best - MAX_LOSS && !hits.is_empty() {
                 results.push((total, own_gain, text, hits));
@@ -1083,10 +1192,49 @@ mod tests {
         // "hap-py" without its hyphen
         assert_eq!(bonus("hap", false), Known::BEGINNING);
         // Less common words only decide between letters that look nearly alike.
-        let rare = known.0.iter().filter(|(_, kind)| !kind.common);
+        let rare = known.all.iter().filter(|(_, kind)| !kind.common);
         assert!(rare.clone().count() > 1000);
         assert!(rare.map(|(text, _)| bonus(text, false)).all(|b| b <= Known::VOCABULARY));
         assert!(bonus("xqz", false) < 0.0);
+    }
+
+    #[test]
+    fn words_of_the_language_of_the_page_are_more_likely() {
+        let mut known = Known::new();
+        assert_eq!(known.bonus("led", false), Known::BONUS);
+        let page = |known: &mut Known, text: &str| {
+            known.find_languages(text.split(' '));
+            known.page
+        };
+        // Too few words, German, and both
+        assert_eq!(page(&mut known, "nicht wenn"), 0);
+        assert_eq!(page(&mut known, "nicht wenn auch der Mond und das Herz ist"), 1);
+        assert_eq!(known.bonus("led", false), Known::PART);
+        assert_eq!(known.bonus("Lied", false), Known::BONUS);
+        assert_eq!(
+            page(&mut known, "nicht wenn auch und ist when night should they would"),
+            3
+        );
+        assert_eq!(known.bonus("led", false), Known::BONUS);
+    }
+
+    #[test]
+    fn syllables_of_known_words_follow_one_another() {
+        let known = Known::new();
+        let pair = |a: &str, b: &str| known.pairs.contains(&(a.to_string(), b.to_string()));
+        assert!(pair("lu", "ia") && pair("weih", "nacht"));
+        // The other way round, and across two words
+        assert!(!pair("ia", "lu") && !pair("the", "night"));
+    }
+
+    #[test]
+    fn german_nouns_have_a_capital() {
+        let known = Known::new();
+        assert!(known.bonus("Nacht", false) > known.bonus("nacht", false));
+        assert_eq!(known.bonus("Mund", false), Known::BONUS);
+        assert_eq!(known.bonus("mund", false), Known::PART);
+        // As in "Weih-nacht"
+        assert_eq!(known.bonus("nacht", true), Known::BONUS);
     }
 
     #[test]
