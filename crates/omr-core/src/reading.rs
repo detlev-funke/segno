@@ -1064,6 +1064,16 @@ fn likeness(a: &Line, b: &Line) -> f32 {
     best / (a.energy() * b.energy()).sqrt().max(0.01)
 }
 
+/// Is it the same word with the two strokes of its "H" read as two letters, like "llark"? That is no doubt about the word.
+fn is_split(text: &str, word: &str) -> bool {
+    let rest = |t: &str, strokes: &[char], count: usize| {
+        let mut chars: Vec<char> = t.trim_end_matches(|c| MARKS.contains(c)).chars().collect();
+        (chars.len() > count && chars[..count].iter().all(|c| strokes.contains(c))).then(|| chars.split_off(count))
+    };
+    let whole = rest(word, &['H'], 1);
+    whole.is_some() && whole == rest(text, &['l', 'I', 'i', 't'], 2)
+}
+
 /// What speaks for the chosen text of a syllable.
 #[derive(Default)]
 struct Evidence {
@@ -1315,11 +1325,10 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
             chosen.push((Vec::new(), 0.0, Evidence::default()));
             continue;
         };
-        let other = results
-            .iter()
-            .find(|r| core(r.2) != core(first.2))
-            .map_or(first.0 - MAX_LOSS, |r| r.0);
-        let others = results.iter().filter(|r| core(r.2) != core(first.2));
+        let is_other = |text: &str| core(text) != core(first.2) && (known.contains(text) || !is_split(text, first.2));
+        let other = results.iter().find(|r| is_other(r.2));
+        let other = other.map_or(first.0 - MAX_LOSS, |r| r.0);
+        let others = results.iter().filter(|r| is_other(r.2));
         let own = others.map(|r| first.1 - r.1).fold(f32::MAX, f32::min);
         let worst = first.3.iter().map(|h| h.gain / font.letters[h.letter].energy());
         let evidence = Evidence {
@@ -1339,6 +1348,12 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strokes_of_an_h_are_no_other_word() {
+        assert!(is_split("llark", "Hark!") && is_split("Ilark!", "Hark"));
+        assert!(!is_split("Dark", "Hark") && !is_split("lark", "Hark") && !is_split("till", "still"));
+    }
 
     #[test]
     fn exclamation_marks_have_a_dot_below_their_stroke() {
