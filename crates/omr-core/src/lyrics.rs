@@ -824,6 +824,28 @@ fn bare(text: &str) -> &str {
     text.trim_matches(|c: char| !c.is_alphabetic())
 }
 
+/// Adds a line that two voices share to the one above it, see [`baselines`]. It has to begin where that one ends.
+fn join_shared(rows: &mut Vec<Row>, x: f32) {
+    /// Largest distance of both lines, in x-heights. Those of two verses are farther apart.
+    const NEAR: f32 = 2.4;
+    let mut i = 1;
+    while i < rows.len() {
+        let (above, own) = (&rows[i - 1], &rows[i]);
+        let ends = |r: &Row| Some((r.chunks.first()?.x0, r.chunks.last()?.x1));
+        let after = ends(above).zip(ends(own)).is_some_and(|(a, b)| a.1 < b.0);
+        // The one below it has other words there.
+        let shared = rows
+            .get(i + 1)
+            .is_some_and(|r| r.strip == own.strip && r.baseline - own.baseline < NEAR * x);
+        if above.strip == own.strip && own.baseline - above.baseline < NEAR * x && after && shared {
+            let chunks = rows.remove(i).chunks;
+            rows[i - 1].chunks.extend(chunks);
+        } else {
+            i += 1;
+        }
+    }
+}
+
 /// The staves of a choir often sing the same words at the same time, and then all of them have the same hyphens. `place`: the
 /// staff of a strip and its system.
 fn agree_on_hyphens(rows: &mut [Row], x: f32, place: impl Fn(usize) -> (usize, usize)) {
@@ -934,6 +956,7 @@ pub(crate) fn read_text(
             });
         }
     }
+    join_shared(&mut rows, x);
     agree_on_hyphens(&mut rows, x, |strip| {
         let staff = strips[strip].staff;
         (staff, system[staff])
@@ -1552,6 +1575,8 @@ fn next_verse(lines: &[f32]) -> Option<(f32, f32)> {
 fn baselines(strip: &Strip, x: f32) -> Vec<f32> {
     /// Letters that stand on the baseline.
     const MIN_LETTERS: f32 = 2.5;
+    /// Smallest distance of a shared line between two others, in x-heights
+    const SHARED: f32 = 1.4;
     let small = |p: &&Piece| (0.8 * x..1.2 * x).contains(&p.height()) && p.width() < 6.0 * x;
     let tall = |p: &&Piece| (1.2 * x..2.0 * x).contains(&p.height()) && p.width() < 6.0 * x;
     // How many letters stand on each row of pixels.
@@ -1563,9 +1588,25 @@ fn baselines(strip: &Strip, x: f32) -> Vec<f32> {
     };
     let mut lines: Vec<(f32, f32)> = (0..strip.height).map(|b| (on(b as f32), b as f32)).collect();
     lines.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // The words that two voices share can stand between their lines, but not where these have words. Heads of notes and
+    // other signs can be there.
+    let letters = |b: f32| {
+        let near = move |p: &&Piece| (p.y1 as f32 - b).abs() <= 0.12 * x;
+        strip.pieces.iter().filter(small).filter(near)
+    };
+    let free = |k: f32, b: f32| {
+        let (Some(x0), Some(x1)) = (letters(b).map(|p| p.x0).min(), letters(b).map(|p| p.x1).max()) else {
+            return false;
+        };
+        let inside = letters(k).filter(|p| p.x0 < x1 && x0 < p.x1).count();
+        3 * inside <= letters(b).count() && 5 * inside <= letters(k).count()
+    };
     let mut kept: Vec<f32> = Vec::new();
     for (n, b) in lines {
-        if n >= MIN_LETTERS && kept.iter().all(|k| (k - b).abs() > 1.7 * x) {
+        let beside = |k: &f32| k - b < 2.4 * x && b - k < 2.4 * x;
+        let between = kept.iter().any(|k| *k < b && beside(k)) && kept.iter().any(|k| *k > b && beside(k));
+        let apart = |&k: &f32| (k - b).abs() > 1.7 * x || (k - b).abs() > SHARED * x && between && free(k, b);
+        if n >= MIN_LETTERS && kept.iter().all(apart) {
             // The middle of the rows that are equally good.
             let same: Vec<f32> = (0..=(0.3 * x) as usize)
                 .map(|d| b + d as f32)
@@ -2554,6 +2595,38 @@ mod tests {
         assert_eq!(agreed("Be.", &[true, false, false], 0.0), [true, false, false]);
         // Somewhere else in the measure
         assert_eq!(agreed("Be", &[true, false], 50.0), [true, false]);
+    }
+
+    #[test]
+    fn shared_words_can_stand_between_two_lines() {
+        // Small letters are 10 high. The lines are at 20 and 50, and the shared letters stand on 35.
+        let edges = [vec![(40, 30); 6], vec![(10, 0); 6], vec![(25, 15); 3]].concat();
+        let lines = |x0: usize| {
+            let mut strip = strip(&edges);
+            for (i, p) in strip.pieces.iter_mut().enumerate() {
+                p.x0 = if i < 12 { i % 6 * 15 } else { x0 + (i - 12) * 15 };
+                p.x1 = p.x0 + 10;
+            }
+            baselines(&strip, 10.0).len()
+        };
+        assert_eq!(lines(100), 3);
+        assert_eq!(lines(20), 2);
+    }
+
+    #[test]
+    fn two_voices_can_share_the_end_of_their_line() {
+        let row = |baseline: f32, text: &str, x0: f32| Row {
+            strip: 0,
+            baseline,
+            chunks: vec![chunk(text, x0, x0 + 40.0)],
+        };
+        let joined = |shared: Row| {
+            let mut rows = vec![row(50.0, "in", 10.0), shared, row(120.0, "in", 10.0)];
+            join_shared(&mut rows, 20.0);
+            rows.len()
+        };
+        assert_eq!(joined(row(85.0, "one", 200.0)), 2);
+        assert_eq!(joined(row(85.0, "one", 20.0)), 3);
     }
 
     #[test]
