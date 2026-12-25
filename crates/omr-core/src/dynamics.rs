@@ -48,6 +48,8 @@ const MIN_DOUBTFUL: f32 = 0.6;
 const MIN_SLANTED: f32 = 0.56;
 /// The same for every mark that touches a stem.
 const MIN_TOUCHING: f32 = 0.6;
+/// Width of the stems and barlines that are removed for that
+const MAX_STEM: f32 = 0.4;
 /// The same for two letters in the staff.
 const MIN_INSIDE: f32 = 0.45;
 /// The same for a mark that is cut off from the notes above it.
@@ -184,7 +186,7 @@ pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>
                     .filter(|d| certain(d) && !(d.mark.contains('p') && is_cut(d)));
                 found.extend(more);
             }
-            if !old && !staff.is_coarse() {
+            if !old {
                 // Stems often touch an f. Heads look like a p.
                 let single = on_staff(
                     staff,
@@ -194,11 +196,14 @@ pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>
                     Search::Stemless,
                     old,
                 );
-                found.extend(
-                    single
-                        .into_iter()
-                        .filter(|d| d.mark.ends_with('f') && d.score >= MIN_TOUCHING),
-                );
+                // The strokes of coarse letters are lost as well, so that this only completes a mark.
+                let rest: Vec<Dynamic> = found.clone();
+                let completes =
+                    |d: &Dynamic| d.mark == "mf" && rest.iter().any(|k| k.mark == "f" && d.contains(k.x, k.y));
+                found.extend(single.into_iter().filter(|d| {
+                    let clear = d.mark.ends_with('f') && d.score >= MIN_TOUCHING;
+                    clear && (!staff.is_coarse() || completes(d))
+                }));
             }
             found
         }
@@ -361,7 +366,6 @@ fn circled(staff: &CleanStaff, index: usize) -> Vec<Dynamic> {
 /// Removes thin vertical lines, but not where they cross something wider.
 fn without_stems(ink: &BinaryImage, s: f32) -> BinaryImage {
     const MIN_STEM: f32 = 1.8;
-    const MAX_WIDTH: f32 = 0.27;
     let (w, h) = (ink.width(), ink.height());
     let mut out = ink.clone();
     for x in 0..w {
@@ -373,17 +377,62 @@ fn without_stems(ink: &BinaryImage, s: f32) -> BinaryImage {
             }
             if (y - start) as f32 >= MIN_STEM * s {
                 for y in start..y {
-                    let left = (0..x).rev().take_while(|&x| ink.get(x, y)).count();
-                    let right = (x + 1..w).take_while(|&x| ink.get(x, y)).count();
-                    if (left + right + 1) as f32 <= MAX_WIDTH * s {
-                        out.set(x, y, false);
+                    let (left, right) = run_at(ink, x, y);
+                    if (right - left + 1) as f32 <= MAX_STEM * s {
+                        (left..=right).for_each(|x| out.set(x, y, false));
                     }
                 }
             }
             y += 1;
         }
     }
+    cut_off_letters(ink, &mut out, s);
     out
+}
+
+/// First and last column of the ink around a pixel in its row
+fn run_at(ink: &BinaryImage, x: usize, y: usize) -> (usize, usize) {
+    let left = (0..x).rev().take_while(|&x| ink.get(x, y)).count();
+    let right = (x + 1..ink.width()).take_while(|&x| ink.get(x, y)).count();
+    (x - left, x + right)
+}
+
+/// A letter that touches a line from one side hides a part of it. If the line goes on in the same place, it is cut off there.
+/// `out`: the ink without the visible parts of the lines
+fn cut_off_letters(ink: &BinaryImage, out: &mut BinaryImage, s: f32) {
+    const MAX_HIDDEN: f32 = 1.5;
+    const PLAY: usize = 2;
+    let removed = |out: &BinaryImage, x: usize, y: usize| ink.get(x, y) && !out.get(x, y);
+    let narrow = |(left, right): (usize, usize)| (right - left + 1) as f32 <= MAX_STEM * s;
+    for y in 0..ink.height().saturating_sub(2) {
+        let mut x = 0;
+        while x < ink.width() {
+            if !removed(out, x, y) {
+                x += 1;
+                continue;
+            }
+            let (left, right) = run_at(ink, x, y);
+            x = right + 1;
+            let middle = (left + right) / 2;
+            let below = (y + 1..ink.height()).take((MAX_HIDDEN * s) as usize + 1);
+            let below: Vec<usize> = below.take_while(|&y| ink.get(middle, y)).collect();
+            let hidden = below.iter().take_while(|&&y| !narrow(run_at(ink, middle, y))).count();
+            let Some(&next) = below.get(hidden).filter(|&&y| hidden > 0 && removed(out, middle, y)) else {
+                continue;
+            };
+            let (a, b) = run_at(ink, middle, next);
+            if !narrow((left, right)) || a.abs_diff(left) > PLAY || b.abs_diff(right) > PLAY {
+                continue;
+            }
+            let (left, right) = (left.min(a), right.max(b));
+            for &y in &below[..hidden] {
+                let (from, to) = run_at(ink, middle, y);
+                if from + PLAY >= left || to <= right + PLAY {
+                    (left.max(from)..=right.min(to)).for_each(|x| out.set(x, y, false));
+                }
+            }
+        }
+    }
 }
 
 /// The ink above and below the staff alone. In small photos, a mark right below it is often connected with the notes.
@@ -1133,15 +1182,20 @@ mod tests {
 
     #[test]
     fn mark_that_touches_a_barline() {
-        let mut page = Drawing::staff();
-        let y = page.y(-11);
-        page.letter(&glyphs::M, (400.0 - 1.45 * SPACING, y + 0.1 * SPACING));
-        page.letter(&glyphs::F, (400.0, y));
-        let left = 400.0 - 1.45 * SPACING - glyphs::M[0].len() as f32 / glyphs::PER_SPACE * SPACING / 2.0;
-        page.line((left, page.y(4)), (left, y + 2.0 * SPACING), 3.0);
-        let views = page.views();
-        let found = detect_dynamics(views.iter().enumerate(), false);
-        let marks: Vec<&str> = found.iter().map(|d| &*d.mark).collect();
-        assert_eq!(marks, ["mf"]);
+        // Width of the barline in a usual and in a small photo
+        let read = |width: f32, small: bool| {
+            let mut page = Drawing::staff();
+            let y = page.y(-11);
+            page.letter(&glyphs::M, (400.0 - 1.45 * SPACING, y + 0.1 * SPACING));
+            page.letter(&glyphs::F, (400.0, y));
+            let left = 400.0 - 1.45 * SPACING - glyphs::M[0].len() as f32 / glyphs::PER_SPACE * SPACING / 2.0;
+            page.line((left, page.y(4)), (left, y + 2.0 * SPACING), width);
+            let views = if small { page.small_views() } else { page.views() };
+            let found = detect_dynamics(views.iter().enumerate(), false);
+            found.iter().map(|d| d.mark.clone()).collect::<Vec<_>>()
+        };
+        for (width, small) in [(3.0, false), (6.0, false), (3.0, true), (5.0, true)] {
+            assert_eq!(read(width, small), ["mf"], "{width} {small}");
+        }
     }
 }

@@ -4,6 +4,7 @@ use crate::accidentals::{self, AccidentalKind};
 use crate::glyphs;
 use crate::symbols::{CleanStaff, clean_staves};
 use crate::{Binarization, BinaryImage, detect_staves, level};
+use image::imageops::{FilterType, resize};
 use image::{GrayImage, Luma};
 
 pub(crate) const SPACING: f32 = 20.0;
@@ -117,7 +118,19 @@ impl Drawing {
     }
 
     pub fn views(&self) -> Vec<CleanStaff> {
-        let leveled = self.level();
+        Self::views_of(&self.0)
+    }
+
+    /// The same page in a small photo, see [`CleanStaff::is_coarse`].
+    pub fn small_views(&self) -> Vec<CleanStaff> {
+        const SMALL: f32 = 6.8;
+        let size = |n: u32| (n as f32 * SMALL / SPACING) as u32;
+        let (w, h) = self.0.dimensions();
+        Self::views_of(&resize(&self.0, size(w), size(h), FilterType::Triangle))
+    }
+
+    fn views_of(page: &GrayImage) -> Vec<CleanStaff> {
+        let leveled = level(page, Binarization::Auto);
         let staves = detect_staves(&BinaryImage::from_level(&leveled));
         assert_eq!(staves.len(), 1);
         clean_staves(&leveled, &staves)
