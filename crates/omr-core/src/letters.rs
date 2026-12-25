@@ -385,12 +385,17 @@ impl Font {
         /// More say nothing new.
         const MAX_COUNT: usize = 25;
         let mut samples: Vec<Vec<Vec<f32>>> = vec![Vec::new(); self.letters.len()];
+        // How often each one was read in known words
+        let mut known = vec![0; self.letters.len()];
         let mut enough = vec![false; self.letters.len()];
         for (i, (line, hits)) in read.iter().enumerate() {
             if i == sure {
                 enough = samples.iter().map(|s| s.len() >= MIN_SURE).collect();
             }
             for h in hits.iter().filter(|h| h.gain > 0.0 && !enough[h.letter]) {
+                if i < sure {
+                    known[h.letter] += 1;
+                }
                 let (l, own) = (&self.letters[h.letter], &mut samples[h.letter]);
                 if own.len() < MAX_COUNT {
                     let at = |i: usize| {
@@ -415,7 +420,7 @@ impl Font {
         };
         let medians: Vec<Option<Letter>> = self.letters.iter().zip(&samples).map(median).collect();
         let checked = |built_in: &[Letter]| -> Vec<Option<Letter>> {
-            let wrong = misread(&medians, built_in);
+            let wrong = misread(&medians, built_in, &known);
             let keep = |(m, wrong): (&Option<Letter>, bool)| m.clone().filter(|_| !wrong);
             medians.iter().zip(wrong).map(keep).collect()
         };
@@ -440,8 +445,13 @@ impl Font {
     }
 }
 
-/// Which letters were learned from other letters. `medians`: what they look like on the page.
-fn misread(medians: &[Option<Letter>], built_in: &[Letter]) -> Vec<bool> {
+/// Which letters were learned from other letters. `medians`: what they look like on the page; `known`: how often each one was
+/// read in known words.
+fn misread(medians: &[Option<Letter>], built_in: &[Letter], known: &[usize]) -> Vec<bool> {
+    /// A letter that was read so much more often in known words than another one was not learned from it, but the other way
+    /// round.
+    const CERTAIN: usize = 3;
+    let certain = |a: usize, b: usize| known[a] >= CERTAIN * known[b].max(1);
     // The same print read as two different letters: only the more similar one is right.
     let fit: Vec<f32> = built_in
         .iter()
@@ -462,6 +472,7 @@ fn misread(medians: &[Option<Letter>], built_in: &[Letter]) -> Vec<bool> {
             // The print of the other letter, if the page has it
             let print = medians[b].as_ref().unwrap_or(l);
             l.char != built_in[a].char
+                && !certain(a, b)
                 && difference(m, l) < own - 0.02
                 // The beginning of a W is a V with more ink.
                 && (difference(m, print) < own.min(0.5 * difference(&built_in[a], l))
@@ -475,8 +486,8 @@ fn misread(medians: &[Option<Letter>], built_in: &[Letter]) -> Vec<bool> {
             if let (Some(p), Some(q)) = (&medians[a], &medians[b])
                 && difference(p, q) < 0.4 * difference(&built_in[a], &built_in[b])
             {
-                let loser = if fit[a] < fit[b] { a } else { b };
-                wrong[loser] = true;
+                let a_wins = certain(a, b) || !certain(b, a) && fit[a] >= fit[b];
+                wrong[if a_wins { b } else { a }] = true;
             }
         }
     }
@@ -1484,6 +1495,28 @@ mod tests {
         assert!(solid(&[(6..8, 0..17)]), "J");
         assert!(!solid(&[(6..8, 0..12), (6..8, 15..17)]), "j");
         assert!(!solid(&[(6..8, 0..13)]), "j with a dot that is too pale");
+    }
+
+    #[test]
+    fn letters_of_known_words_are_not_the_misread_ones() {
+        // Two letters that differ in a bar, and the page prints the first one a bit like the second one.
+        let letter = |c: char, bar: f32| {
+            let ink = (0..60).map(|i| {
+                if i % 6 < 2 {
+                    1.0
+                } else if i / 6 == 5 {
+                    bar
+                } else {
+                    0.0
+                }
+            });
+            Letter::new(c, 10, 6, ink.collect())
+        };
+        let built_in = [letter('e', 1.0), letter('o', 0.0)];
+        let page = [Some(letter('e', 0.3)), Some(letter('o', 0.3))];
+        // Without any known words, the more similar one is right.
+        assert_eq!(misread(&page, &built_in, &[0, 0]), [true, false]);
+        assert_eq!(misread(&page, &built_in, &[20, 1]), [false, true]);
     }
 
     #[test]
