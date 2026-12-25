@@ -1055,7 +1055,7 @@ fn repeated(
     out
 }
 
-/// A term that is not certain, but printed several times: that is no coincidence.
+/// A term that is not certain, but printed several times, or certain at another place of the page: that is no coincidence.
 fn frequent(read: &[(usize, Phrase)], lines: &[TextLine], paper: &[(&Margin, &[Blob])]) -> Vec<(usize, Phrase)> {
     /// So many others of them
     const COUNT: usize = 2;
@@ -1064,6 +1064,7 @@ fn frequent(read: &[(usize, Phrase)], lines: &[TextLine], paper: &[(&Margin, &[B
         let reading = p.reading.as_ref().filter(|_| !p.clear);
         reading.is_some_and(|r| r.is_likely() && !r.is_small() && r.share() > 0.8 && r.other < 0.7 * r.score)
     };
+    let mut out: Vec<(usize, Phrase)> = Vec::new();
     for l in lines {
         for (k, p) in l.parts.iter().enumerate().filter(|p| probable(&p.1)) {
             // It would have to stand alone, not within a sentence.
@@ -1074,16 +1075,22 @@ fn frequent(read: &[(usize, Phrase)], lines: &[TextLine], paper: &[(&Margin, &[B
                 continue;
             };
             if read.iter().any(|r| r.1.0 == own.0) {
+                let found = |r: &(usize, Phrase)| r.0 == l.margin && beside(&r.1.1, &own.1) < 0.0;
+                if !read.iter().any(found) {
+                    out.push((l.margin, own));
+                }
                 continue;
             }
             let own = (l.margin, own);
             let others = repeated(std::slice::from_ref(&own), lines, paper, LIKE);
             if others.len() >= COUNT {
-                return [own].into_iter().chain(others).collect();
+                out.push(own);
+                out.extend(others);
+                return out;
             }
         }
     }
-    Vec::new()
+    out
 }
 
 /// Distance between two boxes on the same line, negative if they overlap. Those on other lines are far away.
@@ -1459,6 +1466,25 @@ mod tests {
         let (_, (text, all, _)) = &found[0];
         assert!(text == "cresc." && (all.width() - first.1.width()).abs() < 3.0);
         assert!((42..84).contains(&all.y0));
+    }
+
+    #[test]
+    fn a_probable_word_that_is_certain_elsewhere() {
+        let m = print(3, &["cresc.", "cresc."]);
+        let mut read = text_lines(&m);
+        let all = read.iter().flat_map(|l| phrases(l, m.spacing));
+        let cresc: Vec<(usize, Phrase)> = all.map(|p| (0, p)).take(1).collect();
+        for l in &mut read[1..2] {
+            l.parts[0].clear = false;
+            let reading = l.parts[0].reading.as_mut().unwrap();
+            (reading.score, reading.other, reading.free) = (0.28, 0.14, 0.33);
+        }
+        let blobs = m.blobs();
+        let found = |known: &[(usize, Phrase)]| frequent(known, &read[1..2], &[(&m, &blobs)]);
+        let words = found(&cresc);
+        assert!(words.len() == 1 && words[0].1.0 == "cresc." && words[0].1.1.y0 > 42);
+        // Already known
+        assert!(found(&[cresc, words].concat()).is_empty());
     }
 
     /// Finds the first word again among the others, which were hard to read.
