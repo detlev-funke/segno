@@ -388,17 +388,41 @@ impl Font {
         }
     }
 
+    /// See [`shared`]. All second letters are compared with the first one together.
     fn shared(letters: &[Letter]) -> [Vec<f32>; OVERLAP] {
-        std::array::from_fn(|o| {
-            letters
-                .iter()
-                .flat_map(|a| {
-                    letters
-                        .iter()
-                        .map(move |b| if b.initial { 0.0 } else { shared(a, b, o + 1) })
-                })
-                .collect()
-        })
+        let n = letters.len();
+        let mut out = std::array::from_fn(|_| vec![0.0; n * n]);
+        let top = letters.iter().map(|l| l.top).max().unwrap_or(0);
+        let bottom = letters.iter().map(|l| l.top - l.height as i32).min().unwrap_or(0);
+        // The first columns of all letters: for each row and column one value of each letter
+        let place = |y: i32, k: usize| ((top - 1 - y) as usize * OVERLAP + k) * n;
+        let mut edges = vec![0.0f32; (top - bottom) as usize * OVERLAP * n];
+        for (i, b) in letters.iter().enumerate().filter(|b| !b.1.initial) {
+            for (r, row) in b.ink.chunks(b.width).enumerate() {
+                for (k, v) in row.iter().take(OVERLAP).enumerate() {
+                    edges[place(b.top - 1 - r as i32, k) + i] = *v;
+                }
+            }
+        }
+        for (i, a) in letters.iter().enumerate() {
+            for overlap in 1..=OVERLAP {
+                let sums = &mut out[overlap - 1][i * n..][..n];
+                if !too_far(a, a, overlap) {
+                    for (r, row) in a.ink.chunks(a.width).enumerate().rev() {
+                        for (k, v) in row[a.width - overlap..].iter().enumerate() {
+                            let edge = &edges[place(a.top - 1 - r as i32, k)..][..n];
+                            sums.iter_mut().zip(edge).for_each(|(sum, b)| *sum += 2.0 * v * b);
+                        }
+                    }
+                }
+                for (sum, b) in sums.iter_mut().zip(letters) {
+                    if !b.initial && too_far(a, b, overlap) {
+                        *sum = f32::INFINITY;
+                    }
+                }
+            }
+        }
+        out
     }
 
     pub fn new(letters: Vec<Letter>) -> Font {
@@ -754,10 +778,14 @@ fn difference(a: &Letter, b: &Letter) -> f32 {
     1.0 - (-3..=3).map(one).fold(0.0, f32::max)
 }
 
+/// Only the edges of letters can overlap.
+fn too_far(a: &Letter, b: &Letter, overlap: usize) -> bool {
+    2 * overlap > a.width.min(b.width) + 2 * HALO
+}
+
 /// How much would be gained twice on black paper if `b` began `overlap` columns before the end of `a`.
 pub(crate) fn shared(a: &Letter, b: &Letter, overlap: usize) -> f32 {
-    // Only the edges of letters can overlap.
-    if 2 * overlap > a.width.min(b.width) + 2 * HALO {
+    if too_far(a, b, overlap) {
         return f32::INFINITY;
     }
     let top = a.top.min(b.top);
