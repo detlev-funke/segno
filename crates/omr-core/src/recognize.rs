@@ -2,6 +2,7 @@
 
 use crate::accidentals::{
     Accidental, add_expected, assign_accidentals, complete_at_graces, detect_accidentals, is_dotted_note,
+    is_head_on_ledgers,
 };
 use crate::arpeggios::detect_arpeggios;
 use crate::articulations::{Articulation, ArticulationKind, detect_articulations};
@@ -297,7 +298,7 @@ impl Recognizer {
         add_written_signs(views, &mut signs);
         signs.retain(|a| {
             let taken = on_clef(a.x, a.y) || on_chord(a.x, a.y);
-            !taken && (old || !is_dotted_note(a, &views[a.staff]))
+            !taken && (old || !is_dotted_note(a, &views[a.staff]) && !is_head_on_ledgers(a, &views[a.staff]))
         });
         corrections::accidentals(&mut signs, &by_hand.accidentals, views);
         let fixed = corrections::keys(&by_hand.keys, views, &systems);

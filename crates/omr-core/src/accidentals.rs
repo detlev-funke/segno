@@ -227,6 +227,29 @@ fn is_flag(sign: &Accidental, view: &CleanStaff) -> bool {
     sign.kind == AccidentalKind::Flat && head
 }
 
+/// Is this poor sharp a head on its stem, whose ledger lines look like the bars of the sign? Nothing in a sharp is as
+/// thick as a head.
+pub(crate) fn is_head_on_ledgers(sign: &Accidental, view: &CleanStaff) -> bool {
+    const MIN_HEAD: f32 = 0.85;
+    let (s, cover) = (view.spacing, &view.cover);
+    let [left, top, right, bottom] = sign.view;
+    let head = || {
+        let steps = |from: f32, to: f32| {
+            (0..)
+                .map(move |k| from + 0.1 * k as f32 * s)
+                .take_while(move |v| *v < to)
+        };
+        steps(left - 0.2 * s, right - 0.4 * s).any(|x| {
+            steps(top, bottom).any(|y| {
+                let (columns, rows) = (x as i32..(x + 0.6 * s) as i32, y as i32..(y + 0.5 * s) as i32);
+                cover.mean_in(columns, rows) >= MIN_HEAD
+            })
+        })
+    };
+    let poor = sign.kind == AccidentalKind::Sharp && sign.score < CERTAIN && !sign.manual;
+    poor && sign.step.abs() >= 8 && !view.written && !view.is_coarse() && head()
+}
+
 /// Is this flat the stem of a note followed by its dot? Then a head touches the stroke from the left, and the bowl does
 /// not touch it.
 pub(crate) fn is_dotted_note(sign: &Accidental, view: &CleanStaff) -> bool {

@@ -1605,7 +1605,7 @@ pub fn detect_curves(
         }
         if !view.written && !known.old {
             own.retain(|f| at_grace(&f.arc, &taken, view.spacing) || !is_text(&f.arc, view.spacing));
-            own.retain(|f| !has_corner(&f.arc, view.spacing));
+            own.retain(|f| !has_corner(&f.arc, view.spacing) && !across_letters(&f.arc, view.spacing));
         }
         if !view.written && !known.old && !view.is_coarse() {
             for (arc, certain) in dashed_arcs(view, &taken) {
@@ -2049,6 +2049,23 @@ fn has_corner(arc: &Stroke, s: f32) -> bool {
     let c = arc.points[corner];
     let sides = [(&arc.points[..=corner], a, c), (&arc.points[corner..], c, b)];
     height >= MIN_BOW * s && sides.iter().all(|&(p, a, b)| highest(p, a, b).1 <= MAX_SIDES * height)
+}
+
+/// Steep and almost straight, with a gap: strokes of two letters.
+fn across_letters(arc: &Stroke, s: f32) -> bool {
+    const MIN_SLOPE: f32 = 0.42;
+    const MIN_GAP: f32 = 0.25;
+    const MAX_BOW: f32 = 0.25;
+    let (Some(&a), Some(&b)) = (arc.points.first(), arc.points.last()) else {
+        return false;
+    };
+    let width = (b.0 - a.0).max(1.0);
+    let length = (b.0 - a.0).hypot(b.1 - a.1).max(1.0);
+    let bow = |p: &(f32, f32)| ((p.0 - a.0) * (b.1 - a.1) - (p.1 - a.1) * (b.0 - a.0)).abs() / length;
+    let gap = arc.points.windows(2).map(|w| w[1].0 - w[0].0).fold(0.0, f32::max);
+    (b.1 - a.1).abs() >= MIN_SLOPE * width
+        && gap >= MIN_GAP * width
+        && arc.points.iter().map(bow).fold(0.0, f32::max) < MAX_BOW * s
 }
 
 /// Flat and wavy: the upper or lower edges of the letters of a word.
