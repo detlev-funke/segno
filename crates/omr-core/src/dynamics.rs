@@ -205,8 +205,12 @@ pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>
     all.sort_by(|a, b| b.score.total_cmp(&a.score));
     let mut kept: Vec<Dynamic> = Vec::new();
     for d in all {
-        if !kept.iter().any(|k| k.contains(d.x, d.y) || d.contains(k.x, k.y)) {
-            kept.push(d);
+        // A letter m that touches a barline is only seen in one of the searches.
+        let longer = |k: &Dynamic| d.mark == "mf" && k.mark == "f" && d.contains(k.x, k.y);
+        match kept.iter_mut().find(|k| k.contains(d.x, d.y) || d.contains(k.x, k.y)) {
+            Some(k) if longer(k) => *k = d,
+            Some(_) => {}
+            None => kept.push(d),
         }
     }
     kept.retain(|d| d.mark != NO_MARK);
@@ -502,8 +506,9 @@ fn on_staff(
             let mut mark = own[0].clone();
             own[1..n].iter().for_each(|b| mark.add(b));
             let lone = own.len() == n + 1 && accent(own[n]);
+            let apart = stands_higher(&own[n..], &mark);
             let clear = |d: &Dynamic| {
-                let min = if lone && d.mark.len() > 1 {
+                let min = if (lone || apart) && d.mark.len() > 1 {
                     MIN_TOUCHING
                 } else {
                     MIN_SINGLE
@@ -511,7 +516,7 @@ fn on_staff(
                 d.score >= min || lone && is_slanted(&mark, s, false)
             };
             // Only a p alone looks like the first letter of a word.
-            let sure = |d: &Dynamic| d.mark.ends_with('f') && (d.mark.len() > 1 || lone) || d.mark == "mp";
+            let sure = |d: &Dynamic| d.mark.ends_with('f') && (d.mark.len() > 1 || lone) || d.mark == "mp" || apart;
             read(&mark).filter(|d| clear(d) && sure(d))
         })
     };
@@ -536,6 +541,16 @@ fn on_staff(
         }
     }
     found
+}
+
+/// Do these letters stand on a line above that of the mark before them, as in "p Tutti"? Those of the same word do not.
+fn stands_higher(letters: &[&Blob], mark: &Blob) -> bool {
+    /// So many letters are compared.
+    const COUNT: usize = 3;
+    /// The lowest place where they can end, as a share of the mark. A letter p stands on the line at about 0.7.
+    const LOWEST: f32 = 0.55;
+    let lowest = mark.y0 + LOWEST * (mark.y1 - mark.y0);
+    letters.len() >= COUNT && letters[..COUNT].iter().all(|b| b.y1 <= lowest && b.y0 < mark.y0)
 }
 
 /// An f can stand with its tail on a rest or another sign below: the upper parts of tall pieces, down to the narrowest place.
@@ -1029,5 +1044,43 @@ mod tests {
         assert!(is_flag(&mark("f", 395.0), &heads, &views[0]));
         assert!(!is_flag(&mark("f", 500.0), &heads, &views[0]));
         assert!(!is_flag(&mark("pp", 395.0), &heads, &views[0]));
+    }
+
+    #[test]
+    fn mark_before_a_word_on_a_higher_line() {
+        let s = SPACING;
+        let height = glyphs::P.len() as f32 / glyphs::PER_SPACE * s;
+        let half = glyphs::P[0].len() as f32 / glyphs::PER_SPACE * s / 2.0;
+        // `line`: where the letters behind the mark stand, as a share of its height
+        let marks = |line: f32| {
+            let mut page = Drawing::staff();
+            let y = page.y(-11);
+            page.letter(&glyphs::P, (400.0, y));
+            let bottom = y + (line - 0.5) * height;
+            for k in 0..5 {
+                let x = 400.0 + half + 0.4 * s + 0.5 * s * k as f32;
+                page.line((x, bottom - 1.4 * s), (x, bottom - 3.0), 5.0);
+            }
+            let views = page.views();
+            let found = detect_dynamics(views.iter().enumerate(), false);
+            found.into_iter().map(|d| d.mark).collect::<Vec<_>>()
+        };
+        assert_eq!(marks(0.3), ["p"]);
+        // The first letter of a word
+        assert!(marks(0.7).is_empty());
+    }
+
+    #[test]
+    fn mark_that_touches_a_barline() {
+        let mut page = Drawing::staff();
+        let y = page.y(-11);
+        page.letter(&glyphs::M, (400.0 - 1.45 * SPACING, y + 0.1 * SPACING));
+        page.letter(&glyphs::F, (400.0, y));
+        let left = 400.0 - 1.45 * SPACING - glyphs::M[0].len() as f32 / glyphs::PER_SPACE * SPACING / 2.0;
+        page.line((left, page.y(4)), (left, y + 2.0 * SPACING), 3.0);
+        let views = page.views();
+        let found = detect_dynamics(views.iter().enumerate(), false);
+        let marks: Vec<&str> = found.iter().map(|d| &*d.mark).collect();
+        assert_eq!(marks, ["mf"]);
     }
 }
