@@ -552,6 +552,23 @@ pub fn check_rhythm(
         aligned_triplets(staves, system, &mut checks, &length_of, heads, rests);
     }
     sections.compare_staves(&mut checks, &length_of);
+    // A hand can go on in the other staff of its instrument, without rests in its own one.
+    let parts = || systems.iter().flat_map(|s| &s.parts);
+    for c in checks.iter_mut().filter(|c| c.fit == Fit::Wrong) {
+        let (Some(n), Some(part)) = (length_of(c), parts().find(|p| p.contains(&c.staff))) else {
+            continue;
+        };
+        let sounding = |i: usize| {
+            let mut all = events(&staves[i], i, c.measure, heads, rests);
+            all.retain(|e| e.duration > 0);
+            all
+        };
+        let own = sounding(c.staff);
+        let mut others = part.clone().filter(|&i| i != c.staff);
+        if others.any(|i| goes_on(&own, &sounding(i), n)) {
+            c.fit = Fit::Partial;
+        }
+    }
     // A whole note that fills the measure has no dot, that is the end of a slur.
     for h in heads.iter_mut().filter(|h| h.value == 1 && h.dots > 0 && !h.manual) {
         let length = local(h.staff, h.measure).or_else(|| length_at(&pieces, h.staff));
@@ -1308,6 +1325,22 @@ fn both_short(events: &[Event], length: u32) -> bool {
     up > 0 && up == down && paired && up + rests.iter().sum::<u32>() / 2 < length
 }
 
+/// Does the only voice of a staff go on in `other`, or come from there? There, the notes of one direction last exactly as
+/// long as what is missing, and everything else fills the measure without them.
+fn goes_on(own: &[Event], other: &[Event], length: u32) -> bool {
+    let sum: u32 = own.iter().map(|e| e.duration).sum();
+    let (Some(first), Some(last)) = (own.first(), own.last()) else {
+        return false;
+    };
+    let is_single = own.iter().all(|e| !e.together && !e.full_rest && !e.cue);
+    is_single
+        && [StemDirection::Up, StemDirection::Down].into_iter().any(|stem| {
+            let (hand, rest): (Vec<Event>, Vec<Event>) = other.iter().cloned().partition(|e| e.stem == Some(stem));
+            let beside = hand.iter().all(|e| e.x > last.x) || hand.iter().all(|e| e.x < first.x);
+            beside && sum + hand.iter().map(|e| e.duration).sum::<u32>() == length && fits(&rest, length)
+        })
+}
+
 /// Does one voice fill the measure while the other one has fewer notes? Its rests are often not printed.
 fn second_voice_pauses(events: &[Event], length: u32) -> bool {
     // Small notes that fill the measure are a voice of their own.
@@ -1786,6 +1819,27 @@ mod tests {
         let double = [event(up, 2, 0), event(down, 1, 0), event(None, 2, 0)];
         assert!(fill(&double, WHOLE));
         assert!(!fill(&double[..2], WHOLE));
+    }
+
+    #[test]
+    fn a_hand_goes_on_in_the_other_staff() {
+        let (up, down) = (Some(StemDirection::Up), Some(StemDirection::Down));
+        let at = |x: f32, e: Event| Event { x, ..e };
+        // A half rest in both staves, then the notes of both hands in the upper one
+        let upper = |x: f32, value: u32| {
+            [
+                at(10.0, event(None, 2, 0)),
+                at(50.0, event(up, 2, 0)),
+                at(x, event(down, value, 0)),
+            ]
+        };
+        let lower = [at(10.0, event(None, 2, 0))];
+        assert!(goes_on(&lower, &upper(50.0, 2), WHOLE));
+        // Not as long as what is missing, or at the same time as the rest
+        assert!(!goes_on(&lower, &upper(50.0, 4), WHOLE));
+        assert!(!goes_on(&[at(50.0, event(None, 2, 0))], &upper(50.0, 2), WHOLE));
+        // The upper voice is not complete.
+        assert!(!goes_on(&lower, &upper(50.0, 2)[1..], WHOLE));
     }
 
     #[test]
