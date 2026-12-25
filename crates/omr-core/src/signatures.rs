@@ -322,6 +322,7 @@ pub fn detect_keys(
     let places = |i: usize, key: i32| &places[i][(key > 0) as usize];
     const KEYS: std::ops::RangeInclusive<i32> = -7..=7;
     const SURE_SIGN: f32 = 0.25;
+    const MIN_ALIKE: f32 = 0.15;
     // Support of each system for each key, averaged over its staves.
     let support = |system: &System| -> Vec<f32> {
         let n = system.staves.len() as f32;
@@ -336,16 +337,11 @@ pub fn detect_keys(
     };
     // The lines of a page begin alike. Where a line has no sign yet, it is sought where the others have it.
     let alike = |i: usize, key: i32, found: &[Accidental]| -> Vec<Accidental> {
-        const MIN_ALIKE: f32 = 0.15;
         const MIN_LINES: usize = 2;
         const HAND_SIZES: [f32; 4] = [0.8, 0.9, 1.0, 1.1];
         const MIN_HAND: f32 = 0.6;
         let (flat, s) = (key < 0, staves[i].spacing);
-        let kind = if flat {
-            AccidentalKind::Flat
-        } else {
-            AccidentalKind::Sharp
-        };
+        let kind = kind_of(key);
         let sign = |n: usize| {
             let step = key_step(&clefs[i], flat, n);
             // Clefs written by hand are often not found, but the lines still begin alike.
@@ -394,6 +390,53 @@ pub fn detect_keys(
         };
         (0..key.unsigned_abs() as usize).filter_map(sign).collect()
     };
+    // Signs stand at even distances. One between or beside clear ones can be blurred, but there has to be something.
+    let beside = |i: usize, key: i32, found: &[Accidental]| -> Vec<Accidental> {
+        const MIN_LIKE: f32 = 0.6;
+        const REACH: f32 = 0.35;
+        const DISTANCE: std::ops::Range<f32> = 0.7..1.5;
+        let (flat, s) = (key < 0, staves[i].spacing);
+        let count = key.unsigned_abs() as usize;
+        let at = |n: usize| {
+            let step = key_step(&clefs[i], flat, n);
+            let own = found.iter().find(|a| a.step == step && a.score >= MIN_ALIKE);
+            own.map(|a| (a.view[0] + a.view[2]) / 2.0)
+        };
+        let known: Vec<(usize, f32)> = (0..count).filter_map(|n| Some((n, at(n)?))).collect();
+        let (Some(first), Some(last)) = (known.first(), known.last()) else {
+            return Vec::new();
+        };
+        let distance = (last.1 - first.1) / (last.0 - first.0).max(1) as f32;
+        if known.len() + 1 != count || count < 3 || !DISTANCE.contains(&(distance / s)) {
+            return Vec::new();
+        }
+        let missing = (0..count).filter(|n| known.iter().all(|k| k.0 != *n));
+        let missing = missing.filter(|&n| {
+            let step = key_step(&clefs[i], flat, n);
+            found.iter().all(|a| a.step != step)
+        });
+        let sign = |n: usize| {
+            let x = first.1 + (n as f32 - first.0 as f32) * distance;
+            let columns = (x - REACH * s) as i32..(x + REACH * s) as i32;
+            let step = key_step(&clefs[i], flat, n);
+            // Its neighbors show how the signs of this line are printed.
+            let like = |m: &Accidental| {
+                let [u0, v0, u1, v1] = m.view;
+                let y = staves[i].step_y(m.step);
+                let middle = ((u0 + u1) / 2.0, m.step);
+                let sample = Sample::new(&staves[i], middle, (u1 - u0) / 2.0, y - v0, v1 - y, &[1.0]);
+                let found = sample.best(&staves[i], step, columns.clone(), (0.2 * s) as i32, MIN_LIKE)?;
+                Some(Accidental {
+                    kind: m.kind,
+                    score: m.score * found.score,
+                    ..Accidental::new(found, &staves[i], i)
+                })
+            };
+            let alike = found.iter().filter(|a| a.kind == kind_of(key)).filter_map(like);
+            alike.max_by(|a, b| a.score.total_cmp(&b.score))
+        };
+        missing.filter_map(sign).collect()
+    };
     let supports: Vec<Vec<f32>> = systems.iter().map(support).collect();
     let page = |k: usize| supports.iter().map(|s| s[k]).sum::<f32>() / supports.len().max(1) as f32;
     let mut own = Vec::new();
@@ -424,11 +467,8 @@ pub fn detect_keys(
                 let missed = expected.flatten().filter(|m| !found.iter().any(|a| a.step == m.step));
                 let mut found: Vec<Accidental> = missed.copied().chain(found.iter().copied()).collect();
                 found.extend(alike(i, key, &found));
-                let kind = if key < 0 {
-                    AccidentalKind::Flat
-                } else {
-                    AccidentalKind::Sharp
-                };
+                found.extend(beside(i, key, &found));
+                let kind = kind_of(key);
                 let off = |(n, a): &(usize, &Accidental)| {
                     a.kind == kind && (a.step - key_step(&clefs[i], key < 0, *n)).abs() == 1
                 };
@@ -449,6 +489,15 @@ pub fn detect_keys(
             .any(|o: &Accidental| o.staff == a.staff && o.covers(a))
     });
     (keys, own)
+}
+
+/// The signs that a key signature consists of
+fn kind_of(key: i32) -> AccidentalKind {
+    if key < 0 {
+        AccidentalKind::Flat
+    } else {
+        AccidentalKind::Sharp
+    }
 }
 
 /// Does the clef reach below the staff? Only the treble clef does.

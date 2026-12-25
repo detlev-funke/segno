@@ -613,12 +613,23 @@ impl Group {
     fn drop_dirt(&mut self, height: f32) {
         const MIN_HEIGHT: f32 = 0.6;
         let first = self.pieces.iter().position(|p| p.height() >= MIN_HEIGHT * height);
-        let Some(first) = first.filter(|f| *f > 0) else { return };
-        self.pieces.drain(..first);
-        let rows = |f: fn(&Piece) -> usize| self.pieces.iter().map(f);
-        self.x0 = rows(|p| p.x0).min().unwrap_or(self.x0);
-        self.y0 = rows(|p| p.y0).min().unwrap_or(self.y0);
-        self.y1 = rows(|p| p.y1).max().unwrap_or(self.y1);
+        if let Some(first) = first.filter(|f| *f > 0) {
+            *self = self.behind(first);
+        }
+    }
+
+    /// The group without its first pieces.
+    fn behind(&self, first: usize) -> Group {
+        let pieces = self.pieces[first..].to_vec();
+        let rows = |f: fn(&Piece) -> usize| pieces.iter().map(f);
+        Group {
+            strip: self.strip,
+            x0: rows(|p| p.x0).min().unwrap_or(self.x0),
+            x1: rows(|p| p.x1).max().unwrap_or(self.x1),
+            y0: rows(|p| p.y0).min().unwrap_or(self.y0),
+            y1: rows(|p| p.y1).max().unwrap_or(self.y1),
+            pieces,
+        }
     }
 
     /// The first piece that is high enough for a letter; parentheses are higher.
@@ -947,7 +958,7 @@ pub fn detect_chords(level: &GrayImage, views: &[CleanStaff], systems: &[System]
         return Vec::new();
     };
     let mut alphabet = Alphabet::new(&fonts, &print);
-    let all = groups(&strips, Some(print.height));
+    let mut all = groups(&strips, Some(print.height));
     let read = |alphabet: &mut Alphabet, min_score: f32| {
         let learned = min_score > MIN_LEARNED;
         let one = |g: &Group| {
@@ -964,8 +975,10 @@ pub fn detect_chords(level: &GrayImage, views: &[CleanStaff], systems: &[System]
         let good: Vec<Reading> = read(&mut alphabet, MIN_LEARNED).into_iter().flatten().collect();
         alphabet = alphabet.adapted(&good);
     }
+    let mut last = read(&mut alphabet, MIN_SCORE);
+    look_again(&strips, &mut all, &mut last, &mut alphabet, print.height);
     let mut out = Vec::new();
-    for (g, r) in all.iter().zip(read(&mut alphabet, MIN_SCORE)) {
+    for (g, r) in all.iter().zip(last) {
         let Some(r) = r else { continue };
         let strip = &strips[g.strip];
         let view = &views[strip.staff];
@@ -992,6 +1005,54 @@ pub fn detect_chords(level: &GrayImage, views: &[CleanStaff], systems: &[System]
         out.clear();
     }
     out
+}
+
+/// Blurred or pale symbols, and those that touch dirt at the edge of the paper, are only read where others are in the same
+/// row. Their letters can seem a bit larger or smaller.
+fn look_again(
+    strips: &[Strip],
+    groups: &mut [Group],
+    read: &mut [Option<Reading>],
+    alphabet: &mut Alphabet,
+    height: f32,
+) {
+    const SIZES: [f32; 6] = [0.92, 0.96, 1.0, 1.04, 1.08, 1.12];
+    const MIN_LOOK: f32 = 0.35;
+    /// So many others have to be in the row.
+    const MIN_ROW: usize = 2;
+    const FIRST: std::ops::Range<f32> = 0.75..1.5;
+    let rows: Vec<(usize, f32)> = groups
+        .iter()
+        .zip(read.iter())
+        .filter_map(|(g, r)| Some((g.strip, r.as_ref().filter(|r| r.score >= MIN_SCORE)?.baseline)))
+        .collect();
+    for (g, r) in groups.iter_mut().zip(read).filter(|(_, r)| r.is_none()) {
+        let in_row = |part: &Group| {
+            let y = part.pieces[0].y1 as f32;
+            let near = |row: &&(usize, f32)| row.0 == part.strip && (row.1 - y).abs() < 0.4 * height;
+            rows.iter().filter(near).count() >= MIN_ROW
+        };
+        let starts = if fits(g, height) { 1 } else { g.pieces.len() };
+        let parts = (0..starts).filter(|&k| FIRST.contains(&(g.pieces[k].height() / height)));
+        let mut best: Option<(Group, Reading)> = None;
+        for part in parts.map(|k| g.behind(k)) {
+            if !fits(&part, height) || !in_row(&part) {
+                continue;
+            }
+            for size in SIZES {
+                let found = read_group(strips, &part, alphabet, size * height);
+                let Some(found) = found.filter(|f| f.score >= MIN_LOOK) else {
+                    continue;
+                };
+                if best.as_ref().is_none_or(|b| found.score > b.1.score) {
+                    best = Some((part.clone(), found));
+                }
+            }
+        }
+        if let Some((part, found)) = best {
+            (*g, *r) = (part, Some(found));
+        }
+    }
 }
 
 /// A page with chord symbols has more than one that begins with a large letter.
