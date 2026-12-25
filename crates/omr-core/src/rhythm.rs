@@ -464,9 +464,26 @@ pub fn check_rhythm(
                 .any(|(staff, k)| *k == m.measure && *staff != m.staff && s.contains(staff))
         })
     };
+    let short: Vec<ShortMeasure> = measures
+        .iter()
+        .filter(|m| m.may_be_short && !rests_only(m))
+        .map(|m| ShortMeasure {
+            staff: m.check.staff,
+            measure: m.check.measure,
+            all: m.all.clone(),
+        })
+        .collect();
+    let sections = Sections {
+        short: &short,
+        systems,
+        barlines,
+    };
+    let completed = sections.complete_pickups(&|m| length_of(&m.check()), heads, rests);
     let checks = measures.into_iter().zip(joined).map(|(m, joined)| {
+        let place = |c: &&(usize, usize, Fit)| (c.0, c.1) == (m.check.staff, m.check.measure);
+        let known = joined.or(completed.iter().find(place).map(|c| c.2));
         let fit = match length_of(&m.check) {
-            _ if joined.is_some() => joined.unwrap_or(Fit::Wrong),
+            _ if known.is_some() => known.unwrap_or(Fit::Wrong),
             Some(n) if let Some(chosen) = printed_triplets(&m.events, n) => {
                 mark_triplets(&m.events, &chosen, heads, rests);
                 Fit::Corrected
@@ -534,6 +551,7 @@ pub fn check_rhythm(
     for system in systems {
         aligned_triplets(staves, system, &mut checks, &length_of, heads, rests);
     }
+    sections.compare_staves(&mut checks, &length_of);
     // A whole note that fills the measure has no dot, that is the end of a slur.
     for h in heads.iter_mut().filter(|h| h.value == 1 && h.dots > 0 && !h.manual) {
         let length = local(h.staff, h.measure).or_else(|| length_at(&pieces, h.staff));
@@ -548,6 +566,166 @@ pub fn check_rhythm(
         pieces,
         systems: ranges.clone(),
         changes: changes.clone(),
+    }
+}
+
+/// Measure of a staff that may be shorter than the others: at the beginning or end of a section
+struct ShortMeasure {
+    staff: usize,
+    measure: usize,
+    /// Including the doubtful rests, with no duration.
+    all: Vec<Event>,
+}
+
+impl ShortMeasure {
+    /// Where it is, for functions that only look at that
+    fn check(&self) -> MeasureCheck {
+        MeasureCheck {
+            staff: self.staff,
+            measure: self.measure,
+            x0: 0.0,
+            x1: 0.0,
+            sum: self.all.iter().map(|e| e.duration).sum(),
+            fit: Fit::Partial,
+        }
+    }
+
+    fn lasts(&self, length: u32) -> bool {
+        let events: Vec<Event> = self.all.iter().filter(|e| e.duration > 0).cloned().collect();
+        length > 0 && fits(&events, length)
+    }
+
+    /// Sums of the notes with stems up and down, each with the rests, and of all together
+    fn sums(&self) -> [u32; 3] {
+        let sum = |other: StemDirection| -> u32 {
+            let own = self.all.iter().filter(|e| e.stem != Some(other));
+            own.map(|e| e.duration).sum()
+        };
+        [sum(StemDirection::Down), sum(StemDirection::Up), self.check().sum]
+    }
+
+    /// Lengths it can have, as a single voice or as two
+    fn lengths(&self) -> Vec<u32> {
+        let mut all = self.sums().to_vec();
+        all.retain(|&n| self.lasts(n));
+        all.sort_unstable();
+        all
+    }
+}
+
+/// The measures at the beginning and end of the sections of a piece
+struct Sections<'a> {
+    short: &'a [ShortMeasure],
+    systems: &'a [System],
+    barlines: &'a [Barline],
+}
+
+impl Sections<'_> {
+    /// System and measure
+    fn places(&self) -> Vec<(usize, usize)> {
+        let mut out: Vec<(usize, usize)> = Vec::new();
+        for m in self.short {
+            let system = self.systems.iter().position(|s| s.staves.contains(&m.staff));
+            out.extend(system.map(|s| (s, m.measure)).filter(|p| !out.contains(p)));
+        }
+        out
+    }
+
+    /// The same measure in all staves
+    fn staves(&self, (system, measure): (usize, usize)) -> Vec<&ShortMeasure> {
+        let own = self.short.iter().filter(|m| m.measure == measure);
+        own.filter(|m| self.systems[system].staves.contains(&m.staff)).collect()
+    }
+
+    /// The length that all of them have
+    fn agreed(own: &[&ShortMeasure]) -> Option<u32> {
+        let mut lengths = own.first()?.lengths().into_iter();
+        lengths.find(|&n| own.iter().all(|m| m.lasts(n)))
+    }
+
+    fn bars(&self, system: usize) -> Vec<BarlineKind> {
+        let first = self.systems[system].staves.start;
+        let own = self.barlines.iter().filter(|b| b.staff == first);
+        own.map(|b| b.kind).collect()
+    }
+
+    /// The measure after a barline, which can be in the next system
+    fn after(&self, system: usize, bar: usize) -> (usize, usize) {
+        let last = bar + 1 == self.bars(system).len() && self.staves((system, bar + 1)).is_empty();
+        if last && system + 1 < self.systems.len() {
+            (system + 1, 0)
+        } else {
+            (system, bar + 1)
+        }
+    }
+
+    /// The pickup that a measure completes: the one after it if a repeated section begins there, and at the end of the
+    /// section its first one
+    fn pickup(&self, (system, measure): (usize, usize)) -> Option<(usize, usize)> {
+        let found = match self.bars(system).get(measure)? {
+            BarlineKind::RepeatStart => self.after(system, measure),
+            BarlineKind::RepeatEnd | BarlineKind::RepeatBoth => {
+                let opens = |k: &BarlineKind| matches!(k, BarlineKind::RepeatStart | BarlineKind::RepeatBoth);
+                let start = (0..=system).rev().find_map(|s| {
+                    let all = self.bars(s);
+                    let before = if s == system { measure } else { all.len() };
+                    Some(self.after(s, all[..before].iter().rposition(opens)?))
+                });
+                start.unwrap_or((0, 0))
+            }
+            _ => return None,
+        };
+        (found != (system, measure)).then_some(found)
+    }
+
+    /// Together with the pickup, the last measure of a section is as long as the others. If this is so in one staff, the
+    /// other staves must not be longer or shorter. Returns staff and measure of those that were compared.
+    fn complete_pickups(
+        &self,
+        length_of: &impl Fn(&ShortMeasure) -> Option<u32>,
+        heads: &mut [NoteHead],
+        rests: &mut [Rest],
+    ) -> Vec<(usize, usize, Fit)> {
+        let mut out = Vec::new();
+        for place in self.places() {
+            let own = self.staves(place);
+            let length = own.first().and_then(|m| length_of(m));
+            let pickup = self.pickup(place).and_then(|p| Self::agreed(&self.staves(p)));
+            let (Some(length), Some(pickup)) = (length, pickup) else {
+                continue;
+            };
+            let rest = length.saturating_sub(pickup);
+            if !own.iter().any(|m| m.lasts(rest)) {
+                continue;
+            }
+            out.extend(own.iter().map(|m| {
+                let fit = if m.lasts(rest) {
+                    Fit::Partial
+                } else if correct_until(|e| fits(e, rest), |_| 0, false, &m.all, heads, rests) {
+                    Fit::Corrected
+                } else {
+                    Fit::Wrong
+                };
+                (m.staff, m.measure, fit)
+            }));
+        }
+        out
+    }
+
+    /// A short measure has the same length in all staves of a system, otherwise something is missing.
+    fn compare_staves(&self, checks: &mut [MeasureCheck], length_of: &impl Fn(&MeasureCheck) -> Option<u32>) {
+        for place in self.places() {
+            let own = self.staves(place);
+            let check = |m: &&ShortMeasure| {
+                let own = |c: &MeasureCheck| (c.staff, c.measure) == (m.staff, m.measure) && c.fit == Fit::Partial;
+                let short = |c: &MeasureCheck| length_of(c).is_some_and(|n| m.sums()[..2].iter().all(|&s| s < n));
+                checks.iter().position(own).filter(|&k| short(&checks[k]))
+            };
+            let all: Option<Vec<usize>> = own.iter().map(check).collect();
+            if Self::agreed(&own).is_none() {
+                all.into_iter().flatten().for_each(|k| checks[k].fit = Fit::Wrong);
+            }
+        }
     }
 }
 
@@ -1463,6 +1641,8 @@ pub(crate) fn voices(events: &[Event], length: u32, staff: &Staff) -> Vec<Vec<us
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drawing::Drawing;
+    use crate::heads::{Known, detect_heads};
 
     fn event(stem: Option<StemDirection>, value: u32, dots: u32) -> Event {
         Event {
@@ -1744,6 +1924,88 @@ mod tests {
         assert_eq!(found, [Some(3 * WHOLE / 4), Some(WHOLE)]);
         // A few odd measures do not make another time signature.
         assert_eq!(lengths(&[&[3, 4, 2], &[4, 4, 4, 4]]), [Some(WHOLE); 2]);
+    }
+
+    #[test]
+    fn the_last_measure_completes_the_pickup() {
+        const LENGTH: u32 = 3 * WHOLE / 4;
+        let mut page = Drawing::staff();
+        page.head(300.0, 1, 1.0);
+        page.stem(300.0, 1, 1.0, page.y(8));
+        let head = detect_heads(&page.views(), &Known::default()).remove(0);
+        let bar = |staff: usize, kind: BarlineKind| Barline {
+            staff,
+            x: 0.0,
+            y: 0.0,
+            kind,
+            u0: 0.0,
+            u1: 0.0,
+        };
+        let bars = [0, 1].map(|staff| [bar(staff, BarlineKind::Single), bar(staff, BarlineKind::RepeatEnd)]);
+        let systems = [System {
+            staves: 0..2,
+            parts: vec![Range { start: 0, end: 2 }],
+        }];
+        // The second note of the upper staff may have a flag. `last`: values in the last measure of the lower one
+        let read = |last: &[u32]| {
+            let (mut heads, mut short) = (Vec::new(), Vec::new());
+            for (staff, measure, values) in [(0, 0, &[8][..]), (1, 0, &[8]), (0, 1, &[4, 4, 4]), (1, 1, last)] {
+                let note = |(k, &value): (usize, &u32)| {
+                    let mut own = event(Some(StemDirection::Up), value, 0);
+                    (own.x, own.heads) = (k as f32, vec![heads.len()]);
+                    if (staff, measure, k) == (0, 1, 1) {
+                        let (value, dots, cost) = (8, 0, 1);
+                        own.alternatives = vec![Change::note(Alternative { value, dots, cost })];
+                    }
+                    heads.push(NoteHead { value, ..head.clone() });
+                    own
+                };
+                let all = values.iter().enumerate().map(note).collect();
+                short.push(ShortMeasure { staff, measure, all });
+            }
+            let sections = Sections {
+                short: &short,
+                systems: &systems,
+                barlines: bars.as_flattened(),
+            };
+            let found = sections.complete_pickups(&|_| Some(LENGTH), &mut heads, &mut []);
+            let mut checks: Vec<MeasureCheck> = short.iter().map(ShortMeasure::check).collect();
+            sections.compare_staves(&mut checks, &|_| Some(LENGTH));
+            let fits: Vec<Fit> = found.iter().map(|f| f.2).collect();
+            (heads[3].value, fits, checks[3].fit)
+        };
+        let short = Fit::Partial;
+        assert_eq!(read(&[8, 8, 8, 4]), (8, vec![Fit::Corrected, short], short));
+        // No staff completes the pickup.
+        assert_eq!(read(&[8, 8, 8]), (4, vec![], short));
+    }
+
+    #[test]
+    fn staves_of_a_short_measure_agree() {
+        let measure = |staff: usize, values: &[u32]| ShortMeasure {
+            staff,
+            measure: 0,
+            all: values.iter().map(|&v| event(Some(StemDirection::Up), v, 0)).collect(),
+        };
+        let systems = [System {
+            staves: 0..2,
+            parts: vec![Range { start: 0, end: 2 }],
+        }];
+        let fit = |a: &[u32], b: &[u32]| {
+            let short = [measure(0, a), measure(1, b)];
+            let sections = Sections {
+                short: &short,
+                systems: &systems,
+                barlines: &[],
+            };
+            let mut checks: Vec<MeasureCheck> = short.iter().map(ShortMeasure::check).collect();
+            sections.compare_staves(&mut checks, &|_| Some(WHOLE));
+            checks[0].fit
+        };
+        assert_eq!(fit(&[4], &[8, 8]), Fit::Partial);
+        assert_eq!(fit(&[4], &[8]), Fit::Wrong);
+        // A measure with a full voice is not short.
+        assert_eq!(fit(&[1], &[8]), Fit::Partial);
     }
 
     #[test]
