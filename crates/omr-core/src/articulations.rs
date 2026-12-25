@@ -50,6 +50,8 @@ impl Articulation {
 
 /// Largest distance between the centers of a mark and its note sideways, in staff spacings.
 const BESIDE: f32 = 0.55;
+/// The same for accents, relative to their width. In old prints they are as wide as two heads.
+const BESIDE_ACCENT: f32 = 0.35;
 /// The same for dots, which stand very close to the head.
 const BESIDE_DOT: f32 = 0.35;
 /// Dots inside of the staff are at least this far from the lines, in steps.
@@ -104,7 +106,7 @@ pub(crate) fn detect_articulations(views: &[CleanStaff], heads: &[NoteHead], kno
         let s = view.spacing;
         let all = all_components(view);
         let own: Vec<&NoteHead> = heads.iter().filter(|h| h.staff == i).collect();
-        let marks = marks(view, &with_torn_accents(all, s), i, &own, known);
+        let marks = marks(view, &with_torn_accents(all, s, known.old), i, &own, known);
         let mut used = vec![false; marks.len()];
         for place in places(view, i, heads, &known.rests) {
             for above in [true, false] {
@@ -149,12 +151,12 @@ pub(crate) fn detect_articulations(views: &[CleanStaff], heads: &[NoteHead], kno
 }
 
 /// A staff line can cut a small piece off the open end of an accent.
-fn with_torn_accents(mut all: Vec<Component>, s: f32) -> Vec<Component> {
+fn with_torn_accents(mut all: Vec<Component>, s: f32, old: bool) -> Vec<Component> {
     const MAX_GAP: f32 = 0.15;
     let is_piece = |o: &Component| o.width() < 0.8 * s && o.height() < 0.4 * s;
     let torn = |c: &Component| {
         let size = (1.0..2.5).contains(&(c.width() / s)) && (0.5..1.35).contains(&(c.height() / s));
-        size && c.filled() <= 0.62 && kind(c, s).is_none()
+        size && c.filled() <= 0.62 && kind(c, s, old).is_none()
     };
     let mut found: Vec<(usize, usize, Component)> = Vec::new();
     for (i, c) in all.iter().enumerate().filter(|(_, c)| torn(c)) {
@@ -165,7 +167,7 @@ fn with_torn_accents(mut all: Vec<Component>, s: f32) -> Vec<Component> {
                 continue;
             }
             let whole = c.joined(o);
-            if kind(&whole, s).is_some_and(|k| k.0 == ArticulationKind::Accent) {
+            if kind(&whole, s, old).is_some_and(|k| k.0 == ArticulationKind::Accent) {
                 found.push((i, j, whole));
             }
         }
@@ -210,10 +212,10 @@ fn stack(place: &Place, marks: &[Mark], above: bool, s: f32) -> Vec<(usize, f32)
             return false;
         }
         let x = m.center().0;
-        let most = if m.kind == ArticulationKind::Staccato {
-            BESIDE_DOT
-        } else {
-            BESIDE
+        let most = match m.kind {
+            ArticulationKind::Staccato => BESIDE_DOT,
+            ArticulationKind::Accent => BESIDE.max(BESIDE_ACCENT * (m.edges[2] - m.edges[0]) / s),
+            _ => BESIDE,
         };
         let stem = place.tip.filter(|_| toward_stem).map(|t| t.0);
         let near = |to: f32| (x - to).abs() <= most * s;
@@ -332,7 +334,8 @@ fn marks(view: &CleanStaff, all: &[Component], staff: usize, heads: &[&NoteHead]
             if inside.contains(&i) || ragged(c) {
                 None
             } else {
-                kind(c, s).or((known.old && is_heavy_line(c, view)).then_some((ArticulationKind::Tenuto, None)))
+                kind(c, s, known.old)
+                    .or((known.old && is_heavy_line(c, view)).then_some((ArticulationKind::Tenuto, None)))
             }
         })
         .collect();
@@ -370,7 +373,9 @@ fn marks(view: &CleanStaff, all: &[Component], staff: usize, heads: &[&NoteHead]
         };
         // Parts of letters at the edge of the view
         let cut = c.top < 0.2 * s || c.bottom > view.cover.height() as f32 - 0.2 * s;
-        let text = |(j, o): (usize, &Component)| j != i && is_text(c, o, kind, heads, s) && !is_mark(o) && !is_sign(o);
+        let text = |(j, o): (usize, &Component)| {
+            j != i && is_text(c, o, kind, heads, s, known.old) && !is_mark(o) && !is_sign(o)
+        };
         if cut && kind != ArticulationKind::Accent || is_mark(c) || all.iter().enumerate().any(text) {
             continue;
         }
@@ -411,7 +416,7 @@ fn marks(view: &CleanStaff, all: &[Component], staff: usize, heads: &[&NoteHead]
 }
 
 /// Do both belong to a word?
-fn is_text(c: &Component, o: &Component, kind: ArticulationKind, heads: &[&NoteHead], s: f32) -> bool {
+fn is_text(c: &Component, o: &Component, kind: ArticulationKind, heads: &[&NoteHead], s: f32, old: bool) -> bool {
     let gap = (o.left - c.right).max(c.left - o.right);
     let level = (o.top - c.bottom).max(c.top - o.bottom);
     if o.height() < 0.35 * s {
@@ -436,7 +441,7 @@ fn is_text(c: &Component, o: &Component, kind: ArticulationKind, heads: &[&NoteH
     if o.height() > 2.6 * s || !(0.12 * s..widest * s).contains(&o.width()) || heads.iter().any(head) {
         return false;
     }
-    let other = self::kind(o, s).map(|k| k.0);
+    let other = self::kind(o, s, old).map(|k| k.0);
     let same = other == Some(kind);
     let below = below && other.is_none();
     below || !same && gap < 0.7 * s && gap > -0.2 * s && level < 0.1 * s
@@ -468,7 +473,7 @@ fn is_dot_of(c: &Component, arch: &Component) -> bool {
 }
 
 /// Kind, and whether it can only stand above (or below) a note.
-fn kind(c: &Component, s: f32) -> Option<(ArticulationKind, Option<bool>)> {
+fn kind(c: &Component, s: f32, old: bool) -> Option<(ArticulationKind, Option<bool>)> {
     let (w, h) = (c.width() / s, c.height() / s);
     if is_dot(c, s) {
         return Some((ArticulationKind::Staccato, None));
@@ -514,18 +519,23 @@ fn kind(c: &Component, s: f32) -> Option<(ArticulationKind, Option<bool>)> {
     };
     // The right stroke of a marcato sign can be much thicker.
     let open = |y: f32| [0.33, 0.4, 0.5].iter().any(|&x| hollow(x, y));
-    if c.filled() <= 0.7 {
-        if c.filled() <= 0.62
-            && (1.0..2.5).contains(&w)
-            && (0.55..1.35).contains(&h)
+    // The accents of old prints are larger, and their strokes can be so thick that only the open end is white.
+    let (widest, highest, most, white) = if old {
+        (2.9, 1.5, 0.75f32, [0.1, 0.1])
+    } else {
+        (2.5, 1.35, 0.62, [0.1, 0.3])
+    };
+    if c.filled() <= most.max(0.7) {
+        if c.filled() <= most
+            && (1.0..widest).contains(&w)
+            && (0.55..highest).contains(&h)
             && w >= 1.1 * h
-            && hollow(0.1, 0.5)
-            && hollow(0.3, 0.5)
+            && white.iter().all(|&x| hollow(x, 0.5))
             && wedge(across(0.0, 0.2), across(0.45, 0.55), across(0.88, 1.0))
         {
             return Some((ArticulationKind::Accent, None));
         }
-        if (0.6..1.5).contains(&w) && (0.75..1.7).contains(&h) {
+        if c.filled() <= 0.7 && (0.6..1.5).contains(&w) && (0.75..1.7).contains(&h) {
             if open(0.65) && open(0.9) && wedge(along(0.8, 0.99), along(0.45, 0.55), along(0.0, 0.1)) {
                 return Some((ArticulationKind::Marcato, Some(true)));
             }
@@ -630,6 +640,34 @@ mod tests {
     }
 
     #[test]
+    fn accents_of_old_prints_are_wide_and_heavy() {
+        let accent = |width: f32, line: f32| {
+            let (w, h) = (width * 20.0, 22.0f32);
+            let rows = (0..h as usize).flat_map(|y| {
+                let ink = |x: usize| {
+                    let up = (y as f32 + 0.5 - h / 2.0).abs();
+                    let stroke = (h / 2.0 - line / 2.0) * (1.0 - x as f32 / w);
+                    (up - stroke).abs() <= line / 2.0
+                };
+                let edges: Vec<usize> = (0..=w as usize)
+                    .filter(|&x| (x < w as usize && ink(x)) != (x > 0 && ink(x - 1)))
+                    .collect();
+                edges.chunks(2).map(|e| (y, e[0], e[1])).collect::<Vec<_>>()
+            });
+            component(rows.collect())
+        };
+        let accents = [(1.6, 3.0, true), (2.6, 3.0, false), (2.6, 8.0, false)];
+        for (width, line, modern) in accents {
+            let c = accent(width, line);
+            let found = Some((ArticulationKind::Accent, None));
+            assert_eq!(kind(&c, 20.0, true), found, "{width} spacings, {line} pixels");
+            assert_eq!(kind(&c, 20.0, false), found.filter(|_| modern));
+        }
+        // Black throughout
+        assert_eq!(kind(&accent(2.6, 22.0), 20.0, true), None);
+    }
+
+    #[test]
     fn arches_of_all_sizes() {
         let s = 20.0;
         for width in [1.8, 2.4, 3.3, 4.0] {
@@ -652,5 +690,34 @@ mod tests {
         assert!(!is_dot_of(&block(5, 5), &arch));
         assert!(!is_dot_of(&block(30, 30), &arch));
         assert!(!is_dot_of(&block(20, 9), &arch));
+    }
+
+    #[test]
+    fn dots_stand_between_the_lines() {
+        use crate::{detect_durations, detect_heads, drawing::Drawing};
+        let mut page = Drawing::staff();
+        // The dot of the first note is in a space, the one of the second note on a line.
+        for (x, dot) in [(300.0, -1), (600.0, -2)] {
+            page.head(x, 2, 1.0);
+            page.stem(x, 2, 1.0, page.y(9));
+            page.line((x, page.y(dot)), (x, page.y(dot)), 8.0);
+        }
+        let (views, mut known) = (page.views(), Known::default());
+        let mut heads = detect_heads(&views, &known);
+        detect_durations(&views, &mut known, &mut heads);
+        let found = detect_articulations(&views, &heads, &known);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].kind == ArticulationKind::Staccato && (found[0].x - 300.0).abs() < 3.0);
+    }
+
+    #[test]
+    fn dot_of_an_i() {
+        let block = |left: usize, top: usize, width: usize, height: usize| {
+            component((top..top + height).map(|y| (y, left, left + width)).collect())
+        };
+        let (dot, staccato) = (block(130, 100, 8, 8), ArticulationKind::Staccato);
+        // Below it, there are letters that touch each other, or something farther away.
+        assert!(is_text(&dot, &block(100, 113, 80, 20), staccato, &[], 20.0, false));
+        assert!(!is_text(&dot, &block(100, 125, 80, 20), staccato, &[], 20.0, false));
     }
 }

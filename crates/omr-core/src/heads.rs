@@ -905,6 +905,7 @@ impl<'a> StaffFinder<'a> {
             black(h) && (h.x - w.x).abs() < 0.8 * self.s && (h.y - w.y).abs() < 3.0 * self.s
         };
         if known.old {
+            self.halves_with_short_stem(&mut found);
             // A head that fits badly on the stem of its chord looks like a whole note.
             let halves: Vec<NoteHead> = found.iter().filter(|h| h.tip.is_some() && !black(h)).cloned().collect();
             for w in found.iter_mut().filter(|w| w.stem.is_none()) {
@@ -1518,6 +1519,90 @@ impl<'a> StaffFinder<'a> {
         if let Some(y) = ends.max_by(|a, b| (a - head.y).abs().total_cmp(&(b - head.y).abs())) {
             head.tip = Some((x, y));
         }
+    }
+
+    /// Whole notes with a stem: in old prints, those of the lower voice can be so short and thick that they are not found as
+    /// strokes, and beside the heads of a chord they look like the sides of whole notes.
+    fn halves_with_short_stem(&self, found: &mut [NoteHead]) {
+        let all = found.to_vec();
+        for h in found.iter_mut().filter(|h| h.stem.is_none() && h.size == 1.0) {
+            let directions = [StemDirection::Down, StemDirection::Up];
+            let Some((direction, tip)) = directions.into_iter().find_map(|d| {
+                let sign = if d == StemDirection::Up { -1.0 } else { 1.0 };
+                // The rims of the next one, or a stem that has its own head
+                let other = |o: &NoteHead| {
+                    let next = (o.x - h.x).abs() < 1.3 * self.s && (0.1..2.6).contains(&(sign * (o.y - h.y) / self.s));
+                    next || o.tip.is_some_and(|t| {
+                        let within = (o.y.min(t.1)..o.y.max(t.1)).contains(&(h.y + sign * self.s));
+                        within && (t.0 - h.x).abs() < 1.3 * self.s
+                    })
+                };
+                let tip = self
+                    .short_stem((h.x, h.y), d, 0.6..1.35)
+                    .filter(|_| !all.iter().any(other));
+                tip.map(|t| (d, t))
+            }) else {
+                continue;
+            };
+            (h.stem, h.tip) = (Some(direction), Some(tip));
+            h.kind = vec![Candidate {
+                value: HeadKind::Hollow,
+                p: 1.0,
+            }];
+        }
+    }
+
+    /// Free end of the stroke that begins at the side of a hollow head and stands alone beyond it. `near`: distance from the
+    /// center of the head in which it has to be visible.
+    fn short_stem(
+        &self,
+        (x, y): (f32, f32),
+        direction: StemDirection,
+        near: std::ops::Range<f32>,
+    ) -> Option<(f32, f32)> {
+        const LONGEST: f32 = 4.0;
+        const MAX_WIDTH: f32 = 0.5;
+        const MIN_DARK: f32 = 0.85;
+        const MAX_GAP: f32 = 0.35;
+        let (s, cover) = (self.s, &self.staff.cover);
+        let sign = if direction == StemDirection::Up { -1.0 } else { 1.0 };
+        let row = |d: f32| {
+            let y = (y + sign * d * s).max(0.0) as usize;
+            (y < cover.height() && cover.known(y)).then_some(y)
+        };
+        let dark = |x: f32, y: usize| x >= 0.0 && (x as usize) < cover.width() && cover.at(x as usize, y) >= 0.5;
+        // A narrow run of ink in this row
+        let stroke = |x: f32, y: usize| {
+            let reach = 1..=(MAX_WIDTH * s) as i32 + 1;
+            let side = |k: f32| reach.clone().find(|&d| !dark(x + k * d as f32, y));
+            let width = side(-1.0).zip(side(1.0)).map(|(a, b)| (a + b - 1) as f32);
+            dark(x, y) && width.is_some_and(|w| w <= MAX_WIDTH * s)
+        };
+        let distances = |from: f32| (0..).map(move |i| from + i as f32 / s);
+        let rows: Vec<usize> = distances(near.start)
+            .take_while(|&d| d < near.end)
+            .filter_map(row)
+            .collect();
+        if (rows.len() as f32) < 0.4 * s {
+            return None;
+        }
+        let columns = (0..=(0.7 * s) as i32).map(|d| x - sign * (0.45 * s + d as f32));
+        let share = |x: f32| rows.iter().filter(|&&y| stroke(x, y)).count() as f32 / rows.len() as f32;
+        let best = columns.map(|x| (share(x), x)).max_by(|a, b| a.0.total_cmp(&b.0));
+        let (_, x) = best.filter(|b| b.0 >= MIN_DARK)?;
+        let (mut end, mut gap) = (y, 0.0);
+        for d in distances(near.start).take_while(|&d| d < LONGEST) {
+            let Some(y) = row(d) else { continue };
+            if (-2..=2).any(|k| stroke(x + k as f32, y)) {
+                (end, gap) = (y as f32, 0.0);
+            } else {
+                gap += 1.0;
+            }
+            if gap > MAX_GAP * s {
+                break;
+            }
+        }
+        Some((x, end))
     }
 
     /// Does the stem of the first head go on to the second one?
@@ -2520,6 +2605,15 @@ impl<'a> StaffFinder<'a> {
         let all = found.clone();
         for h in found.iter_mut() {
             let below = h.tip.is_some_and(|t| t.1 > self.staff.step_y(-7));
+            if hollow(h) && h.stem == Some(StemDirection::Down) && h.step <= -5 && below && length(h) < LONG {
+                let other = |o: &NoteHead| o.stem == Some(StemDirection::Up) && (o.x - h.x).abs() < 1.3 * s;
+                // It can be broken where it leaves the ledger line.
+                let stem = self.short_stem((h.x, h.y), StemDirection::Up, 1.0..2.4);
+                if let Some(tip) = stem.filter(|t| h.y - t.1 >= SHORT * s && !all.iter().any(other)) {
+                    (h.stem, h.tip) = (Some(StemDirection::Up), Some(tip));
+                }
+                continue;
+            }
             if hollow(h) || h.stem != Some(StemDirection::Down) || h.step > -5 || !below || length(h) >= SHORT {
                 continue;
             }
@@ -5083,5 +5177,53 @@ mod tests {
         page.stem(706.0, 4, 1.0, page.y(-3));
         let (up, down) = (StemDirection::Up, StemDirection::Down);
         assert_eq!(notes(&page, 650.0..750.0), [(11, 4, up), (6, 4, up), (4, 2, down)]);
+    }
+
+    /// The heads of an old print
+    fn old_heads(page: &Drawing) -> Vec<NoteHead> {
+        let known = Known {
+            old: true,
+            ..Known::default()
+        };
+        detect_heads(&page.views(), &known)
+    }
+
+    #[test]
+    fn short_thick_stem_of_a_half_note() {
+        let mut page = Drawing::staff();
+        for x in [300.0, 500.0] {
+            page.hollow_head(x, -1);
+        }
+        page.line((291.0, page.y(-1)), (291.0, page.y(-5)), 7.0);
+        let (views, known) = (page.views(), Known::default());
+        let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+        let whole = |x: f32| {
+            let (x, y) = views[0].geometry.from_page(x, page.y(-1));
+            let hit = Hit {
+                x,
+                y,
+                step: -1,
+                score: 1.0,
+            };
+            let mut head = finder.note(&hit, &finder.normal, None);
+            without_stem(&mut head);
+            head
+        };
+        let mut found = [whole(300.0), whole(500.0)];
+        finder.halves_with_short_stem(&mut found);
+        assert!(found[0].stem == Some(StemDirection::Down) && found[0].kind[0].value == HeadKind::Hollow);
+        assert!(found[1].stem.is_none());
+    }
+
+    #[test]
+    fn letter_below_a_half_note_is_no_stem() {
+        let mut page = Drawing::staff();
+        page.hollow_head(700.0, -6);
+        // The stem has a gap above the ledger line. Below the head, there is the i of a word.
+        page.line((711.0, page.y(-6)), (711.0, page.y(-6) - 13.0), 3.0);
+        page.line((711.0, page.y(-6) - 18.0), (711.0, page.y(0) + 1.0), 3.0);
+        page.line((689.0, page.y(-6)), (689.0, page.y(-6) + 45.0), 4.0);
+        let stems: Vec<_> = old_heads(&page).iter().map(|h| (h.step, h.stem)).collect();
+        assert_eq!(stems, [(-6, Some(StemDirection::Up))]);
     }
 }
