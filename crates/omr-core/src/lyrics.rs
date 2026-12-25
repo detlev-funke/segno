@@ -227,23 +227,33 @@ impl Strip {
         let first = self.pieces.len() as u32 + 1;
         let covered = std::mem::take(&mut self.covered).into_iter().map(|c| (c, false));
         let touching = std::mem::take(&mut self.touching).into_iter().map(|c| (c, true));
-        for ((mut p, area), cut) in covered.chain(touching).collect::<Vec<_>>() {
-            let beside = |o: &Piece, b: f32| {
-                let gap = o.x0.max(p.x0) as f32 - o.x1.min(p.x1) as f32;
-                on(o, b) && (0.0..NEAR * x).contains(&gap)
-            };
-            let found = p.y0 > 0
-                && p.width() < 1.8 * x
-                && baselines
-                    .iter()
-                    .any(|&b| (on(&p, b) || hangs(&p, b)) && self.pieces.iter().any(|o| beside(o, b)));
-            if found {
+        let mut open: Vec<_> = covered.chain(touching).collect();
+        // A letter that was found again can be the one beside another.
+        loop {
+            let count = open.len();
+            for ((mut p, area), cut) in std::mem::take(&mut open) {
+                let beside = |o: &Piece, b: f32| {
+                    let gap = o.x0.max(p.x0) as f32 - o.x1.min(p.x1) as f32;
+                    (on(o, b) || hangs(o, b)) && (0.0..NEAR * x).contains(&gap)
+                };
+                let found = p.y0 > 0
+                    && p.width() < 1.8 * x
+                    && baselines
+                        .iter()
+                        .any(|&b| (on(&p, b) || hangs(&p, b)) && self.pieces.iter().any(|o| beside(o, b)));
+                if !found {
+                    open.push(((p, area), cut));
+                    continue;
+                }
                 p.id = self.pieces.len() as u32 + 1;
                 if cut {
                     self.cut.push(p.id);
                 }
                 area.iter().for_each(|&i| self.owner[i] = p.id);
                 self.pieces.push(p);
+            }
+            if open.len() == count {
+                break;
             }
         }
         self.add_edges(first);
@@ -604,10 +614,24 @@ impl Chunk {
     }
 
     /// Do its letters explain hardly any ink compared with the `usual` share? Then the text is no reading, for example at the
-    /// name of an instrument in another font. Of one or two letters, this says little.
+    /// name of an instrument in another font. Of one or two letters, this says little, but they explain something.
     fn is_guess(&self, usual: f32) -> bool {
         const MIN_SHARE: f32 = 0.27;
-        !self.hyphen && self.text.chars().count() > 2 && self.score < MIN_SHARE * usual
+        let least = if self.text.chars().count() > 2 {
+            MIN_SHARE * usual
+        } else {
+            0.0
+        };
+        !self.hyphen && self.score < least
+    }
+
+    /// Is it hardly readable ink below the clef or in front of it, like braces and the lines of brackets? `left`: where the
+    /// staff begins, `s`: its spacing.
+    fn is_margin(&self, left: f32, s: f32) -> bool {
+        const CLEF: f32 = 2.2;
+        const READ: f32 = 0.5;
+        let sign = self.text.chars().filter(|c| c.is_alphabetic()).count() < 2;
+        sign && self.sure < READ && (self.x0 + self.x1) / 2.0 < left + CLEF * s
     }
 
     /// Writes the mark that its shape tells behind the letters.
@@ -637,19 +661,40 @@ impl Chunk {
         self.hits = hits;
     }
 
-    /// Does a small high piece stand alone behind the letters? Its ink is too little to be worth a letter.
-    fn ends_with_apostrophe(&self, strip: &Strip, baseline: f32, x: f32) -> bool {
+    /// Writes an apostrophe where a small high piece stands alone before, between or behind the letters. Its ink is too
+    /// little to be worth a letter. `known`: is it a word or a syllable?
+    fn add_apostrophe(&mut self, strip: &Strip, baseline: f32, x: f32, known: impl Fn(&str) -> bool) {
         let pieces = || self.pieces.iter().map(|&i| &strip.pieces[i as usize - 1]);
-        let Some(last) = pieces().max_by_key(|p| p.x1) else {
-            return false;
+        let alone = |p: &Piece| pieces().all(|o| o.id == p.id || o.x1 <= p.x0 + 1 || p.x1 <= o.x0 + 1);
+        let high = |p: &&Piece| {
+            let (top, bottom) = (baseline - p.y0 as f32, baseline - p.y1 as f32);
+            (1.1 * x..1.8 * x).contains(&top)
+                && bottom > 0.6 * x
+                && p.height() > 0.35 * x
+                && p.width() < 0.6 * x
+                && alone(p)
         };
-        let alone = pieces().all(|p| p.id == last.id || p.x1 <= last.x0 + 1);
-        let (top, bottom) = (baseline - last.y0 as f32, baseline - last.y1 as f32);
-        alone
-            && (1.1 * x..1.8 * x).contains(&top)
-            && bottom > 0.6 * x
-            && last.height() > 0.35 * x
-            && last.width() < 0.6 * x
+        let all: Vec<&Piece> = pieces().filter(high).collect();
+        // Two of them are quotation marks.
+        let (&[mark], false) = (all.as_slice(), self.text.contains('’')) else {
+            return;
+        };
+        if pieces().all(|p| p.x1 <= mark.x0 + 1 || p.id == mark.id) {
+            if self.text.ends_with(char::is_alphabetic) {
+                self.text.push('’');
+            }
+        } else if pieces().all(|p| p.x0 + 1 >= mark.x1 || p.id == mark.id) {
+            // Specks stand beside whole words.
+            if self.text.starts_with(char::is_alphabetic) && !is_word(&bare(&self.text).to_lowercase()) {
+                self.text.insert(0, '’');
+            }
+        } else {
+            // Between two letters, only if that makes a word
+            let with = |(i, _): (usize, char)| format!("{}’{}", &self.text[..i], &self.text[i..]);
+            if let Some(text) = self.text.char_indices().skip(1).map(with).find(|t| known(t)) {
+                self.text = text;
+            }
+        }
     }
 }
 
@@ -787,15 +832,23 @@ pub(crate) fn read_text(
     name_strokes(&strips, &mut rows, &sung.below, 0.7 * x, s);
     for r in &mut rows {
         for c in &mut r.chunks {
-            if c.text.ends_with(char::is_alphabetic) && c.ends_with_apostrophe(&strips[r.strip], r.baseline, x) {
-                c.text.push('’');
-            }
+            c.add_apostrophe(&strips[r.strip], r.baseline, x, |t| {
+                is_known(&t.replace('’', "'").to_lowercase())
+            });
         }
     }
     for c in rows.iter_mut().flat_map(|r| &mut r.chunks) {
         c.add_mark();
     }
     rows.retain(|r| !r.is_direction());
+    for r in &mut rows {
+        let view = &views[strips[r.strip].staff];
+        let left = view
+            .geometry
+            .from_page(view.staff.x0, view.staff.center_y(view.staff.x0))
+            .0;
+        r.chunks.retain(|c| !c.is_margin(left, s));
+    }
     for r in &mut rows {
         r.chunks
             .retain(|c| c.hyphen || c.text.chars().count() < 3 || c.has_letters());
@@ -851,7 +904,7 @@ pub(crate) fn read_text(
             let elsewhere = !sung_here && (closer || count(&places) < count(&near));
             let to_next = |mut range: Range<usize>| {
                 // The number of the verse or of the measure
-                range.start += usize::from(range.start == 0 && near[0].is_none() && is_label(words[0]));
+                range.start += if range.start == 0 { labels(&words, &near) } else { 0 };
                 let spots = words[range.clone()].iter().zip(&ends[range]);
                 let words = spots.filter(|(c, _)| !c.is_guess(typical)).map(|(c, e)| Word {
                     x0: e.0,
@@ -890,7 +943,7 @@ pub(crate) fn read_text(
             continue;
         }
         // The number of the verse, also in brackets
-        let number = usize::from(places[0].is_none() && is_label(words[0]));
+        let number = labels(&words, &places);
         let words = words[number..].iter().filter(|c| !c.is_guess(typical));
         let words = joined(words.map(word).collect(), 0.7 * x);
         if !words.is_empty() {
@@ -913,8 +966,14 @@ pub(crate) fn read_text(
     Text { x_height: x, lines }
 }
 
-fn is_label(first: &Chunk) -> bool {
-    first.text.ends_with(')') || first.text.chars().count() <= 3
+/// How many of the first words are only the number of the verse or several ones, as in "1.-3.". `places`: their notes.
+fn labels(words: &[&Chunk], places: &[Option<usize>]) -> usize {
+    let label = |(i, (c, place)): &(usize, (&&Chunk, &Option<usize>))| {
+        let letters = c.text.chars().filter(|c| c.is_alphabetic()).count();
+        let short = c.text.ends_with(')') || c.text.chars().count() <= 3;
+        place.is_none() && short && (*i == 0 || letters < 2 && !c.hyphen)
+    };
+    words.iter().zip(places).enumerate().take_while(label).count()
 }
 
 /// The words of a line that belong to the staff above it and to the one below it, if one sings while the other rests.
@@ -954,6 +1013,8 @@ pub(crate) fn is_vowel(c: char) -> bool {
 
 /// Adds single consonants to the syllable that they were torn from, and removes them if there is none.
 fn joined(words: Vec<Word>, near: f32) -> Vec<Word> {
+    /// Confidence of a single letter that is a syllable
+    const NAMED: f32 = 0.7;
     let torn = |w: &Word| {
         let short = w.text.chars().filter(|c| c.is_alphabetic()).count() <= 2;
         let single = w.text.trim_matches(|c: char| !c.is_alphabetic()) == "i";
@@ -972,7 +1033,13 @@ fn joined(words: Vec<Word>, near: f32) -> Vec<Word> {
             _ => out.push(w),
         }
     }
-    out.retain(|w| !torn(w));
+    // A single letter with a hyphen is sung by its name, as in "X-mas".
+    let named = |w: &Word| {
+        let mut letters = bare(&w.text).chars();
+        let single = letters.next().is_some_and(char::is_uppercase) && letters.next().is_none();
+        single && w.hyphen && w.score >= NAMED
+    };
+    out.retain(|w| !torn(w) || named(w));
     out
 }
 
@@ -1220,7 +1287,10 @@ impl Row {
             unis ";
         let word = |c: &Chunk| c.text.trim_matches(|c: char| !c.is_alphabetic()).to_lowercase();
         // They are often printed in italics, where some letters look like others.
-        let plain = |word: &str| word.replace(['l', 't', 'f', 'j'], "i").replace(['e', 'a', 'c'], "o");
+        let plain = |word: &str| {
+            word.replace(['l', 't', 'f', 'j'], "i")
+                .replace(['e', 'a', 'c', 'p'], "o")
+        };
         let shape = |word: &str| {
             let parts = word
                 .replace("cl", "d")
@@ -1242,9 +1312,16 @@ impl Row {
         // As in "to Coda (p. 12)"
         let page = |c: &[Chunk]| {
             matches!(c[0].text.to_lowercase().as_str(), "p." | "(p.")
-                && c[1].text.starts_with(|c: char| c.is_ascii_digit())
+                && c[1].text.contains(|c: char| c.is_ascii_digit())
         };
-        let whole: String = self.words().map(word).collect();
+        // As in "Slowly (dictated)"
+        let mut inside = false;
+        let outside = |c: &&Chunk| {
+            let bracket = inside || c.text.starts_with('(');
+            inside = bracket && !c.text.contains(')');
+            !bracket
+        };
+        let whole: String = self.words().filter(outside).map(word).collect();
         if self.chunks.windows(2).any(page) || whole == "slowly" {
             return true;
         }
@@ -1555,8 +1632,9 @@ fn joined_mark(strip: &Strip, p: &Piece, baseline: f32, x: f32) -> Option<char> 
 
 /// Splits a text line at its gaps and hyphens.
 fn chunks(strip: &Strip, baseline: f32, x: f32, gap: f32, events: &[Sung], s: f32) -> Vec<Chunk> {
-    /// From the end of a word to that of its mark, in x-heights
+    /// From the end of a word to that of its mark, in x-heights. The space in front of a "!" can be wide.
     const MARK_BEHIND: f32 = 1.4;
+    const STROKE_BEHIND: f32 = 2.1;
     /// Smallest gap if the words belong to different notes, in x-heights, and how close they have to be to these, in staff spacings.
     const SMALL_GAP: f32 = 0.22;
     const NEAR: f32 = 0.6;
@@ -1618,7 +1696,10 @@ fn chunks(strip: &Strip, baseline: f32, x: f32, gap: f32, events: &[Sung], s: f3
             // Old prints have a space in front of it.
             Some(last) if pieces.is_empty() => {
                 let end = last.pieces.iter().map(|p| p.x1).max().unwrap_or(0) as f32;
-                let near = mark.is_some_and(|(_, x1)| x1 - end < MARK_BEHIND * x);
+                let near = mark.is_some_and(|(mark, x1)| {
+                    let most = if mark == '!' { STROKE_BEHIND } else { MARK_BEHIND };
+                    x1 - end < most * x
+                });
                 if near && last.mark.is_none() && !last.hyphen {
                     last.mark = mark;
                 }
@@ -1706,18 +1787,105 @@ mod tests {
     }
 
     #[test]
-    fn apostrophe_is_a_small_high_piece_behind_the_letters() {
-        let ends = |edges: &[(i32, i32)]| {
+    fn apostrophe_is_a_small_high_piece_beside_the_letters() {
+        let read = |text: &str, edges: &[(i32, i32)]| {
             let strip = strip(edges);
-            let mut chunk = chunk("", 0.0, strip.width as f32);
+            let mut chunk = chunk(text, 0.0, strip.width as f32);
             chunk.pieces = strip.pieces.iter().map(|p| p.id).collect();
-            chunk.ends_with_apostrophe(&strip, 50.0, 21.0)
+            chunk.add_apostrophe(&strip, 50.0, 21.0, |t| t == "it’s");
+            chunk.text
         };
-        assert!(ends(&[(21, 0), (21, 0), (30, 18)]));
+        let (letter, tall, mark) = ((21, 0), (30, 0), (30, 18));
+        assert_eq!(read("an", &[letter, letter, mark]), "an’");
+        assert_eq!(read("Tis", &[mark, tall, tall, letter]), "’Tis");
+        assert_eq!(read("its", &[tall, tall, mark, letter]), "it’s");
+        // That makes no word.
+        assert_eq!(read("ins", &[tall, letter, mark, letter]), "ins");
+        // Quotation marks, and an apostrophe that was read
+        assert_eq!(read("Tis", &[mark, mark, tall, tall, letter]), "Tis");
+        assert_eq!(read("’Tis", &[mark, tall, tall, letter]), "’Tis");
+        // A speck beside a whole word
+        assert_eq!(read("the", &[mark, tall, tall, letter]), "the");
         // A letter, a comma and a hyphen
-        assert!(!ends(&[(21, 0), (21, 0)]));
-        assert!(!ends(&[(21, 0), (4, -6)]));
-        assert!(!ends(&[(21, 0), (12, 8)]));
+        assert_eq!(read("an", &[letter, letter]), "an");
+        assert_eq!(read("an", &[letter, letter, (4, -6)]), "an");
+        assert_eq!(read("an", &[letter, letter, (12, 8)]), "an");
+    }
+
+    #[test]
+    fn a_single_capital_with_a_hyphen_is_a_syllable() {
+        let left = |text: &str, hyphen: bool, score: f32| {
+            let word = |text: &str, x0: f32, hyphen: bool, score: f32| Word {
+                x0,
+                x1: x0 + 20.0,
+                text: text.to_string(),
+                score,
+                hyphen,
+            };
+            let words = vec![word(text, 0.0, hyphen, score), word("mas", 60.0, false, 0.9)];
+            joined(words, 10.0).len()
+        };
+        assert_eq!(left("X", true, 0.9), 2);
+        // A stray sign, a torn letter and one that is hardly read
+        assert_eq!(left("X", false, 0.9), 1);
+        assert_eq!(left("x", true, 0.9), 1);
+        assert_eq!(left("X", true, 0.4), 1);
+    }
+
+    #[test]
+    fn braces_are_no_words() {
+        let margin = |text: &str, x0: f32, sure: f32| {
+            let c = Chunk {
+                sure,
+                ..chunk(text, x0, x0 + 10.0)
+            };
+            c.is_margin(100.0, 10.0)
+        };
+        assert!(margin("U", 98.0, 0.2) && margin("U", 60.0, 0.2));
+        // A word can begin below the clef.
+        assert!(!margin("A", 98.0, 0.9) && !margin("ret", 98.0, 0.2) && !margin("U", 130.0, 0.2));
+    }
+
+    #[test]
+    fn numbers_of_verses_are_no_words() {
+        let count = |texts: &[&str], places: &[Option<usize>]| {
+            let all: Vec<Chunk> = texts.iter().map(|t| chunk(t, 0.0, 10.0)).collect();
+            labels(&all.iter().collect::<Vec<_>>(), places)
+        };
+        assert_eq!(count(&["i.", "Deck", "the"], &[None, Some(0), Some(1)]), 1);
+        // "1.-3."
+        assert_eq!(count(&["L", "I.", "Whis"], &[None, None, Some(0)]), 2);
+        // Words without a note
+        assert_eq!(count(&["L", "the", "day"], &[None, None, Some(0)]), 1);
+        assert_eq!(count(&["O", "come"], &[Some(0), Some(1)]), 0);
+    }
+
+    #[test]
+    fn a_piano_below_a_choir_accompanies() {
+        let view = |i: usize| Strip {
+            staff: i,
+            ..strip(&[(20, 0)])
+        };
+        let strips: Vec<Strip> = (0..4).map(view).collect();
+        // Words below each of four staves
+        let played = |words: [usize; 4], parts: Vec<Range<usize>>| {
+            let row = |(i, &n): (usize, &usize)| Row {
+                strip: i,
+                baseline: 0.0,
+                chunks: vec![chunk("la", 0.0, 10.0); n],
+            };
+            let rows: Vec<Row> = words.iter().enumerate().map(row).collect();
+            let found = accompaniment(&rows, &strips, &[System { staves: 0..4, parts }]);
+            found.into_iter().collect::<Vec<_>>()
+        };
+        let piano = || vec![0..1, 1..2, 2..4];
+        assert_eq!(played([5, 5, 2, 0], piano()), [(2, true)]);
+        // Without a brace, only if nothing stands below the lowest staff
+        let alone = || vec![0..1, 1..2, 2..3, 3..4];
+        assert_eq!(played([5, 5, 2, 0], alone()), [(2, false)]);
+        assert_eq!(played([5, 5, 2, 5], alone()), []);
+        // Nobody else sings.
+        assert_eq!(played([2, 0, 5, 0], piano()), []);
     }
 
     #[test]
@@ -1743,7 +1911,11 @@ mod tests {
         assert!(is_direction(&["alim."], false));
         assert!(is_direction(&["allargando"], false));
         assert!(is_direction(&["cut", "to", "(p.", "12)"], false));
+        assert!(is_direction(&["cut", "to", "(p.", "Z7):"], false));
         assert!(is_direction(&["Sw.", "roll."], false));
+        assert!(is_direction(&["mit.", "o", "temoo."], false));
+        assert!(is_direction(&["Slow", "ly", "(dictated)"], false));
+        assert!(!is_direction(&["Slow", "ly", "falls"], true));
         assert!(!is_direction(&["they", "roll."], false));
         assert!(!is_direction(&["la", "la", "la"], false));
         // "in tem-po-re"
@@ -1873,6 +2045,22 @@ mod tests {
     }
 
     #[test]
+    fn covered_letters_come_back_one_after_another() {
+        let mut strip = drawn(&[(30..40, 30..50)]);
+        let letter = |x0: usize| Piece {
+            x0,
+            x1: x0 + 10,
+            ..strip.pieces[0]
+        };
+        // Only the second one stands beside the letter that was found at first.
+        strip.covered = [4, 17].map(|x0| (letter(x0), vec![40 * 400 + x0])).to_vec();
+        strip.uncover(&[50.0], 20.0);
+        let mut found: Vec<usize> = strip.pieces.iter().map(|p| p.x0).collect();
+        found.sort();
+        assert_eq!(found, [4, 17, 30]);
+    }
+
+    #[test]
     fn letters_can_touch_a_line() {
         // A letter with a tail stands beside another one and touches a line below it.
         let (letter, tail, line) = ((200..212, 30..58), (216..228, 30..50), (5..360, 55..58));
@@ -1936,8 +2124,9 @@ mod tests {
         // An "i" and an "l"
         assert_eq!(mark(&[(55..59, 30..50), (55..59, 20..24)]), ("word".to_string(), 2));
         assert_eq!(mark(&[(55..59, 20..50)]), ("word".to_string(), 2));
-        // Far away
-        assert_eq!(read(&[(85..90, 20..42), (85..90, 45..50)]), "word");
+        // Behind a space, and far away
+        assert_eq!(read(&[(75..80, 20..42), (75..80, 45..50)]), "word!");
+        assert_eq!(read(&[(95..100, 20..42), (95..100, 45..50)]), "word");
     }
 
     #[test]
@@ -1949,7 +2138,7 @@ mod tests {
             };
             word.is_guess(0.7)
         };
-        assert!(guess("Lit!", 0.1));
+        assert!(guess("Lit!", 0.1) && guess("I", -0.15));
         // Blurred words fit badly as well, and so do single letters.
         assert!(!guess("Lit!", 0.25) && !guess("Lit!", 0.7) && !guess("a", 0.1));
     }
