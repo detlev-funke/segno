@@ -1,6 +1,8 @@
 //! Reads printed text without ML: a line is explained as a row of letter shapes from free book fonts, so that as little
 //! ink as possible remains unexplained. The shapes adapt to the letters of the page.
 
+use std::sync::LazyLock;
+
 /// Shape of a letter: gray image of its ink, 0..1.
 #[derive(Clone, Debug)]
 pub struct Letter {
@@ -228,6 +230,12 @@ fn class(c: char) -> usize {
 }
 
 impl Language {
+    /// Counting takes longer than reading a line, and many fonts are tried.
+    fn known() -> &'static Language {
+        static KNOWN: LazyLock<Language> = LazyLock::new(Language::new);
+        &KNOWN
+    }
+
     fn new() -> Language {
         /// Share of the pairs of letters that do not occur in the verses.
         const UNKNOWN: f32 = 4.0;
@@ -395,7 +403,7 @@ impl Font {
 
     pub fn new(letters: Vec<Letter>) -> Font {
         let shared = Font::shared(&letters);
-        let language = Language::new();
+        let language = Language::known();
         let known: Vec<(char, usize)> = letters.iter().map(|l| (l.char, class(l.char))).collect();
         let price = |a: Option<usize>, b: Option<usize>| language.price(a.map(|a| known[a]), b.map(|b| known[b]));
         let all = 0..letters.len();
