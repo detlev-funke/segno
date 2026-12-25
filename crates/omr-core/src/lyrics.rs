@@ -9,7 +9,7 @@ use crate::curves::{Curve, CurveKind};
 use crate::dynamics::Dynamic;
 use crate::heads::{Known, NoteHead, StemDirection};
 use crate::letters::{Font, Hit, Line, X_HEIGHT};
-use crate::reading::{is_known, is_word, name_strokes, read_rows, split_words, typical};
+use crate::reading::{is_known, is_word, name_strokes, read_rows, split_words, typical, whole_w};
 use crate::staff::LINES;
 use crate::symbols::{CleanStaff, coverage};
 use crate::systems::System;
@@ -690,12 +690,29 @@ impl Chunk {
             }
         } else {
             // Between two letters, only if that makes a word
-            let with = |(i, _): (usize, char)| format!("{}’{}", &self.text[..i], &self.text[i..]);
-            if let Some(text) = self.text.char_indices().skip(1).map(with).find(|t| known(t)) {
-                self.text = text;
+            let with = |i: usize| format!("{}’{}", &self.text[..i], &self.text[i..]);
+            let share = ((mark.x0 + mark.x1) as f32 / 2.0 - self.x0) / (self.x1 - self.x0);
+            let places = || self.text.char_indices().skip(1).map(|(i, _)| i);
+            // or in front of a shortened word, as in "O’er" and "wir’s"
+            let shortened = places().find(|&i| is_shortened(&self.text, i, share, &known));
+            if let Some(i) = places().find(|&i| known(&with(i))).or(shortened) {
+                self.text = with(i);
             }
         }
     }
+}
+
+/// Can an apostrophe stand before the byte `i` of a word because a letter is left out there? `share`: where it was found
+/// between the beginning (0) and the end (1) of the word.
+fn is_shortened(text: &str, i: usize, share: f32, known: impl Fn(&str) -> bool) -> bool {
+    /// What follows after it in German and English
+    const ENDS: [&str; 10] = ["s", "n", "t", "m", "d", "st", "er", "ll", "re", "ve"];
+    /// The letters differ in width.
+    const NEAR: f32 = 0.17;
+    let word = text.trim_end_matches(|c: char| !c.is_alphabetic());
+    let (before, behind) = (&text[..i], word.get(i..).unwrap_or_default());
+    let place = before.chars().count() as f32 / word.chars().count().max(1) as f32;
+    ENDS.contains(&behind) && (place - share).abs() < NEAR && known(before)
 }
 
 /// Text below the staves, not assigned to any notes yet.
@@ -763,6 +780,15 @@ fn accompaniment(rows: &[Row], strips: &[Strip], systems: &[System]) -> HashMap<
         (lowest && others.clone().any(|o| words(o) >= SUNG)).then_some((i, part))
     };
     (0..strips.len()).filter_map(one).collect()
+}
+
+/// Does a misread word have all letters of a long term in their order, and hardly any others?
+fn has_all_of(term: &str, word: &str) -> bool {
+    const LONG: usize = 9;
+    const OTHERS: usize = 2;
+    let mut letters = word.chars();
+    let (count, all) = (term.chars().count(), word.chars().count());
+    count >= LONG && all <= count + OTHERS && term.chars().all(|t| letters.any(|l| l == t))
 }
 
 /// The word without the marks around it
@@ -868,7 +894,7 @@ pub(crate) fn read_text(
         x0: c.x0,
         x1: c.x1,
         // No syllable begins like that, but a W can look like it.
-        text: c.text.replace("Vv", "W").replace("vv", "w").replace("Vh", "Wh"),
+        text: whole_w(&c.text).replace("vv", "w").replace("Vh", "Wh"),
         score: c.sure,
         hyphen: c.hyphen,
     };
@@ -1297,13 +1323,14 @@ impl Row {
                 .replace("ol", "d")
                 .replace("al", "d")
                 .replace("jo", "p")
+                .replace('ö', "it")
                 .replace('’', "");
             plain(&parts)
         };
         let alike = |t: &str, w: &str| shape(t) == shape(w) || plain(t) == plain(w);
         // An unknown word beside it is part of the direction, as in "Sw. rall.".
         let abbreviated = |c: &Chunk| c.text.ends_with('.') && self.words().any(|c| !c.part && !is_word(&word(c)));
-        let similar = |w: &str| TERMS.split_whitespace().any(|t| alike(t, w));
+        let similar = |w: &str| TERMS.split_whitespace().any(|t| alike(t, w) || has_all_of(t, w));
         let term = |c: &Chunk| {
             let word = word(c);
             word.len() > 2
@@ -1630,6 +1657,31 @@ fn joined_mark(strip: &Strip, p: &Piece, baseline: f32, x: f32) -> Option<char> 
     (rows[thinnest] as f32 <= THIN * least).then_some(mark)
 }
 
+/// Does a word end in front of the piece `next` because its last piece is a comma, even if there is hardly any space behind it?
+fn ends_with_comma(word: &[Piece], next: &Piece, baseline: f32, x: f32) -> bool {
+    let above = |y: usize| (baseline - y as f32) / x;
+    let Some(last) = word.last() else { return false };
+    let comma = (0.05..0.4).contains(&above(last.y0))
+        && (-0.65..-0.12).contains(&above(last.y1))
+        && last.width() < 0.45 * x
+        && last.height() > 0.25 * x;
+    // The tails of letters are below them, and an arm reaches over the comma only a little.
+    let middle = (last.x0 + last.x1) / 2;
+    let free = |o: &Piece| o.x1 <= middle || o.x0 >= last.x1;
+    comma && word.len() > 1 && word[..word.len() - 1].iter().chain([next]).all(free)
+}
+
+/// Is it a hyphen that is hardly longer than high, as in old prints? The dots that show there how long a syllable is held
+/// stand on the baseline, and those of an i are higher.
+fn is_stubby(p: &Piece, baseline: f32, x: f32) -> bool {
+    let middle = (baseline - (p.y0 + p.y1) as f32 / 2.0) / x;
+    let size = 0.25 * x..=0.6 * x;
+    size.contains(&p.height())
+        && size.contains(&p.width())
+        && p.width() > 0.95 * p.height()
+        && (0.33..0.7).contains(&middle)
+}
+
 /// Splits a text line at its gaps and hyphens.
 fn chunks(strip: &Strip, baseline: f32, x: f32, gap: f32, events: &[Sung], s: f32) -> Vec<Chunk> {
     /// From the end of a word to that of its mark, in x-heights. The space in front of a "!" can be wide.
@@ -1643,23 +1695,29 @@ fn chunks(strip: &Strip, baseline: f32, x: f32, gap: f32, events: &[Sung], s: f3
         let middle = baseline - (p.y0 + p.y1) as f32 / 2.0;
         p.height() < 0.4 * x && p.width() > 1.4 * p.height() && (0.2 * x..0.8 * x).contains(&middle)
     };
+    let stubby = |i: usize| {
+        let apart =
+            |o: &Piece| o.x1 as f32 + gap * x < pieces[i].x0 as f32 || o.x0 as f32 > pieces[i].x1 as f32 + gap * x;
+        is_stubby(&pieces[i], baseline, x) && (0..pieces.len()).all(|k| k == i || apart(&pieces[k]))
+    };
+    let hyphens: Vec<bool> = (0..pieces.len()).map(|i| flat(&pieces[i]) || stubby(i)).collect();
     // Lines at the baseline show how long the last syllable is held.
     let extender = |p: &Piece| p.height() < 0.35 * x && p.width() > 1.2 * x;
     let mut groups: Vec<(Vec<Piece>, bool)> = Vec::new();
     let mut end = f32::MIN;
-    for p in pieces {
+    for (p, hyphen) in pieces.into_iter().zip(hyphens) {
         let above = |o: &Piece| o.x0 < p.x1 && p.x0 < o.x1;
-        if flat(&p) || extender(&p) {
+        if hyphen || extender(&p) {
             let covered = groups.last().is_some_and(|g| g.0.iter().any(above));
             if !covered {
-                if let Some(last) = groups.last_mut().filter(|_| flat(&p) && p.width() < 1.6 * x) {
+                if let Some(last) = groups.last_mut().filter(|_| hyphen && p.width() < 1.6 * x) {
                     last.1 = true;
                 }
                 end = f32::MIN;
                 continue;
             }
         }
-        if p.x0 as f32 - end > gap * x {
+        if p.x0 as f32 - end > gap * x || groups.last().is_some_and(|g| ends_with_comma(&g.0, &p, baseline, x)) {
             groups.push((Vec::new(), false));
         }
         end = end.max(p.x1 as f32);
@@ -1812,6 +1870,52 @@ mod tests {
         assert_eq!(read("an", &[letter, letter, (12, 8)]), "an");
     }
 
+    /// A piece at these columns and heights above a baseline at 100
+    fn piece(id: u32, columns: Range<usize>, above: Range<i32>) -> Piece {
+        Piece {
+            x0: columns.start,
+            x1: columns.end,
+            y0: (100 - above.end) as usize,
+            y1: (100 - above.start) as usize,
+            id,
+        }
+    }
+
+    #[test]
+    fn hyphens_can_be_short() {
+        let hyphen = |columns: Range<usize>, above: Range<i32>| is_stubby(&piece(1, columns, above), 100.0, 20.0);
+        assert!(hyphen(50..58, 6..13) && hyphen(50..60, 5..14));
+        // The dots of held notes, those of an i, specks and strokes
+        assert!(!hyphen(50..58, -1..7) && !hyphen(50..57, 24..31));
+        assert!(!hyphen(50..53, 8..11) && !hyphen(50..54, 4..15));
+    }
+
+    #[test]
+    fn commas_end_words() {
+        let end = |last: Piece, next: Piece| {
+            let word = [piece(1, 0..10, 0..20), piece(2, 11..22, 0..20), last];
+            ends_with_comma(&word, &next, 100.0, 20.0)
+        };
+        let letter = || piece(4, 31..42, 0..20);
+        assert!(end(piece(3, 23..29, -7..4), letter()));
+        // A letter, a period, and the tail of a letter
+        assert!(!end(piece(3, 23..29, 0..20), letter()));
+        assert!(!end(piece(3, 23..29, 0..5), letter()));
+        assert!(!end(piece(3, 14..20, -7..4), letter()));
+    }
+
+    #[test]
+    fn apostrophes_stand_for_letters_in_front_of_endings() {
+        let known = |t: &str| ["O", "wir", "geh", "of"].contains(&t);
+        let place = |text: &str, share: f32| (1..text.len()).find(|&i| is_shortened(text, i, share, known));
+        assert_eq!(place("Oer", 0.42), Some(1));
+        assert_eq!(place("wirs,", 0.8), Some(3));
+        assert_eq!(place("gehn", 0.7), Some(3));
+        // Something else, and at another place
+        assert_eq!(place("often", 0.4), None);
+        assert_eq!(place("wirs", 0.3), None);
+    }
+
     #[test]
     fn a_single_capital_with_a_hyphen_is_a_syllable() {
         let left = |text: &str, hyphen: bool, score: f32| {
@@ -1911,6 +2015,8 @@ mod tests {
         assert!(is_direction(&["olim."], false));
         assert!(is_direction(&["alim."], false));
         assert!(is_direction(&["allargando"], false));
+        assert!(is_direction(&["allacrgaundo"], false));
+        assert!(is_direction(&["rö."], false));
         assert!(is_direction(&["cut", "to", "(p.", "12)"], false));
         assert!(is_direction(&["cut", "to", "(p.", "Z7):"], false));
         assert!(is_direction(&["Sw.", "roll."], false));

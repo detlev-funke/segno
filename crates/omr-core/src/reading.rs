@@ -423,9 +423,11 @@ impl Known {
     /// The same for known words with an "I" at the beginning, which has a high price because it looks like an "l".
     const CAPITAL: f32 = 1.8;
     /// Price of r and n in a syllable that is not known
-    const RN: f32 = 0.5;
+    const RN: f32 = 0.9;
     /// Price of a syllable that no word has.
     const IMPOSSIBLE: f32 = 3.0;
+    /// Price of each mark behind another one: the line that shows how long a syllable is held looks like several periods.
+    const MARKS: f32 = 0.8;
 
     fn new() -> Known {
         let mut all: BTreeMap<String, Kind> = BTreeMap::new();
@@ -485,9 +487,12 @@ impl Known {
 
     /// `part`: it has a hyphen, so that it is no word of its own. `last`: it ends a longer word.
     fn bonus(&self, text: &str, (part, last): (bool, bool)) -> f32 {
-        let mark = if text.ends_with(['.', ',']) { Known::MARK } else { 0.0 };
         // An apostrophe can stand for a letter, as in “list’ning” and “ev’ry”.
         let word = text.trim_end_matches(|c| MARKS.contains(c));
+        let mark = match text.len() - word.len() {
+            1 if text.ends_with(['.', ',']) => Known::MARK,
+            count => -Known::MARKS * count.saturating_sub(1) as f32,
+        };
         let shortened = || {
             let rest = word.strip_prefix('’').filter(|r| part && r.chars().count() > 1)?;
             let whole = VOWELS.iter().map(|v| format!("{v}{rest}"));
@@ -498,6 +503,9 @@ impl Known {
         // Such a word begins with no "l".
         let capital = word.len() > 1 && word.starts_with('I') && kind.is_some_and(|k| k.common);
         let more = mark + if capital { Known::CAPITAL } else { 0.0 };
+        // The ends of words stand behind a hyphen in most cases, so that it is more likely an m.
+        let ending = word.contains("rn") && !part && kind.is_some_and(|k| !k.word);
+        let more = more - if ending { Known::RN } else { 0.0 };
         more + match kind {
             // As in "Weih-nacht", or a noun without its capital
             Some(kind) if !kind.usual && !part && kind.common && kind.part => Known::ENDING,
@@ -637,8 +645,9 @@ fn by_height(line: &Line, font: &Font, hits: &[Hit]) -> Option<String> {
 }
 
 /// Letters that look like others together.
-const ALIKE: [(&str, &str); 16] = [
+const ALIKE: [(&str, &str); 17] = [
     ("Vv", "W"),
+    ("Vy", "W"),
     ("vv", "w"),
     ("vy", "w"),
     ("yv", "w"),
@@ -1064,14 +1073,25 @@ fn likeness(a: &Line, b: &Line) -> f32 {
     best / (a.energy() * b.energy()).sqrt().max(0.01)
 }
 
-/// Is it the same word with the two strokes of its "H" read as two letters, like "llark"? That is no doubt about the word.
+/// The text with a W where one was read as a V and another letter: no syllable begins like that.
+pub(crate) fn whole_w(text: &str) -> String {
+    let parts = ["Vv’", "Vy’", "Vv", "Vy"];
+    parts.iter().fold(text.to_string(), |t, p| t.replace(p, "W"))
+}
+
+/// Is it the same word with the two strokes of its "H" read as two letters, like "llark", or with an "m" read as "rn" or an
+/// "I" as "l"? That is no doubt about the word.
 fn is_split(text: &str, word: &str) -> bool {
     let rest = |t: &str, strokes: &[char], count: usize| {
         let mut chars: Vec<char> = t.trim_end_matches(|c| MARKS.contains(c)).chars().collect();
         (chars.len() > count && chars[..count].iter().all(|c| strokes.contains(c))).then(|| chars.split_off(count))
     };
+    let joined = |t: &str| {
+        let t = whole_w(t.trim_end_matches(|c| MARKS.contains(c))).replace("rn", "m");
+        t.strip_prefix('l').map_or(t.clone(), |rest| format!("I{rest}"))
+    };
     let whole = rest(word, &['H'], 1);
-    whole.is_some() && whole == rest(text, &['l', 'I', 'i', 't'], 2)
+    joined(text) == joined(word) || whole.is_some() && whole == rest(text, &['l', 'I', 'i', 't'], 2)
 }
 
 /// What speaks for the chosen text of a syllable.
@@ -1210,6 +1230,10 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
         .filter_map(|i| Some((i, &said[before(i)?], &said[i])))
         .filter(|(_, first, _)| known.contains(first))
         .collect();
+    // The same with syllables that are not known, for the first one of them
+    let words: Vec<(usize, &String, &String)> = (0..chunks.len())
+        .filter_map(|i| Some((before(i)?, &said[before(i)?], &said[i])))
+        .collect();
     // Everything that they can be about as well
     let maybe = |i: usize| {
         let total = |r: &Reading| r.gain + r.bonus;
@@ -1287,6 +1311,10 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
             };
             if before(i).is_some_and(|b| again(&said[b]) || maybe(b).any(|b| known_pair(&b, &text_core)))
                 || behind(i).is_some_and(|b| maybe(b).any(|b| known_pair(&text_core, &b)))
+                || behind(i).is_some_and(|b| {
+                    let mut others = words.iter().filter(|w| w.0 != i);
+                    others.any(|(_, first, second)| **first == text_core && **second == said[b])
+                })
                 || chunks[i].follows.as_ref().is_some_and(|b| known_pair(b, &text_core))
             {
                 total += AGAIN;
@@ -1353,6 +1381,8 @@ mod tests {
     fn strokes_of_an_h_are_no_other_word() {
         assert!(is_split("llark", "Hark!") && is_split("Ilark!", "Hark"));
         assert!(!is_split("Dark", "Hark") && !is_split("lark", "Hark") && !is_split("till", "still"));
+        assert!(is_split("Bohrn", "Bohm!") && is_split("lts", "Its") && !is_split("Bohn", "Bohm"));
+        assert!(is_split("Vv’ind", "Vyind") && is_split("Vvind", "Wind") && whole_w("Vy’ind,") == "Wind,");
     }
 
     #[test]
@@ -1392,6 +1422,13 @@ mod tests {
         assert!(rare.clone().count() > 1000);
         assert!(rare.map(|(text, _)| bonus(text, false)).all(|b| b <= Known::VOCABULARY));
         assert!(bonus("xqz", false) < 0.0);
+    }
+
+    #[test]
+    fn lines_are_no_periods() {
+        let known = Known::new();
+        let bonus = |text: &str| known.bonus(text, (false, false));
+        assert!(bonus("day.") > bonus("day") && bonus("day") > bonus("day..") && bonus("day..") > bonus("day..."));
     }
 
     #[test]

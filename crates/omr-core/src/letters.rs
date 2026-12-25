@@ -456,6 +456,8 @@ impl Font {
         /// More say nothing new.
         const MAX_COUNT: usize = 25;
         let mut samples: Vec<Vec<Vec<f32>>> = vec![Vec::new(); self.letters.len()];
+        // The same ones without the ink of the letters beside them, because some letters mostly stand beside the same others
+        let mut alone = samples.clone();
         // How often each one was read in known words
         let mut known = vec![0; self.letters.len()];
         let mut enough = vec![false; self.letters.len()];
@@ -463,18 +465,31 @@ impl Font {
             if i == sure {
                 enough = samples.iter().map(|s| s.len() >= MIN_SURE).collect();
             }
+            let mut all = vec![0.0f32; line.ink.len()];
+            for h in hits.iter() {
+                add(&mut all, line, &self.letters[h.letter], h.x);
+            }
             for h in hits.iter().filter(|h| h.gain > 0.0 && !enough[h.letter]) {
                 if i < sure {
                     known[h.letter] += 1;
                 }
-                let (l, own) = (&self.letters[h.letter], &mut samples[h.letter]);
-                if own.len() < MAX_COUNT {
+                let l = &self.letters[h.letter];
+                if samples[h.letter].len() < MAX_COUNT {
                     let at = |i: usize| {
                         let y = line.baseline + line.dy - l.top + (i / l.width) as i32;
                         let row = usize::try_from(y).ok().filter(|&y| y < line.height);
-                        row.map_or(0.0, |y| line.ink[y * line.width + h.x + i % l.width])
+                        row.map(|y| y * line.width + h.x + i % l.width)
                     };
-                    own.push((0..l.ink.len()).map(at).collect());
+                    let ink = |i: usize| at(i).map_or(0.0, |k| line.ink[k]);
+                    // Where both have ink, each one gets its share.
+                    let own = |i: usize| {
+                        let shape = l.ink[i].max(0.0);
+                        let beside = at(i).map_or(0.0, |k| (all[k] - l.ink[i]).max(0.0));
+                        let part = if beside > 0.0 { shape / (shape + beside) } else { 1.0 };
+                        ink(i).min(ink(i).max(0.0) * part)
+                    };
+                    samples[h.letter].push((0..l.ink.len()).map(ink).collect());
+                    alone[h.letter].push((0..l.ink.len()).map(own).collect());
                 }
             }
         }
@@ -489,9 +504,10 @@ impl Font {
                 ..l.clone()
             })
         };
-        let medians: Vec<Option<Letter>> = self.letters.iter().zip(&samples).map(median).collect();
+        let whole: Vec<Option<Letter>> = self.letters.iter().zip(&samples).map(median).collect();
+        let medians: Vec<Option<Letter>> = self.letters.iter().zip(&alone).map(median).collect();
         let checked = |built_in: &[Letter]| -> Vec<Option<Letter>> {
-            let wrong = misread(&medians, built_in, &known);
+            let wrong = misread(&whole, built_in, &known);
             let keep = |(m, wrong): (&Option<Letter>, bool)| m.clone().filter(|_| !wrong);
             medians.iter().zip(wrong).map(keep).collect()
         };
@@ -1268,6 +1284,17 @@ fn overlay(line: &Line, letter: &Letter, x: usize, mut f: impl FnMut(usize, usiz
     }
 }
 
+/// Adds the ink of a letter at the column `x` to `ink`, which has the size of the line.
+fn add(ink: &mut [f32], line: &Line, letter: &Letter, x: usize) {
+    let n = letter.width.min(line.width.saturating_sub(x));
+    overlay(line, letter, x, |i, j| {
+        ink[i..i + n]
+            .iter_mut()
+            .zip(&letter.ink[j..j + n])
+            .for_each(|(o, v)| *o += v);
+    });
+}
+
 fn common(ink: &[f32], line: &Line, letter: &Letter, x: usize) -> f32 {
     let mut sum = 0.0;
     let n = letter.width.min(line.width - x);
@@ -1374,10 +1401,19 @@ pub fn mark_behind(line: &Line, font: &Font, word: &[Hit], mark: Option<&Hit>) -
     const PERIOD: f32 = 0.08;
     /// Paper is not quite white.
     const PAPER: f32 = 0.04;
+    /// Largest gap within a mark, in columns, and how much darker its columns are than those of a line
+    const GAP: usize = 2;
+    const LINE: f32 = 1.25;
     let last = word.last()?;
-    let end = last.x + font.letters[last.letter].width - HALO;
-    // It can stand below the arm of the last letter.
-    let begin = mark.map_or(end, |m| end.min(m.x + HALO));
+    let shape = &font.letters[last.letter];
+    let end = last.x + shape.width - HALO;
+    // It can stand below the arm of the last letter, for example of a "y".
+    let empty = |x: &usize| {
+        let mut rows = shape.ink.chunks(shape.width).zip((0..shape.top).rev());
+        rows.all(|(row, up)| up >= 4 || row[*x] < 0.15)
+    };
+    let below_arm = last.x + shape.width - (shape.width / 2..shape.width).rev().take_while(empty).count();
+    let begin = mark.map_or(end.min(below_arm), |m| end.min(m.x + HALO));
     if begin >= line.width {
         return None;
     }
@@ -1387,17 +1423,33 @@ pub fn mark_behind(line: &Line, font: &Font, word: &[Hit], mark: Option<&Hit>) -
         line.faint.get(y * line.width + begin..(y + 1) * line.width)
     };
     let dark = |x: &usize| (base - 4..base + 6).filter_map(row).any(|r| r[*x] > 0.3);
-    let columns: Vec<usize> = (0..line.width - begin).filter(dark).collect();
+    let mut columns: Vec<usize> = (0..line.width - begin).filter(dark).collect();
+    // The line behind long syllables follows after a gap and goes on.
+    let mut stop = line.width - begin;
+    if columns.last() == Some(&(stop - 1))
+        && let Some(i) = columns.windows(2).rposition(|p| p[1] - p[0] > GAP)
+    {
+        columns.truncate(i + 1);
+        stop = stop.min(columns[i] + GAP);
+    }
     // Tails reach a little farther to the left than dots.
     let tail = columns.first().map_or(0, |x| x.saturating_sub(3))..columns.last().map_or(0, |x| x + 2);
     let ink_in = |rows: std::ops::Range<i32>, columns: std::ops::Range<usize>| {
-        let columns = columns.start..columns.end.min(line.width - begin);
+        let columns = columns.start.min(stop)..columns.end.min(stop);
         let rows = rows.filter_map(row).flat_map(|r| &r[columns.clone()]);
         rows.map(|v| (v - PAPER).max(0.0)).sum::<f32>()
     };
     let ink = |rows: std::ops::Range<i32>| ink_in(rows, 0..line.width - begin);
-    // The arms of letters like "r" reach over it.
-    let ink_high = |rows: std::ops::Range<i32>| ink_in(rows, end.saturating_sub(begin)..line.width - begin);
+    // The arms of letters like "r" reach over it, and the pale ends of others stand in front of it.
+    let weight = |x: usize| (x as f32, ink_in(base - 4..base + 1, x..x + 1));
+    let (sum, all) = columns
+        .iter()
+        .map(|&x| weight(x))
+        .fold((0.0, 0.0), |a, w| (a.0 + w.0 * w.1, a.1 + w.1));
+    let above = end
+        .saturating_sub(begin)
+        .max((sum / all.max(0.01) - 0.5).max(0.0) as usize);
+    let ink_high = |rows: std::ops::Range<i32>| ink_in(rows, above..line.width - begin);
     let (high, low, below) = (
         ink_high(base - 12..base - 5),
         ink(base - 4..base + 1),
@@ -1410,9 +1462,14 @@ pub fn mark_behind(line: &Line, font: &Font, word: &[Hit], mark: Option<&Hit>) -
         return None;
     }
     // The line behind long syllables goes on, and it belongs to no word.
-    let last = (base - 4..base + 1).filter_map(|y| row(y)?.last());
-    if last.fold(0.0, |a: f32, v| a.max(*v)) > 0.2 {
-        return None;
+    let height = |x: usize| ink_in(base - 4..base + 1, x..x + 1);
+    let edge = columns.first().copied().unwrap_or(0);
+    if stop == line.width - begin && height(stop - 1) > 0.3 {
+        let line = columns.iter().all(|&x| height(x) < LINE * height(stop - 1));
+        // Other marks than periods reach above or below it.
+        let flat = high < 0.25 * low && below < PERIOD * (low + below);
+        let period = mark.is_some_and(|m| font.letters[m.letter].char == '.');
+        return (period && line && flat).then_some(None);
     }
     let own = |y: i32| {
         line.ink
@@ -1422,10 +1479,13 @@ pub fn mark_behind(line: &Line, font: &Font, word: &[Hit], mark: Option<&Hit>) -
     let share = below / (low + below).max(0.01);
     match low {
         ..NONE if below < NONE => Some(None),
-        MARK.. if mark.is_none() && low < UNREAD => None,
+        // Small ones are darkest in their middle, while the end of a letter gets paler from the beginning.
+        MARK.. if mark.is_none() && low < UNREAD && height(edge) >= height(edge + 1) => None,
         // Dots can be too pale to belong to the word.
         MARK.. if !own && columns.len() as f32 > 0.5 * X_HEIGHT => None,
         MARK.. if share > COMMA => Some(Some(if two { ';' } else { ',' })),
+        // The end of a letter that is wider than usual has ink at all heights.
+        MARK.. if two && mark.is_none() && columns.first() == Some(&0) => None,
         // Periods are more frequent.
         MARK.. if share < PERIOD || mark.is_none() => Some(Some(if two { ':' } else { '.' })),
         _ => None,
@@ -1525,11 +1585,13 @@ pub fn explained(line: &Line, font: &Font, hits: &[Hit]) -> f32 {
     };
     price += DOT * hits.windows(2).filter(dotted).count() as f32;
     // An exclamation mark without a gap above its dot is an "l" or a "t", and an "l" with one is an "i".
-    // A "j" without a gap below its dot is a "J".
+    // A "j" without a gap below its dot is a "J", and such an "i" an "I".
     let solid = |h: &&Hit| match char(h) {
         '!' => gap(line, font, h, 9..15, 3..9) > 0.6,
         'l' => gap(line, font, h, 3..10, 11..17) < 0.3,
-        'j' => shares(line, font, h, 3..10, 11..17).iter().all(|s| *s > 0.6),
+        // Within words of heavy print, the dot of an i can touch it.
+        'i' if h.x > hits[0].x => false,
+        'i' | 'j' => shares(line, font, h, 3..10, 11..17).iter().all(|s| *s > 0.6),
         _ => false,
     };
     price += DOT * hits.iter().filter(solid).count() as f32;
@@ -1847,5 +1909,68 @@ mod tests {
         assert_eq!(mark(&[dot(0), dot(8)]), Some(Some(':')));
         // Lines behind long syllables go on.
         assert_eq!(mark(&[(12..WIDTH, 0..2)]), None);
+        assert_eq!(mark(&[dot(0), (19..WIDTH, 0..2)]), Some(Some('.')));
+        // The end of the letter has a gap behind it as well.
+        assert_eq!(mark(&[(8..9, 0..3), dot(0)]), Some(Some('.')));
+        // The pale end of the letter in front of a period, and a letter that is wider than usual
+        assert_eq!(mark(&[(8..9, 5..12), (11..14, 0..3)]), Some(Some('.')));
+        assert_eq!(mark(&[(8..10, 0..3), (8..10, 8..11)]), None);
+        assert_eq!(mark(&[(8..9, 0..3), (9..10, 0..2)]), None);
+        assert_eq!(mark(&[(10..11, 0..1), (11..12, 0..3), (12..13, 0..1)]), Some(Some('.')));
+    }
+
+    #[test]
+    fn marks_can_stand_below_an_arm() {
+        let width = 14;
+        // An arm above the right half
+        let ink = |i: usize| (i % width < 7 || i / width < 10) as u8 as f32;
+        let y = Letter {
+            char: 'y',
+            top: 14,
+            width,
+            height: 14,
+            ink: (0..width * 14).map(ink).collect(),
+            ..stroke().0.letters[0].clone()
+        };
+        let font = Font::without_prices(vec![y]);
+        let hit = Hit {
+            letter: 0,
+            x: 0,
+            gain: 0.0,
+        };
+        let word = [(2..6, 0..12), (6..12, 6..12)];
+        let mark = |blocks: &[(Range<usize>, Range<i32>)]| {
+            mark_behind(&line(&[&word[..], blocks].concat()), &font, &[hit], None)
+        };
+        assert_eq!(mark(&[]), Some(None));
+        assert_eq!(mark(&[(9..12, 0..3)]), Some(Some('.')));
+        assert_eq!(
+            mark(&[(9..12, 0..3), (10..12, -3..0), (17..WIDTH, 0..2)]),
+            Some(Some(','))
+        );
+    }
+
+    #[test]
+    fn letters_are_learned_without_the_ones_beside_them() {
+        let letter = |char: char, width: usize, height: i32| {
+            let ink = |i: usize| (2..width - 2).contains(&(i % width)) as u8 as f32;
+            Letter {
+                char,
+                top: height,
+                width,
+                height: height as usize,
+                ink: (0..width * height as usize).map(ink).collect(),
+                ..stroke().0.letters[0].clone()
+            }
+        };
+        let font = Font::without_prices(vec![letter('l', 8, 16), letter('a', 10, 10)]);
+        // The "a" always reaches into the box of the "l".
+        let line = line(&[(4..8, 0..16), (8..14, 0..10)]);
+        let hits = [(0, 2), (1, 6)].map(|(letter, x)| Hit { letter, x, gain: 1.0 });
+        let read = vec![(&line, &hits[..]); 6];
+        let learned = font.adapted(&font.letters, &read, 6);
+        let ink = |l: &Letter, up: usize, x: usize| l.ink[(l.height - 1 - up) * l.width + x];
+        assert!(ink(&learned[0], 5, 3) > 0.5, "the stroke itself");
+        assert!(ink(&learned[0], 5, 6).abs() < 0.2, "{}", ink(&learned[0], 5, 6));
     }
 }
