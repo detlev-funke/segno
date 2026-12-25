@@ -207,7 +207,11 @@ export function notation(page, { inPlace = false, tint } = {}) {
   for (const d of page.dynamics) {
     own = d;
     if (d.mark === BREATH) put('dynamics', `<path d="${comma(d)}"><title>Breath mark</title></path>`);
-    else text('dynamics', d.x, d.y + 0.5 * d.h, 2 * d.h, d.mark, 'text-anchor="middle" font-style="italic" font-weight="700"');
+    else if (inPlace) {
+      // The box of a sign without an f has no part above the small letters.
+      const [size, down] = d.mark.includes('f') ? [2.15, 0.45] : [2.9, 0.38];
+      text('dynamics', d.x, d.y + down * d.h, size * d.h, d.mark, `text-anchor="middle" font-style="italic" font-weight="700" textLength="${(2 * d.w).toFixed(1)}" lengthAdjust="spacingAndGlyphs"`);
+    } else text('dynamics', d.x, d.y + 0.5 * d.h, 2 * d.h, d.mark, 'text-anchor="middle" font-style="italic" font-weight="700"');
   }
   // Words lie on the printed ones: their box has letters that reach below the line or not.
   for (const d of page.directions) {
@@ -324,7 +328,8 @@ export function notation(page, { inPlace = false, tint } = {}) {
     }
     const slope = (other.tip - a.tip) / (other.x - a.x || 1);
     for (let k = 0; k < a.flags; k++) {
-      const shift = (a.up ? 1 : -1) * k * 0.75 * a.s;
+      // The outer edge of the first beam is at the end of the stem.
+      const shift = (a.up ? 1 : -1) * (k * 0.75 + 0.22) * a.s;
       if (a.after?.flags > k) line('notes', a.x, a.tip + shift, a.after.x, a.after.tip + shift, 0.45 * a.s);
       else if (!(a.before?.flags > k)) {
         const dx = Math.sign(other.x - a.x) * 1.1 * a.s;
