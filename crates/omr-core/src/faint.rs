@@ -214,12 +214,11 @@ fn thin_lines(image: &GrayImage, leveled: &GrayImage, spacing: f32, zoom: u32) -
     BinaryImage::from_fn(w, h, |x, y| {
         let i = y * w + x;
         // The center of a line has at least half the contrast of its darkest row.
-        let peak = || {
-            (y.saturating_sub(d / 2)..(y + d / 2 + 1).min(h))
-                .map(|v| contrast[v * w + x])
-                .fold(0.0, f32::max)
+        let is_center = || {
+            let mut rows = y.saturating_sub(d / 2)..(y + d / 2 + 1).min(h);
+            rows.all(|v| contrast[i] >= 0.5 * contrast[v * w + x])
         };
-        ink.get(x, y) || (contrast[i] >= min && contrast[i] >= 0.5 * peak())
+        ink.get(x, y) || (contrast[i] >= min && is_center())
     })
 }
 
