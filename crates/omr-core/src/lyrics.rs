@@ -496,8 +496,8 @@ struct Word {
     hyphen: bool,
 }
 
-/// Reads the text below all staves. The symbols are needed to tell letters from them.
-/// Removes headings and names of voices among lyrics in a language that the lists cover: hardly any of their words is known.
+/// Removes headings and names of voices among lyrics in a language that the lists cover: hardly any of their words is known,
+/// and most of them cannot be read well.
 fn drop_unknown(rows: &mut Vec<Row>) {
     // Without a hyphen beside it, a syllable is a word.
     let is_known = |c: &&Chunk| {
@@ -508,7 +508,8 @@ fn drop_unknown(rows: &mut Vec<Row>) {
     let all: usize = rows.iter().map(known).sum();
     let count: usize = rows.iter().map(|r| r.words().count()).sum();
     if 2 * all > count {
-        rows.retain(|r| r.words().count() < 3 || 3 * known(r) >= r.words().count());
+        let clear = |r: &Row| 2 * r.words().filter(|c| c.sure >= 0.9).count() > r.words().count();
+        rows.retain(|r| r.words().count() < 3 || 3 * known(r) >= r.words().count() || clear(r));
     }
 }
 
@@ -517,6 +518,7 @@ fn bare(text: &str) -> &str {
     text.trim_matches(|c: char| !c.is_alphabetic())
 }
 
+/// Reads the text below all staves. The symbols are needed to tell letters from them.
 pub(crate) fn read_text(
     level: &GrayImage,
     views: &[CleanStaff],
@@ -1379,18 +1381,24 @@ mod tests {
 
     #[test]
     fn rows_without_a_known_word_are_no_lyrics() {
-        let left = |texts: &[&str]| {
+        let left_if = |texts: &[&str], sure: f32| {
+            let word = |w: &str| Chunk {
+                sure,
+                ..chunk(w, 0.0, 10.0)
+            };
             let row = |t: &&str| Row {
                 strip: 0,
                 baseline: 0.0,
-                chunks: t.split(' ').map(|w| chunk(w, 0.0, 10.0)).collect(),
+                chunks: t.split(' ').map(word).collect(),
             };
             let mut rows: Vec<Row> = texts.iter().map(row).collect();
             drop_unknown(&mut rows);
             rows.len()
         };
+        let left = |texts: &[&str]| left_if(texts, 0.5);
         let lyrics = "When the night is dark, and all the world";
         assert_eq!(left(&[lyrics, "Onuxus. Sopxano. sotro"]), 1);
+        assert_eq!(left_if(&[lyrics, "Fum, fum, fum"], 0.95), 2);
         assert_eq!(left(&[lyrics, "Onuxus. the sotro"]), 2);
         assert_eq!(left(&[lyrics, "Onuxus. the sotro vxoe."]), 1);
         // One word can be a rare one, and the lists do not have all languages.
