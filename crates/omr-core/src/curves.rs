@@ -503,19 +503,6 @@ fn ledger_line(view: &CleanStaff, stroke: &Stroke) -> bool {
     on as f32 > 0.7 * stroke.points.len() as f32 && bottom - top < 0.25 * view.spacing
 }
 
-/// Is a dash a piece of a ledger line that goes on beside a head? `heads`: left, top, right and bottom of each one
-fn beside_head(view: &CleanStaff, dash: &Stroke, heads: &[[f32; 4]]) -> bool {
-    const MAX_OFF: f32 = 0.2;
-    const REACH: f32 = 0.9;
-    const MAX_SLOPE: f32 = 0.2;
-    let s = view.spacing;
-    let ((a, b), (_, y)) = ((dash.first(), dash.last()), dash.middle());
-    let beyond = (view.geometry.line_y(0) - y).max(y - view.geometry.line_y(LINES - 1)) / s;
-    let level = (b.1 - a.1).abs() < MAX_SLOPE * (b.0 - a.0);
-    let beside = |h: &[f32; 4]| h[0] - REACH * s < b.0 && a.0 < h[2] + REACH * s && (h[1]..h[3]).contains(&y);
-    level && beyond > 0.5 && (beyond - beyond.round()).abs() < MAX_OFF && heads.iter().any(beside)
-}
-
 /// Slurs from the first grace note to the main note that are too pale or too close to a staff line to be followed as a
 /// stroke: a curve is moved to all places where they can be.
 fn grace_slurs(view: &CleanStaff, taken: &Taken, staff: usize, chords: &[Chord], known: &mut [Found]) -> Vec<Found> {
@@ -805,7 +792,7 @@ fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, usize)> {
         .iter()
         .filter(|c| outside(c.top, c.bottom))
         .filter_map(|c| dash(c, &SHAPE, s))
-        .filter(|d| !taken.contains(d.middle()) && !beside_head(view, d, &taken.heads))
+        .filter(|d| !taken.contains(d.middle()))
         .collect();
     let bits: Vec<Stroke> = all
         .iter()
@@ -3377,34 +3364,6 @@ mod tests {
         assert!(at(-1, &[found]).is_none());
         // Only the line of the staff
         assert!(at(1, &[]).is_none() && at(-8, &[]).is_none());
-    }
-
-    #[test]
-    fn ledger_lines_beside_a_head_are_no_dashes() {
-        let view = &Drawing::staff().views()[0];
-        let at = |x: f32, step: i32, rise: f32| Stroke {
-            points: vec![
-                (x, view.step_y(step)),
-                (x + 6.0, view.step_y(step) - rise / 2.0),
-                (x + 12.0, view.step_y(step) - rise),
-            ],
-        };
-        // A head on the first ledger line above the staff
-        let y = view.step_y(6);
-        let heads = [[400.0, y - 10.0, 425.0, y + 10.0]];
-        let is_piece = |dash: &Stroke| beside_head(view, dash, &heads);
-        assert!(is_piece(&at(384.0, 6, 0.0)) && is_piece(&at(429.0, 6, 1.0)));
-        // Far away, above the head, at another height, steep
-        assert!(
-            ![
-                at(340.0, 6, 0.0),
-                at(405.0, 8, 0.0),
-                at(384.0, 7, 0.0),
-                at(384.0, 6, 8.0)
-            ]
-            .iter()
-            .any(is_piece)
-        );
     }
 
     #[test]
