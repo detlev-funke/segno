@@ -293,24 +293,60 @@ impl Language {
     }
 }
 
+/// The pixels of a letter that count, prepared for [`gains`].
+struct Pixels {
+    /// Row and column in the letter, and twice the ink
+    all: Vec<(i32, usize, f32)>,
+    energy: f32,
+}
+
+impl Pixels {
+    fn new(letter: &Letter) -> Pixels {
+        let place = |(i, t): (usize, &f32)| ((i / letter.width) as i32, i % letter.width, 2.0 * t);
+        let dark = letter.ink.iter().enumerate().filter(|t| t.1.abs() > 0.02);
+        Pixels {
+            all: dark.map(place).collect(),
+            energy: letter.energy(),
+        }
+    }
+}
+
 /// How much ink the letter explains at each column where it can begin.
-fn gains(line: &Line, letter: &Letter, dy: i32) -> Vec<f32> {
+fn gains(line: &Line, letter: &Letter, pixels: &Pixels, dy: i32) -> Vec<f32> {
     /// Columns where the first letter can begin.
     const BEGIN: usize = 8;
+    /// So many columns are computed together. Their sums stay in registers.
+    const BLOCK: usize = 16;
     let n = (line.width + 1).saturating_sub(letter.width);
     let n = if letter.initial { n.min(BEGIN) } else { n };
-    let mut out = vec![-letter.energy(); n];
-    for (r, row) in letter.ink.chunks(letter.width).enumerate().filter(|_| n > 0) {
-        let y = line.baseline + dy - letter.top + r as i32;
-        if y < 0 || y >= line.height as i32 {
-            continue;
+    let mut out = vec![-pixels.energy; n];
+    if n == 0 {
+        return out;
+    }
+    // Where the ink under each pixel is if the letter begins at the first column
+    let mut places: Vec<(usize, f32)> = Vec::with_capacity(pixels.all.len());
+    let top = line.baseline + dy - letter.top;
+    for &(row, column, twice) in &pixels.all {
+        if (0..line.height as i32).contains(&(top + row)) {
+            places.push(((top + row) as usize * line.width + column, twice));
         }
-        let ink = &line.ink[y as usize * line.width..][..line.width];
-        for (dx, &t) in row.iter().enumerate().filter(|t| t.1.abs() > 0.02) {
-            for (o, i) in out.iter_mut().zip(&ink[dx..]) {
-                *o += 2.0 * t * i;
-            }
+    }
+    if n < BLOCK {
+        for &(place, twice) in &places {
+            out.iter_mut()
+                .zip(&line.ink[place..])
+                .for_each(|(sum, ink)| *sum += twice * ink);
         }
+        return out;
+    }
+    // The last block begins earlier, so that it is a whole one as well.
+    for from in (0..n).step_by(BLOCK).map(|from| from.min(n - BLOCK)) {
+        let mut sums = [-pixels.energy; BLOCK];
+        for &(place, twice) in &places {
+            let ink = &line.ink[place + from..][..BLOCK];
+            sums.iter_mut().zip(ink).for_each(|(sum, ink)| *sum += twice * ink);
+        }
+        out[from..from + BLOCK].copy_from_slice(&sums);
     }
     out
 }
@@ -321,6 +357,7 @@ const OVERLAP: usize = 7;
 /// Letters of one font, prepared for reading.
 pub struct Font {
     pub letters: Vec<Letter>,
+    pixels: Vec<Pixels>,
     /// Ink that two letters share if the second one (column) begins 1, 2, ... columns before the end of the first (row).
     shared: [Vec<f32>; OVERLAP],
     /// Price of a letter (column) after another one (row), and at the beginning and the end.
@@ -338,6 +375,7 @@ impl Font {
             follows: vec![0.0; n * n],
             first: vec![0.0; n],
             last: vec![0.0; n],
+            pixels: letters.iter().map(Pixels::new).collect(),
             letters,
         }
     }
@@ -370,6 +408,7 @@ impl Font {
                 .collect(),
             first: all.clone().map(|l| price(None, Some(l))).collect(),
             last: all.map(|l| price(Some(l), None)).collect(),
+            pixels: letters.iter().map(Pixels::new).collect(),
             letters,
         }
     }
@@ -865,7 +904,8 @@ pub struct Fits {
 impl Fits {
     /// `dy`: how much lower the letters are than the baseline.
     pub fn new(line: &Line, font: &Font, dy: i32) -> Fits {
-        let gains: Vec<Vec<f32>> = font.letters.iter().map(|l| gains(line, l, dy)).collect();
+        let letters = font.letters.iter().zip(&font.pixels);
+        let gains: Vec<Vec<f32>> = letters.map(|(l, p)| gains(line, l, p, dy)).collect();
         let mut right = vec![0.0f32; line.width + 1];
         for x in (0..line.width).rev() {
             let best = font.letters.iter().zip(&gains).filter_map(|(l, g)| {
