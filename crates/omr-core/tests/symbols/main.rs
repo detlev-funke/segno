@@ -385,9 +385,8 @@ fn signature_errors(label: &str, page: &Page, result: &omr_core::Page) -> usize 
 
 /// Share of the original notes and rests that are missing in the MusicXML output.
 fn score_missing(label: &str, page: &Page, result: &omr_core::Page) -> f32 {
-    let measures = page.barlines.len() / page.signature.clefs.len();
     let mut truth = notes(&page.musicxml);
-    truth.retain(|n| n.measure < measures);
+    truth.retain(|n| n.measure < page.measures);
     let (missing, extra) = difference(&truth, &notes(&to_musicxml(result)));
     println!(
         "{label:32} score: {} of {} notes missing, {} extra",
@@ -439,9 +438,8 @@ fn curve_errors(label: &str, page: &Page, result: &omr_core::Page) -> (usize, us
         found.len()
     );
     // The same once more in the output, compared with the original score.
-    let measures = page.barlines.len() / page.signature.clefs.len();
     let mut truth = score::curves(&page.musicxml);
-    truth.retain(|c| c.to.0 < measures);
+    truth.retain(|c| c.to.0 < page.measures);
     let (lost, extra) = difference(&truth, &score::curves(&to_musicxml(result)));
     println!(
         "{label:32} output: {} of {} curves missing, {} extra",

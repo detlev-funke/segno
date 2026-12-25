@@ -85,6 +85,8 @@ pub struct Page {
     pub staves: Vec<TruthStaff>,
     pub heads: Vec<TruthHead>,
     pub barlines: Vec<TruthBarline>,
+    /// Those of `musicxml` that are on the page. One that goes on in the next line counts twice.
+    pub measures: usize,
     pub accidentals: Vec<TruthAccidental>,
     pub rests: Vec<TruthRest>,
     pub dynamics: Vec<TruthDynamic>,
@@ -346,7 +348,7 @@ pub fn load(name: &str) -> Page {
             }
         })
         .collect();
-    let barlines = truth
+    let barlines: Vec<TruthBarline> = truth
         .barlines
         .iter()
         .map(|b| {
@@ -363,6 +365,7 @@ pub fn load(name: &str) -> Page {
         image,
         staves,
         heads: truth.heads,
+        measures: barlines.len() / truth.signature.clefs.len(),
         barlines,
         accidentals: truth.accidentals,
         rests: truth.rests,
@@ -454,6 +457,7 @@ fn load_private(lines: impl Fn(&Path) -> Option<PathBuf>) -> Vec<(String, Page)>
                     staves: staves.staves,
                     heads,
                     barlines,
+                    measures: positions.measures.len(),
                     accidentals: positions.accidentals,
                     rests: positions.rests,
                     dynamics: positions.dynamics,
@@ -559,6 +563,7 @@ impl Page {
             staves,
             heads,
             barlines,
+            measures: self.measures,
             accidentals,
             rests,
             dynamics,
