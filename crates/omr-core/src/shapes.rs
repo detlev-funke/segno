@@ -133,12 +133,12 @@ impl Shapes {
         for f in &self.sizes[symbol].1 {
             for dy in -2..=2 {
                 let blank = f.blank(staff, y + dy, min);
-                let mut ink = f.ink_at(staff, y + dy);
+                let (mut ink, mut paper) = (f.ink_at(staff, y + dy), f.paper_at(staff, y + dy));
                 for x in columns.clone().filter(|&x| !blank(x)) {
                     let ink = ink(x);
                     let score = {
                         let bound = best.map_or(min, |b| b.score);
-                        f.score(staff, (x, y + dy), (min, bound), ink, self.slurs)
+                        f.score(staff, (x, y + dy), (min, bound), (ink, &mut paper), self.slurs)
                     };
                     if score > best.map_or(min, |b| b.score) {
                         best = Some(Match {
@@ -184,10 +184,11 @@ pub(crate) fn find(
             let coarse = std::iter::once(coarse).chain(shapes.second.get(symbol));
             for (coarse, dy) in coarse.flat_map(|c| offsets().map(move |dy| (c, dy))) {
                 let blank = coarse.blank(staff, y + dy, MIN_COARSE);
-                let mut ink = coarse.ink_at(staff, y + dy);
+                let (mut ink, mut paper) = (coarse.ink_at(staff, y + dy), coarse.paper_at(staff, y + dy));
                 for (score, &x) in scores.iter_mut().zip(&columns).filter(|(_, x)| !blank(**x)) {
                     let bounds = (MIN_COARSE, MIN_COARSE);
-                    *score = score.max(coarse.score(staff, (x, y + dy), bounds, ink(x), shapes.slurs));
+                    let own = (ink(x), &mut paper);
+                    *score = score.max(coarse.score(staff, (x, y + dy), bounds, own, shapes.slurs));
                 }
             }
             for (i, &x) in columns.iter().enumerate() {
@@ -197,28 +198,28 @@ pub(crate) fn find(
                 }
                 let mut best: Option<Match> = None;
                 for f in fine {
-                    let mut ink = [0.0; BLOCK];
-                    for (dy, dx) in (-reach..=reach).flat_map(|dy| (-3i32..=3).map(move |dx| (dy, dx))) {
-                        if dx == -3 {
-                            ink = f.inks(staff, x + dx, y + dy);
-                        }
-                        let bound = best.map_or(min, |b| b.score);
-                        let offset = 0.004 * (dx.abs() + dy.abs()) as f32;
-                        let ink = ink[(dx + 3) as usize];
-                        let score = f.score(staff, (x + dx, y + dy), (min, bound), ink, shapes.slurs) - offset;
-                        if score >= best.map_or(min, |b| b.score) {
-                            best = Some(Match {
-                                symbol,
-                                step,
-                                x: (x + dx) as f32,
-                                y: (y + dy) as f32,
-                                half_width: f.half_width,
-                                above: f.above,
-                                below: f.below,
-                                score,
-                                ink,
-                                small: false,
-                            });
+                    for dy in -reach..=reach {
+                        let (inks, mut paper) = (f.inks(staff, x - 3, y + dy), f.paper_at(staff, y + dy));
+                        for dx in -3i32..=3 {
+                            let bound = best.map_or(min, |b| b.score);
+                            let offset = 0.004 * (dx.abs() + dy.abs()) as f32;
+                            let ink = inks[(dx + 3) as usize];
+                            let score = f.score(staff, (x + dx, y + dy), (min, bound), (ink, &mut paper), shapes.slurs)
+                                - offset;
+                            if score >= best.map_or(min, |b| b.score) {
+                                best = Some(Match {
+                                    symbol,
+                                    step,
+                                    x: (x + dx) as f32,
+                                    y: (y + dy) as f32,
+                                    half_width: f.half_width,
+                                    above: f.above,
+                                    below: f.below,
+                                    score,
+                                    ink,
+                                    small: false,
+                                });
+                            }
                         }
                     }
                 }
@@ -257,6 +258,19 @@ fn visible(spans: &[Span], y: i32, height: i32) -> Range<usize> {
             spans.partition_point(|s| y + s.dy < 0)..spans.partition_point(|s| y + s.dy < height)
         }
         _ => 0..spans.len(),
+    }
+}
+
+/// Mean coverage of the spans at single columns, to be asked for from left to right. Neighboring ones are compared at
+/// once, but only when the first of them is needed.
+fn mean_at<'a>(staff: &'a CleanStaff, spans: &'a [Span], y: i32) -> impl FnMut(i32) -> f32 + 'a {
+    let spans = &spans[visible(spans, y, staff.cover.height() as i32)];
+    let mut block = (i32::MIN / 2, [0.0; BLOCK]);
+    move |x| {
+        if !(block.0..block.0 + BLOCK as i32).contains(&x) {
+            block = (x, staff.cover.means(x, y, spans));
+        }
+        block.1[(x - block.0) as usize]
     }
 }
 
@@ -425,25 +439,32 @@ impl Shape {
 
     /// The same for single columns, to be asked for from left to right.
     fn ink_at<'a>(&'a self, staff: &'a CleanStaff, y: i32) -> impl FnMut(i32) -> f32 + 'a {
-        let mut block = (i32::MIN / 2, [0.0; BLOCK]);
-        move |x| {
-            if !(block.0..block.0 + BLOCK as i32).contains(&x) {
-                block = (x, self.inks(staff, x, y));
-            }
-            block.1[(x - block.0) as usize]
-        }
+        mean_at(staff, &self.ink.all, y)
+    }
+
+    /// Mean ink on the paper around the shape, also from left to right.
+    fn paper_at<'a>(&'a self, staff: &'a CleanStaff, y: i32) -> impl FnMut(i32) -> f32 + 'a {
+        mean_at(staff, &self.paper.all, y)
     }
 
     /// Half average, half the worst fields; 0 if below `min`.
-    /// `bound`: lower results do not matter and can be returned as 0. `ink`: see [`Self::inks`].
-    fn score(&self, staff: &CleanStaff, (x, y): (i32, i32), (min, bound): (f32, f32), ink: f32, slurs: bool) -> f32 {
+    /// `bound`: lower results do not matter and can be returned as 0. `ink`: see [`Self::inks`], `paper`: see
+    /// [`Self::paper_at`].
+    fn score(
+        &self,
+        staff: &CleanStaff,
+        (x, y): (i32, i32),
+        (min, bound): (f32, f32),
+        (ink, paper): (f32, &mut impl FnMut(i32) -> f32),
+        slurs: bool,
+    ) -> f32 {
         const SLACK: f32 = 1e-4;
         let visible = |p: &[Span]| visible(p, y, staff.cover.height() as i32);
         let mean = |p: &[Span]| staff.cover.mean(x as f32, y as f32, &p[visible(p)]);
         if ink < min {
             return 0.0;
         }
-        let average = ink - mean(&self.paper.all);
+        let average = ink - paper(x);
         if average < min {
             return 0.0;
         }

@@ -719,6 +719,8 @@ fn find(cover: &Cover, blob: &Blob, l: &Letter, s: f32) -> Vec<Hit> {
     for y in range(blob.y0, blob.y1, l.half.1) {
         let columns = range(blob.x0, blob.x1, l.half.0);
         let mut inks = [0.0; 8];
+        // The paper around the letter from this column on. Most places do not need it.
+        let mut papers = (i32::MIN / 2, [0.0; 8]);
         for (i, x) in columns.enumerate() {
             if i % inks.len() == 0 {
                 inks = cover.means_all(x, y, &l.ink);
@@ -727,7 +729,10 @@ fn find(cover: &Cover, blob: &Blob, l: &Letter, s: f32) -> Vec<Hit> {
             if ink < MIN_LETTER {
                 continue;
             }
-            let score = ink - cover.mean_all(x, y, &l.paper);
+            if x >= papers.0 + papers.1.len() as i32 {
+                papers = (x, cover.means_all(x, y, &l.paper));
+            }
+            let score = ink - papers.1[(x - papers.0) as usize];
             if score < MIN_LETTER {
                 continue;
             }
