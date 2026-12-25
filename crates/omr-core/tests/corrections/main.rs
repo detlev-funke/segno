@@ -316,6 +316,20 @@ fn staves_can_be_removed_and_drawn_roughly() {
     assert!((new.y_at(2.0, staff.x1) - frame.right.2).abs() < 0.1);
 }
 
+/// What the recognizer keeps from other runs must not change the result.
+#[test]
+fn without_corrections_everything_is_as_before() {
+    let (_, mut recognizer, first) = start("slurs", "clean");
+    let mut by_hand = Corrections::default();
+    by_hand.staves.push(Change {
+        at: Some(on(&first.staves[0], first.staves[0].x0 + 50.0)),
+        new: None,
+    });
+    assert_eq!(recognizer.run(&by_hand).staves.len(), first.staves.len() - 1);
+    let again = recognizer.run(&Corrections::default());
+    assert!(format!("{again:?}") == format!("{first:?}"));
+}
+
 #[test]
 fn barlines_go_through_the_whole_system() {
     let (_, mut recognizer, first) = start("trio", "rotation+5");
