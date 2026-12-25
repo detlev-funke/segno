@@ -1073,6 +1073,19 @@ fn likeness(a: &Line, b: &Line) -> f32 {
     best / (a.energy() * b.energy()).sqrt().max(0.01)
 }
 
+/// Do these two syllables follow one another elsewhere on the page? `words`: the place of each first syllable and both texts.
+fn repeated(words: &[(usize, &String, &String)], place: usize, first: &str, second: &str) -> bool {
+    words.iter().any(|w| w.0 != place && w.1 == first && w.2 == second)
+}
+
+/// The text without the marks behind its first comma, where only quotation marks can follow.
+fn up_to_comma(text: &str) -> &str {
+    match text.find(',') {
+        Some(i) if text[i + 1..].starts_with(['.', ',', ';', ':']) => &text[..i + 1],
+        _ => text,
+    }
+}
+
 /// The text with a W where one was read as a V and another letter: no syllable begins like that.
 pub(crate) fn whole_w(text: &str) -> String {
     let parts = ["Vv’", "Vy’", "Vv", "Vy"];
@@ -1258,6 +1271,9 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
         for v in equal.clone() {
             all.extend(own[v.chunk].iter().take(4).map(|r| r.text.as_str()));
         }
+        // The end of a comma can look like another mark.
+        let commas: Vec<&str> = all.iter().map(|t| up_to_comma(t)).collect();
+        let mut all: Vec<&str> = commas;
         all.sort();
         all.dedup();
         let gain = |k: usize, text: &str| -> (f32, Vec<Hit>) {
@@ -1311,10 +1327,7 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
             };
             if before(i).is_some_and(|b| again(&said[b]) || maybe(b).any(|b| known_pair(&b, &text_core)))
                 || behind(i).is_some_and(|b| maybe(b).any(|b| known_pair(&text_core, &b)))
-                || behind(i).is_some_and(|b| {
-                    let mut others = words.iter().filter(|w| w.0 != i);
-                    others.any(|(_, first, second)| **first == text_core && **second == said[b])
-                })
+                || behind(i).is_some_and(|b| repeated(&words, i, &text_core, &said[b]))
                 || chunks[i].follows.as_ref().is_some_and(|b| known_pair(b, &text_core))
             {
                 total += AGAIN;
@@ -1473,6 +1486,25 @@ mod tests {
         // An apostrophe stands for the vowel.
         assert!(pair("ev", "’ry") && !pair("ev", "’ty"));
         assert_eq!(known.bonus("’ry", (true, false)), Known::BONUS);
+    }
+
+    #[test]
+    fn syllables_repeat_on_the_page() {
+        let texts = ["voi", "ces", "vol"].map(String::from);
+        let [first, second, other] = &texts;
+        let words = [(0, first, second), (2, first, second), (4, other, second)];
+        // Not because of itself
+        assert!(repeated(&words, 0, "voi", "ces") && !repeated(&words, 4, "vol", "ces"));
+        assert!(repeated(&words, 4, "voi", "ces") && !repeated(&words, 4, "ces", "voi"));
+    }
+
+    #[test]
+    fn nothing_follows_a_comma() {
+        assert_eq!(["day,,", "day,.", "day,;"].map(up_to_comma), ["day,"; 3]);
+        assert_eq!(
+            ["day,", "day...", "day,”"].map(up_to_comma),
+            ["day,", "day...", "day,”"]
+        );
     }
 
     #[test]
