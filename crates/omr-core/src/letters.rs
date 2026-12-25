@@ -1021,17 +1021,14 @@ pub fn read_as(
     least: f32,
 ) -> Vec<(f32, Vec<Hit>)> {
     let gains = &fits.gains;
-    // For each letter of the text and each column: the best total if the letter begins there, and where the one before
-    // begins.
-    let mut tables: Vec<Vec<(f32, usize)>> = Vec::new();
+    // One for each letter of the text, and some that are not in use
+    let mut tables: Vec<Table> = Vec::new();
     let mut letters: Vec<usize> = Vec::new();
     let mut out: Vec<(f32, Vec<Hit>)> = Vec::new();
     let mut i = 0;
     while let Some(node) = texts.0.get(i) {
-        tables.truncate(node.depth);
         letters.truncate(node.depth);
-        let own = extended(font, gains, &letters, tables.last(), node.letter);
-        tables.push(own);
+        extend(font, gains, &letters, &mut tables, node.letter);
         letters.push(node.letter);
         let needed = if out.len() == count {
             out[count - 1].0
@@ -1039,25 +1036,21 @@ pub fn read_as(
             least.max(0.0)
         };
         let after = font.letters[node.letter].width.saturating_sub(OVERLAP);
-        let possible = |(x, t): (usize, &(f32, usize))| t.0 + fits.right[(x + after).min(line.width)];
-        let possible = tables[node.depth]
-            .iter()
-            .enumerate()
-            .map(possible)
-            .fold(f32::MIN, f32::max);
-        if possible <= needed {
+        if !tables[node.depth].can_reach(needed, &fits.right[after.min(line.width)..]) {
             i = node.next;
             continue;
         }
+        tables[node.depth].finish();
         i += 1;
         if !node.ends {
             continue;
         }
-        let mut finish = |tables: &[Vec<(f32, usize)>], letters: &[usize]| {
+        let mut finish = |tables: &[Table], letters: &[usize]| {
             let last = letters.len() - 1;
             let all: usize = letters.iter().map(|&l| font.letters[l].width).sum();
-            let best = tables[last].iter().enumerate().max_by(|a, b| a.1.0.total_cmp(&b.1.0));
-            let Some((mut x, &(total, _))) = best.filter(|_| 2 * all >= line.width) else {
+            let totals = (2 * all >= line.width).then_some(&tables[last].totals);
+            let best = totals.and_then(|t| t.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)));
+            let Some((mut x, &total)) = best else {
                 return;
             };
             let total = total - font.last[letters[last]];
@@ -1065,10 +1058,12 @@ pub fn read_as(
                 return;
             }
             let mut hits = Vec::with_capacity(letters.len());
-            for (table, &letter) in tables.iter().zip(letters).rev() {
+            for (k, &letter) in letters.iter().enumerate().rev() {
                 let gain = gains[letter][x];
                 hits.push(Hit { letter, x, gain });
-                x = table[x].1;
+                if k > 0 {
+                    x = place_before(font, &tables[k - 1], (letters[k - 1], letter), x);
+                }
             }
             hits.reverse();
             let place = out.partition_point(|o| o.0 >= total);
@@ -1077,7 +1072,7 @@ pub fn read_as(
         };
         finish(&tables, &letters);
         if let Some(end) = end {
-            tables.push(extended(font, gains, &letters, tables.last(), end));
+            extend(font, gains, &letters, &mut tables, end);
             letters.push(end);
             finish(&tables, &letters);
         }
@@ -1085,48 +1080,101 @@ pub fn read_as(
     out
 }
 
-/// The table of the next letter in `read_as`.
-fn extended(
-    font: &Font,
-    gains: &[Vec<f32>],
-    before: &[usize],
-    table: Option<&Vec<(f32, usize)>>,
-    letter: usize,
-) -> Vec<(f32, usize)> {
-    let own = &gains[letter];
-    let (Some(table), Some(&last)) = (table, before.last()) else {
-        return own.iter().map(|g| (g - font.first[letter], 0)).collect();
+/// The best rows that end with a letter of a text in `read_as`.
+#[derive(Default)]
+struct Table {
+    /// The best total for each column where the letter can begin
+    totals: Vec<f32>,
+    /// The best one up to each column. Only for texts that go on.
+    most: Vec<f32>,
+}
+
+impl Table {
+    /// Can one of the rows get more than `needed`? `right`: the most that can be gained behind each of them
+    fn can_reach(&self, needed: f32, right: &[f32]) -> bool {
+        // Whole blocks are faster than stopping at the first one.
+        const BLOCK: usize = 16;
+        let (inside, beyond) = self.totals.split_at(self.totals.len().min(right.len()));
+        let any = |(totals, right): (&[f32], &[f32])| {
+            let all = totals.iter().zip(right);
+            all.fold(false, |found, (total, right)| found | (total + right > needed))
+        };
+        inside.chunks(BLOCK).zip(right.chunks(BLOCK)).any(any) || beyond.iter().any(|t| *t > needed)
+    }
+
+    fn finish(&mut self) {
+        self.most.clear();
+        let mut most = f32::NEG_INFINITY;
+        self.most.extend(self.totals.iter().map(|&t| {
+            most = if t > most { t } else { most };
+            most
+        }));
+    }
+}
+
+/// Fills the table of the next letter in `read_as`. `before`: the letters that have one already
+fn extend(font: &Font, gains: &[Vec<f32>], before: &[usize], tables: &mut Vec<Table>, letter: usize) {
+    if tables.len() == before.len() {
+        tables.push(Table::default());
+    }
+    let (done, new) = tables.split_at_mut(before.len());
+    let (own, out) = (&gains[letter], &mut new[0].totals);
+    out.clear();
+    let (Some(table), Some(&last)) = (done.last(), before.last()) else {
+        out.extend(own.iter().map(|g| g - font.first[letter]));
+        return;
     };
+    out.resize(own.len(), f32::NEG_INFINITY);
     let wide = font.letters[last].width;
     let pair = last * font.letters.len() + letter;
-    // The place of the letter before if they touch or overlap
-    let mut out: Vec<(f32, usize)> = vec![(f32::NEG_INFINITY, 0); own.len()];
-    for o in 1..=OVERLAP {
-        let price = font.shared[o - 1][pair];
-        let skip = wide.saturating_sub(o);
-        let first = (skip + o).saturating_sub(wide);
-        if price.is_finite() && skip < out.len() && first < table.len() {
-            for (i, (best, t)) in out[skip..].iter_mut().zip(&table[first..]).enumerate() {
-                if t.0 - price > best.0 {
-                    *best = (t.0 - price, first + i);
-                }
-            }
+    let raise = |best: &mut f32, total: f32| *best = if total > *best { total } else { *best };
+    // They touch or overlap.
+    for (price, skip, first) in overlaps(font, wide, pair) {
+        if skip < out.len() && first < table.totals.len() {
+            let totals = out[skip..].iter_mut().zip(&table.totals[first..]);
+            totals.for_each(|(best, t)| raise(best, t - price));
         }
     }
     // Anywhere before
-    let mut best = (f32::NEG_INFINITY, 0);
-    for (x, (chosen, gain)) in out.iter_mut().zip(own).enumerate() {
-        if let Some(t) = x.checked_sub(wide).and_then(|p| table.get(p))
-            && t.0 > best.0
-        {
-            best = (t.0, x - wide);
-        }
-        if best.0 >= chosen.0 {
-            *chosen = best;
-        }
-        chosen.0 += gain - font.follows[pair];
+    if let Some(&all) = table.most.last()
+        && wide < out.len()
+    {
+        let (near, far) = out[wide..].split_at_mut(table.most.len().min(own.len() - wide));
+        near.iter_mut().zip(&table.most).for_each(|(best, t)| raise(best, *t));
+        far.iter_mut().for_each(|best| raise(best, all));
     }
-    out
+    let price = font.follows[pair];
+    out.iter_mut().zip(own).for_each(|(total, gain)| *total += gain - price);
+}
+
+/// The ways in which a letter can touch the one before, `wide` columns wide, or overlap with it: the price, and which columns
+/// of both belong together, from the first ones on.
+fn overlaps(font: &Font, wide: usize, pair: usize) -> impl Iterator<Item = (f32, usize, usize)> {
+    let one = move |o: usize| {
+        let skip = wide.saturating_sub(o);
+        (font.shared[o - 1][pair], skip, (skip + o).saturating_sub(wide))
+    };
+    (1..=OVERLAP).map(one).filter(|o| o.0.is_finite())
+}
+
+/// Where the first letter of a pair begins if the second one begins at the column `x`, see [`extend`]. Only the rows that
+/// are chosen in the end need it.
+fn place_before(font: &Font, table: &Table, (last, letter): (usize, usize), x: usize) -> usize {
+    let wide = font.letters[last].width;
+    let mut best = (f32::NEG_INFINITY, 0);
+    for (price, skip, first) in overlaps(font, wide, last * font.letters.len() + letter) {
+        if let Some(place) = x.checked_sub(skip).map(|p| p + first)
+            && let Some(t) = table.totals.get(place)
+            && t - price > best.0
+        {
+            best = (t - price, place);
+        }
+    }
+    let end = (x + 1).saturating_sub(wide).min(table.totals.len());
+    let Some(most) = end.checked_sub(1).map(|k| table.most[k]).filter(|m| *m >= best.0) else {
+        return best.1;
+    };
+    table.totals.iter().position(|t| *t == most).unwrap_or(0)
 }
 
 /// Other letters that explain the ink of a letter almost as well: for each hit the `count` best ones, with their places.
@@ -1538,6 +1586,80 @@ mod tests {
             faint: ink.clone(),
             ink,
         }
+    }
+
+    /// Shapes and a line without any meaning
+    fn noise() -> (Line, Font) {
+        let mut seed = 7u32;
+        let mut next = move || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 16) as f32 / 65536.0 - 0.4
+        };
+        let mut line = line(&[]);
+        line.ink.iter_mut().for_each(|v| *v = next());
+        let mut letter = |char: char, width: usize| {
+            let ink = (0..width * 12).map(|_| next()).collect();
+            Letter::new(char, 9, width, ink)
+        };
+        let letters = vec![letter('a', 6), letter('b', 8), letter('m', 15)];
+        (line, Font::without_prices(letters))
+    }
+
+    #[test]
+    fn letters_explain_the_ink_below_them() {
+        let (line, font) = noise();
+        let fits = Fits::new(&line, &font, 1);
+        for (l, gains) in font.letters.iter().zip(&fits.gains) {
+            assert_eq!(gains.len(), WIDTH + 1 - l.width);
+            for (x, gain) in gains.iter().enumerate() {
+                let mut error = 0.0;
+                for (i, v) in l.ink.iter().enumerate().filter(|v| v.1.abs() > 0.02) {
+                    let row = (BASE + 1 - l.top) as usize + i / l.width;
+                    let ink = line.ink.get(row * WIDTH + x + i % l.width);
+                    error += 2.0 * v * ink.copied().unwrap_or(0.0);
+                }
+                assert!((error - l.energy() - gain).abs() < 1e-3, "{} at {x}", l.char);
+            }
+        }
+    }
+
+    #[test]
+    fn letters_share_the_ink_where_they_overlap() {
+        let (_, font) = noise();
+        for (i, a) in font.letters.iter().enumerate() {
+            for (k, b) in font.letters.iter().enumerate() {
+                for o in 1..=OVERLAP {
+                    assert_eq!(font.shared[o - 1][i * font.letters.len() + k], shared(a, b, o));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_text_is_read_at_the_best_places() {
+        let (line, font) = noise();
+        let fits = Fits::new(&line, &font, 0);
+        let (first, second) = (&fits.gains[0], &fits.gains[1]);
+        let wide = font.letters[0].width;
+        let mut best = (f32::MIN, 0, 0);
+        for (x, a) in first.iter().enumerate() {
+            for (y, b) in second.iter().enumerate().skip((x + wide).saturating_sub(OVERLAP)) {
+                let overlap = (x + wide).saturating_sub(y);
+                let twice = overlap.checked_sub(1).map_or(0.0, |o| font.shared[o][1]);
+                if a + b - twice > best.0 {
+                    best = (a + b - twice, x, y);
+                }
+            }
+        }
+        // Even if the ink says something else
+        let fits = Fits {
+            right: vec![1e6; WIDTH + 1],
+            gains: fits.gains.iter().map(|g| g.iter().map(|v| v + 1e3).collect()).collect(),
+        };
+        let found = read_as(&line, &font, &fits, &Texts::one(vec![0, 1]), None, 1, 0.0);
+        let places: Vec<usize> = found[0].1.iter().map(|h| h.x).collect();
+        assert_eq!(places, [best.1, best.2]);
+        assert!((found[0].0 - 2e3 - best.0).abs() < 0.01);
     }
 
     /// An "l" that is two columns wide, in columns 6 to 7
