@@ -897,6 +897,20 @@ pub fn read_level(line: &Line, font: &Font) -> (f32, i32, Vec<Hit>) {
     all.max_by(|a, b| a.0.total_cmp(&b.0)).expect("three heights")
 }
 
+/// The same for a word that hardly explains any ink at its height: it can stand lower or higher than the others in its line.
+/// Nothing unless that explains much more. `font`: all letters.
+pub fn read_far(line: &Line, font: &Font) -> Option<(f32, i32, Vec<Hit>)> {
+    const FAR: i32 = 5;
+    const GOOD: f32 = 0.4;
+    let at = |dy: i32| {
+        let (gain, hits) = read(line, font, &Fits::new(line, font, dy));
+        (gain, dy, hits)
+    };
+    let all = (-FAR..=FAR).filter(|d| d.abs() > 1).map(at);
+    let best = all.max_by(|a, b| a.0.total_cmp(&b.0))?;
+    (best.0 > GOOD * line.energy()).then_some(best)
+}
+
 /// Letters as a soft image shows them, printed with more or less ink; `edge` is the weight of the neighbors of a pixel.
 pub fn printed(letters: &[Letter], edge: f32, bold: f32) -> Vec<Letter> {
     let blur = |l: &Letter| {
@@ -935,6 +949,8 @@ pub struct Fits {
     gains: Vec<Vec<f32>>,
     /// The most that any letters can gain from each column to the right end.
     right: Vec<f32>,
+    /// For each letter, the shape of the same letter that fits best at the beginning: capitals have several ones.
+    first: Vec<usize>,
 }
 
 impl Fits {
@@ -950,13 +966,28 @@ impl Fits {
             });
             right[x] = best.fold(right[x + 1], f32::max);
         }
-        Fits { gains, right }
+        let first = (0..gains.len()).map(|i| best_first(&font.letters, &gains, i)).collect();
+        Fits { gains, right, first }
     }
 
     /// No row of letters gains more.
     pub fn most(&self) -> f32 {
         self.right[0]
     }
+}
+
+/// See [`Fits::first`]; without a better one, it is the letter `i` itself.
+fn best_first(letters: &[Letter], gains: &[Vec<f32>], i: usize) -> usize {
+    let start = |k: usize| {
+        gains[k]
+            .iter()
+            .take(X_HEIGHT as usize)
+            .copied()
+            .fold(f32::MIN, f32::max)
+    };
+    let same = (0..letters.len()).filter(|&k| k != i && letters[k].char == letters[i].char);
+    let better = same.map(|k| (start(k), k)).max_by(|a, b| a.0.total_cmp(&b.0));
+    better.filter(|b| b.0 > start(i)).map_or(i, |b| b.1)
 }
 
 /// Texts that a line is compared with, as a tree, so that those with the same beginning share it.
@@ -1028,14 +1059,19 @@ pub fn read_as(
     let mut i = 0;
     while let Some(node) = texts.0.get(i) {
         letters.truncate(node.depth);
-        extend(font, gains, &letters, &mut tables, node.letter);
-        letters.push(node.letter);
+        let letter = if node.depth == 0 {
+            fits.first[node.letter]
+        } else {
+            node.letter
+        };
+        extend(font, gains, &letters, &mut tables, letter);
+        letters.push(letter);
         let needed = if out.len() == count {
             out[count - 1].0
         } else {
             least.max(0.0)
         };
-        let after = font.letters[node.letter].width.saturating_sub(OVERLAP);
+        let after = font.letters[letter].width.saturating_sub(OVERLAP);
         if !tables[node.depth].can_reach(needed, &fits.right[after.min(line.width)..]) {
             i = node.next;
             continue;
@@ -1655,6 +1691,7 @@ mod tests {
         let fits = Fits {
             right: vec![1e6; WIDTH + 1],
             gains: fits.gains.iter().map(|g| g.iter().map(|v| v + 1e3).collect()).collect(),
+            first: (0..font.letters.len()).collect(),
         };
         let found = read_as(&line, &font, &fits, &Texts::one(vec![0, 1]), None, 1, 0.0);
         let places: Vec<usize> = found[0].1.iter().map(|h| h.x).collect();
@@ -1722,6 +1759,23 @@ mod tests {
         let letters: Vec<Letter> = "AIa".chars().map(|c| Letter::new(c, 1, 20, vec![1.0; 20])).collect();
         let widths: Vec<usize> = with_narrow_capitals(&letters).iter().map(|l| l.width).collect();
         assert_eq!(widths, [15, 20, 20]);
+    }
+
+    #[test]
+    fn the_first_letter_has_the_shape_that_fits_best() {
+        let letters: Vec<Letter> = "AbA".chars().map(|c| Letter::new(c, 1, 2, vec![1.0; 2])).collect();
+        let gains = [vec![1.0, 0.0], vec![5.0, 0.0], vec![0.0, 2.0]];
+        let first: Vec<usize> = (0..3).map(|i| best_first(&letters, &gains, i)).collect();
+        assert_eq!(first, [2, 1, 2]);
+    }
+
+    #[test]
+    fn words_can_stand_lower_than_their_line() {
+        let (font, _) = stroke();
+        let far = |rows: Range<i32>| read_far(&line(&[(6 - HALO..8 + HALO, rows)]), &font).map(|f| f.1);
+        // The rows count from the baseline up.
+        assert_eq!(far(-3..14), Some(3));
+        assert_eq!(far(0..2), None);
     }
 
     #[test]

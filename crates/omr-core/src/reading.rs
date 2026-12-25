@@ -4,7 +4,7 @@
 
 use crate::letters::{
     Fits, Font, HALO, Hit, LANGUAGES, Letter, Line, Shapes, Texts, X_HEIGHT, explained, fonts, known_syllables,
-    mark_behind, printed, read, read_as, read_level, rise, similar, stretched, with_narrow_capitals,
+    mark_behind, printed, read, read_as, read_far, read_level, rise, similar, stretched, with_narrow_capitals,
 };
 use crate::lyrics::{Chunk, Piece, Row, Strip, Sung, is_vowel};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -23,6 +23,11 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
     /// Edge and widths of the letters that are tried first, see [`Print`]
     const FIRST_EDGE: f32 = 0.4;
     const WIDTHS: [f32; 4] = [0.72, 0.82, 0.92, 1.03];
+    /// Chunks that decide between fonts that are about equally good, and the worth of known words compared with that of ink
+    const WORDS: usize = 48;
+    const KNOWN: f32 = 0.1;
+    /// So much more have other fonts to be worth, because the shapes of most letters are learned from the page anyway.
+    const BETTER: f32 = 0.012;
     let cut = |r: &Row, c: &Chunk, x: f32| cut(&strips[r.strip], r, c, x);
     // With a hyphen that touches the last letter
     let width = |(r, c): &(&Row, &Chunk)| {
@@ -102,22 +107,49 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
     for (edge, bold) in [(0.2, 1.0), (0.2, 1.3), (0.4, 1.0), (0.4, 1.6), (0.7, 1.3), (0.7, 1.7)] {
         now = attempt(&mut best, (now.0, now.1, edge, bold, now.4));
     }
-    // In blurred print, another font can fit better than the one that was best with sharp edges, with a width of its own.
+    // In blurred print, several fonts fit about equally well, with widths of their own. The samples are too few to decide.
+    let mut close = vec![best];
     if now.2 > FIRST_EDGE {
-        let mut other = (0.0, now);
         for f in 0..all.len() {
+            let mut one = (0.0, now);
             for width in WIDTHS {
-                attempt(&mut other, (f, width, now.2, now.3, now.4));
+                attempt(&mut one, (f, width, now.2, now.3, now.4));
+            }
+            close.push(one);
+        }
+        close = close_ones(close);
+    }
+    for one in &mut close {
+        for step in [0.08, 0.04] {
+            for (dw, dx) in [(step, 0.0), (-step, 0.0), (0.0, step), (0.0, -step)] {
+                let p = one.1;
+                attempt(one, (p.0, p.1 * (1.0 + dw), p.2, p.3, p.4 * (1.0 + dx)));
             }
         }
-        if clearly_better(other.0, best.0) {
-            (best, now) = (other, other.1);
-        }
     }
-    for step in [0.08, 0.04] {
-        for (dw, dx) in [(step, 0.0), (-step, 0.0), (0.0, step), (0.0, -step)] {
-            now = attempt(&mut best, (now.0, now.1 * (1.0 + dw), now.2, now.3, now.4 * (1.0 + dx)));
-        }
+    let known = Known::new();
+    now = close[0].1;
+    if close.len() > 1 {
+        let some: Vec<&(&Row, &Chunk)> = long.iter().step_by(long.len().div_ceil(WORDS).max(1)).collect();
+        let mut levels: Vec<Option<i32>> = vec![None; some.len()];
+        let mut value = |(f, width, edge, bold, x): Print| {
+            let font = Font::new(small(make(f, width, edge, bold)));
+            let (mut gain, mut letters, mut sure) = (0.0, 0, 0);
+            for ((r, c), level) in some.iter().zip(&mut levels) {
+                let line = cut(r, c, x);
+                let dy = *level.get_or_insert_with(|| read_level(&line, &font).1);
+                let (own, hits) = read(&line, &font, &Fits::new(&line, &font, dy));
+                gain += own / line.energy().max(1.0);
+                letters += hits.len();
+                let text: String = hits.iter().map(|h| font.letters[h.letter].char).collect();
+                sure += if known.contains(&text) { hits.len() } else { 0 };
+            }
+            gain / some.len() as f32 + KNOWN * sure as f32 / letters.max(1) as f32
+        };
+        let usual = value(now) + BETTER;
+        let others = close[1..].iter().map(|c| (value(c.1), c.1));
+        let better = others.filter(|o| o.0 > usual).max_by(|a, b| a.0.total_cmp(&b.0));
+        now = better.map_or(now, |o| o.1);
     }
     let (f, width, edge, bold, x) = now;
     let shapes = Shapes::new(&all, f, |l| printed(&stretched(l, width), edge, bold));
@@ -131,14 +163,26 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
             c.line = line;
         }
     }
-    let known = Known::new();
     learn(strips, rows, x, system, (shapes, &level), &known, Some(sung));
     read_italics(strips, rows, x, system, &all, (f, width), &known);
 }
 
-/// Is another font better than the one that was chosen already, and not only by chance? The samples are few.
-fn clearly_better(score: f32, chosen: f32) -> bool {
-    score > 1.035 * chosen
+/// The first one, or another one that is clearly better, and then all others that explain nearly as much of the samples as
+/// the best one, each font once. The samples are few, so that chance decides between them.
+fn close_ones(mut all: Vec<(f32, Print)>) -> Vec<(f32, Print)> {
+    const CLEAR: f32 = 1.035;
+    const CLOSE: f32 = 0.94;
+    const MOST: usize = 4;
+    let mut first = all[0];
+    all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let best = all[0];
+    if best.0 > CLEAR * first.0 {
+        first = best;
+    }
+    all.retain(|a| a.0 >= CLOSE * best.0 && a.1.0 != first.1.0);
+    all.insert(0, first);
+    all.truncate(MOST);
+    all
 }
 
 /// Reads the words again that the font of the page hardly explains if they are printed in italics, like many refrains.
@@ -228,6 +272,8 @@ fn learn(
     sung: Option<(&[Vec<Sung>], f32)>,
 ) {
     const ROUNDS: usize = 3;
+    /// Share of the ink that a word at a wrong height explains at most
+    const POOR: f32 = 0.2;
     let mut known = known.clone();
     let mut font = Font::new(shapes.letters.clone());
     let mut equal = None;
@@ -257,8 +303,15 @@ fn learn(
             if round == 0 {
                 c.line.dy = read_level(&c.line, level).1;
             }
-            let own = Fits::new(&c.line, &font, c.line.dy);
-            let (gain, hits) = read(&c.line, &font, &own);
+            let mut own = Fits::new(&c.line, &font, c.line.dy);
+            let (mut gain, mut hits) = read(&c.line, &font, &own);
+            if round == 0
+                && gain < POOR * c.line.energy()
+                && let Some(far) = read_far(&c.line, &font)
+            {
+                (gain, c.line.dy, hits) = far;
+                own = Fits::new(&c.line, &font, c.line.dy);
+            }
             c.set(gain, hits, &font);
             fits.push(own);
         }
@@ -650,7 +703,7 @@ pub(crate) fn name_strokes(strips: &[Strip], rows: &mut [Row], sung: &[Vec<Sung>
                 c.text.replace_range(..1, "I");
             }
             // No syllable begins with "ll", but the bar of an "H" can be too pale. A very wide "W" looks like "Vy".
-            for (wrong, right) in [("ll", "H"), ("Vy", "W")] {
+            for (wrong, right) in [("ll", "H"), ("Il", "H"), ("Vy", "W")] {
                 let other = c.text.strip_prefix(wrong).map(|rest| format!("{right}{rest}"));
                 if let Some(other) = other.filter(|t| known.contains(t)) {
                     c.text = other;
@@ -658,6 +711,15 @@ pub(crate) fn name_strokes(strips: &[Strip], rows: &mut [Row], sung: &[Vec<Sung>
             }
             if let Some(last) = chunks.last_mut().filter(|last| !last.hyphen && c.x0 - last.x1 < near) {
                 move_letter(last, &mut c, &known);
+            }
+            // A mark that touches its dot looks like an "i" as well.
+            if let Some(word) = c.text.strip_suffix('i')
+                && word.chars().count() > 2
+                && word.ends_with(|c: char| "bcdfgkmnpstz".contains(c))
+                && known.contains(word)
+                && !known.contains(&c.text)
+            {
+                c.text = format!("{word}!");
             }
             // Hardly any word ends with these letters.
             if let Some(word) = c.text.strip_suffix('l')
@@ -674,22 +736,28 @@ pub(crate) fn name_strokes(strips: &[Strip], rows: &mut [Row], sung: &[Vec<Sung>
                 };
             }
             let part = chunks.last().is_some_and(|last| last.hyphen) || c.hyphen;
-            // Not the number of a verse
-            let one = c.text == "1" && i > 0;
+            // Not the number of a verse, and not the last letter of "me-i", where the hyphen can be missing
+            let apart = chunks.last().is_some_and(|last| c.x0 - last.x1 > near);
+            let one = c.text == "1" && i > 0 || c.text == "i" && apart;
+            let own = |i: usize| {
+                let others = [i.checked_sub(1), Some(i + 1)].into_iter().flatten();
+                notes[i].is_some() && others.filter_map(|o| notes.get(o)).all(|&o| o != notes[i])
+            };
+            // A speck behind an exclamation mark looks like a hyphen.
+            let part = part && (chunks.last().is_none_or(|last| last.hyphen) || own(i));
             if !(stroke(&c) || one) || part {
                 chunks.push(c);
                 continue;
             }
-            let others = [i.checked_sub(1), Some(i + 1)].into_iter().flatten();
-            let own = notes[i].is_some() && others.filter_map(|o| notes.get(o)).all(|&o| o != notes[i]);
-            if own && c.text != "!" {
+            if own(i) && c.text != "!" {
                 c.text.replace_range(..1, "I");
                 chunks.push(c);
                 continue;
             }
             match chunks.last_mut() {
                 Some(last)
-                    if c.x0 - last.x1 < near
+                    if c.x0 - last.x1 < 1.5 * near
+                        && c.text != "i"
                         && last.text.ends_with(char::is_alphabetic)
                         && (known.contains(&last.text) || c.x0 - last.x1 > 0.5 * near)
                         && !known.contains(&format!("{}l", last.text)) =>
@@ -1292,9 +1360,15 @@ mod tests {
     }
 
     #[test]
-    fn another_font_has_to_be_clearly_better() {
-        assert!(clearly_better(5.5, 5.0));
-        assert!(!clearly_better(5.1, 5.0) && !clearly_better(4.0, 5.0));
+    fn only_fonts_that_are_about_equally_good_are_compared() {
+        let kept = |scores: &[f32]| -> Vec<f32> {
+            let one = |(f, &score): (usize, &f32)| (score, (f, 1.0, 0.7, 1.3, 20.0));
+            let close = close_ones(scores.iter().enumerate().map(one).collect());
+            close.iter().map(|c| c.0).collect()
+        };
+        // The first one stays unless another one is clearly better.
+        assert_eq!(kept(&[5.0, 4.0, 5.1, 4.9]), [5.0, 5.1, 4.9]);
+        assert_eq!(kept(&[5.0, 4.0, 5.4, 5.2]), [5.4, 5.2]);
     }
 
     #[test]
