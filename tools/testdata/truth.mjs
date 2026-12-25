@@ -14,7 +14,7 @@ function parseNote(token) {
   duration = duration * 2 - duration / 2 ** dots.length;
   const note = {
     token, type: TYPES[den], dots: dots.length, duration,
-    pitches: [], slurs: [], directions: [], beam: null, stem: null, fermata: false, cue: false, right: false, triplet: false,
+    pitches: [], slurs: [], directions: [], beam: null, stem: null, fermata: false, arpeggio: false, cue: false, right: false, triplet: false,
   };
   if (head !== 'r') {
     note.pitches = head.split('+').map((p) => {
@@ -28,12 +28,13 @@ function parseNote(token) {
       };
     });
   }
-  const rest = tail.replace(/@(ppp|pp|p|mp|mf|fff|ff|f|sfz|sf)|([()])(\d)|([ud~^[\]<>|*&t])/g, (_, dyn, paren, label, flag) => {
+  const rest = tail.replace(/@(ppp|pp|p|mp|mf|fff|ff|f|sfz|sf)|([()])(\d)|([ud~^[\]<>|*&t!])/g, (_, dyn, paren, label, flag) => {
     if (dyn) note.directions.push(dyn);
     else if (paren) note.slurs.push({ start: paren === '(', label });
     else if (flag === 'u' || flag === 'd') note.stem = flag === 'u' ? 'up' : 'down';
     else if (flag === '~') note.pitches.forEach((p) => (p.tie = true));
     else if (flag === '^') note.fermata = true;
+    else if (flag === '!') note.arpeggio = true;
     else if (flag === '*') note.cue = true;
     else if (flag === '&') note.right = true;
     else if (flag === 't') [note.triplet, note.duration] = [true, (note.duration * 2) / 3];
@@ -241,6 +242,7 @@ export function toMusicXml(score, { systemBreak = 'system' } = {}) {
             if (tuplet) notations += `<tuplet type="${tuplet}"/>`;
             if (n.fermata) notations += '<fermata type="upright"/>';
           }
+          if (n.arpeggio) notations += '<arpeggiate/>';
           xml += `<note id="${noteId(m, v, ni, i)}"${n.right ? ' relative-x="15"' : ''}>${i ? '<chord/>' : ''}<pitch><step>${p.step}</step>${p.alter ? `<alter>${p.alter}</alter>` : ''}<octave>${p.octave}</octave></pitch>${tail}`;
           xml += (p.tieStop ? '<tie type="stop"/>' : '') + (p.tie ? '<tie type="start"/>' : '') + common;
           if (accidental) xml += `<accidental>${accidental}</accidental>`;

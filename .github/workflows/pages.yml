@@ -1,9 +1,10 @@
-# Tests every push. If the version in Cargo.toml has no release yet, main is also deployed to GitHub Pages and released.
+# Tests every push to main and to check/** branches, which are for trying a state before it goes to main. If the version
+# in Cargo.toml has no release yet, main is also deployed to GitHub Pages and released.
 name: Test and release
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'check/**']
   pull_request:
   workflow_dispatch:
 

@@ -52,6 +52,7 @@ Note: `pitches/value`, e.g. `f4+a4/4.` (chord, dotted quarter), rest `r/4`. Foll
 | `(1` `)1` | slur 1 starts / ends; odd numbers above, even numbers below |
 | `[` `]` | beam starts / ends |
 | `^` | fermata |
+| `!` | arpeggio through the whole chord |
 | `*` | cue size |
 | `&` | the head is printed to the right of the simultaneous head of the other voice |
 | `<` `>` `\|` | crescendo hairpin, diminuendo hairpin, end of hairpin |
