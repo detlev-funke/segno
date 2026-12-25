@@ -733,8 +733,12 @@ fn crossing_dash(
     })
 }
 
+/// Instead of the number of other dashed curves, see [`dashed_arcs`]
+const CONTINUED: usize = usize::MAX;
+
 /// Dashed curves: short strokes of their own, one after the other on an arc. Each with the number of certain ones that the
-/// page needs: a few dashes can be parts of letters or what a staff line leaves of a whole curve.
+/// page needs: a few dashes can be parts of letters or what a staff line leaves of a whole curve. [`CONTINUED`]: it needs its
+/// other half in the next line.
 fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, usize)> {
     /// Length of a dash, and the gap between two of them
     const DASH: Range<f32> = 0.2..1.3;
@@ -746,6 +750,9 @@ fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, usize)> {
     /// Part of the dash can be hidden by a staff line.
     const HIDDEN: f32 = 2.6;
     const MIN_DASHES: usize = 3;
+    /// Slope of a steep dash, and height of an arc that begins with one right before the end of the line
+    const STEEP: f32 = 0.8;
+    const MIN_BEGIN: f32 = 0.2;
     const NEAR: f32 = 0.45;
     const ROUGH: f32 = 0.09;
     const HIGH_ROUGH: f32 = 0.06;
@@ -773,6 +780,7 @@ fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, usize)> {
     };
     let on_line = |p: (f32, f32)| (0..LINES).any(|l| (view.geometry.line_y(l) - p.1).abs() < 0.6 * s);
     let length = |a: &Stroke| a.last().0 - a.first().0;
+    let slope_of = |a: &Stroke| (a.last().1 - a.first().1) / length(a).max(1.0);
     let mut dashes = thin_lines(view, taken);
     dashes.retain(|a| DASH.contains(&(length(a) / s)) && alone(a));
     // Outside of the staff and in its outer spaces, each dash is a shape of its own, so that steep ones can be seen as
@@ -838,6 +846,8 @@ fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, usize)> {
     dashes.sort_by(|a, b| a.first().0.total_cmp(&b.first().0));
     let mut used = vec![false; dashes.len()];
     let mut out = Vec::new();
+    let staff = &view.staff;
+    let right = view.geometry.from_page(staff.x1, staff.center_y(staff.x1)).0;
     for i in 0..dashes.len() {
         if used[i] {
             continue;
@@ -861,9 +871,14 @@ fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, usize)> {
                 let expected = end.1 + slope * (m.0 - end.0);
                 // A steep dash at the beginning says little about the next one, because the curve is bent most there.
                 // The same holds behind a line that hides the way from the first dash to the second one.
-                let steep = chain.len() == 1 && slope.abs() > 0.8 || chain.len() == 2 && on_line(end) && on_line(a);
+                let steep = chain.len() == 1 && slope.abs() > STEEP || chain.len() == 2 && on_line(end) && on_line(a);
+                // Behind a steep one, the second dash is already bent more than the way to it.
+                let own = end.1 + slope_of(last) * (m.0 - end.0);
+                let bent = chain.len() == 2 && slope_of(&dashes[chain[0]]).abs() > STEEP;
                 let off = if steep {
                     (expected.min(end.1) - m.1).max(m.1 - expected.max(end.1))
+                } else if bent {
+                    (expected.min(own) - m.1).max(m.1 - expected.max(own))
                 } else {
                     (m.1 - expected).abs()
                 };
@@ -874,6 +889,17 @@ fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, usize)> {
                 break;
             };
             chain.push(next);
+        }
+        if let [a, b] = chain[..] {
+            // The beginning of a curve that goes on in the next line
+            let points = dashes[a].points.iter().chain(&dashes[b].points).copied().collect();
+            let arc = Stroke { points };
+            let steep = slope_of(&dashes[a]) * arc.arch().signum() > STEEP;
+            if steep && arc.arch().abs() > MIN_BEGIN * s && arc.last().0 > right - s {
+                used[a] = true;
+                used[b] = true;
+                out.push((arc, CONTINUED));
+            }
         }
         while chain.len() >= MIN_DASHES {
             let points = chain.iter().flat_map(|&k| dashes[k].points.iter().copied()).collect();
@@ -900,6 +926,15 @@ fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, usize)> {
         }
     }
     out
+}
+
+/// Is there a dashed curve that comes from the line before and fits this one?
+fn goes_on(f: &Found, dashed: &[Found], lines: &Lines) -> bool {
+    let line = |line: &Vec<Option<usize>>| line.iter().position(|&staff| staff == Some(f.staff));
+    let here = lines.lines.iter().enumerate().find_map(|(i, l)| Some((i, line(l)?)));
+    let next = here.and_then(|(i, line)| *lines.lines.get(i + 1)?.get(line)?);
+    let other = |d: &Found| Some(d.staff) == next && d.from == End::Open && d.above == f.above;
+    f.to == End::Open && dashed.iter().any(other)
 }
 
 fn smooth(stroke: &Stroke) -> f32 {
@@ -2113,7 +2148,8 @@ pub fn detect_curves(
     found.extend(matching(halves, &found, &lines, views, &all, heads));
     // Short dashed curves are only certain if the page has longer ones.
     let certain = dashed.iter().filter(|d| d.1 == 0).count();
-    dashed.retain(|d| d.1 <= certain);
+    let whole: Vec<Found> = dashed.iter().filter(|d| d.1 <= certain).map(|d| d.0.clone()).collect();
+    dashed.retain(|(f, needed)| *needed <= certain || *needed == CONTINUED && goes_on(f, &whole, &lines));
     // Their pieces are no curves.
     let piece = |f: &Found, d: &Found| f.staff == d.staff && overlap(&f.arc, &d.arc, views[f.staff].spacing);
     found.retain(|f| !dashed.iter().any(|(d, _)| piece(f, d)));
@@ -3336,17 +3372,18 @@ mod tests {
 
     #[test]
     fn dashes_around_a_line_need_other_dashed_curves() {
-        let found = |dashes: &[(f32, f32, f32, f32)]| {
+        let found_of = |dashes: &[(f32, f32, f32, f32)], width: f32| {
             let mut page = Drawing::staff();
             let top = page.y(4);
             for &(x0, y0, x1, y1) in dashes {
-                page.line((x0, top + y0), (x1, top + y1), 2.0);
+                page.line((x0, top + y0), (x1, top + y1), width);
             }
             let views = page.views();
             let taken = Taken::new(&views, 0, &[], &Known::default(), &[]);
             let found = dashed_arcs(&views[0], &taken);
             found.iter().map(|f| f.1).collect::<Vec<_>>()
         };
+        let found = |dashes: &[(f32, f32, f32, f32)]| found_of(dashes, 2.0);
         // The same arc above the staff and around its top line, which hides the parts between the dashes
         let clear = [
             (300.0, -40.0, 310.0, -46.0),
@@ -3361,6 +3398,43 @@ mod tests {
             (359.0, 6.0, 367.0, 11.0),
         ];
         assert_eq!(found(&around), [5]);
+        // Behind a steep dash through the line
+        let y = |x: f32| 40.0 * ((x - 355.0) / 55.0).powi(2) - 28.0;
+        let steep = [(300.0, 311.0), (326.0, 346.0), (361.0, 377.0)].map(|(a, b)| (a, y(a), b, y(b)));
+        assert_eq!(found_of(&steep, 5.0), [2]);
+        // Two of them are only the beginning of a curve at the end of the line.
+        let begin = |x: f32| [(x, -14.0, x + 9.0, -33.0), (x + 26.0, -42.0, x + 38.0, -36.0)];
+        assert_eq!(found_of(&begin(300.0), 5.0), []);
+        assert_eq!(found_of(&begin(1315.0), 5.0), [CONTINUED]);
+    }
+
+    #[test]
+    fn beginning_of_a_dashed_curve_needs_the_rest() {
+        let curve = |staff: usize, from: End, to: End, above: bool| Found {
+            staff,
+            arc: Stroke {
+                points: vec![(300.0, 60.0), (320.0, 50.0), (340.0, 60.0)],
+            },
+            from,
+            to,
+            cost: 0.1,
+            above,
+            dashed: true,
+        };
+        let lines = Lines {
+            systems: &[],
+            lines: &[vec![Some(0), Some(1)], vec![Some(2), Some(3)]],
+            barlines: &[],
+        };
+        let begin = curve(1, End::Chord(5), End::Open, true);
+        let rest = |staff: usize, above: bool| [curve(staff, End::Open, End::Chord(0), above)];
+        assert!(goes_on(&begin, &rest(3, true), &lines));
+        assert!(!goes_on(&begin, &rest(2, true), &lines) && !goes_on(&begin, &rest(3, false), &lines));
+        assert!(!goes_on(
+            &begin,
+            &[curve(3, End::Chord(0), End::Chord(2), true)],
+            &lines
+        ));
     }
 
     #[test]
