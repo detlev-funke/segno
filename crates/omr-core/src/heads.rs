@@ -1112,10 +1112,18 @@ impl<'a> StaffFinder<'a> {
         const SCORE: f32 = 0.85;
         let (s, t) = (self.s, &self.wide);
         let cover = &self.staff.cover;
-        let rim = |x: f32, step: i32| {
+        // Neighboring columns are measured together.
+        const COLUMNS: usize = 8;
+        let rims_at = |x: i32, step: i32| -> [Option<f32>; COLUMNS] {
             let y = self.staff.step_y(step);
-            let inside = y >= s && y <= cover.height() as f32 - s && cover.mean(x, y, &t.core) <= MAX_CORE;
-            Some(cover.mean(x, y, &t.rim)).filter(|&r| inside && r >= MIN_RIM)
+            if y < s || y > cover.height() as f32 - s {
+                return [None; COLUMNS];
+            }
+            let cores: [f32; COLUMNS] = cover.means(x, floor(y), &t.core);
+            std::array::from_fn(|i| {
+                let rim = || cover.mean((x + i as i32) as f32, y, &t.rim);
+                (cores[i] <= MAX_CORE).then(rim).filter(|&r| r >= MIN_RIM)
+            })
         };
         let held = |x: f32, top: f32, bottom: f32| {
             strokes.iter().any(|m| {
@@ -1124,12 +1132,21 @@ impl<'a> StaffFinder<'a> {
             })
         };
         let mut best: Vec<(f32, f32, Vec<i32>)> = Vec::new();
-        for x in (self.first_x as i32..(cover.width() as f32 - s) as i32).map(|x| x as f32) {
+        // The steps of a stack can go on above the usual ones.
+        let lowest = self.steps.clone().min().unwrap_or(0) - 2;
+        let mut known: Vec<[Option<f32>; COLUMNS]> = Vec::new();
+        for (i, x) in (self.first_x as i32..(cover.width() as f32 - s) as i32).enumerate() {
+            if i % COLUMNS == 0 {
+                let steps = (lowest..).take_while(|&k| self.staff.step_y(k) >= s);
+                known = steps.map(|k| rims_at(x, k)).collect();
+            }
+            let rim = |step: i32| known.get((step - lowest) as usize)?[i % COLUMNS];
+            let x = x as f32;
             for step in self.steps.clone() {
-                if rim(x, step - 2).is_some() {
+                if rim(step - 2).is_some() {
                     continue;
                 }
-                let rims = (0..).map(|k| step + 2 * k).map_while(|k| Some((k, rim(x, k)?)));
+                let rims = (0..).map(|k| step + 2 * k).map_while(|k| Some((k, rim(k)?)));
                 let rims: Vec<(i32, f32)> = rims.collect();
                 let (Some(low), Some(high)) = (rims.first(), rims.last()) else {
                     continue;
@@ -4921,10 +4938,14 @@ impl<'a> StaffFinder<'a> {
             if y < s || y > cover.height() as f32 - s {
                 continue;
             }
-            for x in self.first_x as i32..(cover.width() as f32 - 1.5 * s) as i32 {
-                let x = x as f32;
-                let core = cover.mean(x, y, &self.wide.core);
-                if core > MAX_SURE_CORE {
+            let mut cores = [0.0; 8];
+            for (i, x) in (self.first_x as i32..(cover.width() as f32 - 1.5 * s) as i32).enumerate() {
+                if i % cores.len() == 0 {
+                    cores = cover.means(x, floor(y), &self.wide.core);
+                }
+                let (core, x) = (cores[i % cores.len()], x as f32);
+                // Most places are empty, which the rim shows faster than the whole ring.
+                if core > MAX_SURE_CORE || cover.mean(x, y, &self.wide.wide_rim) < MIN_WHOLE_RIM {
                     continue;
                 }
                 let (closed, rim, angles) = self.ring(x, y);
