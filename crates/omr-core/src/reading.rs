@@ -4,7 +4,7 @@
 
 use crate::letters::{
     Fits, Font, HALO, Hit, Letter, Line, Shapes, Texts, X_HEIGHT, explained, fonts, known_syllables, mark_behind,
-    printed, read, read_as, read_level, rise, similar, stretched,
+    printed, read, read_as, read_level, rise, similar, stretched, with_narrow_capitals,
 };
 use crate::lyrics::{Chunk, Piece, Row, Strip, Sung, is_vowel};
 use std::collections::{BTreeMap, HashMap};
@@ -228,6 +228,9 @@ fn learn(
             let hits: Vec<&[Hit]> = good.iter().map(|g| g.1).collect();
             shapes.choose(&mut letters, &hits, round > 0);
             font = Font::new(letters);
+            if round + 2 == ROUNDS {
+                font = narrow_capitals(rows, &font, 0.75 * typical).unwrap_or(font);
+            }
         }
     }
 }
@@ -896,6 +899,28 @@ fn equal_prints(strips: &[Strip], rows: &[Row], system: &[usize], x: f32) -> Vec
         v.truncate(VOTERS);
     }
     voters
+}
+
+/// The letters with narrow capitals if those explain more in the words that fit badly than the usual ones on the whole page.
+fn narrow_capitals(rows: &[Row], font: &Font, good: f32) -> Option<Font> {
+    let narrow = Font::new(with_narrow_capitals(&font.letters));
+    let sum = |font: &Font, hits: &[Hit]| -> f32 {
+        let capitals = hits.iter().filter(|h| font.letters[h.letter].char.is_uppercase());
+        capitals.map(|h| h.gain).sum()
+    };
+    let (mut new, mut old) = (0.0, 0.0);
+    for c in rows.iter().flat_map(|r| &r.chunks).filter(|c| !c.hits.is_empty()) {
+        let read_with = |font: &Font| read(&c.line, font, &Fits::new(&c.line, font, c.line.dy)).1;
+        if c.score > good {
+            if c.text.chars().any(char::is_uppercase) {
+                old += sum(font, &read_with(font));
+            }
+        } else {
+            new += sum(&narrow, &read_with(&narrow));
+            old += sum(font, &read_with(font));
+        }
+    }
+    (new > old).then_some(narrow)
 }
 
 /// Chooses the text of each chunk, together with the chunks that look the same. `system`: the one of each staff.

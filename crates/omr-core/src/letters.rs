@@ -1341,6 +1341,16 @@ pub fn known_syllables() -> impl Iterator<Item = KnownSyllable> {
     })
 }
 
+/// The letters of narrow type, which has capitals that are narrower still.
+pub(crate) fn with_narrow_capitals(letters: &[Letter]) -> Vec<Letter> {
+    const NARROW: f32 = 0.75;
+    let narrow = |l: &Letter| match l.char.is_uppercase() && !"IJ".contains(l.char) {
+        true => l.stretched(NARROW),
+        false => l.clone(),
+    };
+    letters.iter().map(narrow).collect()
+}
+
 /// Wider or narrower letters.
 pub fn stretched(letters: &[Letter], factor: f32) -> Vec<Letter> {
     letters.iter().map(|l| l.stretched(factor)).collect()
@@ -1392,6 +1402,13 @@ mod tests {
             gain: 0.0,
         };
         (Font::without_prices(vec![letter]), hit)
+    }
+
+    #[test]
+    fn only_wide_capitals_get_narrower() {
+        let letters: Vec<Letter> = "AIa".chars().map(|c| Letter::new(c, 1, 20, vec![1.0; 20])).collect();
+        let widths: Vec<usize> = with_narrow_capitals(&letters).iter().map(|l| l.width).collect();
+        assert_eq!(widths, [15, 20, 20]);
     }
 
     #[test]
