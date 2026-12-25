@@ -1277,11 +1277,43 @@ fn settle_pairs(
                     _ => false,
                 };
                 let letter = if own < -CLEAR && !sure { 1 - letter } else { letter };
+                let letter = match pair {
+                    ['C', 'G'] => closed_on_the_right(&item.glyph).map_or(letter, usize::from),
+                    _ => letter,
+                };
                 let Some(r) = &mut read[item.reading] else { continue };
                 r.hits[item.hit].shape = item.shapes[letter];
                 r.text = r.hits.iter().map(|h| alphabet.shapes[h.shape].char).collect();
             }
         }
+    }
+}
+
+/// A G has a stroke on its right side below the middle, where a C is open. None if that is not clear.
+fn closed_on_the_right(glyph: &Letter) -> Option<bool> {
+    const INK: f32 = 0.25;
+    /// This part of the height, from the top
+    const BAND: std::ops::Range<f32> = 0.5..0.7;
+    /// The stroke compared to the one on the left side
+    const MAX_OPEN: f32 = 0.35;
+    const MIN_CLOSED: f32 = 0.6;
+    let at = |x: usize, y: usize| glyph.ink[y * glyph.width + x];
+    let mut rows = (0..glyph.height).filter(|&y| (0..glyph.width).any(|x| at(x, y) >= INK));
+    let mut columns = (0..glyph.width).filter(|&x| (0..glyph.height).any(|y| at(x, y) >= INK));
+    let (y0, x0) = (rows.next()?, columns.next()?);
+    let (y1, x1) = (rows.next_back()? + 1, columns.next_back()? + 1);
+    let (w, h) = ((x1 - x0) as f32, (y1 - y0) as f32);
+    let band = y0 + (BAND.start * h).round() as usize..y0 + (BAND.end * h).round() as usize;
+    let darkest = |from: f32, to: f32| {
+        let columns = x0 + (from * w) as usize..x0 + (to * w) as usize;
+        let row = |y: usize| columns.clone().map(|x| at(x, y)).fold(0.0, f32::max);
+        band.clone().map(row).sum::<f32>()
+    };
+    let right = darkest(0.55, 1.0) / darkest(0.0, 0.5).max(0.01);
+    if right <= MAX_OPEN {
+        Some(false)
+    } else {
+        (right >= MIN_CLOSED).then_some(true)
     }
 }
 
@@ -1456,10 +1488,25 @@ fn find_print(strips: &[Strip], fonts: &[Vec<Letter>], s: f32) -> Option<Print> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::letters::fonts;
 
     fn meaning(text: &str, german: bool) -> ((char, i32), &'static str, Option<(char, i32)>) {
         let h = harmony(text, german).expect("known chord symbol");
         (h.root, h.kind, h.bass)
+    }
+
+    #[test]
+    fn a_g_is_closed_on_the_right() {
+        let all: Vec<Letter> = fonts().into_iter().chain(chord_fonts()).flatten().collect();
+        let of = |c: char| all.iter().filter(move |l| l.char == c && l.height > 14);
+        assert!(of('C').count() > 5 && of('G').count() > 5);
+        for (c, closed) in [('C', false), ('G', true)] {
+            let wrong = of(c).filter(|l| closed_on_the_right(l) == Some(!closed)).count();
+            let sure = of(c).filter(|l| closed_on_the_right(l) == Some(closed)).count();
+            assert_eq!(wrong, 0, "{c}");
+            assert!(sure * 4 >= of(c).count() * 3, "{c}: {sure} of {}", of(c).count());
+        }
+        assert_eq!(closed_on_the_right(&Letter::new(' ', 9, 9, vec![0.0; 81])), None);
     }
 
     #[test]
