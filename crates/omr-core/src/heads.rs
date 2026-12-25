@@ -1127,6 +1127,9 @@ impl<'a> StaffFinder<'a> {
                 h.size = 1.0;
             }
         }
+        for h in found.iter_mut().filter(|h| h.stem.is_some() && !h.cross) {
+            h.step = self.step_on_line(h);
+        }
         // Map back to the page only at the end; up to here the coordinates belong to the staff image.
         for h in &mut found {
             (h.x, h.y) = self.staff.geometry.to_page(h.x, h.y);
@@ -4625,6 +4628,65 @@ impl<'a> StaffFinder<'a> {
         })
     }
 
+    /// Ledger lines are not always printed at the right distance. If one goes through the middle of a head between two
+    /// line positions, the head is on that line.
+    fn step_on_line(&self, h: &NoteHead) -> i32 {
+        /// Where the line reaches beyond the head or its stem, in staff spacings from its middle
+        const ENDS: [f32; 5] = [0.7, 0.76, 0.82, 0.88, 0.94];
+        const WIDTH: f32 = 0.1;
+        /// How far the line can be away from the middle of the head
+        const OFF: f32 = 0.28;
+        const THICK: f32 = 0.35;
+        /// How even the parts of the head above and below the line are
+        const MIN_EVEN: f32 = 0.6;
+        let s = self.s;
+        if h.step.abs() < 7 || h.step % 2 == 0 {
+            return h.step;
+        }
+        let cover = &self.staff.cover;
+        // Average ink of some columns beside the middle of the head
+        let ink = |columns: std::ops::RangeInclusive<i32>, y: f32| -> f32 {
+            let (n, y) = (columns.clone().count(), y.max(0.0) as usize);
+            let columns = columns.map(|dx| (h.view.0 as i32 + dx).max(0) as usize);
+            let inside = columns.filter(|&x| x < cover.width() && y < cover.height());
+            inside.map(|x| cover.at(x, y)).sum::<f32>() / n as f32
+        };
+        // The middle of the line at one side
+        let end_at = |side: f32, from: f32| -> Option<f32> {
+            let (a, b) = (side * from * h.size * s, side * (from + WIDTH) * h.size * s);
+            let columns = a.min(b) as i32..=a.max(b) as i32;
+            let reach = (0.6 * s) as i32;
+            let rows = -reach..=reach;
+            let dark: Vec<i32> = rows
+                .filter(|&dy| ink(columns.clone(), h.view.1 + dy as f32) >= 0.4)
+                .collect();
+            let (first, last) = (*dark.first()?, *dark.last()?);
+            let whole = (last - first) as usize + 1 == dark.len() && (dark.len() as f32) < THICK * s;
+            whole.then_some((first + last) as f32 / 2.0 + 0.5)
+        };
+        let end = |side: f32| ENDS.iter().find_map(|&from| end_at(side, from));
+        let ends: Vec<f32> = [-1.0, 1.0].into_iter().filter_map(end).collect();
+        if ends.is_empty() || ends.iter().any(|e| e.abs() > OFF * s) {
+            return h.step;
+        }
+        let line = h.view.1 + ends.iter().sum::<f32>() / ends.len() as f32;
+        // A head right above or below the line touches it, too, but does not reach to its other side.
+        let middle = (-0.25 * s) as i32..=(0.25 * s) as i32;
+        let half = |direction: f32| {
+            let dark = |d: &i32| ink(middle.clone(), line + direction * *d as f32) >= 0.5;
+            (0..s as i32).take_while(dark).count() as f32
+        };
+        let (above, below) = (half(-1.0), half(1.0));
+        if above.min(below) < MIN_EVEN * above.max(below) {
+            return h.step;
+        }
+        let off = |step: i32| (self.staff.step_y(step) - line).abs();
+        [h.step - 1, h.step + 1]
+            .into_iter()
+            .min_by(|&a, &b| off(a).total_cmp(&off(b)))
+            .unwrap_or(h.step)
+    }
+
     fn note(&self, h: &Hit, t: &Template, stem: Option<StemDirection>) -> NoteHead {
         let white = self.hole(h, t);
         // Filled heads have a few white pixels at most, hollow ones a clear hole.
@@ -5266,6 +5328,26 @@ mod tests {
             page.head(x, step, CUE_SIZE);
             page.stem(x, step, CUE_SIZE, 140.0);
         }
+    }
+
+    #[test]
+    fn head_on_a_ledger_line_that_is_too_far_away() {
+        // The line and the head are printed a little too low.
+        let mut page = Drawing::staff();
+        let place = |page: &mut Drawing, x: f32, low: f32, line: f32| {
+            let y = page.y(-8);
+            page.blot(x, y + low);
+            for y in [page.y(-6) + line, y + line] {
+                page.line((x - 0.9 * SPACING, y), (x + 0.9 * SPACING, y), 6.0);
+            }
+            page.stem(x, -8, 1.0, page.y(0));
+        };
+        place(&mut page, 400.0, 0.32 * SPACING, 0.28 * SPACING);
+        place(&mut page, 700.0, 0.5 * SPACING, 0.0);
+        let steps = |columns| notes(&page, columns).iter().map(|n| n.0).collect::<Vec<_>>();
+        assert_eq!(steps(350.0..450.0), [-8]);
+        // Below the line
+        assert_eq!(steps(650.0..750.0), [-9]);
     }
 
     #[test]

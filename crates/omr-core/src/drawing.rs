@@ -48,6 +48,11 @@ impl Drawing {
         }
     }
 
+    /// Black head at any height
+    pub fn blot(&mut self, x: f32, y: f32) {
+        self.tilted((x, y), 1.0, 0.0);
+    }
+
     /// Black head with its ledger lines
     pub fn head(&mut self, x: f32, step: i32, size: f32) {
         self.oval(x, step, size, 0.0);
@@ -58,17 +63,21 @@ impl Drawing {
     }
 
     fn oval(&mut self, x: f32, step: i32, size: f32, hole: f32) {
-        let (sin, cos) = 22f32.to_radians().sin_cos();
-        let (a, b) = (0.62 * size * SPACING, 0.46 * size * SPACING);
-        self.fill((x, self.y(step)), SPACING, |dx, dy| {
-            let (u, v) = (dx * cos - dy * sin, dx * sin + dy * cos);
-            (u / a).hypot(v / b) <= 1.0 && (hole == 0.0 || (u / a).hypot(v / b / hole) >= 0.86)
-        });
+        self.tilted((x, self.y(step)), size, hole);
         let beyond = (6..=step.abs()).filter(|k| k % 2 == 0);
         for k in beyond.map(|k| k * step.signum()) {
             let (y, half) = (self.y(k), 0.85 * size * SPACING);
             self.line((x - half, y), (x + half, y), 2.0);
         }
+    }
+
+    fn tilted(&mut self, center: (f32, f32), size: f32, hole: f32) {
+        let (sin, cos) = 22f32.to_radians().sin_cos();
+        let (a, b) = (0.62 * size * SPACING, 0.46 * size * SPACING);
+        self.fill(center, SPACING, |dx, dy| {
+            let (u, v) = (dx * cos - dy * sin, dx * sin + dy * cos);
+            (u / a).hypot(v / b) <= 1.0 && (hole == 0.0 || (u / a).hypot(v / b / hole) >= 0.86)
+        });
     }
 
     /// Stem at the right or left side of a head, up to a height. Returns its column.
