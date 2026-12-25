@@ -1,0 +1,105 @@
+//! A staff with a few symbols, drawn for tests.
+
+use crate::accidentals::{self, AccidentalKind};
+use crate::glyphs;
+use crate::symbols::{CleanStaff, clean_staves};
+use crate::{Binarization, BinaryImage, detect_staves, level};
+use image::{GrayImage, Luma};
+
+pub(crate) const SPACING: f32 = 20.0;
+const LEFT: u32 = 40;
+const RIGHT: u32 = 1360;
+/// Middle of the third line
+const MIDDLE: f32 = 301.0;
+
+pub(crate) struct Drawing(GrayImage);
+
+impl Drawing {
+    pub fn staff() -> Self {
+        let mut page = Self(GrayImage::from_pixel(1400, 600, Luma([255])));
+        for k in -2..=2 {
+            page.line((LEFT as f32, page.y(2 * k)), (RIGHT as f32, page.y(2 * k)), 2.0);
+        }
+        page
+    }
+
+    pub fn y(&self, step: i32) -> f32 {
+        MIDDLE - step as f32 * SPACING / 2.0
+    }
+
+    /// Fills everything for which `inside` holds, relative to a center.
+    fn fill(&mut self, (x, y): (f32, f32), reach: f32, inside: impl Fn(f32, f32) -> bool) {
+        for py in (y - reach) as u32..=(y + reach) as u32 {
+            for px in (x - reach) as u32..=(x + reach) as u32 {
+                if inside(px as f32 + 0.5 - x, py as f32 + 0.5 - y) {
+                    self.0.put_pixel(px, py, Luma([0]));
+                }
+            }
+        }
+    }
+
+    pub fn line(&mut self, a: (f32, f32), b: (f32, f32), width: f32) {
+        let n = (a.0 - b.0).abs().max((a.1 - b.1).abs()).ceil().max(1.0);
+        for i in 0..=n as i32 {
+            let t = i as f32 / n;
+            let half = width / 2.0;
+            let place = (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1));
+            self.fill(place, half + 1.0, |dx, dy| dx.abs() <= half && dy.abs() <= half);
+        }
+    }
+
+    /// Black head with its ledger lines
+    pub fn head(&mut self, x: f32, step: i32, size: f32) {
+        self.oval(x, step, size, 0.0);
+    }
+
+    pub fn hollow_head(&mut self, x: f32, step: i32) {
+        self.oval(x, step, 1.0, 0.62);
+    }
+
+    fn oval(&mut self, x: f32, step: i32, size: f32, hole: f32) {
+        let (sin, cos) = 22f32.to_radians().sin_cos();
+        let (a, b) = (0.62 * size * SPACING, 0.46 * size * SPACING);
+        self.fill((x, self.y(step)), SPACING, |dx, dy| {
+            let (u, v) = (dx * cos - dy * sin, dx * sin + dy * cos);
+            (u / a).hypot(v / b) <= 1.0 && (hole == 0.0 || (u / a).hypot(v / b / hole) >= 0.86)
+        });
+        let beyond = (6..=step.abs()).filter(|k| k % 2 == 0);
+        for k in beyond.map(|k| k * step.signum()) {
+            let (y, half) = (self.y(k), 0.85 * size * SPACING);
+            self.line((x - half, y), (x + half, y), 2.0);
+        }
+    }
+
+    /// Stem at the right or left side of a head, up to a height. Returns its column.
+    pub fn stem(&mut self, x: f32, step: i32, size: f32, end: f32) -> f32 {
+        let y = self.y(step);
+        let stem = x + 0.55 * size * SPACING * if end < y { 1.0 } else { -1.0 };
+        self.line((stem, y), (stem, end), 3.0);
+        stem
+    }
+
+    pub fn sign(&mut self, kind: AccidentalKind, x: f32, step: i32, size: f32) {
+        let (origin, rows) = accidentals::drawing(kind);
+        let k = glyphs::PER_SPACE_FINE / (size * SPACING);
+        let (w, h) = (rows[0].len() as f32 / k, rows.len() as f32 / k);
+        let (left, top) = (x - w / 2.0, self.y(step) - origin / k);
+        for (dx, dy) in (0..h as u32).flat_map(|dy| (0..w as u32).map(move |dx| (dx, dy))) {
+            let (col, row) = ((dx as f32 * k) as usize, (dy as f32 * k) as usize);
+            if rows[row].as_bytes()[col] == b'#' {
+                self.0.put_pixel(left as u32 + dx, top as u32 + dy, Luma([0]));
+            }
+        }
+    }
+
+    pub fn level(&self) -> GrayImage {
+        level(&self.0, Binarization::Auto)
+    }
+
+    pub fn views(&self) -> Vec<CleanStaff> {
+        let leveled = self.level();
+        let staves = detect_staves(&BinaryImage::from_level(&leveled));
+        assert_eq!(staves.len(), 1);
+        clean_staves(&leveled, &staves)
+    }
+}

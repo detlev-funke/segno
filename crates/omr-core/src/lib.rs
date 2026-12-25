@@ -21,6 +21,8 @@ pub mod da_capo;
 pub mod debug;
 mod dewarp;
 mod document;
+#[cfg(test)]
+mod drawing;
 pub mod durations;
 pub mod dynamics;
 mod endings;

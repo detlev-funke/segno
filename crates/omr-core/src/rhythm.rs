@@ -453,6 +453,10 @@ pub fn check_rhythm(
         })
         .map(|m| (m.check.staff, m.check.measure))
         .collect();
+    let small = |m: &Measure| length_of(&m.check).and_then(|n| small_rest(&m.all, n));
+    for r in measures.iter().filter_map(small) {
+        rests[r].doubtful = false;
+    }
     let full_elsewhere = |m: &MeasureCheck| {
         let system = ranges.iter().find(|s| s.contains(&m.staff));
         system.is_some_and(|s| {
@@ -657,6 +661,18 @@ fn small_with_rests(events: &[Event], length: u32) -> Option<Vec<bool>> {
     let both = small.iter().any(|e| e.rest.is_none()) && small.iter().any(|e| e.rest.is_some()) && !main.is_empty();
     let sum = |all: &[Event]| all.iter().map(|e| e.duration).sum::<u32>();
     (both && sum(&small) == length && sum(&main) == length).then(|| events.iter().map(is_small).collect())
+}
+
+/// Index of the doubtful small rest that completes the small notes above a voice that is complete without them.
+fn small_rest(all: &[Event], length: u32) -> Option<usize> {
+    let normal: Vec<Event> = all.iter().filter(|e| !e.cue && e.duration > 0).cloned().collect();
+    let sum: u32 = all.iter().filter(|e| e.cue).map(|e| e.duration).sum();
+    if sum == 0 || normal.is_empty() || !fill(&normal, length) {
+        return None;
+    }
+    let completes = |e: &&Event| e.alternatives.iter().any(|a| sum + a.duration == length);
+    let mut found = all.iter().filter(|e| e.cue && e.duration == 0).filter(completes);
+    found.next().filter(|_| found.next().is_none())?.rest
 }
 
 /// Index of a note that a third voice holds while another one goes on from the same head. Without it, one voice has to
@@ -1504,6 +1520,37 @@ mod tests {
         );
         events.remove(3);
         assert!(small_with_rests(&events, WHOLE).is_none());
+    }
+
+    #[test]
+    fn a_small_rest_completes_the_small_notes() {
+        let (up, down) = (Some(StemDirection::Up), Some(StemDirection::Down));
+        let rest = |x: f32, value: u32, k: usize| Event {
+            x,
+            cue: true,
+            rest: Some(k),
+            duration: 0,
+            heads: Vec::new(),
+            alternatives: vec![Change {
+                duration: duration(value, 0),
+                cost: 1,
+                note: None,
+            }],
+            ..event(None, value, 0)
+        };
+        let at = |x: f32, cue: bool, e: Event| Event { x, cue, ..e };
+        let mut events = vec![
+            at(0.0, true, event(up, 2, 1)),
+            at(1.0, false, event(down, 1, 0)),
+            rest(60.0, 8, 0),
+            rest(80.0, 4, 1),
+        ];
+        assert_eq!(small_rest(&events, WHOLE), Some(1));
+        // Two rests that would do, and small notes that are complete.
+        events.push(rest(90.0, 4, 2));
+        assert_eq!(small_rest(&events, WHOLE), None);
+        events[0].duration = WHOLE;
+        assert_eq!(small_rest(&events, WHOLE), None);
     }
 
     #[test]

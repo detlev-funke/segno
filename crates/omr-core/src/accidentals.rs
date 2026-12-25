@@ -282,7 +282,7 @@ pub(crate) fn is_dotted_note(sign: &Accidental, view: &CleanStaff) -> bool {
     sign.kind == AccidentalKind::Flat && head && columns.any(|x| cover.mean_in(x..x + 1, bowl.clone()) <= MAX_BOWL)
 }
 
-const KINDS: [AccidentalKind; 3] = [AccidentalKind::Flat, AccidentalKind::Natural, AccidentalKind::Sharp];
+pub(crate) const KINDS: [AccidentalKind; 3] = [AccidentalKind::Flat, AccidentalKind::Natural, AccidentalKind::Sharp];
 
 /// Shapes of flat, natural and sharp.
 /// Minimum quality of a sign, and of one that is certain for another reason.
@@ -328,10 +328,14 @@ fn on_staff(staff: &CleanStaff, shapes: &Shapes, index: usize, bars: &[Barline])
     found.into_iter().map(|m| Accidental::new(m, staff, index)).collect()
 }
 
+/// Shapes of the signs of grace notes and cue notes.
+pub(crate) fn small_signs() -> Shapes {
+    Shapes::with_sizes(&symbols(true, MIN_SCORE), 0.75, &[0.68, 0.75, 0.82])
+}
+
 /// Finds the signs of grace notes, which are as small as these. A slur from a grace note can touch the sign of its main
 /// note. Their stems are not the stroke of a flat.
 pub(crate) fn complete_at_graces(staves: &[CleanStaff], signs: &mut Vec<Accidental>, heads: &[NoteHead]) {
-    const SIZES: [f32; 3] = [0.68, 0.75, 0.82];
     const MIN_SURE: f32 = 0.45;
     /// A small sharp loses its thin strokes in blurred scans, but nothing else looks like it there.
     const MIN_SHARP: f32 = 0.28;
@@ -339,7 +343,7 @@ pub(crate) fn complete_at_graces(staves: &[CleanStaff], signs: &mut Vec<Accident
     if !heads.iter().any(is_small) {
         return;
     }
-    let small = Shapes::with_sizes(&symbols(true, MIN_SCORE), 0.75, &SIZES);
+    let small = small_signs();
     let usual = Shapes::new(&symbols(false, MIN_SCORE));
     for (i, staff) in staves.iter().enumerate() {
         let s = staff.spacing;
@@ -432,42 +436,17 @@ impl Accidental {
     }
 }
 
+/// Row of the pitch and shape of a sign.
+#[cfg(test)]
+pub(crate) fn drawing(kind: AccidentalKind) -> (f32, &'static [&'static str]) {
+    let symbol = &symbols(true, MIN_SCORE)[kind as usize];
+    (symbol.origin, symbol.rows)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::symbols::clean_staves;
-    use crate::{Binarization, BinaryImage, detect_staves, level};
-    use image::{GrayImage, Luma};
-
-    const SPACING: f32 = 20.0;
-
-    /// Empty staff with signs of a size at the given steps, from left to right.
-    fn staff_with(signs: &[(AccidentalKind, i32)], size: f32) -> GrayImage {
-        let mut page = GrayImage::from_pixel(1400, 400, Luma([255]));
-        for (k, x) in (0..5).flat_map(|k| (40..1360).map(move |x| (k, x))) {
-            (0..2).for_each(|dy| page.put_pixel(x, 160 + 20 * k + dy, Luma([0])));
-        }
-        for (i, &(kind, step)) in signs.iter().enumerate() {
-            let symbol = &symbols(true, MIN_SCORE)[kind as usize];
-            let (left, y) = (190.0 + 95.0 * i as f32, 201.0 - step as f32 * SPACING / 2.0);
-            let k = glyphs::PER_SPACE_FINE / (size * SPACING);
-            let (w, h) = (symbol.rows[0].len() as f32 / k, symbol.rows.len() as f32 / k);
-            for (dx, dy) in (0..h as u32).flat_map(|dy| (0..w as u32).map(move |dx| (dx, dy))) {
-                let (col, row) = ((dx as f32 * k) as usize, (dy as f32 * k) as usize);
-                if symbol.rows[row].as_bytes()[col] == b'#' {
-                    page.put_pixel(left as u32 + dx, (y - symbol.origin / k) as u32 + dy, Luma([0]));
-                }
-            }
-        }
-        page
-    }
-
-    fn views(page: &GrayImage) -> Vec<CleanStaff> {
-        let leveled = level(page, Binarization::Auto);
-        let staves = detect_staves(&BinaryImage::from_level(&leveled));
-        assert_eq!(staves.len(), 1);
-        clean_staves(&leveled, &staves)
-    }
+    use crate::drawing::Drawing;
 
     #[test]
     fn old_prints_have_larger_signs() {
@@ -476,7 +455,11 @@ mod tests {
             .map(|k| [-3, 0, 1, 4].map(|step| (k, step)))
             .concat();
         for size in [1.0, 1.13] {
-            let found = detect_accidentals(&views(&staff_with(&signs, size)), &[], true);
+            let mut page = Drawing::staff();
+            for (i, &(kind, step)) in signs.iter().enumerate() {
+                page.sign(kind, 200.0 + 95.0 * i as f32, step, size);
+            }
+            let found = detect_accidentals(&page.views(), &[], true);
             let found: Vec<_> = found.iter().map(|a| (a.kind, a.step)).collect();
             assert_eq!(found, signs, "size {size}");
         }

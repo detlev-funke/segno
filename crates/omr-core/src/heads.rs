@@ -7,7 +7,7 @@
 #[path = "handwriting.rs"]
 mod handwriting;
 
-use crate::accidentals::{Accidental, AccidentalKind, CERTAIN};
+use crate::accidentals::{Accidental, AccidentalKind, CERTAIN, KINDS, best_sign, small_signs};
 use crate::articulations::Articulation;
 use crate::barlines::{Barline, measure_index};
 use crate::dewarp::DewarpOptions;
@@ -506,7 +506,8 @@ fn drop_flag_loops(heads: &mut Vec<NoteHead>, staves: &[CleanStaff], old: bool) 
             continue;
         }
         let others = heads.iter().enumerate().filter(|(_, o)| {
-            behind(o) && o.stem.is_some() && o.stem != h.stem && (o.view.0 - h.view.0).abs() < 0.4 * s
+            let other_voice = o.stem.is_some() && o.stem != h.stem && o.size == h.size;
+            behind(o) && other_voice && (o.view.0 - h.view.0).abs() < 0.4 * s
         });
         let Some((k, next)) = others.min_by(|a, b| from_tip(a.1).total_cmp(&from_tip(b.1))) else {
             continue;
@@ -816,6 +817,7 @@ impl<'a> StaffFinder<'a> {
             for (stem, heads) in chords.iter_mut().filter(|(_, heads)| heads.is_empty()) {
                 heads.extend(self.chord_below_voice(stem));
             }
+            self.small_beside_ink(&mut chords);
         }
         // Seconds between two voices replace whatever else was seen on their common stem.
         for (stem, heads) in &mut chords {
@@ -2031,6 +2033,82 @@ impl<'a> StaffFinder<'a> {
         let mut out = vec![note(&black, &self.normal, StemDirection::Up, stem.top)];
         out.extend(halves.iter().map(|h| note(h, t, StemDirection::Down, stem.bottom)));
         out
+    }
+
+    /// Heads of cue notes that touch something: their own sign on the left, or a note of the main voice below the last
+    /// head of a chord. Only on a staff that has others without any doubt.
+    fn small_beside_ink(&self, chords: &mut [Chord]) {
+        const MIN_CERTAIN: f32 = 0.9;
+        const MIN_TOUCHED: f32 = 0.75;
+        const MIN_REST: f32 = 1.6;
+        let (s, t) = (self.s, &self.cue);
+        let certain = |h: &NoteHead| h.size < 1.0 && h.score >= MIN_CERTAIN;
+        if self.staff.written || chords.iter().filter(|c| c.1.iter().any(certain)).count() < 2 {
+            return;
+        }
+        let mut signs = None;
+        // Without a head at the end of the stem, others are only a part of the chord.
+        let incomplete = |c: &&mut Chord| c.1.iter().all(|h| h.size < 1.0 && c.0.bottom - h.y > s);
+        for (stem, heads) in chords.iter_mut().filter(incomplete) {
+            let x0 = stem.x - 0.55 * t.width * t.size * s * self.staff.head_size;
+            if x0 < self.first_x || stem.bottom - stem.top < MIN_REST * s {
+                continue;
+            }
+            let black = |h: &Hit| self.white(h, t) <= MIN_HOLE && self.has_ledgers(h, t);
+            let steps = self.steps.clone().filter(|&k| {
+                let y = self.staff.step_y(k);
+                y - stem.top >= MIN_REST * s && y <= stem.bottom + 0.6 * s
+            });
+            let at_end = |y: f32| (y - stem.bottom).abs() <= 0.6 * s;
+            let hits: Vec<Hit> = steps
+                .clone()
+                .map(|k| self.match_step(t, k, x0, true))
+                .filter(black)
+                .collect();
+            let last = hits.iter().filter(|h| at_end(h.y) && h.score >= MIN_TOUCHED);
+            let last = last.max_by(|a, b| a.score.total_cmp(&b.score));
+            let first = hits
+                .iter()
+                .filter(|h| last.is_some_and(|l| h.step >= l.step + 2) && h.score >= MIN_CERTAIN);
+            let mut found: Vec<Hit> = first.copied().collect();
+            if !found.is_empty() {
+                found.extend(last);
+            } else if heads.is_empty() {
+                let signs = signs.get_or_insert_with(small_signs);
+                let beside_sign = |&step: &i32| {
+                    let columns = (x0 - 1.5 * s) as i32..(x0 - 0.7 * s) as i32;
+                    KINDS
+                        .iter()
+                        .any(|&k| best_sign(self.staff, signs, k, step, CERTAIN, columns.clone()).is_some())
+                };
+                let near = steps.filter(|&k| at_end(self.staff.step_y(k))).filter(beside_sign);
+                let own = near
+                    .map(|k| self.match_beside_sign(t, k, x0))
+                    .filter(|h| h.score >= MIN_CUE && black(h));
+                found.extend(own.max_by(|a, b| a.score.total_cmp(&b.score)));
+            }
+            if !found.is_empty() {
+                let note = |h: &Hit| NoteHead {
+                    tip: Some((stem.x, stem.top)),
+                    ..self.note(h, t, Some(StemDirection::Up))
+                };
+                *heads = found.iter().map(note).collect();
+            }
+        }
+    }
+
+    /// Like `match_step`, without a look at the left side.
+    fn match_beside_sign(&self, t: &Template, step: i32, x: f32) -> Hit {
+        let (jx, jy) = ((0.18 * self.s) as i32, (0.12 * self.s) as i32);
+        let y = self.staff.step_y(step);
+        let places = (-jy..=jy).flat_map(|dy| (-jx..=jx).map(move |dx| (dx, dy)));
+        let hits = places.map(|(dx, dy)| {
+            let (x, y) = (x + dx as f32, y + dy as f32);
+            let score = self.staff.cover_solid.mean(x, y, &t.inside) - 0.004 * (dx.abs() + dy.abs()) as f32;
+            Hit { step, x, y, score }
+        });
+        let best = hits.max_by(|a, b| a.score.total_cmp(&b.score));
+        best.unwrap_or(Hit { step, x, y, score: 0.0 })
     }
 
     /// The black head that belongs to another stem hides that this one has hollow heads.
@@ -4956,4 +5034,54 @@ fn independent(hits: &[Option<Hit>]) -> Vec<Hit> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::detect_durations;
+    use crate::drawing::{Drawing, SPACING};
+
+    /// Step, value and direction of the stem for the notes between two columns, from left to right and from top to bottom.
+    fn notes(page: &Drawing, columns: std::ops::Range<f32>) -> Vec<(i32, u32, StemDirection)> {
+        let (views, mut known) = (page.views(), Known::default());
+        let mut heads = detect_heads(&views, &known);
+        detect_durations(&views, &mut known, &mut heads);
+        let mut own: Vec<&NoteHead> = heads.iter().filter(|h| columns.contains(&h.x)).collect();
+        own.sort_by_key(|h| ((h.x / SPACING) as i32, -h.step));
+        own.iter().map(|h| (h.step, h.value, h.stem.unwrap())).collect()
+    }
+
+    /// Small quarter notes high above the staff
+    fn small_notes(page: &mut Drawing) {
+        for (k, step) in [9, 11, 9, 10].into_iter().enumerate() {
+            let x = 250.0 + 80.0 * k as f32;
+            page.head(x, step, CUE_SIZE);
+            page.stem(x, step, CUE_SIZE, 140.0);
+        }
+    }
+
+    #[test]
+    fn small_head_right_behind_its_flat() {
+        let mut page = Drawing::staff();
+        small_notes(&mut page);
+        page.head(700.0, 9, CUE_SIZE);
+        page.stem(700.0, 9, CUE_SIZE, 140.0);
+        page.sign(AccidentalKind::Flat, 684.0, 9, CUE_SIZE);
+        assert_eq!(notes(&page, 650.0..750.0), [(9, 4, StemDirection::Up)]);
+    }
+
+    #[test]
+    fn small_chord_right_above_a_half_note() {
+        let mut page = Drawing::staff();
+        small_notes(&mut page);
+        for step in [11, 6] {
+            page.head(700.0, step, CUE_SIZE);
+        }
+        page.stem(700.0, 6, CUE_SIZE, 140.0);
+        page.hollow_head(706.0, 4);
+        page.stem(706.0, 4, 1.0, page.y(-3));
+        let (up, down) = (StemDirection::Up, StemDirection::Down);
+        assert_eq!(notes(&page, 650.0..750.0), [(11, 4, up), (6, 4, up), (4, 2, down)]);
+    }
 }
