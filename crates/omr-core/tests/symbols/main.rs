@@ -763,6 +763,8 @@ fn real_pages() {
     parallel(pages::real(), |real| {
         let (name, page) = (&real.name, &real.page);
         let r = evaluate(name, page, real.result().clone());
+        // A whole note lasts 768.
+        let length = 768 * page.signature.beats / page.signature.beat_type;
         assert!(
             r.recall() >= 0.99
                 && r.precision() >= 0.99
@@ -778,7 +780,7 @@ fn real_pages() {
                 && r.signature_errors == 0
                 && r.curve_errors == (0, 0)
                 && r.score_missing == 0.0
-                && r.rhythm_ok(768),
+                && r.rhythm_ok(length),
             "{name}: not accurate enough"
         );
     });
