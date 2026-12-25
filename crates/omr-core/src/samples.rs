@@ -14,6 +14,8 @@ pub(crate) struct Sample {
 struct SampleSize {
     /// Offset from the center at the height of the line, and the coverage there.
     points: Vec<(i32, i32, f32)>,
+    /// The first and the last of these columns
+    columns: (i32, i32),
     half_width: f32,
     above: f32,
     below: f32,
@@ -47,14 +49,8 @@ impl Sample {
             let columns = (-(half * r + margin) as i32..=(half * r + margin) as i32).step_by(2);
             let rows = (-(above * r + margin) as i32..=(below * r + margin) as i32).step_by(2);
             let points = rows.flat_map(|dy| columns.clone().map(move |dx| (dx, dy)));
-            SampleSize {
-                points: points
-                    .map(|(dx, dy)| (dx, dy, at(x0 + dx as f32 / r, y0 + dy as f32 / r)))
-                    .collect(),
-                half_width: half * r,
-                above: above * r,
-                below: below * r,
-            }
+            let points = points.map(|(dx, dy)| (dx, dy, at(x0 + dx as f32 / r, y0 + dy as f32 / r)));
+            SampleSize::new(points.collect(), half * r, above * r, below * r)
         };
         Self {
             sizes: sizes.iter().map(|&r| size(r)).collect(),
@@ -63,13 +59,10 @@ impl Sample {
 
     /// Adds copies whose lower part is further right (above 0) or left, by the given share of the height.
     pub fn with_leaning(mut self, shares: &[f32]) -> Self {
-        let lean = |size: &SampleSize, share: f32| SampleSize {
-            points: size
-                .points
-                .iter()
-                .map(|&(dx, dy, v)| (dx + (share * dy as f32).round() as i32, dy, v))
-                .collect(),
-            ..*size
+        let lean = |size: &SampleSize, share: f32| {
+            let points = size.points.iter();
+            let points = points.map(|&(dx, dy, v)| (dx + (share * dy as f32).round() as i32, dy, v));
+            SampleSize::new(points.collect(), size.half_width, size.above, size.below)
         };
         let more: Vec<SampleSize> = shares
             .iter()
@@ -102,12 +95,22 @@ impl Sample {
         let mut hits: Vec<Match> = Vec::new();
         for size in &self.sizes {
             let first = (from + size.half_width) as i32;
-            for x in (first..(staff.cover.width() as f32 - size.half_width) as i32).step_by(4) {
-                if size.likeness(staff, x, y, 5) < MIN_COARSE {
+            let mut coarse = [0.0; 8];
+            let places = (first..(staff.cover.width() as f32 - size.half_width) as i32).step_by(4);
+            for (i, x) in places.enumerate() {
+                if i % coarse.len() == 0 {
+                    coarse = size.likenesses(staff, (x, 4), y, 5);
+                }
+                if coarse[i % coarse.len()] < MIN_COARSE {
                     continue;
                 }
-                let near = (-2..=2).flat_map(|dy| (-4..=4).step_by(2).map(move |dx| (x + dx, y + dy)));
-                let scored = near.map(|(x, y)| (x, y, size.likeness(staff, x, y, 1)));
+                let scored = (-2..=2).flat_map(|dy| {
+                    let row: [f32; 5] = size.likenesses(staff, (x - 4, 2), y + dy, 1);
+                    (-4..=4)
+                        .step_by(2)
+                        .zip(row)
+                        .map(move |(dx, score)| (x + dx, y + dy, score))
+                });
                 let Some((x, y, score)) = scored.max_by(|a, b| a.2.total_cmp(&b.2)) else {
                     continue;
                 };
@@ -133,6 +136,17 @@ impl Sample {
 }
 
 impl SampleSize {
+    fn new(points: Vec<(i32, i32, f32)>, half_width: f32, above: f32, below: f32) -> Self {
+        let columns = || points.iter().map(|p| p.0);
+        SampleSize {
+            columns: (columns().min().unwrap_or(0), columns().max().unwrap_or(0)),
+            points,
+            half_width,
+            above,
+            below,
+        }
+    }
+
     fn place(&self, (x, y): (i32, i32), step: i32, score: f32) -> Match {
         Match {
             symbol: 0,
@@ -146,6 +160,40 @@ impl SampleSize {
             ink: score,
             small: false,
         }
+    }
+
+    /// The same as [`Self::likeness`] at several places beside each other: the first column and the distance of the others.
+    /// The sums of the sample itself are only needed once for all of them.
+    fn likenesses<const N: usize>(
+        &self,
+        staff: &CleanStaff,
+        (first, step): (i32, i32),
+        y: i32,
+        skip: usize,
+    ) -> [f32; N] {
+        let cover = &staff.cover;
+        let last = first + (N as i32 - 1) * step;
+        if first + self.columns.0 < 0 || last + self.columns.1 >= cover.width() as i32 {
+            return std::array::from_fn(|k| self.likeness(staff, first + k as i32 * step, y, skip));
+        }
+        let (mut n, mut a, mut aa) = (0.0f32, 0.0f32, 0.0f32);
+        let (mut b, mut bb, mut ab) = ([0.0f32; N], [0.0f32; N], [0.0f32; N]);
+        for &(dx, dy, v) in self.points.iter().step_by(skip) {
+            let y = y + dy;
+            if y < 0 || y >= cover.height() as i32 || !cover.known(y as usize) {
+                continue;
+            }
+            n += 1.0;
+            a += v;
+            aa += v * v;
+            let w: [f32; N] = cover.at_each((first + dx) as usize, step as usize, y as usize);
+            for (((b, bb), ab), w) in b.iter_mut().zip(&mut bb).zip(&mut ab).zip(w) {
+                *b += w;
+                *bb += w * w;
+                *ab += v * w;
+            }
+        }
+        std::array::from_fn(|k| correlation(n, (a, aa), (b[k], bb[k]), ab[k]))
     }
 
     /// Correlation between the sample and the staff, using every `skip`th point.
@@ -166,11 +214,43 @@ impl SampleSize {
             bb += w * w;
             ab += v * w;
         }
-        let spread = (aa - a * a / n) * (bb - b * b / n);
-        if n < 10.0 || spread <= 0.0 {
-            0.0
-        } else {
-            (ab - a * b / n) / spread.sqrt()
+        correlation(n, (a, aa), (b, bb), ab)
+    }
+}
+
+/// Correlation of `n` pairs of values: the sums of each side and of its squares, and that of the products.
+fn correlation(n: f32, (a, aa): (f32, f32), (b, bb): (f32, f32), ab: f32) -> f32 {
+    let spread = (aa - a * a / n) * (bb - b * b / n);
+    if n < 10.0 || spread <= 0.0 {
+        0.0
+    } else {
+        (ab - a * b / n) / spread.sqrt()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drawing::Drawing;
+
+    #[test]
+    fn places_beside_each_other_are_measured_together() {
+        let mut page = Drawing::staff();
+        page.head(400.0, 1, 1.0);
+        page.stem(400.0, 1, 1.0, page.y(8));
+        let views = page.views();
+        let (x, _) = views[0].geometry.from_page(400.0, page.y(1));
+        let y = views[0].step_y(1).round() as i32;
+        let sample = Sample::new(&views[0], (x, 1), 15.0, 20.0, 20.0, &[1.0]);
+        let size = &sample.sizes[0];
+        // Also at the edge of the paper
+        for first in [x as i32 - 12, 0] {
+            for skip in [1, 5] {
+                let all: [f32; 8] = size.likenesses(&views[0], (first, 4), y, skip);
+                let each = (0..8).map(|k| size.likeness(&views[0], first + 4 * k, y, skip));
+                assert_eq!(all.to_vec(), each.collect::<Vec<_>>());
+            }
         }
+        assert!(size.likeness(&views[0], x as i32, y, 1) > 0.8);
     }
 }

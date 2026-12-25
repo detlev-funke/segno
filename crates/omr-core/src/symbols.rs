@@ -128,6 +128,13 @@ impl Cover {
         self.sums[row + x + 1] - self.sums[row + x]
     }
 
+    /// The coverage of several pixels of a row, `step` columns apart
+    pub(crate) fn at_each<const N: usize>(&self, x: usize, step: usize, y: usize) -> [f32; N] {
+        let start = y * (self.width + 1) + x;
+        let row = &self.sums[start..start + (N - 1) * step + 2];
+        std::array::from_fn(|k| row[k * step + 1] - row[k * step])
+    }
+
     /// Is there a thin, vertical stroke at this pixel? `limit`: coverage that is enough by itself. Pale strokes have
     /// to be darker than both sides instead.
     pub fn stroke(&self, x: usize, y: usize, limit: f32, reach: usize) -> bool {
