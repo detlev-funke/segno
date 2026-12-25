@@ -97,8 +97,9 @@ Goal: recognize printed sheet music directly in the browser and in an app, **wit
   other term. Words like "sotto" only count beside others that they usually stand with
 - What stands within a sentence, a name or a heading is left out: a wrong word is worse than a missing one
 - The same words are printed in the same way everywhere on a page: others that look like a word that was read are the same,
-  even if they cannot be read alone
-- Speeds such as "♩ = 60" are only read as a whole, from the note and the equals sign to the last digit
+  even if they cannot be read alone. A part of them may touch a slur or reach into the staff
+- Speeds such as "♩ = 60" are only read as a whole, from the note and the equals sign to the last digit. The stem of the
+  note may be broken, and two digits may touch
 
 ### 13. Output
 - Generate MusicXML

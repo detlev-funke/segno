@@ -50,7 +50,8 @@ const TERMS: &str = "allegro allegretto andante andantino adagio larghetto largo
     vivace vivo maestoso giocoso grazioso cantabile dolce espressivo espress. espr. legato leggiero leggero marcato marc. \
     sostenuto sost. staccato stacc. tenuto semplice simile sim. sempre cresc. cres. crescendo decresc. decrescendo dim. \
     diminuendo morendo calando smorzando allargando rit. riten. ritard. ritardando ritenuto rall. rallentando accel. \
-    accelerando stringendo tutti unis. div. gliss. pizz. arco ped. slowly calm fade langsam ruhig bewegt lebhaft";
+    accelerando stringendo tutti unis. div. gliss. pizz. arco ped. slowly calm fade langsam ruhig bewegt lebhaft \
+    gehaucht geflüstert intro refrain";
 /// Those that only stand beside another one
 const SMALL: &str = "a poco molto meno mosso piu assai non troppo ma con moto brio senza sotto voce mezza primo e in \
     gradual subito zart sehr nicht to nothing tempo";
@@ -70,7 +71,7 @@ impl Print {
     fn new(letters: &[Letter], terms: &[String]) -> Print {
         const EDGE: f32 = 0.35;
         const BOLD: f32 = 1.2;
-        let used = |l: &&Letter| l.char.is_ascii_alphabetic() || ".,".contains(l.char);
+        let used = |l: &&Letter| l.char.is_ascii_alphabetic() || ".,ü".contains(l.char);
         let letters: Vec<Letter> = letters.iter().filter(used).cloned().collect();
         let place = |c: char| letters.iter().position(|l| l.char == c);
         let all = terms.iter().filter_map(|t| t.chars().map(place).collect()).collect();
@@ -397,18 +398,17 @@ pub(crate) fn detect_directions(
     for (k, (lower, m)) in margins.iter().enumerate() {
         let s = m.spacing;
         let all = m.blobs();
-        speeds.extend(
-            speeds_on(m, &all, || signs.get_or_init(Signs::new))
-                .into_iter()
-                .map(|p| (k, p)),
-        );
+        let own = speeds_on(m, &all, || signs.get_or_init(Signs::new));
+        // The number is not a word that makes a sentence of the others.
+        let in_speed = |b: &Blob| own.iter().any(|p| p.all.with(*b) == p.all);
         let left = all.into_iter().filter(|b| {
             let (x, y) = m.to_page(views, (b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0);
             let size = b.height().max(b.width());
-            b.height() < 3.0 * s && b.width() < 8.0 * s && size > 0.12 * s && !is_known(page, x, y)
+            b.height() < 3.0 * s && b.width() < 8.0 * s && size > 0.12 * s && !is_known(page, x, y) && !in_speed(b)
         });
         let system = systems.iter().position(|y| y.staves.contains(lower));
         blobs.push(left.collect());
+        speeds.extend(own.into_iter().map(|p| (k, p)));
         for line in lines(&blobs[k], s) {
             found.push(TextLine {
                 margin: k,
@@ -615,7 +615,11 @@ fn parts(reader: &Reader, m: &Margin, line: &[Words]) -> Vec<Part> {
         let letters: Vec<Blob> = a.words.letters.iter().chain(&b.words.letters).copied().collect();
         let both = Words::new(&letters).filter(|w| near && !(a.clear && b.clear) && fits(w));
         let joined = both.and_then(|w| Some((read(&w).filter(Reading::is_clear)?, w)));
-        let quality = |p: &Part| p.reading.as_ref().filter(|_| p.clear).map_or(0.0, Reading::quality);
+        // Anything is explained by one letter.
+        let quality = |p: &Part| {
+            let word = p.reading.as_ref().filter(|r| p.clear && r.plain().chars().count() > 1);
+            word.map_or(0.0, Reading::quality)
+        };
         match joined.filter(|(r, _)| r.quality() > 0.9 * quality(a).max(quality(b))) {
             Some((reading, words)) => {
                 out[k - 1] = new(words, Some(reading));
@@ -659,6 +663,8 @@ fn repeated(
     /// So many different prints of the same words are compared.
     const PRINTS: usize = 2;
     const MIN_WIDTH: f32 = 2.2;
+    /// Only a part of the words is on this paper, so that part has to be more similar.
+    const CUT: f32 = 0.82;
     let mut best: Vec<&(usize, Phrase)> = read.iter().collect();
     best.sort_by(|a, b| b.1.2.total_cmp(&a.1.2));
     let mut prints: Vec<(&Phrase, Look)> = Vec::new();
@@ -674,9 +680,12 @@ fn repeated(
         let s = m.spacing;
         for (phrase, print) in &prints {
             for b in blobs.iter() {
-                let (x, y) = (b.x0 as i32, b.y1 as i32);
-                let (like, place) = print.find(m, (x + print.dx, y + print.dy));
-                if like < least {
+                let places = print.places(m, b);
+                let found = places.into_iter().map(|p| print.find(m, p));
+                let Some((like, place)) = found.max_by(|a, b| a.0.total_cmp(&b.0)) else {
+                    continue;
+                };
+                if like < least || print.hidden(m, place.1) > 0.0 && like < CUT.max(least) {
                     continue;
                 }
                 let all = print.at(place);
@@ -752,9 +761,11 @@ struct Look {
     height: usize,
     /// Mean 0 and sum of squares 1
     values: Vec<f32>,
-    /// From the lower left corner of the first letter to the upper left one of the picture
-    dx: i32,
-    dy: i32,
+    /// From the first letter, its lower left corner, to the upper left one of the picture
+    first: (i32, i32),
+    /// The same from its upper left corner, and from the lower right one of the last letter
+    top: (i32, i32),
+    last: (i32, i32),
 }
 
 impl Look {
@@ -771,15 +782,36 @@ impl Look {
         values.iter_mut().for_each(|v| *v -= mean);
         let norm = values.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
         values.iter_mut().for_each(|v| *v /= norm);
-        let first = m.blobs_in(*all).into_iter().find(|b| b.height() > 0.4 * all.height());
-        let first = first.unwrap_or(*all);
+        let mut letters = m.blobs_in(*all);
+        letters.retain(|b| b.height() > 0.4 * all.height());
+        let (first, last) = (letters.first().unwrap_or(all), letters.last().unwrap_or(all));
+        let from = |x: usize, y: usize| (x0 - x as i32, y0 - y as i32);
         Look {
             width,
             height,
             values,
-            dx: x0 - first.x0 as i32,
-            dy: y0 - first.y1 as i32,
+            first: from(first.x0, first.y1),
+            top: from(first.x0, first.y0),
+            last: from(last.x1, last.y1),
         }
+    }
+
+    /// Where the picture can be if this ink is its first letter, or its last one. The other one can be connected with
+    /// something else.
+    fn places(&self, m: &Margin, b: &Blob) -> Vec<(i32, i32)> {
+        let from = |x: usize, y: usize, by: (i32, i32)| (x as i32 + by.0, y as i32 + by.1);
+        // The words can reach into the staff, where the paper ends.
+        if b.y1 >= m.height {
+            return vec![from(b.x0, b.y0, self.top)];
+        }
+        vec![from(b.x0, b.y1, self.first), from(b.x1, b.y1, self.last)]
+    }
+
+    /// Share of the picture that is not on the paper if it begins in this row
+    fn hidden(&self, m: &Margin, y: i32) -> f32 {
+        let end = y + self.height as i32 - Self::EDGE as i32;
+        let missing = (end - m.height as i32).max(0) + (-(y + Self::EDGE as i32)).max(0);
+        missing as f32 / self.height as f32
     }
 
     /// The box around the ink if the picture is here
@@ -796,16 +828,32 @@ impl Look {
 
     /// 1 if it is the same picture, about 0 for others. `step`: only each second pixel and so on
     fn likeness(&self, m: &Margin, (x, y): (i32, i32), step: usize) -> f32 {
+        /// At most so much of it can be hidden.
+        const HIDDEN: f32 = 0.4;
+        let hidden = self.hidden(m, y);
+        if hidden > HIDDEN {
+            return 0.0;
+        }
         let (mut sum, mut squares, mut both, mut norm, mut n) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        let mut all = 0.0;
         for v in (0..self.height).step_by(step) {
+            if hidden > 0.0 && !(0..m.height as i32).contains(&(y + v as i32)) {
+                continue;
+            }
             for u in (0..self.width).step_by(step) {
                 let (ink, own) = (m.at(x + u as i32, y + v as i32), self.values[v * self.width + u]);
                 sum += ink;
                 squares += ink * ink;
                 both += ink * own;
                 norm += own * own;
+                all += own;
                 n += 1.0;
             }
+        }
+        // The mean of all values is 0, but not that of a part.
+        if hidden > 0.0 {
+            both -= sum * all / n;
+            norm -= all * all / n;
         }
         both / ((squares - sum * sum / n).max(1e-6) * norm).sqrt()
     }
@@ -1020,6 +1068,51 @@ mod tests {
         let (_, (text, all, _)) = &found[0];
         assert!(text == "cresc." && (all.width() - first.1.width()).abs() < 3.0);
         assert!((42..84).contains(&all.y0));
+    }
+
+    /// Finds the first word again among the others, which were hard to read.
+    fn found_again(m: &Margin) -> Vec<Blob> {
+        let all = text_lines(m);
+        let first = all
+            .iter()
+            .flat_map(|l| phrases(l, m.spacing))
+            .min_by_key(|p| p.1.y0)
+            .unwrap();
+        let found = repeated(&[(0, first)], &[], &[(m, &m.blobs())], 0.78);
+        found.into_iter().map(|(_, (_, all, _))| all).collect()
+    }
+
+    #[test]
+    fn a_word_can_touch_a_curve() {
+        let mut m = print(3, &["rit.", "rit."]);
+        // A slur that ends in the first letter of the second line
+        for x in 0..14 {
+            (62..64).for_each(|y| m.ink[y * m.width + x] = 1.0);
+        }
+        let found = found_again(&m);
+        assert!(found.len() == 1 && found[0].x0.abs_diff(6) < 3, "{found:?}");
+    }
+
+    #[test]
+    fn a_word_can_reach_into_the_staff() {
+        let whole = print(3, &["cresc.", "cresc."]);
+        let cut = |rows: usize| Margin {
+            height: whole.height - rows,
+            ink: whole.ink[..(whole.height - rows) * whole.width].to_vec(),
+            ..whole.clone()
+        };
+        // The baseline is 12 rows above the lower end.
+        assert_eq!(found_again(&cut(16)).len(), 1);
+        // Too little is left of it.
+        assert!(found_again(&cut(21)).is_empty());
+    }
+
+    #[test]
+    fn a_letter_alone_is_no_word() {
+        // The gap after the first letter is wider than usual.
+        let m = print(3, &["A ndante"]);
+        let read: Vec<Phrase> = text_lines(&m).iter().flat_map(|l| phrases(l, m.spacing)).collect();
+        assert!(read.len() == 1 && read[0].0 == "Andante", "{read:?}");
     }
 
     #[test]

@@ -24,9 +24,12 @@ impl Signs {
         )
     }
 
-    /// The most similar of these signs, if it is certain. `least`: how similar it has to be
+    /// The most similar of these signs, if it is certain. `least`: how similar it has to be. It can be a little less if
+    /// all others are far less similar, as in an old print with its own shapes.
     fn read(&self, m: &Margin, b: &Blob, of: &str, least: f32) -> Option<(char, f32)> {
         const BETTER: f32 = 0.05;
+        const LESS: f32 = 0.12;
+        const MUCH_BETTER: f32 = 0.15;
         const RATIO: std::ops::Range<f32> = 0.65..1.5;
         let own = m.picture(b);
         let like = |c: char| {
@@ -39,7 +42,8 @@ impl Signs {
         let mut all: Vec<(char, f32)> = of.chars().map(|c| (c, like(c))).collect();
         all.sort_by(|a, b| b.1.total_cmp(&a.1));
         let next = all.get(1).map_or(0.0, |a| a.1);
-        (all[0].1 >= least && all[0].1 >= next + BETTER).then_some(all[0])
+        let clear = |least: f32, better: f32| all[0].1 >= least && all[0].1 >= next + better;
+        (clear(least, BETTER) || clear(least - LESS, MUCH_BETTER)).then_some(all[0])
     }
 }
 
@@ -72,14 +76,15 @@ fn speed<'a>(m: &Margin, blobs: &[Blob], equals: &Blob, signs: &impl Fn() -> &'a
     let s = m.spacing;
     let middle = (equals.y0 + equals.y1) as f32 / 2.0;
     let gap = |a: &Blob, b: &Blob| b.x0 as f32 - a.x1 as f32;
-    let tall = |b: &&Blob| (0.6 * s..3.4 * s).contains(&b.height()) && b.width() < 1.8 * s;
+    let tall = |b: &&Blob| (0.6 * s..3.8 * s).contains(&b.height()) && b.width() < 1.8 * s;
     // The note, with its dot
     let around = |b: &&Blob| (b.y0 as f32) < middle && b.y1 as f32 > middle;
     let before = |b: &&Blob| b.x1 <= equals.x0 && gap(b, equals) < GAP * s;
-    let note = blobs
-        .iter()
-        .filter(|b| tall(b) && around(b) && before(b))
-        .max_by_key(|b| b.x1)?;
+    let whole = blobs.iter().copied().chain(broken(blobs, s));
+    let note = whole
+        .filter(|b| tall(&b) && around(&b) && before(&b))
+        .max_by_key(|b| (b.x1, b.y1 - b.y0))?;
+    let note = &note;
     let (sign, foot) = beat(m, note)?;
     let is_dot = |b: &&Blob| {
         let (size, y) = (b.width().max(b.height()), (b.y0 + b.y1) as f32 / 2.0);
@@ -104,6 +109,8 @@ fn speed<'a>(m: &Margin, blobs: &[Blob], equals: &Blob, signs: &impl Fn() -> &'a
         end = if near { end.with(**b) } else { end };
         near
     });
+    let line: Vec<Blob> = line.into_iter().flat_map(|b| digits(m, b)).collect();
+    let line: Vec<&Blob> = line.iter().collect();
     let height = line.iter().copied().filter(tall).filter(around).map(|b| b.height());
     let height = height.fold(0.0, f32::max);
     let mut k = 0;
@@ -186,6 +193,46 @@ fn speed<'a>(m: &Margin, blobs: &[Blob], equals: &Blob, signs: &impl Fn() -> &'a
     })
 }
 
+/// Two digits that touch each other in a small or coarse print
+fn digits(m: &Margin, b: &Blob) -> Vec<Blob> {
+    /// Width of two digits compared with their height
+    const TWO: std::ops::Range<f32> = 1.1..1.8;
+    if !TWO.contains(&(b.width() / b.height())) || b.height() < 0.6 * m.spacing {
+        return vec![*b];
+    }
+    // Between them is the least ink.
+    let ink = |x: usize| (b.y0..b.y1).map(|y| m.at(x as i32, y as i32)).sum::<f32>();
+    let within = b.x0 + (0.35 * b.width()) as usize..b.x0 + (0.65 * b.width()) as usize + 1;
+    let Some(x) = within.min_by(|&a, &c| ink(a).total_cmp(&ink(c))) else {
+        return vec![*b];
+    };
+    let half = |x0: usize, x1: usize| m.blobs_in(Blob { x0, x1, ..*b }).into_iter().reduce(Blob::with);
+    match (half(b.x0, x), half(x + 1, b.x1)) {
+        (Some(first), Some(second)) => vec![first, second],
+        _ => vec![*b],
+    }
+}
+
+/// Notes whose stem is not connected with the head in a bad print
+fn broken(blobs: &[Blob], s: f32) -> Vec<Blob> {
+    const GAP: f32 = 0.35;
+    const STEM: f32 = 0.35;
+    let mut out = Vec::new();
+    for stem in blobs.iter().filter(|b| b.width() < STEM * s && b.height() > 0.5 * s) {
+        let is_head = |b: &&Blob| {
+            let round = b.width() / b.height();
+            let gap = b.y0 as f32 - stem.y1 as f32;
+            let right = (stem.x0 + stem.x1) as f32 / 2.0 - b.x0 as f32;
+            (0.5 * s..1.6 * s).contains(&b.width())
+                && (0.7..2.0).contains(&round)
+                && (0.0..GAP * s).contains(&gap)
+                && (0.7..1.15).contains(&(right / b.width()))
+        };
+        out.extend(blobs.iter().filter(is_head).map(|b| b.with(*stem)));
+    }
+    out
+}
+
 /// The value of a small note whose stem goes up, and the box of its head.
 fn beat(m: &Margin, note: &Blob) -> Option<(char, Blob)> {
     let (w, h) = (note.width(), note.height());
@@ -197,9 +244,9 @@ fn beat(m: &Margin, note: &Blob) -> Option<(char, Blob)> {
         let ink = |x: &usize| m.at(*x as i32, y as i32) >= INK;
         Some(((note.x0..note.x1).find(ink)?, (note.x0..note.x1).rfind(ink)? + 1))
     };
-    // The stem alone, at the right side. A flag would be wider.
+    // The stem alone, at the right side. A flag would be wider. In a bad print, some rows are empty.
     let is_stem = |y: usize| {
-        row(y).is_some_and(|(a, b)| (b - a) as f32 <= (0.4 * w).max(3.0) && a as f32 > note.x0 as f32 + 0.45 * w)
+        row(y).is_none_or(|(a, b)| (b - a) as f32 <= (0.4 * w).max(3.0) && a as f32 > note.x0 as f32 + 0.45 * w)
     };
     let from = note.y0 + 1;
     let to = note.y0 + (0.5 * h) as usize;
@@ -290,6 +337,27 @@ mod tests {
         assert_eq!(read(&print(0, 1.0, false, false, "112")), ["♩ = 112"]);
         assert_eq!(read(&print(0, 1.0, false, true, "48")), ["♩. = 48"]);
         assert_eq!(read(&print(0, 0.0, false, false, "60")), ["\u{1D15E} = 60"]);
+    }
+
+    #[test]
+    fn reads_a_broken_note() {
+        let mut m = print(0, 1.0, false, false, "72");
+        for y in BASELINE - 12..BASELINE - 9 {
+            (20..32).for_each(|x| m.ink[(y * 400 + x) as usize] = 0.0);
+        }
+        assert_eq!(m.blobs().iter().filter(|b| b.x1 <= 32).count(), 2);
+        assert_eq!(read(&m), ["♩ = 72"]);
+    }
+
+    #[test]
+    fn reads_digits_that_touch() {
+        let mut m = print(0, 1.0, false, false, "96");
+        let number: Vec<Blob> = m.blobs().into_iter().filter(|b| b.x0 >= 60).collect();
+        assert_eq!(number.len(), 2);
+        let row = (BASELINE - 3) as usize * m.width;
+        (number[0].x1 - 2..number[1].x0 + 2).for_each(|x| m.ink[row + x] = 1.0);
+        assert_eq!(m.blobs().iter().filter(|b| b.x0 >= 60).count(), 1);
+        assert_eq!(read(&m), ["♩ = 96"]);
     }
 
     #[test]
