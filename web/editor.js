@@ -75,7 +75,7 @@ export function createEditor(host, root) {
       return false;
     }
   };
-  const settings = { alpha: 60, zoom: 100, sure: false, hidden: ['staves'], ...read('segno', {}) };
+  const settings = { alpha: 60, look: 'both', photo: 35, zoom: 100, sure: false, hidden: ['staves'], ...read('segno', {}) };
   const save = () => write('segno', settings);
 
   const image = $('image');
@@ -869,7 +869,7 @@ export function createEditor(host, root) {
   }
 
   function buttons() {
-    $('download').disabled = !page?.notes.length;
+    $('download').disabled = $('done').disabled = !page?.notes.length;
     $('undo').disabled = !steps.length;
     $('redo').disabled = !undone.length;
     $('reset').hidden = !steps.length;
@@ -946,6 +946,17 @@ export function createEditor(host, root) {
       g.style.display = settings.hidden.includes(layer) ? 'none' : '';
       g.style.opacity = layer === 'values' ? Math.min(1, settings.alpha / 50) : settings.alpha / 100;
     }
+    // Two layers of marks can share a group of the new notes. Their staves are always there, or the notes would have no place.
+    const groups = { repeats: ['endings', 'jumps'], signatures: ['signatures', 'changes', 'keychanges'], staves: [] };
+    for (const g of $('overlay').querySelectorAll('#notation>g')) {
+      const layers = groups[g.dataset.layer] ?? [g.dataset.layer];
+      g.style.display = layers.length && layers.every((l) => settings.hidden.includes(l)) ? 'none' : '';
+    }
+    app.dataset.look = look();
+    image.style.opacity = { both: settings.photo / 100, notes: 0 }[look()] ?? 1;
+    $('fade').hidden = look() !== 'both';
+    $('strength').hidden = look() !== 'image';
+    $('photoOut').textContent = `${settings.photo} %`;
     $('alphaOut').textContent = `${settings.alpha} %`;
     $('zoomOut').textContent = `${settings.zoom} %`;
     for (const id of ['sheet', 'engraved']) {
@@ -958,7 +969,9 @@ export function createEditor(host, root) {
     if (page && isEngraved() && $('engraved').xml === page.musicxml) frame($('engraved'), page, selection);
   }
 
-  const isEngraved = () => root.querySelector('[name=view]:checked').value === 'engraved';
+  /** View of the page: `image` with marks on it, `both` or only the `notes` in their places, or `engraved` with a layout of its own. */
+  const look = () => root.querySelector('[name=view]:checked').value;
+  const isEngraved = () => look() === 'engraved';
 
   /** Shows either the image or the new engraving of the current result. */
   function engrave() {
@@ -1035,7 +1048,7 @@ export function createEditor(host, root) {
   /** Part of the image around the selected symbol, for comparison with the new engraving. */
   function original() {
     const canvas = $('original');
-    canvas.hidden = !selection || !isEngraved() || !image.naturalWidth;
+    canvas.hidden = !selection || !['engraved', 'notes'].includes(look()) || !image.naturalWidth;
     if (canvas.hidden) return;
     const item = page[selection.layer][selection.index];
     const [x, y] = selection.layer === 'staves' ? middleOf(selection) : [item.x, item.y];
@@ -1566,7 +1579,7 @@ export function createEditor(host, root) {
     row.append(input, label, Object.assign(document.createElement('b'), { id: `n-${layer}` }));
     $('layers').append(row);
   }
-  for (const id of ['alpha', 'zoom']) {
+  for (const id of ['alpha', 'photo', 'zoom']) {
     $(id).value = settings[id];
     $(id).addEventListener('input', () => {
       settings[id] = Number($(id).value);
@@ -1574,13 +1587,17 @@ export function createEditor(host, root) {
       apply();
     });
   }
-  root.querySelectorAll('[name=view]').forEach((input) =>
+  root.querySelectorAll('[name=view]').forEach((input) => {
+    input.checked = input.value === settings.look;
     input.addEventListener('change', () => {
+      settings.look = input.value;
+      save();
       setTool('');
       engrave();
+      apply();
       if (page) select(selection);
-    }),
-  );
+    });
+  });
   $('sure').checked = settings.sure;
   $('sure').addEventListener('change', () => {
     settings.sure = $('sure').checked;
@@ -1608,6 +1625,20 @@ export function createEditor(host, root) {
   }
   $('download').addEventListener('click', () => saveFile(page.musicxml, book.count > 1 ? `-page-${book.index + 1}` : ''));
   $('downloadAll').addEventListener('click', downloadAll);
+  $('finish').hidden = !host.hasAttribute('in-dialog');
+  $('cancel').addEventListener('click', () => tell('segno-cancel'));
+  $('done').addEventListener('click', async () => {
+    const own = book;
+    $('done').disabled = true;
+    try {
+      const musicxml = own.count > 1 ? await wholePiece() : page.musicxml;
+      tell('segno-done', { musicxml, name });
+    } catch (e) {
+      if (own === book) failed(e.message);
+    }
+    if (own === book) offerAll();
+    buttons();
+  });
 
   /** Opens files of the user: several images are the pages of one piece. */
   function load(files) {

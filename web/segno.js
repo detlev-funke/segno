@@ -1,13 +1,45 @@
-// segno as a library: `recognize` reads the notes of images and PDF files, `<segno-editor>` also shows and corrects them.
+// segno as a library: `recognize` reads the notes of images and PDF files, `edit` also lets the user
+// correct them in a dialog, and `<segno-editor>` does that as a part of the page.
 import { createEditor } from './editor.js';
 import { MARKUP, STYLE } from './template.js';
 
 export { recognize } from './engine.js';
 
 /**
+ * Opens the editor on top of the website and promises { musicxml, name } once the user is content with the notes, or null if
+ * the user cancels. Without a `source`, the user opens a file or takes a photo there.
+ */
+export function edit(source, { name } = {}) {
+  const dialog = document.createElement('dialog');
+  const editor = document.createElement('segno-editor');
+  for (const attribute of ['in-dialog', 'whole-page']) editor.setAttribute(attribute, '');
+  dialog.style.cssText = 'padding:0;border:0;border-radius:10px;overflow:hidden;width:min(1500px,96vw);max-width:none;height:94dvh;max-height:none';
+  editor.style.height = '100%';
+  dialog.append(editor);
+  document.body.append(dialog);
+  dialog.showModal();
+  return new Promise((ok) => {
+    let answer = null;
+    // Escape belongs to the editor: corrections should not get lost by accident.
+    dialog.addEventListener('cancel', (e) => e.preventDefault());
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      ok(answer);
+    });
+    editor.addEventListener('segno-cancel', () => dialog.close());
+    editor.addEventListener('segno-done', (e) => {
+      answer = e.detail;
+      dialog.close();
+    });
+    if (source !== undefined) editor.open(source, { name });
+  });
+}
+
+/**
  * The editor as an element. Attributes:
  * - `no-open`: the website chooses the files, the user cannot
  * - `no-storage`: corrections are not kept in the storage of the browser
+ * - `in-dialog`: has buttons to cancel and to finish, see `edit`
  * - `whole-page`: takes keys as well as dropped and pasted files from anywhere on the page
  *
  * What is inside of the element is shown at the start of its bar, or with `slot="after"` behind the button that opens files.

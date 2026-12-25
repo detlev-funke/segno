@@ -1,4 +1,4 @@
-// Draws the recognized symbols as notation in their places on the page, to compare them with the print.
+// Draws the recognized symbols as notation in their places on the page, to compare them with the print or to replace it.
 import { OUTLINES } from './shapes.js';
 
 const UNITS = 250;
@@ -56,8 +56,45 @@ function articulation({ kind, x, y, w, h, above, strokes }) {
   return `${shape}<title>${kind[0].toUpperCase()}${kind.slice(1)}</title></${/^<(\w+)/.exec(shape)[1]}>`;
 }
 
-/** SVG markup of a page, in groups by layer. */
-export function notation(page) {
+/** Outline of a slur: thin at its ends, thick in the middle. */
+function crescent(points, s) {
+  const n = points.length - 1;
+  const side = (sign) =>
+    points.map(([x, y], i) => {
+      const [a, b] = [points[Math.max(0, i - 1)], points[Math.min(n, i + 1)]];
+      const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+      const width = ((0.05 + 0.1 * Math.sin((Math.PI * i) / n)) * s * sign) / (Math.hypot(dx, dy) || 1);
+      return `${(x - dy * width).toFixed(1)},${(y + dx * width).toFixed(1)}`;
+    });
+  return `<polygon points="${side(1).join(' ')} ${side(-1).reverse().join(' ')}"/>`;
+}
+/** Points of a curve without the small steps of the pixels it was found on. */
+const smooth = (points) =>
+  points.map((p, i) => {
+    const reach = Math.min(4, i, points.length - 1 - i);
+    const near = points.slice(i - reach, i + reach + 1);
+    return [0, 1].map((k) => near.reduce((sum, q) => sum + q[k], 0) / near.length);
+  });
+
+/** Brace in front of the staves of one instrument, from `t` to `b`, ending at `x`. */
+function brace(x, t, b, s) {
+  const [m, h] = [(t + b) / 2, b - t];
+  const half = (k) => `C${x - 1.5 * s} ${m - k * 0.36 * h} ${x + 0.5 * s} ${m - k * 0.14 * h} ${x - 1.3 * s} ${m}`;
+  const back = (k) => `C${x - 0.1 * s} ${m - k * 0.12 * h} ${x - 1.9 * s} ${m - k * 0.36 * h} ${x} ${m - k * 0.5 * h}`;
+  return `<path d="M${x} ${t}${half(1)}${half(-1).replace(/^C(\S+ \S+) (\S+ \S+) .*$/, `C$2 $1 ${x} ${b}`)}${back(-1).replace(/^C(\S+ \S+) (\S+ \S+) .*$/, `C$2 $1 ${x - 1.3 * s} ${m}`)}${back(1)}Z"/>`;
+}
+
+const middle = (numbers) => [...numbers].sort((a, b) => a - b)[numbers.length >> 1];
+const escaped = (text) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
+
+/**
+ * SVG markup of a page, in groups by layer. `inPlace`: words are drawn where they were printed, not beside the print, and
+ * staves are joined. `tint(item)`: a color for each symbol, as the custom property `--sure`.
+ */
+export function notation(page, { inPlace = false, tint } = {}) {
+  /** Symbol that is being drawn. */
+  let own = null;
+  const put = (layer, markup) => groups[layer].push(tint && own?.sure !== undefined ? `<g style="--sure:${tint(own)}">${markup}</g>` : markup);
   const spacing = (staff, x) => {
     const lines = page.staves[staff].lines;
     const at = (line) => line.reduce((a, b) => (Math.abs(b[0] - x) < Math.abs(a[0] - x) ? b : a))[1];
@@ -66,41 +103,79 @@ export function notation(page) {
   const groups = { staves: [], barlines: [], signatures: [], rests: [], accidentals: [], notes: [], curves: [], dynamics: [], directions: [], articulations: [], hairpins: [], octaves: [], repeats: [], chords: [], lyrics: [], measures: [] };
   const glyph = (layer, name, x, y, s, title) => {
     const k = s / UNITS;
-    groups[layer].push(`<path transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${k.toFixed(4)} ${(-k).toFixed(4)})" d="${OUTLINES[name]}"><title>${title}</title></path>`);
+    put(layer, `<path transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${k.toFixed(4)} ${(-k).toFixed(4)})" d="${OUTLINES[name]}"><title>${title}</title></path>`);
   };
   const line = (layer, x1, y1, x2, y2, width) =>
-    groups[layer].push(`<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke-width="${width.toFixed(1)}"/>`);
-  const text = (layer, x, y, size, content, more = '') => groups[layer].push(`<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" font-size="${size.toFixed(1)}" ${more}>${content}</text>`);
+    put(layer, `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke-width="${width.toFixed(1)}"/>`);
+  const text = (layer, x, y, size, content, more = '') => put(layer, `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" font-size="${size.toFixed(1)}" ${more}>${content}</text>`);
   const dots = (layer, n, x, y, s) => {
-    for (let i = 0; i < n; i++) groups[layer].push(`<circle cx="${(x + i * 0.5 * s).toFixed(1)}" cy="${y.toFixed(1)}" r="${(0.2 * s).toFixed(1)}"/>`);
+    for (let i = 0; i < n; i++) put(layer, `<circle cx="${(x + i * 0.5 * s).toFixed(1)}" cy="${y.toFixed(1)}" r="${(0.2 * s).toFixed(1)}"/>`);
   };
 
   // The syllables that were read, below the printed ones.
   // Between the verses there is only space for small letters.
   const crowded = new Set(page.lyrics.filter((l) => l.verse > 0).map((l) => l.staff));
+  // All syllables of a line have the same size.
+  const sizes = new Map();
   for (const l of page.lyrics) {
-    const content = `${l.text}${l.hyphen ? '-' : ''}`.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
+    const line = `${l.staff}-${l.verse}`;
+    if (inPlace && !sizes.has(line)) sizes.set(line, 2.05 * middle(page.lyrics.filter((o) => o.staff === l.staff && o.verse === l.verse).map((o) => o.h)));
+  }
+  for (const l of page.lyrics) {
+    own = l;
+    if (inPlace) {
+      const size = sizes.get(`${l.staff}-${l.verse}`);
+      const fit = l.added ? '' : ` textLength="${(2 * l.w).toFixed(1)}" lengthAdjust="spacingAndGlyphs"`;
+      text('lyrics', l.x, l.y + 0.33 * size, size, escaped(l.text), `text-anchor="middle"${fit}`);
+      if (l.hyphen) text('lyrics', l.x + l.w + 0.25 * size, l.y + 0.33 * size, size, '-', 'text-anchor="middle"');
+      continue;
+    }
+    const content = escaped(`${l.text}${l.hyphen ? '-' : ''}`);
     const [down, size] = crowded.has(l.staff) ? [1.35, 0.9] : [2.2, 1.35];
     text('lyrics', l.x, l.y + down * l.h, size * l.h, content, `text-anchor="middle"${l.written ? '' : ' class="doubtful"'}`);
   }
   // The chord symbols, above the printed ones.
-  for (const c of page.chords) text('chords', c.x, c.y - 1.25 * c.h, 2.4 * c.h, c.text, 'text-anchor="middle" font-weight="700"');
-  for (const staff of page.staves) for (const l of staff.lines) groups.staves.push(`<polyline points="${l.join(' ')}" stroke-width="${Math.max(1, staff.s * 0.08).toFixed(1)}"/>`);
+  for (const c of page.chords) {
+    own = c;
+    if (inPlace) text('chords', c.x, c.y + c.h, 2.8 * c.h, escaped(c.text), 'text-anchor="middle" font-weight="700"');
+    else text('chords', c.x, c.y - 1.25 * c.h, 2.4 * c.h, c.text, 'text-anchor="middle" font-weight="700"');
+  }
+  own = null;
+  for (const staff of page.staves) for (const l of staff.lines) put('staves', `<polyline points="${l.join(' ')}" stroke-width="${Math.max(1, staff.s * 0.08).toFixed(1)}"/>`);
   for (const m of page.measures) {
     const { from: [x0, a, b], to: [x1, c, d] } = m;
-    groups.measures.push(`<polygon points="${x0},${a} ${x1},${c} ${x1},${d} ${x0},${b}"><title>The note values do not fill this measure</title></polygon>`);
+    put('measures', `<polygon points="${x0},${a} ${x1},${c} ${x1},${d} ${x0},${b}"><title>The note values do not fill this measure</title></polygon>`);
+  }
+  /** Height of a line of a staff at a place. */
+  const heightOf = (staff, line, x) => page.staves[staff].lines[line].reduce((a, b) => (Math.abs(b[0] - x) < Math.abs(a[0] - x) ? b : a))[1];
+  if (inPlace) {
+    // The line in front of a system, and the brace of an instrument with two staves
+    page.staves.forEach((staff, i) => {
+      if (staff.joint === 'separate' || !page.staves[i + 1]) return;
+      const x = Math.max(staff.lines[0][0][0], page.staves[i + 1].lines[4][0][0]);
+      const [t, b] = [heightOf(i, 0, x), heightOf(i + 1, 4, x)];
+      line('barlines', x, t, x, b, 0.13 * staff.s);
+      if (staff.joint === 'part') put('barlines', brace(x - 0.5 * staff.s, t, b, staff.s));
+    });
   }
   for (const b of page.barlines) {
-    const [top, bottom] = [b.y - 2 * b.s, b.y + 2 * b.s];
-    const bar = (dx, width = 0.16) => line('barlines', b.x + dx * b.s, top, b.x + dx * b.s, bottom, width * b.s);
+    own = b;
+    // Staves of one instrument share their barlines.
+    const joined = inPlace && page.staves[b.staff].joint === 'part' && page.barlines.find((o) => o.staff === b.staff + 1 && Math.abs(o.x - b.x) < 2 * b.s);
+    const bar = (dx, width = 0.16) => {
+      const x = b.x + dx * b.s;
+      line('barlines', x, b.y - 2 * b.s, x, b.y + 2 * b.s, width * b.s);
+      if (joined) line('barlines', x, b.y + 2 * b.s, joined.x + dx * joined.s, joined.y - 2 * joined.s, width * b.s);
+    };
     if (b.kind === 'single') bar(0);
     else if (b.kind === 'double') (bar(-0.25), bar(0.25));
     else (bar(b.kind === 'repeat start' ? 0.35 : -0.35), bar(b.kind === 'repeat start' ? -0.2 : 0.2, 0.45));
     for (const side of [b.kind.includes('end') && -1, b.kind.includes('start') && 1]) {
-      if (side) for (const dy of [-0.5, 0.5]) groups.barlines.push(`<circle cx="${b.x + side * 0.85 * b.s}" cy="${b.y + dy * b.s}" r="${0.2 * b.s}"/>`);
+      if (side) for (const dy of [-0.5, 0.5]) put('barlines', `<circle cx="${b.x + side * 0.85 * b.s}" cy="${b.y + dy * b.s}" r="${0.2 * b.s}"/>`);
     }
   }
   for (const c of page.signatures) {
+    own = c;
     const s = spacing(c.staff, c.x);
     const sign = { 'Treble clef': ['clefG', 1], 'Bass clef': ['clefF', -1], 'Alto clef': ['clefC', 0], 'Tenor clef': ['clefC', -1], 'Common time': ['common', 0], 'Cut time': ['cut', 0] }[c.text];
     if (sign) {
@@ -112,27 +187,34 @@ export function notation(page) {
     }
   }
   for (const c of page.changes) {
+    own = c;
     const s = spacing(c.staff, c.x);
     const name = { G: 'clefG', F: 'clefF', C: 'clefC' }[c.clef[0]];
     glyph('signatures', name, c.x - c.w, c.y + (3 - Number(c.clef.slice(1))) * s, 0.78 * s, 'Clef change');
   }
   for (const r of page.rests) {
+    own = r;
     const s = spacing(r.staff, r.x);
     const width = { 1: 1.2, 2: 1.2, 4: 1.0 }[r.value] ?? 1;
     const y = r.step === undefined ? r.y : r.y;
     glyph('rests', `rest${r.value}`, r.x - (width * s) / 2, y, s, `Rest 1/${r.value}`);
     dots('rests', r.dots, r.x + 0.9 * s, r.y - 0.5 * s, s);
   }
-  for (const a of page.accidentals) glyph('accidentals', a.kind, a.x - a.w, a.y, spacing(a.staff, a.x), a.kind);
+  for (const a of page.accidentals) {
+    own = a;
+    glyph('accidentals', a.kind, a.x - a.w, a.y, spacing(a.staff, a.x), a.kind);
+  }
   for (const d of page.dynamics) {
-    if (d.mark === BREATH) groups.dynamics.push(`<path d="${comma(d)}"><title>Breath mark</title></path>`);
+    own = d;
+    if (d.mark === BREATH) put('dynamics', `<path d="${comma(d)}"><title>Breath mark</title></path>`);
     else text('dynamics', d.x, d.y + 0.5 * d.h, 2 * d.h, d.mark, 'text-anchor="middle" font-style="italic" font-weight="700"');
   }
   // Words lie on the printed ones: their box has letters that reach below the line or not.
   for (const d of page.directions) {
+    own = d;
     if (d.framed) {
       const content = d.text.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
-      groups.directions.push(`<rect x="${(d.x - d.w).toFixed(1)}" y="${(d.y - d.h).toFixed(1)}" width="${(2 * d.w).toFixed(1)}" height="${(2 * d.h).toFixed(1)}" fill="none" stroke="currentColor" stroke-width="${(0.12 * d.h).toFixed(1)}"/>`);
+      put('directions', `<rect x="${(d.x - d.w).toFixed(1)}" y="${(d.y - d.h).toFixed(1)}" width="${(2 * d.w).toFixed(1)}" height="${(2 * d.h).toFixed(1)}" fill="none" stroke="currentColor" stroke-width="${(0.12 * d.h).toFixed(1)}"/>`);
       text('directions', d.x, d.y + 0.45 * d.h, 1.3 * d.h, content, 'text-anchor="middle" font-weight="700"');
       continue;
     }
@@ -141,28 +223,47 @@ export function notation(page) {
     const content = d.text.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
     text('directions', d.x - d.w, d.y + d.h - below * size, size, content, `textLength="${(2 * d.w).toFixed(1)}" lengthAdjust="spacingAndGlyphs" font-style="italic"`);
   }
-  for (const a of page.articulations) groups.articulations.push(articulation(a));
-  for (const k of page.keychanges) text('signatures', k.x, k.y - k.h - 0.3 * spacing(k.staff, k.x), 1.6 * spacing(k.staff, k.x), keySigns(k.key), 'text-anchor="middle" font-weight="700"');
-  for (const { s, numbers, begins, closed, from: [x0, y0], to: [x1, y1] } of page.endings) {
+  for (const a of page.articulations) {
+    own = a;
+    put('articulations', articulation(a));
+  }
+  for (const k of page.keychanges) {
+    own = k;
+    if (!inPlace) text('signatures', k.x, k.y - k.h - 0.3 * spacing(k.staff, k.x), 1.6 * spacing(k.staff, k.x), keySigns(k.key), 'text-anchor="middle" font-weight="700"');
+    else text('signatures', k.x, k.y + 0.9 * spacing(k.staff, k.x), 2.2 * spacing(k.staff, k.x), keySigns(k.key), 'text-anchor="middle" font-weight="700"');
+  }
+  for (const ending of page.endings) {
+    own = ending;
+    const { s, numbers, begins, closed, from: [x0, y0], to: [x1, y1] } = ending;
     const points = [begins && [x0, y0 + 1.5 * s], [x0, y0], [x1, y1], closed && [x1, y1 + 1.5 * s]].filter(Boolean);
-    groups.repeats.push(`<polyline points="${points.join(' ')}" stroke-width="${(0.16 * s).toFixed(1)}"/>`);
-    if (numbers.length) text('repeats', x0 + 0.3 * s, y0 - 0.4 * s, 1.5 * s, numbers.join(', '), 'font-weight="700"');
+    put('repeats', `<polyline points="${points.join(' ')}" stroke-width="${(0.16 * s).toFixed(1)}"/>`);
+    if (numbers.length) text('repeats', x0 + (inPlace && begins ? 0.6 : 0.3) * s, y0 + (inPlace ? 1.5 : -0.4) * s, 1.5 * s, numbers.join(', '), 'font-weight="700"');
   }
   for (const j of page.jumps) {
+    own = j;
     if (SIGNS[j.kind]) glyph('repeats', j.kind, j.x - j.w, j.y + j.h, (2 * j.h) / SIGNS[j.kind], j.kind);
-    else text('repeats', j.x, j.y - 1.4 * j.h, 2.4 * j.h, j.kind, 'text-anchor="middle" font-style="italic" font-weight="700"');
+    else text('repeats', j.x, j.y + (inPlace ? 0.8 : -1.4) * j.h, 2.4 * j.h, j.kind, 'text-anchor="middle" font-style="italic" font-weight="700"');
   }
-  for (const h of page.hairpins) groups.hairpins.push(`<polyline points="${wedge(h).join(' ')}" stroke-width="${(0.16 * h.s).toFixed(1)}"/>`);
+  for (const h of page.hairpins) {
+    own = h;
+    put('hairpins', `<polyline points="${wedge(h).join(' ')}" stroke-width="${(0.16 * h.s).toFixed(1)}"/>`);
+  }
   for (const o of page.octaves) {
+    own = o;
     const [[x0, y0], [x1, y1]] = [o.from, o.to];
     const w = (0.16 * o.s).toFixed(1);
     text('octaves', x0, y0 + 0.7 * o.s, 2 * o.s, '8', 'font-weight="700"');
-    groups.octaves.push(`<polyline points="${x0 + 1.4 * o.s},${y0} ${x1},${y1}" stroke-width="${w}" stroke-dasharray="${(0.5 * o.s).toFixed(1)}"/>`);
-    groups.octaves.push(`<path d="M${x1} ${y1}v${(o.above ? 1 : -1) * o.s}" stroke-width="${w}"/>`);
+    put('octaves', `<polyline points="${x0 + 1.4 * o.s},${y0} ${x1},${y1}" stroke-width="${w}" stroke-dasharray="${(0.5 * o.s).toFixed(1)}"/>`);
+    put('octaves', `<path d="M${x1} ${y1}v${(o.above ? 1 : -1) * o.s}" fill="none" stroke-width="${w}"/>`);
   }
-  for (const c of page.curves) for (const p of c.parts) groups.curves.push(`<polyline points="${p.join(' ')}" stroke-width="${(0.22 * c.s).toFixed(1)}"${c.dashed ? ` stroke-dasharray="${(0.6 * c.s).toFixed(1)}"` : ''}/>`);
+  for (const c of page.curves) for (const p of c.parts) {
+    own = c;
+    if (inPlace && !c.dashed && p.length > 2) put('curves', crescent(smooth(p), c.s));
+    else put('curves', `<polyline points="${p.join(' ')}" stroke-width="${(0.22 * c.s).toFixed(1)}"${c.dashed ? ` stroke-dasharray="${(0.6 * c.s).toFixed(1)}"` : ''}/>`);
+  }
+  own = null;
 
-  for (const c of page.opencurves) groups.curves.push(`<polyline points="${c.points.join(' ')}" stroke-width="${(0.22 * page.staves[c.staff].s).toFixed(1)}"/>`);
+  for (const c of page.opencurves) put('curves', `<polyline points="${c.points.join(' ')}" stroke-width="${(0.22 * page.staves[c.staff].s).toFixed(1)}"/>`);
 
   // Stems, flags and beams belong to a chord, heads to each note.
   const chords = new Map();
@@ -170,6 +271,7 @@ export function notation(page) {
   const stems = [];
   for (const chord of chords.values()) {
     const n = chord[0];
+    own = n;
     const s = n.s;
     if (n.stem && n.value > 1) {
       const up = n.stem === 'up';
@@ -181,7 +283,7 @@ export function notation(page) {
       const x1 = n.end?.[0] ?? x;
       line('notes', x, up ? Math.max(...ys) : Math.min(...ys), x1, tip, 0.13 * s);
       const flags = Math.max(0, Math.log2(n.value) - 2);
-      const stem = { x: x1, tip, up, flags, s, beam: chord.some((c) => c.beam), small: Boolean(n.grace), staff: n.staff, measure: n.measure };
+      const stem = { x: x1, tip, up, flags, s, beam: chord.some((c) => c.beam), small: Boolean(n.grace), staff: n.staff, measure: n.measure, own: n };
       if (flags) stems.push(stem);
       if (n.grace === 'slash') {
         const y = tip + (up ? 1 : -1) * 1.2 * s;
@@ -189,11 +291,12 @@ export function notation(page) {
       }
     }
     for (const c of chord) {
+      own = c;
       const head = HEADS[c.value] ?? 'black';
       if (c.cross) {
         const r = 0.42 * c.s;
         for (const k of [-1, 1]) line('notes', c.x - r, c.y - k * r, c.x + r, c.y + k * r, 0.12 * c.s);
-        if (c.value < 4) groups.notes.push(`<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${(0.55 * c.s).toFixed(1)}" fill="none" stroke-width="${(0.1 * c.s).toFixed(1)}"/>`);
+        if (c.value < 4) put('notes', `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${(0.55 * c.s).toFixed(1)}" fill="none" stroke-width="${(0.1 * c.s).toFixed(1)}"/>`);
       } else glyph('notes', head, c.x - (WIDTH[head] * c.s) / 2, c.y, c.s, `${c.name ?? ''} 1/${c.value}${'.'.repeat(c.dots)}`);
       dots('notes', c.dots, c.x + 1.1 * c.s, c.step % 2 ? c.y : c.y - 0.5 * c.s, c.s);
       if (Math.abs(c.step) >= 6) {
@@ -213,6 +316,7 @@ export function notation(page) {
     if (a.beam && next && next.staff === a.staff && next.measure === a.measure && next.up === a.up && next.small === a.small) [a.after, next.before] = [next, a];
   });
   for (const a of stems) {
+    own = a.own;
     const other = a.after ?? a.before;
     if (!other) {
       glyph('notes', `${a.up ? 'up' : 'down'}${Math.min(32, 4 * 2 ** a.flags)}`, a.x, a.tip, a.s, `Flag 1/${4 * 2 ** a.flags}`);

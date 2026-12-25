@@ -61,6 +61,12 @@ export interface Options {
 /** Reads the notes without showing anything. Several images are the pages of one piece, a PDF has its own pages. */
 export function recognize(source: Source | Source[] | FileList, options?: Options): Promise<{ musicxml: string; pages: Page[] }>;
 
+/**
+ * Opens the editor on top of the website and answers the corrected notes, or null if the user cancels. Without a source, the
+ * user opens a file there.
+ */
+export function edit(source?: Source | Source[] | FileList, options?: { name?: string }): Promise<{ musicxml: string; name: string } | null>;
+
 export interface SegnoEventMap {
   /** A piece is being opened, by the user or by the website. */
   'segno-open': CustomEvent<{ name: string }>;

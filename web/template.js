@@ -33,6 +33,34 @@ main.drag{outline:4px dashed var(--hot);outline-offset:-10px}
 #layer-lyrics rect,#layer-chords rect,#layer-directions rect,#layer-jumps rect,#layer-keychanges rect{fill-opacity:.14}
 #layer-endings text{fill:var(--endings);stroke:none;font-family:system-ui,sans-serif;font-weight:600}
 #layer-jumps text,#layer-directions text,#layer-keychanges text,#layer-lyrics text,#layer-chords text{stroke:none;text-anchor:middle;font-family:system-ui,sans-serif;font-weight:600}
+#notation{display:none}
+#app:is([data-look=both],[data-look=notes]) #notation{display:inline}
+#app:is([data-look=both],[data-look=notes]) #overlay>[id^=layer-]{display:none!important}
+#notation>g{--c:#000;fill:var(--c);stroke:var(--c);color:var(--c);font-family:"Times New Roman",Times,Tinos,serif}
+#notation :is(text,polygon,path:not([fill=none]),circle:not([fill=none])){stroke:none}
+#notation polyline{fill:none}
+[data-look=both] #notation>[data-layer=notes]{--c:var(--notes)}
+[data-look=both] #notation>[data-layer=rests]{--c:var(--rests)}
+[data-look=both] #notation>[data-layer=accidentals]{--c:var(--accidentals)}
+[data-look=both] #notation>[data-layer=dynamics]{--c:var(--dynamics)}
+[data-look=both] #notation>[data-layer=directions]{--c:var(--directions)}
+[data-look=both] #notation>[data-layer=articulations]{--c:var(--articulations)}
+[data-look=both] #notation>[data-layer=barlines]{--c:var(--barlines)}
+[data-look=both] #notation>[data-layer=staves]{--c:var(--staves)}
+[data-look=both] #notation>[data-layer=signatures]{--c:var(--signatures)}
+[data-look=both] #notation>[data-layer=curves]{--c:var(--curves)}
+[data-look=both] #notation>[data-layer=hairpins]{--c:var(--hairpins)}
+[data-look=both] #notation>[data-layer=octaves]{--c:var(--octaves)}
+[data-look=both] #notation>[data-layer=lyrics]{--c:var(--lyrics)}
+[data-look=both] #notation>[data-layer=chords]{--c:var(--chords)}
+[data-look=both] #notation>[data-layer=measures]{--c:var(--measures)}
+[data-look=both] #notation>[data-layer=repeats]{--c:var(--endings)}
+#notation>[data-layer=measures]{--c:var(--measures);fill-opacity:.14}
+.sure #notation g[style]{fill:var(--sure);stroke:var(--sure);color:var(--sure)}
+#finish{display:flex;gap:8px;margin-left:auto}
+#finish button{background:transparent;color:inherit;border-color:#ffffff88}
+#finish #done{background:#fff;color:#123a69;font-weight:600}
+#finish #done:disabled{opacity:.5;cursor:default}
 #selection .link{stroke:#ffb400;stroke-width:4;stroke-dasharray:10 8;pointer-events:none}
 .sure #engraved .graded{fill:var(--sure);color:var(--sure)}
 #scale{display:block;height:10px;border-radius:5px;margin:2px 0 4px;background:linear-gradient(90deg,rgb(200 30 30),rgb(217 130 0),rgb(20 105 190))}
@@ -109,11 +137,13 @@ export const MARKUP = `
 <label class="file" id="open">Open images or a PDF<input id="file" type="file" accept="image/*,application/pdf,.pdf" multiple></label>
 <slot name="after"></slot>
 <select id="pdfPage" aria-label="Page" hidden></select>
+<div id="finish" hidden><button type="button" id="cancel">Cancel</button><button type="button" id="done" disabled>Use these notes</button></div>
 </header>
 <main id="main"><div id="sheet"><img id="image" alt="Page of sheet music"><svg id="overlay" role="img" aria-label="Recognized symbols"></svg></div><div id="engraved" hidden></div></main>
 <aside>
 <p id="status" role="status">Loading…</p>
-<fieldset class="tabs" id="views" aria-label="View"><label><input type="radio" name="view" value="image" checked>Your page</label><label><input type="radio" name="view" value="engraved">New engraving</label></fieldset>
+<fieldset class="tabs" id="views" aria-label="View"><label><input type="radio" name="view" value="image">Original</label><label><input type="radio" name="view" value="both" checked>Both</label><label><input type="radio" name="view" value="notes">New notes</label><label><input type="radio" name="view" value="engraved">New layout</label></fieldset>
+<label class="range" id="fade"><span>Original in the background</span><output id="photoOut"></output><input id="photo" type="range" min="0" max="100"></label>
 <div id="tools">
 <div id="history"><div class="row"><button type="button" id="undo">Undo</button><button type="button" id="redo">Redo</button><button type="button" id="reset">Undo all</button></div>
 <p class="note" id="saved"></p></div>
@@ -130,11 +160,11 @@ export const MARKUP = `
 <button type="button" id="downloadAll" class="wide" hidden></button>
 <div id="options">
 <fieldset id="layers"><legend>Show on the page</legend></fieldset>
-<label class="range"><span>Strength of the colors</span><output id="alphaOut"></output><input id="alpha" type="range" min="0" max="100"></label>
+<label class="range" id="strength"><span>Strength of the colors</span><output id="alphaOut"></output><input id="alpha" type="range" min="0" max="100"></label>
 </div>
 <button type="button" id="turn" class="wide">Turn the page</button>
 <label class="range"><span>Size of the page</span><output id="zoomOut"></output><input id="zoom" type="range" min="50" max="400" step="10"></label>
-<p class="note">Drag symbols to move them, on your page and in the new engraving. Keys for the selected symbol: arrows up and down change the pitch, left and right go to the next one, 1, 2, 4, 8, 6 and 3 set the value from whole to thirty-second, a period adds a dot, Delete removes it. Enter in the text of a syllable goes on to the next one.</p>
+<p class="note">Drag symbols to move them, in every view. Keys for the selected symbol: arrows up and down change the pitch, left and right go to the next one, 1, 2, 4, 8, 6 and 3 set the value from whole to thirty-second, a period adds a dot, Delete removes it. Enter in the text of a syllable goes on to the next one.</p>
 <p class="note">Development version. On pages written by hand, lyrics, chord symbols and grace notes are not read yet.</p>
 <p class="note">Works with rules and shapes, without machine learning. Engraved with <a href="https://www.verovio.org">Verovio</a> (LGPL). <a href="https://github.com/detlev-funke/segno">Source code</a></p>
 </aside>

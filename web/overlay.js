@@ -1,5 +1,5 @@
 // The recognized symbols on top of the image: drawing them, and finding the one at a point.
-import { keySigns, wedge } from './notation.js';
+import { keySigns, notation, wedge } from './notation.js';
 import { centerY, ends, lineY, spacingAt, stepY } from './geometry.js';
 
 export const LAYERS = [
@@ -102,7 +102,9 @@ export function draw(svg, page) {
     if (name === 'curves') g.append(...page.opencurves.map((c) => SHAPES.curves({ parts: [c.points], s: page.staves[c.staff].s })));
     svg.append(g);
   }
-  svg.append(values(page), el('g', { id: 'selection' }), el('g', { id: 'ghost' }));
+  const fresh = el('g', { id: 'notation' });
+  fresh.innerHTML = notation(page, { inPlace: true, tint: (item) => shade(item.sure) });
+  svg.append(values(page), fresh, el('g', { id: 'selection' }), el('g', { id: 'ghost' }));
 }
 
 /** The syllable that was read, below the printed one, or in its place if there is none. */

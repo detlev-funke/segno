@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>segno in another website</title>
+<meta name="viewport" content="width=device-width">
+<style>
+:root{color-scheme:light;--ink:#2b2320;--accent:#7a1f3d;--line:#dccfc4}
+body{margin:0;background:#fbf7f2;color:var(--ink);font:17px/1.55 Georgia,"Times New Roman",serif}
+main{max-width:1180px;margin:auto;padding:32px 20px 60px}
+h1{font-size:34px;line-height:1.15;margin:0 0 6px}
+h2{font-size:24px;margin:0 0 4px}
+section{border-top:1px solid var(--line);margin-top:40px;padding-top:26px}
+p{max-width:44em;margin:0 0 14px}
+.songs{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:16px;margin:16px 0}
+.song{background:#fff;border:1px solid var(--line);border-radius:10px;padding:16px}
+.song b{display:block;font-size:19px}
+.song span{display:block;color:#75665d;font-size:15px;margin-bottom:12px}
+button,label.pick{font:600 16px/1 system-ui,sans-serif;display:inline-flex;align-items:center;min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--accent);background:var(--accent);color:#fff;cursor:pointer}
+button.quiet{background:none;color:var(--accent)}
+label.pick input{position:absolute;opacity:0;width:1px}
+label.pick:focus-within,button:focus-visible{outline:3px solid #e0a526;outline-offset:2px}
+segno-editor{--cover:var(--accent);--desk:#efe6dc;height:720px;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+pre{background:#fff;border:1px solid var(--line);border-radius:10px;padding:14px;overflow:auto;max-height:260px;font-size:14px;line-height:1.45}
+output{display:block;font-size:16px;margin:12px 0}
+</style>
+</head>
+<body>
+<main>
+<h1>segno in another website</h1>
+<p>Three ways to use it, on a made-up page of a choir. Each of them answers MusicXML. The code of this page is short; see also the <a href="https://github.com/detlev-funke/segno/blob/main/docs/EMBEDDING.md">guide</a>.</p>
+
+<section>
+<h2>1. A dialog that gives back the notes</h2>
+<p>The website keeps its own look. A button opens the editor on top of it, the user corrects the notes, and the website gets the result: <code>const result = await edit(file)</code>.</p>
+<div class="songs">
+<div class="song"><b>Melody</b><span id="state-1">No notes yet</span><button type="button" data-file="examples/melody.png" data-state="state-1">Read the scan</button></div>
+<div class="song"><b>Song with lyrics</b><span id="state-2">No notes yet</span><button type="button" data-file="examples/lyrics.png" data-state="state-2">Read the scan</button></div>
+<div class="song"><b>New song</b><span id="state-3">Choose a file or take a photo</span><button type="button" class="quiet" data-state="state-3">Add notes</button></div>
+</div>
+</section>
+
+<section>
+<h2>2. The editor as a part of the page</h2>
+<p>Good for a page about one piece. The website chooses the scan and is told about each correction.</p>
+<segno-editor id="editor" no-open></segno-editor>
+<output id="live">Reading…</output>
+</section>
+
+<section>
+<h2>3. Only the recognition</h2>
+<p>Nothing is shown at all: <code>const { musicxml } = await recognize(files)</code>. Good for reading many files in a row, or if the website shows the notes itself.</p>
+<label class="pick">Choose images or a PDF<input id="files" type="file" accept="image/*,application/pdf" multiple></label>
+<output id="progress"></output>
+<pre id="xml" hidden></pre>
+</section>
+</main>
+<script type="module">
+import { edit, recognize } from './segno.js';
+
+// 1. The dialog
+for (const button of document.querySelectorAll('[data-state]')) {
+  button.addEventListener('click', async () => {
+    const state = document.getElementById(button.dataset.state);
+    const result = await edit(button.dataset.file);
+    if (result) state.textContent = `Saved: ${result.name || 'notes'}, ${Math.round(result.musicxml.length / 1024)} KB of MusicXML`;
+  });
+}
+
+// 2. The editor in the page
+const editor = document.getElementById('editor');
+const live = document.getElementById('live');
+editor.addEventListener('segno-result', ({ detail }) => {
+  live.textContent = `The website has ${detail.page.notes.length} notes${detail.corrected ? ', with your corrections' : ''}.`;
+});
+editor.addEventListener('segno-error', ({ detail }) => (live.textContent = detail.message));
+editor.open('examples/piano.png');
+
+// 3. Only the recognition
+const progress = document.getElementById('progress');
+const xml = document.getElementById('xml');
+document.getElementById('files').addEventListener('change', async (e) => {
+  xml.hidden = true;
+  try {
+    const { musicxml, pages } = await recognize([...e.target.files], {
+      onProgress: ({ read, count }) => (progress.textContent = `${read} of ${count} pages read`),
+    });
+    progress.textContent = `${pages.reduce((sum, page) => sum + page.notes.length, 0)} notes on ${pages.length} pages`;
+    xml.textContent = musicxml;
+    xml.hidden = false;
+  } catch (error) {
+    progress.textContent = error.message;
+  }
+});
+</script>
+</body>
+</html>

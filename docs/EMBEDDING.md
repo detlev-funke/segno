@@ -17,6 +17,20 @@ npm install https://github.com/detlev-funke/segno/releases/download/v0.5.0/segno
 `https://detlev-funke.github.io/segno/segno.js` works from other websites, too, and is good for a first try. It always is the
 newest version, so use a copy of your own for anything that has to stay as it is.
 
+[Three examples](https://detlev-funke.github.io/segno/embedding.html) show the ways to use it on one page.
+
+## A dialog that gives back the notes
+
+```js
+import { edit } from '/segno/segno.js';
+
+const result = await edit(file);
+if (result) save(result.musicxml);
+```
+
+The editor opens on top of the website. The promise is fulfilled once the user is content with the notes, with all corrections, or
+with `null` if the user cancels. Without a file, the user opens one or takes a photo there.
+
 ## Only the recognition
 
 ```html
@@ -36,7 +50,7 @@ newest version, so use a copy of your own for anything that has to stay as it is
 `recognize` takes files, addresses and canvases, one or several. Several images are the pages of one piece. An `AbortSignal` as
 `signal` stops it.
 
-## The editor
+## The editor as a part of the page
 
 ```html
 <style>
@@ -71,6 +85,9 @@ newest version, so use a copy of your own for anything that has to stay as it is
 | `segno-result` | `musicxml`, `page`, `index`, `count` and `corrected`, after the recognition and after each correction |
 | `segno-error` | `message` |
 | `segno-download` | `musicxml` and `name`; `preventDefault()` keeps the browser from saving the file, for example to send it to your server |
+
+The new notes are drawn on top of the original, each symbol in its printed place, and can be changed there. The user can fade the
+original or hide it, or see the notes in a new layout.
 
 The editor needs a height. Its styles and those of the website do not touch each other; the colors are custom properties such as
 `--cover`, `--panel`, `--desk` and `--ink`, listed at the top of `web/template.js`. It is dark only if the website allows that with

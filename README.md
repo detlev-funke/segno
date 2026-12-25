@@ -19,8 +19,8 @@ slurs and endings may reach over the end of a line or page. Still missing: handw
 On the web page, every step of the recognition can be corrected by hand: staves, barlines, clefs, key and time
 signatures, accidentals, rests, dynamics, breath marks, notes, articulations, arpeggios, trills, tremolos, fermatas, ties, slurs, hairpins, octave
 lines, lyrics,
-chord symbols, tempo and expression, clef and key changes, endings, and the signs and words for repeats. Symbols are moved by drag and drop,
-on the page as well as in the new engraving of the result. Colors can show how sure the recognition is about every
+chord symbols, tempo and expression, clef and key changes, endings, and the signs and words for repeats. Symbols are moved by drag and drop.
+The new notes lie exactly on the printed ones; the original can be faded or hidden, and there is a view with a new layout, too. Colors can show how sure the recognition is about every
 symbol, see `crates/omr-core/src/confidence.rs`: what the shape says, and above all whether the measure adds up. A
 correction refers to a place on the page and is applied right after the step it belongs to, so the later steps build on
 it and earlier corrections stay valid, see `crates/omr-core/src/corrections.rs`. They are kept in the browser.
@@ -71,8 +71,8 @@ Builds the browser version into `dist/`; a local web server such as `python3 -m 
 tools/build-web.sh
 ```
 
-The same files are a library: `recognize` reads images and PDF files, and `<segno-editor>` is the whole editor as an element for
-other websites, see [docs/EMBEDDING.md](docs/EMBEDDING.md).
+The same files are a library for other websites: `recognize` reads images and PDF files, `edit` also lets the user correct the notes
+in a dialog, and `<segno-editor>` is the whole editor as an element, see [docs/EMBEDDING.md](docs/EMBEDDING.md).
 
 Every push runs the tests, see `.github/workflows/pages.yml`. A release needs a new `version` in `Cargo.toml` and a section
 about it in [CHANGELOG.md](CHANGELOG.md): once that is on `main` and the tests pass, this page is deployed to GitHub Pages, and
