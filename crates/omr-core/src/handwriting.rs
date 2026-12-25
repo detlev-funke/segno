@@ -6,7 +6,7 @@ use crate::accidentals::{Accidental, AccidentalKind};
 use crate::barlines::{Barline, BarlineKind};
 use crate::components::{Component, components};
 use crate::dewarp::DewarpOptions;
-use crate::symbols::{Span, spans};
+use crate::symbols::{Cover, Span, spans};
 use std::ops::Range;
 
 /// Half axes of the heads in staff spacings: filled ones are smaller than hollow ones.
@@ -117,6 +117,47 @@ impl Shape {
             template: Template::new((a, b), 1.0, 10.0, s),
         }
     }
+}
+
+/// So many neighboring columns are measured together, which takes hardly longer than a single one.
+const COLUMNS: usize = 8;
+
+/// The coverage of an area at the columns where it was needed last
+#[derive(Clone, Copy)]
+struct Area {
+    first: i32,
+    means: [f32; COLUMNS],
+}
+
+impl Default for Area {
+    fn default() -> Self {
+        Self {
+            first: i32::MIN,
+            means: [0.0; COLUMNS],
+        }
+    }
+}
+
+impl Area {
+    fn means(&mut self, cover: &Cover, (first, y): (i32, i32), spans: &[Span]) -> &[f32; COLUMNS] {
+        if self.first != first {
+            *self = Self {
+                first,
+                means: cover.means(first, y, spans),
+            };
+        }
+        &self.means
+    }
+}
+
+/// The areas of a [`Shape`] at one height
+#[derive(Clone, Copy, Default)]
+struct Areas {
+    core: Area,
+    split: Area,
+    hole: Area,
+    /// The ring of a hollow head or the inside of a filled one
+    outline: Area,
 }
 
 /// A head that may belong to a note.
@@ -668,15 +709,11 @@ impl StaffFinder<'_> {
         let h = cover.height();
         let near_bar = |x: f32| self.bars.iter().any(|b| (b.u0 - 0.5 * s..b.u1 + 0.5 * s).contains(&x));
 
-        // The cores of all shapes at a height, for several neighboring columns together
-        const COLUMNS: usize = 8;
-        let mut cores: Vec<Option<[f32; COLUMNS]>> = Vec::new();
+        // The areas of all shapes at each height
+        let mut all = vec![Areas::default(); h * shapes.len()];
         for (i, x) in columns.enumerate() {
-            if i % COLUMNS == 0 {
-                cores.clear();
-                cores.resize(h * shapes.len(), None);
-            }
-            let first = (x - i % COLUMNS) as i32;
+            let column = i % COLUMNS;
+            let first = (x - column) as i32;
             let x = x as f32;
             if near_bar(x) {
                 continue;
@@ -694,25 +731,25 @@ impl StaffFinder<'_> {
                     if shape.axes.1 > shape.axes.0 && !outside {
                         continue;
                     }
-                    let known = &mut cores[y as usize * shapes.len() + k];
-                    let known = known.get_or_insert_with(|| cover.means(first, y as i32, &shape.core));
-                    let mut core = known[i % COLUMNS];
+                    let areas = &mut all[y as usize * shapes.len() + k];
+                    let mean = |area: &mut Area, spans: &[Span]| area.means(cover, (first, y as i32), spans)[column];
+                    let mut core = mean(&mut areas.core, &shape.core);
                     if outside && shape.hollow {
-                        core = core.min(cover.mean(x, y, &shape.split));
+                        core = core.min(mean(&mut areas.split, &shape.split));
                     }
                     let body = if shape.hollow {
-                        if core > MAX_CORE || !outside && cover.mean(x, y, &shape.hole) > MAX_HOLE {
+                        if core > MAX_CORE || !outside && mean(&mut areas.hole, &shape.hole) > MAX_HOLE {
                             continue;
                         }
                         // As good as a filled head if the ring is closed except for a small gap
-                        let ring = cover.mean(x, y, &shape.ring);
+                        let ring = mean(&mut areas.outline, &shape.ring);
                         let closed = || shape.parts.iter().all(|p| cover.mean(x, y, p) >= MIN_PART);
                         if ring >= MIN_RING && closed() { ring + 0.1 } else { 0.0 }
                     } else {
                         if core < MIN_CORE {
                             continue;
                         }
-                        cover.mean(x, y, &shape.inside)
+                        mean(&mut areas.outline, &shape.inside)
                     };
                     if body < MIN_INSIDE {
                         continue;

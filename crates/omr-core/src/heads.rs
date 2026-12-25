@@ -1149,10 +1149,11 @@ impl<'a> StaffFinder<'a> {
                 return [None; COLUMNS];
             }
             let cores: [f32; COLUMNS] = cover.means(x, floor(y), &t.core);
-            std::array::from_fn(|i| {
-                let rim = || cover.mean((x + i as i32) as f32, y, &t.rim);
-                (cores[i] <= MAX_CORE).then(rim).filter(|&r| r >= MIN_RIM)
-            })
+            if cores.iter().all(|&c| c > MAX_CORE) {
+                return [None; COLUMNS];
+            }
+            let rims: [f32; COLUMNS] = cover.means(x, floor(y), &t.rim);
+            std::array::from_fn(|i| Some(rims[i]).filter(|&r| cores[i] <= MAX_CORE && r >= MIN_RIM))
         };
         let held = |x: f32, top: f32, bottom: f32| {
             strokes.iter().any(|m| {
@@ -1458,9 +1459,22 @@ impl<'a> StaffFinder<'a> {
             }
             let columns = self.first_x as i32..(cover.width() as f32 - s) as i32;
             let shift = (0.17 * s) as i32;
-            for (x, dy) in columns.flat_map(|x| (-shift..=shift).map(move |dy| (x as f32, dy as f32))) {
-                let y = center + dy;
-                let inside = self.staff.cover_solid.mean(x, y, &t.inside);
+            let heights = (-shift..=shift).map(|dy| center + dy as f32);
+            // Neighboring columns are measured together.
+            const COLUMNS: usize = 8;
+            let inside_at = |x: i32| -> Vec<[f32; COLUMNS]> {
+                let cover = &self.staff.cover_solid;
+                heights.clone().map(|y| cover.means(x, floor(y), &t.inside)).collect()
+            };
+            let mut insides = Vec::new();
+            let places = columns
+                .enumerate()
+                .flat_map(|(i, x)| heights.clone().enumerate().map(move |(k, y)| (i, x, k, y)));
+            for (i, x, k, y) in places {
+                if i % COLUMNS == 0 && k == 0 {
+                    insides = inside_at(x);
+                }
+                let (x, inside) = (x as f32, insides[k][i % COLUMNS]);
                 if inside < min_score || !is_free(x, y) {
                     continue;
                 }
@@ -3577,6 +3591,7 @@ impl<'a> StaffFinder<'a> {
             let all: [f32; REACH] = self.staff.cover_solid.means(x0, row, &t.inside);
             let cores: [f32; REACH] = self.staff.cover.means(x0, row, &t.core);
             let mut rims: Option<[[f32; REACH]; 2]> = None;
+            let mut sides: Option<[[f32; REACH]; 2]> = None;
             for dx in -jx..=jx {
                 let (x, y) = (x + dx as f32, y0 + dy as f32);
                 let i = (floor(x) - x0) as usize;
@@ -3611,9 +3626,9 @@ impl<'a> StaffFinder<'a> {
                     (&t.right, &t.right_corners)
                 };
                 // Not `cover_solid`: the gap between a head and an accidental can be filled like a hole.
-                let mut far = self.staff.cover.mean(x, y, far);
+                let means = || [far, corners].map(|area| self.staff.cover.means(x0, row, area));
                 // Beams and thick strokes also fill the corners next to the oval.
-                let mut corners = self.staff.cover.mean(x, y, corners);
+                let [mut far, mut corners] = sides.get_or_insert_with(means).map(|all| all[i]);
                 // The accidental of the note may touch it.
                 if far_left && far > 0.0 && self.behind_sign(x, y) {
                     far = 0.0;
