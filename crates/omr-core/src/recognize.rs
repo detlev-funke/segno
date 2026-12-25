@@ -16,7 +16,7 @@ use crate::cross_staff::cross_staves;
 use crate::curves::{Curve, CurveKind, OpenCurve, detect_curves};
 use crate::directions::{Direction, detect_directions, without_terms};
 use crate::durations::{detect_durations, join_beams};
-use crate::dynamics::{Dynamic, detect_dynamics, detect_inside, is_flag};
+use crate::dynamics::{Dynamic, detect_dynamics, detect_inside, is_flag, settle_doubtful};
 use crate::endings::Ending;
 use crate::faint::find_staves;
 use crate::graces::mark_graces;
@@ -334,6 +334,7 @@ impl Recognizer {
         let all_views = || views.iter().enumerate().chain(gaps.iter().map(|(i, view)| (*i, view)));
         let mut dynamics = cache.dynamics.get((), |_| detect_dynamics(all_views(), old));
         dynamics.retain(|d| !on_chord(d.x, d.y));
+        settle_doubtful(&mut dynamics, &systems, views);
 
         let input = (barlines.clone(), old);
         let mut rests = cache.rests.get(input, |(bars, old)| detect_rests(views, bars, *old));

@@ -9,6 +9,7 @@ use crate::dewarp::DewarpOptions;
 use crate::glyphs;
 use crate::heads::NoteHead;
 use crate::symbols::{CleanStaff, Cover, Span, floor};
+use crate::systems::System;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -41,6 +42,8 @@ const MIN_LETTER: f32 = 0.45;
 const MIN_MARK: f32 = 0.55;
 /// Broken heads can look like a single letter, but hardly like two.
 const MIN_SINGLE: f32 = 0.675;
+/// A p counts from here on if another staff of the system confirms it, see [`settle_doubtful`].
+const MIN_DOUBTFUL: f32 = 0.6;
 /// The same for an f that also has the outline of one.
 const MIN_SLANTED: f32 = 0.56;
 /// The same for every mark that touches a stem.
@@ -157,7 +160,7 @@ enum Search {
     Inside,
 }
 
-/// Dynamics of all staves, sorted from top to bottom and left to right.
+/// Dynamics of all staves, sorted from top to bottom and left to right, also a doubtful p: see [`settle_doubtful`].
 /// `old`: see [`crate::clefs::Clef::old`].
 pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>, old: bool) -> Vec<Dynamic> {
     let letters = letters();
@@ -202,7 +205,7 @@ pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>
     };
     let mut all: Vec<Dynamic> = staves.flat_map(find).collect();
     // Marks between two staves show up in both views.
-    all.sort_by(|a, b| b.score.total_cmp(&a.score));
+    all.sort_by(|a, b| (is_doubtful(a).cmp(&is_doubtful(b))).then(b.score.total_cmp(&a.score)));
     let mut kept: Vec<Dynamic> = Vec::new();
     for d in all {
         // A letter m that touches a barline is only seen in one of the searches.
@@ -216,6 +219,25 @@ pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>
     kept.retain(|d| d.mark != NO_MARK);
     kept.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
     kept
+}
+
+fn is_doubtful(d: &Dynamic) -> bool {
+    d.mark == "p" && d.score < MIN_SINGLE
+}
+
+/// All voices often get the same mark at the same time: a doubtful p stays only if another staff of its system has a clear
+/// one at the same place. Marks written by hand have another scale.
+pub(crate) fn settle_doubtful(dynamics: &mut Vec<Dynamic>, systems: &[System], views: &[CleanStaff]) {
+    const REACH: f32 = 1.0;
+    let system = |d: &Dynamic| systems.iter().position(|s| s.staves.contains(&d.staff));
+    let is_certain = |d: &Dynamic| views[d.staff].written || !is_doubtful(d);
+    let certain: Vec<Dynamic> = dynamics.iter().filter(|d| is_certain(d)).cloned().collect();
+    dynamics.retain(|d| {
+        let reach = REACH * views[d.staff].staff.spacing_at(d.x);
+        let same =
+            |o: &Dynamic| o.mark == d.mark && o.staff != d.staff && system(o) == system(d) && (o.x - d.x).abs() < reach;
+        is_certain(d) || certain.iter().any(same)
+    });
 }
 
 /// Marks that lie in the staff, which old prints have where there is no room above it. Only what no other symbol explains
@@ -924,6 +946,7 @@ fn best_mark(hits: &[Hit], blob: &Blob, s: f32, inside: bool) -> Option<(String,
     };
     let slanted = is_slanted(blob, s, inside);
     let mut best: Option<(String, f32)> = None;
+    let mut doubtful: Option<(String, f32)> = None;
     let mut groups: Vec<Vec<Hit>> = hits.iter().map(|h| vec![*h]).collect();
     for _ in 0..4 {
         for g in &groups {
@@ -950,6 +973,12 @@ fn best_mark(hits: &[Hit], blob: &Blob, s: f32, inside: bool) -> Option<(String,
                 };
                 if q >= min && !is_word(g, s) && best.as_ref().is_none_or(|b| q > b.1) {
                     best = Some((mark, q));
+                } else if mark == "p"
+                    && q >= MIN_DOUBTFUL
+                    && !is_word(g, s)
+                    && doubtful.as_ref().is_none_or(|b| q > b.1)
+                {
+                    doubtful = Some((mark, q));
                 }
             }
         }
@@ -962,12 +991,13 @@ fn best_mark(hits: &[Hit], blob: &Blob, s: f32, inside: bool) -> Option<(String,
             .filter(|g| MARKS.iter().any(|m| m.starts_with(&text(g))))
             .collect();
     }
-    best
+    best.or(doubtful)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::corrections::Joint;
     use crate::drawing::{Drawing, SPACING};
     use crate::heads::Known;
     use crate::{detect_durations, detect_heads};
@@ -1020,6 +1050,37 @@ mod tests {
         let found = detect_dynamics(views.iter().enumerate(), false);
         let marks: Vec<&str> = found.iter().map(|d| &*d.mark).collect();
         assert_eq!(marks, ["mf"]);
+    }
+
+    #[test]
+    fn a_doubtful_p_needs_another_staff() {
+        let views: Vec<CleanStaff> = (0..3).flat_map(|_| Drawing::staff().views()).collect();
+        let mark = |staff: usize, x: f32, score: f32| Dynamic {
+            mark: "p".into(),
+            staff,
+            x,
+            y: views[staff].staff.y_at(5.0, x),
+            half_width: 0.8 * SPACING,
+            half_height: 0.8 * SPACING,
+            score,
+        };
+        let all = vec![
+            mark(0, 500.0, 0.66),
+            mark(0, 700.0, 0.66),
+            mark(1, 505.0, 0.8),
+            mark(2, 700.0, 0.8),
+        ];
+        let left = |joints: [Joint; 2]| {
+            let mut all = all.clone();
+            settle_doubtful(&mut all, &System::from_joints(&joints), &views);
+            all.iter().map(|d| (d.staff, d.x)).collect::<Vec<_>>()
+        };
+        // The one at 700 stands above a clear one of another system.
+        assert_eq!(
+            left([Joint::System, Joint::Separate]),
+            [(0, 500.0), (1, 505.0), (2, 700.0)]
+        );
+        assert_eq!(left([Joint::Separate; 2]), [(1, 505.0), (2, 700.0)]);
     }
 
     #[test]
