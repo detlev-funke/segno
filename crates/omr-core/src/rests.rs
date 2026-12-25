@@ -483,6 +483,93 @@ fn written_blocks(staff: &CleanStaff) -> impl Iterator<Item = Rest> {
     rests.into_iter()
 }
 
+/// Whole and half rests of a second voice far outside the staff, on a ledger line of their own: some prints make them
+/// narrower than those in the staff.
+fn narrow_blocks(staff: &CleanStaff) -> Vec<Rest> {
+    const LINE: Range<f32> = 1.2..2.8;
+    const HEIGHT: Range<f32> = 0.35..0.85;
+    const BLOCK: Range<f32> = 0.5..1.0;
+    const MIN_BLOCK_HEIGHT: f32 = 0.22;
+    /// Dirt on the other side of the line
+    const MAX_OTHER_SIDE: f32 = 0.1;
+    const MAX_ASIDE: f32 = 0.2;
+    const MIN_FILLED: f32 = 0.85;
+    const MIN_LINE: f32 = 0.6;
+    let s = staff.spacing;
+    let rest = |c: &Component| {
+        if !LINE.contains(&(c.width() / s)) || !HEIGHT.contains(&(c.height() / s)) {
+            return None;
+        }
+        // Rows of the block are much shorter than those of the line, and in one piece.
+        let rows: Vec<(usize, usize, usize)> = (c.top as usize..c.bottom as usize)
+            .map(|y| c.extent(y).map(|(from, to)| (y, from, to)))
+            .collect::<Option<_>>()?;
+        let width = |r: &(usize, usize, usize)| (r.2 - r.1) as f32;
+        let is_line = |r: &(usize, usize, usize)| width(r) >= 0.8 * c.width();
+        let (from, to) = (rows.iter().position(is_line)?, rows.iter().rposition(is_line)? + 1);
+        let line = &rows[from..to];
+        let above = from > rows.len() - to;
+        let (block, other) = if above {
+            (&rows[..from], &rows[to..])
+        } else {
+            (&rows[to..], &rows[..from])
+        };
+        let (first, last) = (block.first()?, block.last()?);
+        let (top, bottom) = (first.0 as f32, last.0 as f32 + 1.0);
+        let middle_of_line = line.iter().map(|r| r.0 as f32 + 0.5).sum::<f32>() / line.len() as f32;
+        let widths: Vec<f32> = block.iter().map(width).collect();
+        let mean = widths.iter().sum::<f32>() / widths.len() as f32;
+        let x = block.iter().map(|r| (r.1 + r.2) as f32 / 2.0).sum::<f32>() / block.len() as f32;
+        let own = c.rows.iter().filter(|r| (first.0..=last.0).contains(&r.0));
+        let filled = own.map(width).sum::<f32>() / widths.iter().sum::<f32>();
+        let shaped = other.len() as f32 <= MAX_OTHER_SIDE * s
+            && bottom - top >= MIN_BLOCK_HEIGHT * s
+            && BLOCK.contains(&(mean / s))
+            && (x - c.center().0).abs() <= MAX_ASIDE * s
+            && filled >= MIN_FILLED;
+        if !shaped {
+            return None;
+        }
+        let near = |k: &i32| (staff.step_y(*k) - middle_of_line).abs() <= 0.3 * s;
+        let step = (-7..=7i32).map(|k| 2 * k).filter(|k| k.abs() >= 8).find(near)?;
+        // The ledger lines between it and the staff
+        let is_ledger = |k: i32| {
+            let y = staff.step_y(k) as i32;
+            let reach = (0.2 * s) as i32;
+            let rows = (y - reach).max(0) as usize..=(y + reach).min(staff.cover.height() as i32 - 1) as usize;
+            let columns = (x - 0.6 * s) as usize..((x + 0.6 * s) as usize).min(staff.cover.width());
+            let darkest = |x: usize| rows.clone().map(|y| staff.cover.at(x, y)).fold(0.0, f32::max);
+            let count = columns.len().max(1) as f32;
+            columns.map(darkest).sum::<f32>() / count >= MIN_LINE
+        };
+        if !(6..step.abs()).step_by(2).all(|k| is_ledger(k * step.signum())) {
+            return None;
+        }
+        let y = (top + bottom) / 2.0;
+        let page = staff.geometry.to_page(x, y);
+        let zoom = staff.staff.spacing_at(page.0) / s;
+        Some(Rest {
+            staff: 0,
+            measure: 0,
+            step,
+            value: if above { 2 } else { 1 },
+            dots: 0,
+            triplet: false,
+            x: page.0,
+            y: page.1,
+            half_width: mean / 2.0 * zoom,
+            half_height: (bottom - top) / 2.0 * zoom,
+            view: (x, y),
+            view_half_width: mean / 2.0,
+            score: filled.min(1.0),
+            cue: false,
+            doubtful: false,
+            manual: false,
+        })
+    };
+    all_components(staff).iter().filter_map(rest).collect()
+}
+
 /// Rests of all staves, sorted by staff and from left to right. `old`: with the shapes of old prints, where the quarter
 /// rest is a mirrored eighth rest.
 pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> Vec<Rest> {
@@ -573,6 +660,21 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
                 doubtful: value > 2 && m.score < min_shape || value == 2 && m.score < MIN_CLEAR_BLOCK,
                 manual: false,
             });
+        }
+    }
+    if !old {
+        for (i, staff) in staves.iter().enumerate().filter(|(_, v)| !v.written && !v.is_coarse()) {
+            for rest in narrow_blocks(staff) {
+                let near =
+                    |r: &Rest| r.staff == i && (r.view.0 - rest.view.0).hypot(r.view.1 - rest.view.1) < staff.spacing;
+                if !out.iter().any(near) {
+                    out.push(Rest {
+                        staff: i,
+                        measure: measure_index(barlines, i, rest.x),
+                        ..rest
+                    });
+                }
+            }
         }
     }
     out.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));

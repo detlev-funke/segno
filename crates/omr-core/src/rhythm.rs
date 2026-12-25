@@ -645,7 +645,18 @@ fn fits(events: &[Event], length: u32) -> bool {
     let without_cue: Vec<Event> = events.iter().filter(|e| !e.cue).cloned().collect();
     fill(events, length)
         || without_cue.len() < events.len() && fill(&without_cue, length)
+        || small_with_rests(events, length).is_some()
         || lasting(events, length).is_some()
+}
+
+/// Small notes above a full voice can have the rests of the measure to themselves, even with stems on the same side.
+/// Tells for each event whether it belongs to them.
+fn small_with_rests(events: &[Event], length: u32) -> Option<Vec<bool>> {
+    let is_small = |e: &Event| e.cue || e.rest.is_some();
+    let (small, main): (Vec<Event>, Vec<Event>) = events.iter().cloned().partition(is_small);
+    let both = small.iter().any(|e| e.rest.is_none()) && small.iter().any(|e| e.rest.is_some()) && !main.is_empty();
+    let sum = |all: &[Event]| all.iter().map(|e| e.duration).sum::<u32>();
+    (both && sum(&small) == length && sum(&main) == length).then(|| events.iter().map(is_small).collect())
 }
 
 /// Index of a note that a third voice holds while another one goes on from the same head. Without it, one voice has to
@@ -1402,7 +1413,9 @@ pub(crate) fn voices(events: &[Event], length: u32, staff: &Staff) -> Vec<Vec<us
             let opposite = |a: &Event, b: &Event| a.stem.is_some() && b.stem.is_some() && a.stem != b.stem;
             let together = events.windows(2).any(|w| opposite(&w[0], &w[1]) && near(&w[0], &w[1]));
             let cue: Vec<bool> = events.iter().map(|e| e.cue).collect();
-            if let Some(second) = uneven_split(events, length, near) {
+            if let Some(second) = small_with_rests(events, length) {
+                second
+            } else if let Some(second) = uneven_split(events, length, near) {
                 second
             } else if has(StemDirection::Up)
                 && has(StemDirection::Down)
@@ -1465,6 +1478,32 @@ mod tests {
         assert!(second_voice_pauses(&events, WHOLE));
         events.pop();
         assert!(!second_voice_pauses(&events, WHOLE));
+    }
+
+    #[test]
+    fn small_notes_have_the_rests_to_themselves() {
+        let up = Some(StemDirection::Up);
+        let rest = |x: f32, value: u32| Event {
+            x,
+            rest: Some(0),
+            heads: Vec::new(),
+            ..event(None, value, 0)
+        };
+        let at = |x: f32, cue: bool, e: Event| Event { x, cue, ..e };
+        let mut events = vec![
+            at(0.0, true, event(up, 4, 0)),
+            at(1.0, false, event(up, 2, 0)),
+            rest(30.0, 4),
+            rest(50.0, 2),
+            at(51.0, false, event(up, 2, 0)),
+        ];
+        assert!(fits(&events, WHOLE));
+        assert_eq!(
+            small_with_rests(&events, WHOLE).unwrap(),
+            [true, false, true, true, false]
+        );
+        events.remove(3);
+        assert!(small_with_rests(&events, WHOLE).is_none());
     }
 
     #[test]

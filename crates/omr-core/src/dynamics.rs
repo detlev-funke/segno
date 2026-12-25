@@ -376,7 +376,8 @@ fn on_staff(staff: &CleanStaff, ink: &BinaryImage, letters: &[Letter], index: us
             let mut mark = own[0].clone();
             own[1..n].iter().for_each(|b| mark.add(b));
             let lone = own.len() == n + 1 && accent(own[n]);
-            read(&mark).filter(|d| d.score >= MIN_SINGLE && d.mark.ends_with('f') && (d.mark.len() > 1 || lone))
+            let clear = |d: &Dynamic| d.score >= MIN_SINGLE || lone && is_slanted(&mark, s);
+            read(&mark).filter(|d| clear(d) && d.mark.ends_with('f') && (d.mark.len() > 1 || lone))
         })
     };
     // A word or an accent can stand close behind a mark.
