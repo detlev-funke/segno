@@ -521,6 +521,13 @@ pub fn check_rhythm(
                 Fit::Corrected
             }
             Some(n) if correct_until(|e| held(e, n).is_some(), |_| 0, false, &m.all, heads, rests) => Fit::Corrected,
+            // One voice is complete as soon as its doubtful values are corrected, and the other one pauses without rests.
+            Some(n)
+                if !second_voice_pauses(&m.events, n)
+                    && correct_main_voice(&m.all, n, |e| contradictions(&m, e, n), heads, rests) =>
+            {
+                Fit::Corrected
+            }
             // The second voice can begin late, but only the other staves tell which value is wrong then.
             Some(n)
                 if uneven_split(&m.events, n, near(&staves[m.check.staff])).is_none()
@@ -1341,6 +1348,33 @@ fn goes_on(own: &[Event], other: &[Event], length: u32) -> bool {
         })
 }
 
+/// Shortens doubtful values so that one voice fills the measure, while the other one pauses without rests. Only a voice that is
+/// too long has to be wrong: one that is too short can pause as well.
+fn correct_main_voice(
+    events: &[Event],
+    length: u32,
+    contradictions: impl Fn(&[Event]) -> usize,
+    heads: &mut [NoteHead],
+    rests: &mut [Rest],
+) -> bool {
+    let mut shorter = events.to_vec();
+    for e in &mut shorter {
+        let duration = e.duration;
+        e.alternatives.retain(|a| a.duration < duration);
+    }
+    let complete = |e: &[Event]| second_voice_pauses(e, length);
+    // Nothing tells when the notes of the voice with pauses begin.
+    let main = |e: &[Event]| {
+        let voices = [StemDirection::Up, StemDirection::Down].into_iter().map(|other| {
+            let own = e.iter().filter(|e| e.stem != Some(other));
+            own.cloned().collect::<Vec<_>>()
+        });
+        let mut full = voices.filter(|v| v.iter().map(|e| e.duration).sum::<u32>() == length);
+        full.next().unwrap_or_else(|| e.to_vec())
+    };
+    correct_until(complete, |e| contradictions(&main(e)), true, &shorter, heads, rests)
+}
+
 /// Does one voice fill the measure while the other one has fewer notes? Its rests are often not printed.
 fn second_voice_pauses(events: &[Event], length: u32) -> bool {
     // Small notes that fill the measure are a voice of their own.
@@ -1819,6 +1853,41 @@ mod tests {
         let double = [event(up, 2, 0), event(down, 1, 0), event(None, 2, 0)];
         assert!(fill(&double, WHOLE));
         assert!(!fill(&double[..2], WHOLE));
+    }
+
+    #[test]
+    fn a_doubtful_value_completes_the_main_voice() {
+        const LENGTH: u32 = 3 * WHOLE / 4;
+        let mut page = Drawing::staff();
+        page.head(300.0, 1, 1.0);
+        page.stem(300.0, 1, 1.0, page.y(8));
+        let head = detect_heads(&page.views(), &Known::default()).remove(0);
+        // Six eighths, the first of which looks like a quarter, and two quarters of the other voice without rests
+        let (up, down) = (Some(StemDirection::Up), Some(StemDirection::Down));
+        let read = |upper: &[u32]| {
+            let first = upper[0];
+            let upper = upper.iter().enumerate().map(|(k, &value)| (k, up, value));
+            let notes = upper.chain([(0, down, 4), (3, down, 4)]).enumerate();
+            let mut events: Vec<Event> = notes
+                .map(|(i, (k, stem, value))| Event {
+                    x: k as f32,
+                    heads: vec![i],
+                    ..event(stem, value, 0)
+                })
+                .collect();
+            let (value, dots, cost) = (8, 0, 1);
+            events[0].alternatives = vec![Change::note(Alternative { value, dots, cost })];
+            let mut heads = vec![head.clone(); events.len()];
+            heads[0].value = first;
+            // The other staves would only contradict the voice with pauses.
+            let contradictions = |e: &[Event]| e.iter().filter(|e| e.stem == down).count();
+            let found = correct_main_voice(&events, LENGTH, contradictions, &mut heads, &mut []);
+            (found, heads[0].value)
+        };
+        assert_eq!(read(&[4, 8, 8, 8, 8, 8]), (true, 8));
+        assert_eq!(read(&[4, 8, 8, 8, 8]), (false, 4));
+        // A voice that is too short can pause.
+        assert_eq!(read(&[16, 8, 8, 8, 8, 8]), (false, 16));
     }
 
     #[test]
