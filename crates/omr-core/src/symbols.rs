@@ -1,12 +1,14 @@
 //! Views of a straightened staff, the basis for symbol recognition.
 
 use crate::binarize::{BinaryImage, INK_LEVEL};
+use crate::components::Components;
 use crate::dewarp::{DewarpOptions, StaffImage, dewarp};
 use crate::heads::{COARSE, head_size};
 use crate::staff::{LINES, Staff};
 use crate::verticals::Verticals;
 use image::GrayImage;
 use std::ops::Range;
+use std::sync::OnceLock;
 
 /// Straightened staff. All dimensions are relative to [`CleanStaff::spacing`].
 #[derive(Clone)]
@@ -26,6 +28,10 @@ pub struct CleanStaff {
     pub head_size: f32,
     /// The notes of the page are written by hand.
     pub written: bool,
+    /// What [`crate::components`] found in `cover`
+    pub(crate) components: Components,
+    /// Width of the dark horizontal run at each pixel of `cover`, when it is needed first
+    pub(crate) runs: OnceLock<Vec<u16>>,
 }
 
 impl CleanStaff {
@@ -51,6 +57,8 @@ impl CleanStaff {
             ink: BinaryImage::from_fn(w, h, |x, y| self.ink.get(x, y) && !white[y * w + x]),
             cover: Cover::new(w, h, known.clone(), |x, y| value(&self.cover, x, y)),
             cover_solid: Cover::without_area(w, h, known.clone(), |x, y| value(&self.cover_solid, x, y)),
+            components: Components::default(),
+            runs: OnceLock::new(),
             ..*self
         }
     }
@@ -336,6 +344,8 @@ impl CleanStaff {
             cover_solid,
             head_size: 1.0,
             written: false,
+            components: Components::default(),
+            runs: OnceLock::new(),
         }
     }
 

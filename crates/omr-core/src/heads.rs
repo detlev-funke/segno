@@ -19,6 +19,7 @@ use crate::signatures::{Clef, Meter, MeterChange};
 use crate::symbols::{CleanStaff, Span, floor, spans};
 use crate::systems::System;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 /// Possible value with its probability; decisions are left to the rhythm solver.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -698,7 +699,7 @@ struct StaffFinder<'a> {
     /// Small photo, in which thin lines are often broken.
     coarse: bool,
     /// Width of the dark horizontal run at each pixel, 0 on paper.
-    runs: Vec<u16>,
+    runs: Cow<'a, [u16]>,
     /// See [`Self::oval_parts`]: for each radius in twentieths and each angle.
     oval: Vec<[f32; 4]>,
 }
@@ -5142,7 +5143,47 @@ fn without_accidentals(strokes: &[Stem], s: f32, old: bool) -> Vec<Stem> {
 
 /// For each pixel, the width of the dark horizontal run it belongs to.
 /// Dynamics count as paper: right below a head they would make its stem longer.
-fn run_widths(staff: &CleanStaff, dynamics: &[Dynamic]) -> Vec<u16> {
+fn run_widths<'a>(staff: &'a CleanStaff, dynamics: &[Dynamic]) -> Cow<'a, [u16]> {
+    let widths = staff.runs.get_or_init(|| all_run_widths(staff));
+    if dynamics.is_empty() {
+        return Cow::Borrowed(widths);
+    }
+    let (s, cover) = (staff.spacing, &staff.cover);
+    let (w, h) = (cover.width(), cover.height());
+    let max_stem = (0.27 * s) as u16;
+    let mut out = widths.clone();
+    for d in dynamics {
+        // The part of the view where the mark is, with much space around it
+        let sides = [-1.0, 1.0].map(|side| (d.x + side * d.half_width, d.y + side * d.half_height));
+        let corners = sides.iter().flat_map(|a| sides.iter().map(|b| (a.0, b.1)));
+        let corners: Vec<(f32, f32)> = corners.map(|(x, y)| staff.geometry.from_page(x, y)).collect();
+        let around = |of: fn(&(f32, f32)) -> f32, size: usize| {
+            let from = corners.iter().map(of).fold(f32::MAX, f32::min) - s;
+            let to = corners.iter().map(of).fold(0.0, f32::max) + s;
+            (from.max(0.0) as usize).min(size)..(to as usize).min(size)
+        };
+        let (columns, rows) = (around(|c| c.0, w), around(|c| c.1, h));
+        for y in rows.filter(|&y| cover.known(y)) {
+            for x in columns.clone().filter(|&x| widths[y * w + x] > 0) {
+                let (px, py) = staff.geometry.to_page(x as f32 + 0.5, y as f32 + 0.5);
+                // A stem that touches the mark goes on.
+                let stem = || {
+                    let dark = |&y: &usize| widths[y * w + x] > 0 || !cover.known(y);
+                    let rows = (0..=y).rev().take_while(dark).last().unwrap_or(y)..(y..h).take_while(dark).count() + y;
+                    let thin = rows.clone().filter(|&y| widths[y * w + x] <= max_stem).count();
+                    rows.len() as f32 >= 1.8 * s && 2 * thin >= rows.len()
+                };
+                if d.contains(px, py) && !stem() {
+                    out[y * w + x] = 0;
+                }
+            }
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// The same with all marks
+fn all_run_widths(staff: &CleanStaff) -> Vec<u16> {
     let cover = &staff.cover;
     let (w, h) = (cover.width(), cover.height());
     let mut out = vec![0u16; w * h];
@@ -5161,26 +5202,6 @@ fn run_widths(staff: &CleanStaff, dynamics: &[Dynamic]) -> Vec<u16> {
         for x in (0..w).filter(|_| cover.known(y)) {
             if out[y * w + x] == 0 && cover.stroke(x, y, MIN_INK, reach) {
                 out[y * w + x] = 1;
-            }
-        }
-    }
-    if dynamics.is_empty() {
-        return out;
-    }
-    let max_stem = (0.27 * staff.spacing) as u16;
-    let widths = out.clone();
-    for y in (0..h).filter(|&y| cover.known(y)) {
-        for x in (0..w).filter(|&x| widths[y * w + x] > 0) {
-            let (px, py) = staff.geometry.to_page(x as f32 + 0.5, y as f32 + 0.5);
-            // A stem that touches the mark goes on.
-            let stem = || {
-                let dark = |&y: &usize| widths[y * w + x] > 0 || !cover.known(y);
-                let rows = (0..=y).rev().take_while(dark).last().unwrap_or(y)..(y..h).take_while(dark).count() + y;
-                let thin = rows.clone().filter(|&y| widths[y * w + x] <= max_stem).count();
-                rows.len() as f32 >= 1.8 * staff.spacing && 2 * thin >= rows.len()
-            };
-            if dynamics.iter().any(|d| d.contains(px, py)) && !stem() {
-                out[y * w + x] = 0;
             }
         }
     }

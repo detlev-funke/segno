@@ -2,6 +2,7 @@
 
 use crate::symbols::CleanStaff;
 use std::ops::Range;
+use std::sync::OnceLock;
 
 const DARK: f32 = 0.5;
 const PALE: f32 = 0.3;
@@ -119,28 +120,58 @@ pub(crate) fn with_hidden_rows(staff: &CleanStaff, mut c: Component) -> Componen
     c
 }
 
+/// Which pixels belong to an area
+#[derive(Clone, Copy)]
+enum Kind {
+    Dark,
+    /// Across a staff line, a thin tip is not connected to something wide below it.
+    Separate,
+    /// Outside the staff, the rows at the height of ledger lines count as well.
+    All,
+    /// The same with pale ink
+    Pale,
+}
+
+/// The areas of a view, which several steps look at. Each kind is found when it is needed first.
+#[derive(Clone, Default)]
+pub(crate) struct Components([OnceLock<Vec<Component>>; 4]);
+
+impl Components {
+    fn get(staff: &CleanStaff, kind: Kind) -> &[Component] {
+        staff.components.0[kind as usize].get_or_init(|| find(staff, kind))
+    }
+}
+
 /// All areas that lie completely between the two rows.
 pub(crate) fn components(staff: &CleanStaff, between: Range<f32>) -> Vec<Component> {
-    find(staff, between, DARK, false, false)
+    inside(Components::get(staff, Kind::Dark), between)
 }
 
 /// The same, but across a staff line, a thin tip is not connected to something wide below it.
 pub(crate) fn separate_components(staff: &CleanStaff, between: Range<f32>) -> Vec<Component> {
-    find(staff, between, DARK, true, false)
+    inside(Components::get(staff, Kind::Separate), between)
 }
 
 /// All areas of the view. Outside the staff, the rows at the height of ledger lines count as well.
 pub(crate) fn all_components(staff: &CleanStaff) -> Vec<Component> {
-    find(staff, 0.0..staff.cover.height() as f32, DARK, false, true)
+    Components::get(staff, Kind::All).to_vec()
 }
 
 /// The same with pale ink, for very thin lines.
 pub(crate) fn pale_components(staff: &CleanStaff) -> Vec<Component> {
-    find(staff, 0.0..staff.cover.height() as f32, PALE, false, true)
+    Components::get(staff, Kind::Pale).to_vec()
 }
 
-fn find(staff: &CleanStaff, between: Range<f32>, limit: f32, separate: bool, outside: bool) -> Vec<Component> {
+fn inside(all: &[Component], between: Range<f32>) -> Vec<Component> {
+    let inside = |c: &&Component| c.top >= between.start && c.bottom <= between.end;
+    all.iter().filter(inside).cloned().collect()
+}
+
+fn find(staff: &CleanStaff, kind: Kind) -> Vec<Component> {
     let cover = &staff.cover;
+    let limit = if let Kind::Pale = kind { PALE } else { DARK };
+    let separate = matches!(kind, Kind::Separate);
+    let outside = matches!(kind, Kind::All | Kind::Pale);
     let known: Vec<usize> = (0..cover.height())
         .filter(|&y| {
             let lines = staff.step_y(5)..staff.step_y(-5);
@@ -205,8 +236,7 @@ fn find(staff: &CleanStaff, between: Range<f32>, limit: f32, separate: bool, out
         c.area += (to - from) as f32;
         c.rows.push((y, from, to));
     }
-    let inside = |c: &Component| c.top >= between.start && c.bottom <= between.end;
-    out.into_iter().flatten().filter(inside).collect()
+    out.into_iter().flatten().collect()
 }
 
 fn root(parent: &[usize], mut i: usize) -> usize {
@@ -214,4 +244,40 @@ fn root(parent: &[usize], mut i: usize) -> usize {
         i = parent[i];
     }
     i
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drawing::Drawing;
+
+    /// A view without some of the ink must not use what was found with it.
+    #[test]
+    fn each_view_has_its_own_areas() {
+        let mut page = Drawing::staff();
+        page.head(400.0, 1, 1.0);
+        page.head(800.0, 1, 1.0);
+        let view = page.views().remove(0);
+        let all = 0.0..view.cover.height() as f32;
+        // Only the heads, not the clef area at the edges
+        let heads = |view: &CleanStaff| {
+            let wide = |c: &Component| (0.8..1.6).contains(&(c.width() / view.spacing));
+            components(view, all.clone())
+                .into_iter()
+                .filter(wide)
+                .collect::<Vec<_>>()
+        };
+        let both = heads(&view);
+        assert_eq!(both.len(), 2);
+        let first = &both[0];
+        let without = view.without(&[[first.left - 2.0, first.top - 2.0, first.right + 2.0, first.bottom + 2.0]]);
+        assert_eq!(heads(&without).len(), 1);
+        assert_eq!(heads(&view).len(), 2);
+        // Those that are not completely between the rows do not count.
+        assert!(
+            components(&view, first.top + 1.0..first.bottom)
+                .iter()
+                .all(|c| c.top > first.top)
+        );
+    }
 }
