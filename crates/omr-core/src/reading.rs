@@ -33,6 +33,8 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut [Row], x: f32, system: &[us
         .iter()
         .flat_map(|r| r.chunks.iter().map(move |c| (r, c)))
         .filter(|c| (2.0 * x..9.0 * x).contains(&width(c)))
+        // Letters that were cut off a line are not quite whole.
+        .filter(|(r, c)| !c.pieces.iter().any(|i| strips[r.strip].cut.contains(i)))
         .collect();
     let sample: Vec<(&Row, &Chunk)> = long
         .iter()
@@ -334,6 +336,8 @@ struct Kind {
     common: bool,
     word: bool,
     last: bool,
+    /// Longer words end with it.
+    ends: bool,
     /// Part of a longer word
     part: bool,
     languages: u8,
@@ -358,6 +362,8 @@ impl Known {
     const FOREIGN: f32 = 1.5;
     /// Periods and commas have hardly more ink than any letter has to explain.
     const MARK: f32 = 0.3;
+    /// The same for known words with an "I" at the beginning, which has a high price because it looks like an "l".
+    const CAPITAL: f32 = 1.8;
     /// Price of r and n in a syllable that is not known
     const RN: f32 = 0.5;
     /// Price of a syllable that no word has.
@@ -378,6 +384,7 @@ impl Known {
                 kind.common |= s.common;
                 kind.word |= s.word;
                 kind.last |= s.last;
+                kind.ends |= s.last && !s.word;
                 kind.part |= !s.word;
             }
         }
@@ -418,8 +425,8 @@ impl Known {
         self.all.contains_key(text.trim_end_matches(|c| MARKS.contains(c)))
     }
 
-    /// `part`: it has a hyphen, so that it is no word of its own.
-    fn bonus(&self, text: &str, part: bool) -> f32 {
+    /// `part`: it has a hyphen, so that it is no word of its own. `last`: it ends a longer word.
+    fn bonus(&self, text: &str, (part, last): (bool, bool)) -> f32 {
         let mark = if text.ends_with(['.', ',']) { Known::MARK } else { 0.0 };
         // An apostrophe can stand for a letter, as in “list’ning” and “ev’ry”.
         let word = text.trim_end_matches(|c| MARKS.contains(c));
@@ -430,7 +437,10 @@ impl Known {
             kinds.find(|k| k.part)
         };
         let kind = self.all.get(word).or_else(shortened);
-        mark + match kind {
+        // Such a word begins with no "l".
+        let capital = word.len() > 1 && word.starts_with('I') && kind.is_some_and(|k| k.common);
+        let more = mark + if capital { Known::CAPITAL } else { 0.0 };
+        more + match kind {
             // As in "Weih-nacht", or a noun without its capital
             Some(kind) if !kind.usual && !part && kind.common && kind.part => Known::ENDING,
             Some(kind) if !kind.usual && !part => Known::PART,
@@ -444,6 +454,7 @@ impl Known {
             }
             Some(kind) if kind.common && !kind.last && !part => Known::BEGINNING,
             Some(kind) if kind.common && !kind.word && !part => Known::ENDING,
+            Some(kind) if last && !kind.ends => Known::PART,
             Some(kind) if kind.common => Known::BONUS,
             Some(kind) if kind.word && !part => Known::VOCABULARY,
             Some(_) => Known::PART,
@@ -680,7 +691,7 @@ pub(crate) fn name_strokes(strips: &[Strip], rows: &mut [Row], sung: &[Vec<Sung>
                 Some(last)
                     if c.x0 - last.x1 < near
                         && last.text.ends_with(char::is_alphabetic)
-                        && known.contains(&last.text)
+                        && (known.contains(&last.text) || c.x0 - last.x1 > 0.5 * near)
                         && !known.contains(&format!("{}l", last.text)) =>
                 {
                     last.text.push('!');
@@ -834,6 +845,7 @@ fn split(
     let ids = |pieces: Vec<Piece>| pieces.iter().map(|p| p.id).collect();
     let rest = Chunk {
         follows: None,
+        mark: c.mark.take(),
         x0: gap.1,
         x1: c.x1,
         pieces: ids(after),
@@ -920,7 +932,7 @@ fn readings(
     for hits in found.into_iter().filter(|h| !h.is_empty()) {
         let text: String = hits.iter().map(letter).collect();
         if out.iter().all(|r| r.text != text) {
-            let (gain, bonus) = (explained(&c.line, font, &hits), known.bonus(&text, c.part));
+            let (gain, bonus) = (explained(&c.line, font, &hits), known.bonus(&text, c.place()));
             out.push(Reading {
                 text,
                 hits,
@@ -1167,7 +1179,7 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
                 same.map(|r| r.gain).fold(gain(j, text).0, f32::max) - most(j)
             };
             let votes = equal.iter().map(|v| v.weight * vote(v).max(-MAX_AGAINST));
-            let mut total = own_gain + known.bonus(text, chunks[i].part) + votes.sum::<f32>();
+            let mut total = own_gain + known.bonus(text, chunks[i].place()) + votes.sum::<f32>();
             if alike.iter().any(|t| t == text) {
                 total += ALIKE;
             }
@@ -1245,7 +1257,7 @@ mod tests {
     #[test]
     fn clear_print_beats_less_common_words() {
         let known = Known::new();
-        let bonus = |text: &str, part: bool| known.bonus(text, part);
+        let bonus = |text: &str, part: bool| known.bonus(text, (part, false));
         // "the", and "ther" as in "fa-ther" with and without its hyphen
         assert_eq!(bonus("the", false), Known::BONUS);
         assert_eq!(bonus("ther", true), Known::BONUS);
@@ -1262,7 +1274,7 @@ mod tests {
     #[test]
     fn words_of_the_language_of_the_page_are_more_likely() {
         let mut known = Known::new();
-        assert_eq!(known.bonus("led", false), Known::BONUS);
+        assert_eq!(known.bonus("led", (false, false)), Known::BONUS);
         let page = |known: &mut Known, text: &str| {
             known.find_languages(text.split(' '));
             known.page
@@ -1270,13 +1282,13 @@ mod tests {
         // Too few words, German, and both
         assert_eq!(page(&mut known, "nicht wenn"), 0);
         assert_eq!(page(&mut known, "nicht wenn auch der Mond und das Herz ist"), 1);
-        assert_eq!(known.bonus("led", false), Known::PART);
-        assert_eq!(known.bonus("Lied", false), Known::BONUS);
+        assert_eq!(known.bonus("led", (false, false)), Known::PART);
+        assert_eq!(known.bonus("Lied", (false, false)), Known::BONUS);
         assert_eq!(
             page(&mut known, "nicht wenn auch und ist when night should they would"),
             3
         );
-        assert_eq!(known.bonus("led", false), Known::BONUS);
+        assert_eq!(known.bonus("led", (false, false)), Known::BONUS);
     }
 
     #[test]
@@ -1294,17 +1306,22 @@ mod tests {
         assert!(!pair("ia", "lu") && !pair("the", "night"));
         // An apostrophe stands for the vowel.
         assert!(pair("ev", "’ry") && !pair("ev", "’ty"));
-        assert_eq!(known.bonus("’ry", true), Known::BONUS);
+        assert_eq!(known.bonus("’ry", (true, false)), Known::BONUS);
     }
 
     #[test]
     fn german_nouns_have_a_capital() {
         let known = Known::new();
-        assert!(known.bonus("Nacht", false) > known.bonus("nacht", false));
-        assert_eq!(known.bonus("Mund", false), Known::BONUS);
-        assert_eq!(known.bonus("mund", false), Known::PART);
+        assert!(known.bonus("Nacht", (false, false)) > known.bonus("nacht", (false, false)));
+        assert_eq!(known.bonus("Mund", (false, false)), Known::BONUS);
+        assert_eq!(known.bonus("mund", (false, false)), Known::PART);
+        // A word that begins with an "I" has no "l" there.
+        assert!(known.bonus("In", (false, false)) > known.bonus("in", (false, false)));
+        // No word ends with "him" after another syllable, but "him-self" begins with it.
+        assert!(known.bonus("him", (true, true)) < known.bonus("him", (true, false)));
+        assert_eq!(known.bonus("him", (false, false)), Known::BONUS);
         // As in "Weih-nacht"
-        assert_eq!(known.bonus("nacht", true), Known::BONUS);
+        assert_eq!(known.bonus("nacht", (true, false)), Known::BONUS);
     }
 
     #[test]
