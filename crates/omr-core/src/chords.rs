@@ -1297,12 +1297,17 @@ fn closed_on_the_right(glyph: &Letter) -> Option<bool> {
     /// The stroke compared to the one on the left side
     const MAX_OPEN: f32 = 0.35;
     const MIN_CLOSED: f32 = 0.6;
+    /// Anything wider has a slash or a sign at its side. In heights of the letter
+    const MAX_WIDTH: f32 = 1.08;
     let at = |x: usize, y: usize| glyph.ink[y * glyph.width + x];
     let mut rows = (0..glyph.height).filter(|&y| (0..glyph.width).any(|x| at(x, y) >= INK));
     let mut columns = (0..glyph.width).filter(|&x| (0..glyph.height).any(|y| at(x, y) >= INK));
     let (y0, x0) = (rows.next()?, columns.next()?);
     let (y1, x1) = (rows.next_back()? + 1, columns.next_back()? + 1);
     let (w, h) = ((x1 - x0) as f32, (y1 - y0) as f32);
+    if w > MAX_WIDTH * h {
+        return None;
+    }
     let band = y0 + (BAND.start * h).round() as usize..y0 + (BAND.end * h).round() as usize;
     let darkest = |from: f32, to: f32| {
         let columns = x0 + (from * w) as usize..x0 + (to * w) as usize;
@@ -1507,6 +1512,16 @@ mod tests {
             assert!(sure * 4 >= of(c).count() * 3, "{c}: {sure} of {}", of(c).count());
         }
         assert_eq!(closed_on_the_right(&Letter::new(' ', 9, 9, vec![0.0; 81])), None);
+        // A slash that touches a C
+        let c = of('C').find(|l| closed_on_the_right(l) == Some(false)).unwrap();
+        let (w, h) = (c.width.max(c.height) + 5, c.height);
+        let slash = |x: usize, y: usize| x + 5 >= w && (x + 5 - w) * h / 5 <= h - y;
+        let at = |i: usize| match (i % w, i / w) {
+            (x, y) if x < c.width => c.ink[y * c.width + x],
+            (x, y) => f32::from(slash(x, y)),
+        };
+        let both = Letter::new(' ', c.top, w, (0..w * h).map(at).collect());
+        assert_eq!(closed_on_the_right(&both), None);
     }
 
     #[test]
