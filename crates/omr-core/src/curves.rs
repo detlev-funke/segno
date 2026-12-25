@@ -636,8 +636,7 @@ fn split(stroke: Stroke, s: f32) -> Vec<Stroke> {
 }
 
 /// The line through the middle of a short, straight stroke.
-fn dash(c: &Component, s: f32) -> Option<Stroke> {
-    const LENGTH: Range<f32> = 0.35..1.4;
+fn dash(c: &Component, length: &Range<f32>, s: f32) -> Option<Stroke> {
     const THICK: f32 = 0.45;
     let pixels = || {
         let row = |&(y, from, to): &(usize, usize, usize)| (from..to).map(move |x| (x as f32 + 0.5, y as f32 + 0.5));
@@ -653,7 +652,7 @@ fn dash(c: &Component, s: f32) -> Option<Stroke> {
     // Extent of an evenly filled bar along and across its axis
     let along = (12.0 * (xx * dx * dx + 2.0 * xy * dx * dy + yy * dy * dy)).sqrt() / s;
     let across = (12.0 * (xx * dy * dy - 2.0 * xy * dx * dy + yy * dx * dx).max(0.0)).sqrt() / s;
-    if !LENGTH.contains(&along) || across > THICK || along < 1.6 * across || dx < 0.25 {
+    if !length.contains(&along) || across > THICK || along < 1.6 * across || dx < 0.25 {
         return None;
     }
     let point = |k: i32| {
@@ -665,12 +664,72 @@ fn dash(c: &Component, s: f32) -> Option<Stroke> {
     })
 }
 
+/// The next dash of a curve if it crosses a staff line, so that only its two ends beside the line can be seen: `end`
+/// tells whether the curve goes on to the right (1) or to the left (-1), `side` whether it is open above (1) or below.
+fn crossing_dash(
+    view: &CleanStaff,
+    from: (f32, f32),
+    end: f32,
+    side: f32,
+    expected: &dyn Fn(f32) -> f32,
+) -> Option<Stroke> {
+    const REACH: Range<f32> = 0.1..1.5;
+    const BESIDE: Range<f32> = 0.2..0.36;
+    const MIN_INK: f32 = 0.3;
+    const WIDTH: Range<f32> = 0.1..0.9;
+    const MAX_LENGTH: f32 = 1.1;
+    const MAX_OFF: f32 = 0.7;
+    let (s, cover) = (view.spacing, &view.cover);
+    let at = |x: i32, y: f32| {
+        let inside = x >= 0 && y >= 0.0 && (x as usize) < cover.width() && (y as usize) < cover.height();
+        if inside { cover.at(x as usize, y as usize) } else { 0.0 }
+    };
+    let first = (REACH.start * s) as i32;
+    let column = |d: i32| (from.0 + end * d as f32) as i32;
+    (0..LINES).find_map(|l| {
+        let line = view.geometry.line_y(l);
+        let beside = |x: i32, side: f32| {
+            let rows = (BESIDE.start * s) as i32..=(BESIDE.end * s) as i32;
+            rows.map(|d| at(x, line + side * d as f32)).fold(0.0, f32::max)
+        };
+        // Middle of the first stretch with ink on this side of the line
+        let run = |side: f32, after: i32| {
+            let last = (REACH.end * s) as i32 + after;
+            let start = (after..last).find(|&d| beside(column(d), side) >= MIN_INK)?;
+            let width = (start..)
+                .take_while(|&d| beside(column(d), side) >= MIN_INK && d < last)
+                .count() as i32;
+            let middle = start + width / 2;
+            // Stems and flags go on.
+            let ends = at(column(middle), line + side * 0.7 * s) < MIN_INK;
+            (ends && WIDTH.contains(&(width as f32 / s))).then_some(middle)
+        };
+        let inner = run(side, first)?;
+        let outer = run(-side, inner)?;
+        let (a, b) = (column(inner) as f32, column(outer) as f32);
+        let fits = (outer - inner) as f32 <= MAX_LENGTH * s && (expected(a) - line).abs() <= MAX_OFF * s;
+        let point = |k: i32| {
+            let t = k as f32 / 4.0;
+            (a + t * (b - a), line + side * (0.25 - 0.5 * t) * s)
+        };
+        let mut points: Vec<(f32, f32)> = (0..=4).map(point).collect();
+        if end < 0.0 {
+            points.reverse();
+        }
+        fits.then_some(Stroke { points })
+    })
+}
+
 /// How far a stroke is from a smooth curve.
 /// Dashed curves: short strokes of their own, one after the other on an arc, and whether there are enough of them. A few
 /// ones can be parts of letters.
 fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, bool)> {
     /// Length of a dash, and the gap between two of them
     const DASH: Range<f32> = 0.2..1.3;
+    const SHAPE: Range<f32> = 0.35..1.4;
+    /// What a staff line leaves of a dash. It can only continue a curve.
+    const BIT: Range<f32> = 0.18..0.35;
+    const MAX_BIT_GAP: f32 = 1.3;
     const SPACE: Range<f32> = 0.12..0.9;
     /// Part of the dash can be hidden by a staff line.
     const HIDDEN: f32 = 2.6;
@@ -712,9 +771,52 @@ fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, bool)> {
     let own: Vec<Stroke> = all
         .iter()
         .filter(|c| outside(c.top, c.bottom))
-        .filter_map(|c| dash(c, s))
+        .filter_map(|c| dash(c, &SHAPE, s))
         .filter(|d| !taken.contains(d.middle()))
         .collect();
+    let bits: Vec<Stroke> = all
+        .iter()
+        .filter(|c| outside(c.top, c.bottom))
+        .filter_map(|c| dash(c, &BIT, s))
+        .filter(|d| !taken.contains(d.middle()))
+        .collect();
+    // Dashes at the end of the curve that are cut by a staff line
+    let continued = |mut arc: Stroke| -> Stroke {
+        let side = arc.arch().signum();
+        for end in [1.0f32, -1.0] {
+            loop {
+                let (c, _) = parabola(&arc.points, arc.first().0);
+                let from = if end > 0.0 { arc.last() } else { arc.first() };
+                let x0 = arc.first().0;
+                let fits = |d: &&Stroke| {
+                    let (near, m) = (if end > 0.0 { d.first() } else { d.last() }, d.middle());
+                    let gap = end * (near.0 - from.0) / s;
+                    let slope = (d.last().1 - d.first().1) / (d.last().0 - d.first().0).max(1.0);
+                    // At its ends, it is bent more than a parabola.
+                    let off = -side * (m.1 - value(&c, m.0 - x0)) / s;
+                    (0.1..MAX_BIT_GAP).contains(&gap) && (-0.25..0.6).contains(&off) && -side * end * slope > 0.2
+                };
+                let far = |d: &&Stroke| end * d.middle().0;
+                let bit = bits
+                    .iter()
+                    .filter(fits)
+                    .min_by(|a, b| far(a).total_cmp(&far(b)))
+                    .cloned();
+                let Some(next) = bit.or_else(|| {
+                    let expected = |x: f32| value(&c, x - x0);
+                    crossing_dash(view, from, end, side, &expected)
+                }) else {
+                    break;
+                };
+                if end > 0.0 {
+                    arc.points.extend(&next.points);
+                } else {
+                    arc.points.splice(0..0, next.points.iter().copied());
+                }
+            }
+        }
+        arc
+    };
     dashes.retain(|a| {
         let (x, y) = a.middle();
         let inside = |c: &&Component| (c.left..c.right).contains(&x) && (c.top..c.bottom).contains(&y);
@@ -773,7 +875,7 @@ fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, bool)> {
                 let clear = |w: &&[usize]| !on_line(dashes[w[0]].last()) && !on_line(dashes[w[1]].first());
                 let clear = chain.windows(2).filter(clear).count();
                 if clear > 0 || chain.len() > MIN_DASHES + 1 {
-                    out.push((arc, chain.len() > MIN_DASHES && clear > 1));
+                    out.push((continued(arc), chain.len() > MIN_DASHES && clear > 1));
                 }
                 break;
             }
