@@ -55,6 +55,8 @@ const THICK: (f32, f32) = (0.32, 0.6);
 const SKIP: f32 = 0.4;
 /// Longest gap between two pieces of a line.
 const GAP: f32 = 2.5;
+/// The same between two pieces that lie on exactly the same line. A slur can run so close to it that both are one.
+const LONG_GAP: f32 = 3.5;
 const MIN_PIECE: f32 = 0.7;
 /// Accents have the same shape, but are shorter.
 const MIN_LENGTH: f32 = 2.6;
@@ -228,9 +230,10 @@ fn lines(view: &CleanStaff, rows: std::ops::Range<usize>, loose: bool) -> Vec<Li
         let next = (i + 1..pieces.len()).find_map(|k| {
             let (a, b) = (&pieces[i], &pieces[k]);
             let gap = b.x0() - a.x1();
-            let fits = (-0.3 * s..GAP * s).contains(&gap)
-                && (a.at(b.x0()) - b.y0).abs() < 0.3 * s
-                && (a.slope - b.slope).abs() < 0.12;
+            let (off, turn) = ((a.at(b.x0()) - b.y0).abs(), (a.slope - b.slope).abs());
+            let same = off < 0.12 * s && turn < 0.05 && a.off.max(b.off) < 0.05 * s;
+            let max_gap = if same { LONG_GAP } else { GAP };
+            let fits = (-0.3 * s..max_gap * s).contains(&gap) && off < 0.3 * s && turn < 0.12;
             let joined = || Line::new(a.points.iter().chain(&b.points).copied().collect());
             fits.then(joined).filter(|l| l.off <= max_off).map(|l| (k, l))
         });
@@ -329,8 +332,11 @@ fn pairs(view: &CleanStaff, staff: usize, lines: &[Line]) -> Vec<Hairpin> {
             } else {
                 CLOSED
             };
-            // A long hairpin can be turned a little.
-            let turned = tilt > 0.5 * loose * spread && tilt / 2.0 * (x1 - x0) > 0.25 * s;
+            // A long hairpin can be turned a little, and one with two perfect lines a little more.
+            let off = up.off.max(down.off) / s;
+            let perfect = closed.abs() < 0.12 && ends < 0.25 * s && off < 0.05;
+            let max_tilt = if perfect { 1.4 } else { 0.5 * loose };
+            let turned = tilt > max_tilt * spread && tilt / 2.0 * (x1 - x0) > 0.25 * s;
             if !(-0.35..max_closed).contains(&closed)
                 || !(OPEN.start..if view.written { WIDE_OPEN } else { OPEN.end }).contains(&open)
                 || ends > 0.6 * loose * s
@@ -338,8 +344,8 @@ fn pairs(view: &CleanStaff, staff: usize, lines: &[Line]) -> Vec<Hairpin> {
             {
                 continue;
             }
-            let off = up.off.max(down.off) / s;
-            let score = 1.0 - 2.0 * off - 0.3 * ends / s - 0.3 * tilt / spread - 0.3 * (1.0 - common / (x1 - x0));
+            let tilted = if perfect { 0.15 } else { 0.3 } * tilt / spread;
+            let score = 1.0 - 2.0 * off - 0.3 * ends / s - tilted - 0.3 * (1.0 - common / (x1 - x0));
             if score < MIN_SCORE {
                 continue;
             }
@@ -394,5 +400,26 @@ mod tests {
         let views = page.views();
         let count = |old| detect_hairpins(views.iter().enumerate(), old).len();
         assert_eq!((count(false), count(true)), (0, 1));
+    }
+
+    #[test]
+    fn hairpin_turned_beside_a_slur() {
+        let s = SPACING;
+        // Slope of both lines, and width of the gap in the lower one
+        let count = |up: f32, down: f32, gap: f32| {
+            let mut page = Drawing::staff();
+            let (x, y) = (500.0, page.y(9));
+            let at = |slope: f32, d: f32| (x + d * s, y + slope * d * s);
+            page.line(at(up, 0.0), at(up, 12.0), 2.0);
+            page.line(at(down, 0.0), at(down, 8.0 - gap), 2.0);
+            page.line(at(down, 8.0), at(down, 12.0), 2.0);
+            let views = page.views();
+            detect_hairpins(views.iter().enumerate(), false).len()
+        };
+        assert_eq!(count(-0.1, 0.0, 0.0), 1);
+        assert_eq!(count(-0.1, 0.0, 3.0), 1);
+        assert_eq!(count(-0.1, 0.0, 5.0), 0);
+        // Two lines that rise together
+        assert_eq!(count(-0.2, -0.1, 0.0), 0);
     }
 }
