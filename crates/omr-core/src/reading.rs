@@ -330,10 +330,12 @@ impl Known {
 /// Known words that differ from an unknown one only in letters that look alike in print. `part`: it has a hyphen. Without
 /// one, syllables that are no words are unknown, too.
 fn look_alikes(text: &str, part: bool, known: &Known) -> Vec<String> {
-    const ALIKE: [(&str, &str); 18] = [
+    const ALIKE: [(&str, &str); 20] = [
         ("lm", "hn"),
         ("im", "hn"),
         ("a", "s"),
+        ("b", "h"),
+        ("o", "n"),
         ("hn", "lm"),
         ("rn", "m"),
         ("ni", "m"),
@@ -505,11 +507,12 @@ pub(crate) fn name_strokes(strips: &[Strip], rows: &mut [Row], sung: &[Vec<Sung>
             if ["l’m", "l’ll", "l’ve", "l’d"].contains(&c.text.trim_end_matches(|c| MARKS.contains(c))) {
                 c.text.replace_range(..1, "I");
             }
-            // No syllable begins with "ll", but the bar of an "H" can be too pale.
-            if let Some(rest) = c.text.strip_prefix("ll")
-                && known.contains(&format!("H{rest}"))
-            {
-                c.text = format!("H{rest}");
+            // No syllable begins with "ll", but the bar of an "H" can be too pale. A very wide "W" looks like "Vy".
+            for (wrong, right) in [("ll", "H"), ("Vy", "W")] {
+                let other = c.text.strip_prefix(wrong).map(|rest| format!("{right}{rest}"));
+                if let Some(other) = other.filter(|t| known.contains(t)) {
+                    c.text = other;
+                }
             }
             if let Some(last) = chunks.last_mut().filter(|last| !last.hyphen && c.x0 - last.x1 < near) {
                 move_letter(last, &mut c, &known);
@@ -953,10 +956,12 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
     for i in 0..chunks.len() {
         let equal = equal[i].iter().filter(|v| !own[v.chunk].is_empty());
         // Everything that one of them can be
-        let alike = own[i]
-            .first()
-            .map(|r| look_alikes(&r.text, chunks[i].part, known))
-            .unwrap_or_default();
+        let clearest = |k: usize| own[k].iter().max_by(|a, b| a.gain.total_cmp(&b.gain));
+        let alike: Vec<String> = [own[i].first(), clearest(i)]
+            .into_iter()
+            .flatten()
+            .flat_map(|r| look_alikes(&r.text, chunks[i].part, known))
+            .collect();
         let mut all: Vec<&str> = own[i].iter().map(|r| r.text.as_str()).collect();
         all.extend(alike.iter().map(String::as_str));
         for v in equal.clone() {
@@ -983,7 +988,6 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
         let best = most(i);
         // Prints that clearly say something else are other words, however similar they look, like "or" and "er". If they look
         // the same, the difference is only a speck, except for verses in the same place, like "him" and "bim".
-        let clearest = |k: usize| own[k].iter().max_by(|a, b| a.gain.total_cmp(&b.gain));
         let other = |v: &Voter| {
             let (Some(mine), Some(its)) = (clearest(i), clearest(v.chunk)) else {
                 return false;

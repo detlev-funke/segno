@@ -1367,6 +1367,7 @@ mod tests {
         assert_eq!(named(&["now", "l’m"], &[0, 1]), ["now", "I’m"]);
         assert_eq!(named(&["schenkl"], &[0]), ["schenkt"]);
         assert_eq!(named(&["llush.", "when"], &[0, 1]), ["Hush.", "when"]);
+        assert_eq!(named(&["Vyind", "when"], &[0, 1]), ["Wind", "when"]);
         assert_eq!(named(&["pe", "nsleigh"], &[0, 1]), ["pen", "sleigh"]);
         assert_eq!(named(&["the", "night"], &[0, 1]), ["the", "night"]);
         // Part of a torn word

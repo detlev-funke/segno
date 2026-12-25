@@ -1089,6 +1089,20 @@ pub fn rise(line: &Line, font: &Font, hit: &Hit, right: bool) -> f32 {
 /// The faintest row between the stroke of a letter like "!" or "i" and its dot, compared with the stroke, or 1 if nothing is
 /// above it. `stroke` and `between` are rows above the baseline.
 fn gap(line: &Line, font: &Font, hit: &Hit, stroke: std::ops::Range<i32>, between: std::ops::Range<i32>) -> f32 {
+    let shares = shares(line, font, hit, stroke, between);
+    // Letters differ in height, and white above them is no gap.
+    let top = shares.iter().rposition(|s| *s > 0.5).unwrap_or(0);
+    shares[..top].iter().copied().fold(1.0, f32::min)
+}
+
+/// Ink in each of the rows `between`, compared with that of the rows `stroke`; both count from the baseline up.
+fn shares(
+    line: &Line,
+    font: &Font,
+    hit: &Hit,
+    stroke: std::ops::Range<i32>,
+    between: std::ops::Range<i32>,
+) -> Vec<f32> {
     let columns = hit.x + HALO..(hit.x + font.letters[hit.letter].width - HALO).min(line.width);
     let base = line.baseline + line.dy;
     let row = |up: i32| {
@@ -1101,10 +1115,7 @@ fn gap(line: &Line, font: &Font, hit: &Hit, stroke: std::ops::Range<i32>, betwee
         })
     };
     let mean = (stroke.clone().map(row).sum::<f32>() / stroke.len() as f32).max(0.01);
-    let shares: Vec<f32> = between.map(|up| row(up) / mean).collect();
-    // Letters differ in height, and white above them is no gap.
-    let top = shares.iter().rposition(|s| *s > 0.5).unwrap_or(0);
-    shares[..top].iter().copied().fold(1.0, f32::min)
+    between.map(|up| row(up) / mean).collect()
 }
 
 /// Unexplained ink where the dots of a letter are, compared with the mean of its columns, or nothing if it goes on farther
@@ -1295,9 +1306,11 @@ pub fn explained(line: &Line, font: &Font, hits: &[Hit]) -> f32 {
     };
     price += DOT * hits.windows(2).filter(dotted).count() as f32;
     // An exclamation mark without a gap above its dot is an "l" or a "t", and an "l" with one is an "i".
+    // A "j" without a gap below its dot is a "J".
     let solid = |h: &&Hit| match char(h) {
         '!' => gap(line, font, h, 9..15, 3..9) > 0.6,
         'l' => gap(line, font, h, 3..10, 11..17) < 0.3,
+        'j' => shares(line, font, h, 3..10, 11..17).iter().all(|s| *s > 0.6),
         _ => false,
     };
     price += DOT * hits.iter().filter(solid).count() as f32;
@@ -1402,6 +1415,18 @@ mod tests {
             gain: 0.0,
         };
         (Font::without_prices(vec![letter]), hit)
+    }
+
+    #[test]
+    fn a_j_without_a_dot_is_a_capital() {
+        let (font, hit) = stroke();
+        let solid = |blocks: &[(Range<usize>, Range<i32>)]| {
+            let shares = shares(&line(blocks), &font, &hit, 3..10, 11..17);
+            shares.iter().all(|s| *s > 0.6)
+        };
+        assert!(solid(&[(6..8, 0..17)]), "J");
+        assert!(!solid(&[(6..8, 0..12), (6..8, 15..17)]), "j");
+        assert!(!solid(&[(6..8, 0..13)]), "j with a dot that is too pale");
     }
 
     #[test]
