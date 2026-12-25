@@ -250,6 +250,10 @@ impl<T: Clone> Vocabulary<T> {
             let energy = line.energy();
             for (f, (font, texts)) in self.fonts.iter().enumerate().filter(|f| fonts(f.0)) {
                 let fits = Fits::new(&line, font, line.dy);
+                // No text explains more than all letters together. The rest is for rounding.
+                if 1.001 * fits.most() <= best.score * energy {
+                    continue;
+                }
                 for (k, text) in texts {
                     let found = read_as(&line, font, &fits, text, None, 1, 0.0);
                     let Some((_, hits)) = found.first() else {
