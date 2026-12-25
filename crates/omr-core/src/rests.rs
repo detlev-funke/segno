@@ -520,8 +520,12 @@ fn narrow_blocks(staff: &CleanStaff) -> Vec<Rest> {
         let widths: Vec<f32> = block.iter().map(width).collect();
         let mean = widths.iter().sum::<f32>() / widths.len() as f32;
         let x = block.iter().map(|r| (r.1 + r.2) as f32 / 2.0).sum::<f32>() / block.len() as f32;
-        let own = c.rows.iter().filter(|r| (first.0..=last.0).contains(&r.0));
-        let filled = own.map(width).sum::<f32>() / widths.iter().sum::<f32>();
+        let filled = |part: &[(usize, usize, usize)]| {
+            let own = c.rows.iter().filter(|r| part.iter().any(|p| p.0 == r.0));
+            own.map(width).sum::<f32>() / part.iter().map(width).sum::<f32>()
+        };
+        // The open ends of a small tie are no line.
+        let filled = filled(block).min(filled(line));
         let shaped = other.len() as f32 <= MAX_OTHER_SIDE * s
             && bottom - top >= MIN_BLOCK_HEIGHT * s
             && BLOCK.contains(&(mean / s))
