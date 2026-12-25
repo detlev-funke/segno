@@ -29,6 +29,8 @@ const GAP: f32 = 0.45;
 const PERIOD: (f32, f32) = (0.6, 1.3);
 /// Smallest deflection to each side.
 const MIN_SWING: f32 = 0.05;
+/// Smallest change of the thickness of a line that swells
+const MIN_SWELLING: f32 = 0.06;
 /// Width of the white strip around it, and how much ink can be there.
 const BESIDE: f32 = 0.25;
 const MAX_BESIDE: f32 = 0.1;
@@ -206,19 +208,27 @@ fn wave(trace: &Trace, s: f32) -> Option<Wave> {
     if !WIDTH.contains(&((right - left) / s)) || bottom - top < MIN_HEIGHT * s {
         return None;
     }
-    let points: Vec<(f32, f32)> = rows.iter().map(|r| (r.0, (r.1 + r.2) / 2.0)).collect();
-    let points = level(&points);
-    let total: f32 = points.iter().map(|p| p.1 * p.1).sum::<f32>();
-    let n = points.len() as f32;
-    let swing = (total / n).sqrt() / s;
-    let steps = 24;
-    let regular = (0..=steps).map(|k| {
-        let period = (PERIOD.0 + (PERIOD.1 - PERIOD.0) * k as f32 / steps as f32) * s;
-        let part = |f: fn(f32) -> f32| points.iter().map(|&(y, d)| d * f(TAU * y / period)).sum::<f32>();
-        2.0 * (part(f32::sin).powi(2) + part(f32::cos).powi(2)) / (n * total.max(1e-6))
-    });
-    let regular = regular.fold(0.0, f32::max);
-    (swing >= MIN_SWING && regular >= MIN_REGULAR).then_some(Wave {
+    // How far it swings, and how much of that is one regular wave
+    let swings = |value: fn(&(f32, f32, f32)) -> f32| {
+        let points: Vec<(f32, f32)> = rows.iter().map(|r| (r.0, value(r))).collect();
+        let points = level(&points);
+        let total: f32 = points.iter().map(|p| p.1 * p.1).sum::<f32>();
+        let n = points.len() as f32;
+        let steps = 24;
+        let regular = (0..=steps).map(|k| {
+            let period = (PERIOD.0 + (PERIOD.1 - PERIOD.0) * k as f32 / steps as f32) * s;
+            let part = |f: fn(f32) -> f32| points.iter().map(|&(y, d)| d * f(TAU * y / period)).sum::<f32>();
+            2.0 * (part(f32::sin).powi(2) + part(f32::cos).powi(2)) / (n * total.max(1e-6))
+        });
+        ((total / n).sqrt() / s, regular.fold(0.0, f32::max))
+    };
+    let (swing, regular) = swings(|r| (r.1 + r.2) / 2.0);
+    // In some fonts, the line is straight and swells and thins instead.
+    let (swelling, beads) = swings(|r| r.2 - r.1);
+    let is_wave = swing >= MIN_SWING && regular >= MIN_REGULAR;
+    let is_string = bottom - top >= CLEAR_HEIGHT * s && swelling >= MIN_SWELLING && beads >= MIN_REGULAR;
+    let regular = if is_wave { regular } else { beads };
+    (is_wave || is_string).then_some(Wave {
         x: (left + right) / 2.0,
         half_width: (right - left) / 2.0,
         top,
@@ -263,4 +273,29 @@ fn level(points: &[(f32, f32)]) -> Vec<(f32, f32)> {
     let slope = points.iter().map(|p| (p.0 - y) * (p.1 - x)).sum::<f32>()
         / points.iter().map(|p| (p.0 - y).powi(2)).sum::<f32>().max(1e-6);
     points.iter().map(|p| (p.0, p.1 - x - slope * (p.0 - y))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drawing::{Drawing, SPACING};
+
+    #[test]
+    fn straight_line_that_swells() {
+        let mut page = Drawing::staff();
+        let (top, n) = (page.y(6), 7 * SPACING as usize);
+        for k in 0..n {
+            let y = top + k as f32;
+            let phase = (y - top) / (0.9 * SPACING) * TAU;
+            let half = 2.5 + 1.8 * phase.sin();
+            page.line((400.0 - half, y), (400.0 + half, y), 1.0);
+            // Without any change of its thickness, it is something else.
+            page.line((800.0, y), (800.0, y), 4.5);
+        }
+        let view = &page.views()[0];
+        let found = waves(view);
+        assert_eq!(found.len(), 1);
+        let x = view.geometry.to_page(found[0].x, found[0].top).0;
+        assert!((x - 400.0).abs() < 0.3 * SPACING);
+    }
 }
