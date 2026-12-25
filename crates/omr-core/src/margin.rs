@@ -69,7 +69,8 @@ impl Margin {
         };
         let from = staff.checked_sub(1).map_or(f32::MIN, bottom) + 0.2 * s;
         let reach = end - Self::REACH * s;
-        let mut margin = Self::between(level, &views[staff], staff, from.max(reach), end)?;
+        let edge = Self::edge(&views[staff], 0.0).into_iter().fold(f32::MAX, f32::min);
+        let mut margin = Self::between(level, &views[staff], staff, from.max(reach).max(edge), end)?;
         margin.is_cut = from < reach;
         Some(margin)
     }
@@ -86,8 +87,17 @@ impl Margin {
                 .into_iter()
                 .fold(f32::MAX, f32::min)
         });
-        let to = (next - 0.2 * s).min(top + Self::REACH * s);
+        let edge = Self::edge(&views[staff], level.height() as f32);
+        let edge = edge.into_iter().fold(f32::MIN, f32::max);
+        let to = (next - 0.2 * s).min(top + Self::REACH * s).min(edge);
         Self::between(level, &views[staff], staff, top, to)
+    }
+
+    /// Height of a row of the page in the view of a staff: at its left end, in the middle and at its right end. Beyond the
+    /// edge of the page, there is no paper that could be compared with the ink.
+    fn edge(view: &CleanStaff, y: f32) -> [f32; 3] {
+        let o = &view.staff;
+        [o.x0, (o.x0 + o.x1) / 2.0, o.x1].map(|x| view.geometry.from_page(x, y).1)
     }
 
     fn between(level: &GrayImage, view: &CleanStaff, staff: usize, top: f32, end: f32) -> Option<Margin> {
@@ -261,5 +271,33 @@ impl Picture {
     /// 1 for the same shape, about 0 for others.
     pub fn likeness(&self, other: &Picture) -> f32 {
         self.values.iter().zip(&other.values).map(|(a, b)| a * b).sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::binarize::BinaryImage;
+    use crate::drawing::{Drawing, SPACING};
+    use crate::staff::detect_staves;
+    use crate::symbols::clean_staves;
+
+    /// The first staff of a page can stand close to its edge.
+    #[test]
+    fn paper_ends_at_the_edge_of_the_page() {
+        let page = Drawing::staff();
+        let above = 5.0 * SPACING;
+        let from = (page.y(4) - above) as u32;
+        let mut level = page.level();
+        let height = level.height() - 2 * from;
+        // The paper is not completely white.
+        level.pixels_mut().for_each(|p| p.0[0] = p.0[0].min(248));
+        let level = image::imageops::crop_imm(&level, 0, from, level.width(), height).to_image();
+        let views = clean_staves(&level, &detect_staves(&BinaryImage::from_level(&level)));
+        for m in [Margin::above(&level, &views, 0), Margin::below(&level, &views, 0)] {
+            let m = m.unwrap();
+            assert!((m.height as f32) < above, "{}", m.height);
+            assert!(m.ink.iter().all(|v| *v < 0.1));
+        }
     }
 }
