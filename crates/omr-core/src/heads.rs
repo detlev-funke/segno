@@ -477,6 +477,32 @@ pub(crate) fn merge_heads(
     heads
 }
 
+/// The flag of a lower voice that ends at its head closes the space below it, so that a head on that stem seems to be one step
+/// off. But two voices never have heads of neighboring steps right above each other, so it is the clear one of the upper voice.
+fn share_head_above_flag(chords: &mut [Chord], s: f32) {
+    const CLEAR: f32 = 0.9;
+    let filled = |h: &NoteHead| h.size == 1.0 && h.kind[0].value == HeadKind::Filled;
+    let clear = |h: &&NoteHead| filled(h) && h.stem == Some(StemDirection::Up) && h.score >= CLEAR;
+    let upper: Vec<NoteHead> = chords.iter().flat_map(|c| &c.1).filter(clear).cloned().collect();
+    for (stem, heads) in chords.iter_mut() {
+        let [h] = heads.as_mut_slice() else { continue };
+        if !filled(h) || h.stem != Some(StemDirection::Down) || h.score >= CLEAR {
+            continue;
+        }
+        let same = |u: &&NoteHead| {
+            let place = (u.step - h.step).abs() == 1 && (u.x - h.x).abs() < 0.3 * s;
+            place && (stem.top - u.y).abs() < 0.8 * s
+        };
+        if let Some(u) = upper.iter().find(same) {
+            *h = NoteHead {
+                tip: h.tip,
+                stem: h.stem,
+                ..u.clone()
+            };
+        }
+    }
+}
+
 /// The space between a flag and its stem can look like a hollow head, but notes on a stem are either all hollow or
 /// all filled. If the filled head was taken for a part of the other voice, it gets the stem.
 fn drop_flag_loops(heads: &mut Vec<NoteHead>, staves: &[CleanStaff], old: bool) {
@@ -840,6 +866,9 @@ impl<'a> StaffFinder<'a> {
         }
         if !known.old {
             self.small_on_beam(&mut chords);
+            if !self.coarse {
+                share_head_above_flag(&mut chords, self.s);
+            }
             self.without_double_bars(&mut chords, &strokes);
         }
         let empty = |c: &&Chord| c.1.iter().all(|h| h.cross);
@@ -5260,6 +5289,44 @@ mod tests {
         page.line((689.0, page.y(-6)), (689.0, page.y(-6) + 45.0), 4.0);
         let stems: Vec<_> = old_heads(&page).iter().map(|h| (h.step, h.stem)).collect();
         assert_eq!(stems, [(-6, Some(StemDirection::Up))]);
+    }
+
+    #[test]
+    fn two_voices_share_the_head_above_a_flag() {
+        let mut page = Drawing::staff();
+        page.head(700.0, -3, 1.0);
+        page.stem(700.0, -3, 1.0, page.y(4));
+        let found = detect_heads(&page.views(), &Known::default());
+        let [upper] = found.as_slice() else {
+            panic!("{} heads", found.len())
+        };
+        let (x, y) = (upper.x - 0.55 * SPACING, upper.y);
+        let upper = NoteHead {
+            score: 0.95,
+            ..upper.clone()
+        };
+        let lower = |dx: f32| NoteHead {
+            step: -2,
+            x: upper.x + dx,
+            y: y - 0.5 * SPACING,
+            stem: Some(StemDirection::Down),
+            tip: Some((x, y + 50.0)),
+            score: 0.8,
+            ..upper.clone()
+        };
+        let stem = |x: f32, top: f32, bottom: f32| Stem { x, top, bottom };
+        let steps = |dx: f32| {
+            let mut chords: Vec<Chord> = vec![
+                (stem(x + 1.1 * SPACING, y - 70.0, y), vec![upper.clone()]),
+                (stem(x + dx, y - 5.0, y + 50.0), vec![lower(dx)]),
+            ];
+            share_head_above_flag(&mut chords, SPACING);
+            chords.iter().map(|c| (c.1[0].step, c.1[0].stem)).collect::<Vec<_>>()
+        };
+        let (up, down) = (Some(StemDirection::Up), Some(StemDirection::Down));
+        assert_eq!(steps(0.0), [(-3, up), (-3, down)]);
+        // A second has its heads side by side.
+        assert_eq!(steps(-1.1 * SPACING), [(-3, up), (-2, down)]);
     }
 
     #[test]
