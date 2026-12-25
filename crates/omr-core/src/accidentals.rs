@@ -190,13 +190,15 @@ pub(crate) fn add_expected(
 }
 
 /// Brackets around a natural blur its shape until it looks like a sharp. But only its left stroke goes on above the upper
-/// bar and only the right one below the lower bar. Is it certainly one?
+/// bar and only the right one below the lower bar. Is it certainly one? The other way around, a sharp with a bar on a staff
+/// line can look like a natural, but both of its strokes go on at both ends.
 fn tell_natural(sign: &mut Accidental, view: &CleanStaff) -> bool {
     const BAR: f32 = 0.7;
     const GOES_ON: f32 = 0.25;
     /// The other two ends; the slanted bars reach a little into them.
     const ENDS: f32 = 0.3;
     const MIN_RATIO: f32 = 1.7;
+    const BOTH: f32 = 0.6;
     const PALE: f32 = 0.12;
     const NOTHING: f32 = 0.12;
     let (s, cover) = (view.spacing, &view.cover);
@@ -219,6 +221,10 @@ fn tell_natural(sign: &mut Accidental, view: &CleanStaff) -> bool {
     let [Some(a), Some(b), Some(c), Some(d)] = ends else {
         return false;
     };
+    if sign.kind == AccidentalKind::Natural && a.min(b).min(c).min(d) >= BOTH {
+        sign.kind = AccidentalKind::Sharp;
+        return false;
+    }
     // Thin strokes are pale in small photos, but there is nothing at all at the other ends.
     let least = if b.max(c) <= NOTHING { PALE } else { GOES_ON };
     let natural = a.min(d) >= least && b.max(c) <= ENDS && a >= MIN_RATIO * b && d >= MIN_RATIO * c;
@@ -447,6 +453,25 @@ pub(crate) fn drawing(kind: AccidentalKind) -> (f32, &'static [&'static str]) {
 mod tests {
     use super::*;
     use crate::drawing::Drawing;
+
+    #[test]
+    fn strokes_of_a_sharp_go_on_at_both_ends() {
+        let mut page = Drawing::staff();
+        page.sign(AccidentalKind::Sharp, 300.0, 1, 1.0);
+        page.sign(AccidentalKind::Natural, 500.0, 1, 1.0);
+        let view = &page.views()[0];
+        let signs = detect_accidentals(std::slice::from_ref(view), &[], false);
+        let kinds = signs.iter().map(|sign| {
+            let mut sign = Accidental {
+                kind: AccidentalKind::Natural,
+                ..*sign
+            };
+            tell_natural(&mut sign, view);
+            sign.kind
+        });
+        let kinds: Vec<AccidentalKind> = kinds.collect();
+        assert_eq!(kinds, [AccidentalKind::Sharp, AccidentalKind::Natural]);
+    }
 
     #[test]
     fn old_prints_have_larger_signs() {
