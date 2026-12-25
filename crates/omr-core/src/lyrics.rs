@@ -824,6 +824,49 @@ fn bare(text: &str) -> &str {
     text.trim_matches(|c: char| !c.is_alphabetic())
 }
 
+/// The staves of a choir often sing the same words at the same time, and then all of them have the same hyphens. `place`: the
+/// staff of a strip and its system.
+fn agree_on_hyphens(rows: &mut [Row], x: f32, place: impl Fn(usize) -> (usize, usize)) {
+    /// Largest distance of the middles, in x-heights
+    const NEAR: f32 = 1.5;
+    struct Syllable {
+        place: (usize, usize),
+        middle: f32,
+        text: String,
+        next: Option<String>,
+        hyphen: bool,
+    }
+    let text = |c: &Chunk| bare(&c.text).to_lowercase();
+    let all: Vec<Syllable> = rows
+        .iter()
+        .flat_map(|r| {
+            r.chunks.iter().enumerate().map(|(i, c)| Syllable {
+                place: place(r.strip),
+                middle: (c.x0 + c.x1) / 2.0,
+                text: text(c),
+                next: r.chunks.get(i + 1).map(text),
+                hyphen: c.hyphen,
+            })
+        })
+        .collect();
+    for (c, own) in rows.iter_mut().flat_map(|r| &mut r.chunks).zip(&all) {
+        let same = |o: &&Syllable| {
+            o.place.1 == own.place.1
+                && o.place.0 != own.place.0
+                && (o.text == own.text && o.next == own.next)
+                && (o.middle - own.middle).abs() < NEAR * x
+        };
+        // Lines behind the last syllable of a word can look like hyphens.
+        let ends = c.mark.is_some() || c.text.ends_with(|sign| ".,;:!?".contains(sign));
+        if own.text.is_empty() || ends && !c.hyphen {
+            continue;
+        }
+        let (with, without): (Vec<_>, Vec<_>) = all.iter().filter(same).chain([own]).partition(|o| o.hyphen);
+        // Hyphens are overlooked more often than specks look like them.
+        c.hyphen = 2 * with.len() >= without.len() && !with.is_empty();
+    }
+}
+
 /// Reads the text below all staves. The symbols are needed to tell letters from them.
 pub(crate) fn read_text(
     level: &GrayImage,
@@ -891,6 +934,10 @@ pub(crate) fn read_text(
             });
         }
     }
+    agree_on_hyphens(&mut rows, x, |strip| {
+        let staff = strips[strip].staff;
+        (staff, system[staff])
+    });
     let first: Vec<char> = rows.iter().flat_map(|r| &r.chunks).filter_map(|c| c.around.0).collect();
     for c in rows.iter_mut().flat_map(|r| &mut r.chunks) {
         c.add_mark();
@@ -2482,6 +2529,31 @@ mod tests {
         let found = chunks(&strip, 50.0, 20.0, 0.34, &[], 20.0);
         assert_eq!(found[0].around, (None, None));
         assert_eq!(found[0].pieces.len(), 4);
+    }
+
+    #[test]
+    fn staves_of_a_choir_agree_on_hyphens() {
+        let agreed = |text: &str, hyphens: &[bool], shift: f32| {
+            let row = |(i, hyphen): (usize, &bool)| {
+                let at = if i == 0 { 0.0 } else { shift };
+                let mut first = chunk(text, 10.0 + at, 30.0 + at);
+                first.hyphen = *hyphen;
+                Row {
+                    strip: i,
+                    baseline: 50.0,
+                    chunks: vec![first, chunk("fore", 60.0 + at, 100.0 + at)],
+                }
+            };
+            let mut rows: Vec<Row> = hyphens.iter().enumerate().map(row).collect();
+            agree_on_hyphens(&mut rows, 20.0, |strip| (strip, 0));
+            rows.iter().map(|r| r.chunks[0].hyphen).collect::<Vec<bool>>()
+        };
+        assert_eq!(agreed("Be", &[true, false, false], 0.0), [true; 3]);
+        assert_eq!(agreed("Be", &[true, false, false, false], 0.0), [false; 4]);
+        // The end of a word
+        assert_eq!(agreed("Be.", &[true, false, false], 0.0), [true, false, false]);
+        // Somewhere else in the measure
+        assert_eq!(agreed("Be", &[true, false], 50.0), [true, false]);
     }
 
     #[test]
