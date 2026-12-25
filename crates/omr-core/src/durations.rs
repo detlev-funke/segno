@@ -281,6 +281,21 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                 }
             }
         }
+        let shared = if old {
+            Vec::new()
+        } else {
+            dots_of_other_voice(&stems, &beams, heads, s)
+        };
+        for k in shared {
+            for &h in stems[k].heads.iter() {
+                if heads[h].manual {
+                    continue;
+                }
+                blurred.retain(|b| b.0 != heads[h].view);
+                blurred.push((heads[h].view, heads[h].dots, 1));
+                heads[h].dots = 0;
+            }
+        }
         // A beam that is only suspected at one stem belongs to the next one as well.
         for k in (0..stems.len()).filter(|&k| beams[k].count == 0) {
             let suspected = |n: usize| {
@@ -427,6 +442,24 @@ fn shared_flags(heads: &[NoteHead], staff: usize, s: f32) -> Vec<(usize, u32)> {
     };
     let quarters = heads.iter().enumerate().filter(|(_, h)| own(h) && h.value == 4);
     quarters.filter_map(|(k, h)| Some((k, flagged(h)?))).collect()
+}
+
+/// Beamed notes whose head also belongs to a longer note of the other voice, with a dot: it belongs to the longer one,
+/// unless a neighbor under the beam is so short that it completes a dotted note. Numbers of the stems
+fn dots_of_other_voice(stems: &[Stem], beams: &[Beams], heads: &[NoteHead], s: f32) -> Vec<usize> {
+    let shares = |k: usize| {
+        let longer = |h: &NoteHead| {
+            let alone = |o: &&NoteHead| o.staff == h.staff && !o.beam && o.value < h.value && o.dots > 0;
+            heads.iter().filter(alone).any(|o| unison(o, h, s))
+        };
+        stems[k].heads.iter().any(|&h| heads[h].dots > 0 && longer(&heads[h]))
+    };
+    let completed = |k: usize| {
+        let more = |n: usize| beams.get(n).is_some_and(|b| b.count > beams[k].count);
+        beams[k].next && more(k + 1) || k > 0 && beams[k - 1].next && more(k - 1)
+    };
+    let beamed = (0..stems.len()).filter(|&k| beams[k].count > 0);
+    beamed.filter(|&k| shares(k) && !completed(k)).collect()
 }
 
 /// What counts as a dot.
@@ -1721,6 +1754,38 @@ mod tests {
     use super::*;
     use crate::drawing::{Drawing, SPACING};
     use crate::heads::detect_heads;
+
+    #[test]
+    fn dot_beside_a_head_of_two_voices() {
+        let s = SPACING;
+        let values = |count: usize| {
+            let mut page = Drawing::staff();
+            let (y, beam) = (page.y(-1), page.y(7));
+            for k in 0..3 {
+                page.head(400.0 + 3.0 * s * k as f32, -1, 1.0);
+            }
+            let stems = [0.0, 3.0, 6.0].map(|k| page.stem(400.0 + k * s, -1, 1.0, beam));
+            page.line((stems[0], beam), (stems[2], beam), 0.5 * s);
+            if count > 1 {
+                let next = beam + 0.75 * s;
+                page.line((stems[1], next), (stems[1] - s, next), 0.5 * s);
+            }
+            // The other voice with its dot
+            page.stem(400.0, -1, 1.0, page.y(-8));
+            page.line((400.0 + 1.3 * s, y), (400.0 + 1.3 * s, y), 0.35 * s);
+            let (views, mut known) = (page.views(), Known::default());
+            let mut heads = detect_heads(&views, &known);
+            detect_durations(&views, &mut known, &mut heads);
+            let of = |stem: StemDirection| {
+                let own = heads.iter().find(|h| h.x < 410.0 && h.stem == Some(stem));
+                own.map(|h| (h.value, h.dots))
+            };
+            [of(StemDirection::Up), of(StemDirection::Down)]
+        };
+        assert_eq!(values(1), [Some((8, 0)), Some((4, 1))]);
+        // A sixteenth completes the dotted eighth.
+        assert_eq!(values(2), [Some((8, 1)), Some((4, 1))]);
+    }
 
     #[test]
     fn voices_with_one_head_share_the_flag() {
