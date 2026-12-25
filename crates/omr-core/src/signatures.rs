@@ -248,13 +248,7 @@ pub fn detect_clefs(staves: &[CleanStaff], systems: &[System]) -> Vec<Clef> {
     (0..staves.len())
         .map(|i| {
             found[i].unwrap_or_else(|| {
-                let place = systems
-                    .iter()
-                    .find(|s| s.staves.contains(&i))
-                    .map_or(0, |s| i - s.staves.start);
-                let same = |s: &System| s.staves.clone().nth(place);
-                let others = systems.iter().filter_map(same).filter_map(|i| found[i]);
-                let model = others.max_by(|a, b| a.score.total_cmp(&b.score));
+                let model = clef_of_others(i, systems, &found);
                 let (kind, step) = model.map_or_else(
                     || {
                         let bass = staves[i].written && !below_staff(&staves[i]);
@@ -278,6 +272,17 @@ pub fn detect_clefs(staves: &[CleanStaff], systems: &[System]) -> Vec<Clef> {
             })
         })
         .collect()
+}
+
+/// The clearest clef at the same place in other systems. Those with as many staves come first, because others can have more
+/// voices or no accompaniment.
+fn clef_of_others(staff: usize, systems: &[System], found: &[Option<Clef>]) -> Option<Clef> {
+    let own = systems.iter().find(|s| s.staves.contains(&staff));
+    let (place, size) = own.map_or((0, 0), |s| (staff - s.staves.start, s.staves.len()));
+    let same = |s: &System| Some((s.staves.len() == size, found[s.staves.clone().nth(place)?]?));
+    let others = systems.iter().filter_map(same);
+    let best = others.max_by(|a, b| a.0.cmp(&b.0).then(a.1.score.total_cmp(&b.1.score)));
+    best.map(|b| b.1)
 }
 
 /// Key signature of each system as the number of sharps, negative for flats. The signs that belong to it are
@@ -960,6 +965,39 @@ fn read(staff: &CleanStaff, shapes: &Shapes, columns: std::ops::Range<i32>) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unreadable_clefs_follow_systems_of_the_same_size() {
+        use crate::corrections::Joint;
+        let clef = |staff: usize, kind: ClefKind, score: f32| Clef {
+            staff,
+            kind,
+            step: 0,
+            x: 0.0,
+            y: 0.0,
+            half_width: 1.0,
+            score,
+            old: false,
+            end: 0.0,
+            rows: [0.0; 2],
+        };
+        // Two systems with three staves and one with two of them
+        let joint = |k: usize| {
+            if [2, 5].contains(&k) {
+                Joint::Separate
+            } else {
+                Joint::System
+            }
+        };
+        let systems = System::from_joints(&(0..7).map(joint).collect::<Vec<_>>());
+        let mut found = vec![None; 8];
+        found[1] = Some(clef(1, ClefKind::G, 0.2));
+        found[7] = Some(clef(7, ClefKind::F, 0.9));
+        let kind = |found: &[Option<Clef>]| clef_of_others(4, &systems, found).map(|c| c.kind);
+        assert_eq!(kind(&found), Some(ClefKind::G));
+        found[1] = None;
+        assert_eq!(kind(&found), Some(ClefKind::F));
+    }
 
     #[test]
     fn signs_of_a_key_are_at_their_letters() {
