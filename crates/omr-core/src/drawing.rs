@@ -2,6 +2,7 @@
 
 use crate::accidentals::{self, AccidentalKind};
 use crate::glyphs;
+use crate::letters::Letter;
 use crate::symbols::{CleanStaff, clean_staves};
 use crate::{Binarization, BinaryImage, detect_staves, level};
 use image::imageops::{FilterType, resize};
@@ -111,6 +112,23 @@ impl Drawing {
                 self.0.put_pixel(left as u32 + dx, top as u32 + dy, Luma([0]));
             }
         }
+    }
+
+    /// Printed letter of this height around a point
+    pub fn print(&mut self, letter: &Letter, (x, y): (f32, f32), height: f32) {
+        let k = letter.height as f32 / height;
+        let (w, h) = (letter.width as f32 / k, height);
+        for (dx, dy) in (0..h as u32).flat_map(|dy| (0..w as u32).map(move |dx| (dx, dy))) {
+            let (col, row) = (((dx as f32 + 0.5) * k) as usize, ((dy as f32 + 0.5) * k) as usize);
+            let place = ((x - w / 2.0) as u32 + dx, (y - h / 2.0) as u32 + dy);
+            let paper = self.0.get_pixel(place.0, place.1).0[0] as f32;
+            let ink = letter.ink[row * letter.width + col].clamp(0.0, 1.0);
+            self.0.put_pixel(place.0, place.1, Luma([(paper * (1.0 - ink)) as u8]));
+        }
+    }
+
+    pub fn image(&self) -> &GrayImage {
+        &self.0
     }
 
     pub fn level(&self) -> GrayImage {

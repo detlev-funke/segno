@@ -233,7 +233,7 @@ pub(crate) struct Picture {
 const PIXELS: usize = 14;
 
 impl Picture {
-    fn new(width: f32, height: f32, ink: impl Fn(usize, usize) -> f32) -> Self {
+    pub fn new(width: f32, height: f32, ink: impl Fn(usize, usize) -> f32) -> Self {
         let mut values = [0.0; PIXELS * PIXELS];
         for (i, value) in values.iter_mut().enumerate() {
             let span = |k: usize, size: f32| (k as f32 * size / PIXELS as f32, (k + 1) as f32 * size / PIXELS as f32);

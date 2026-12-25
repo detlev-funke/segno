@@ -19,6 +19,7 @@ use crate::durations::{detect_durations, join_beams};
 use crate::dynamics::{Dynamic, detect_dynamics, detect_inside, is_flag, settle_doubtful};
 use crate::endings::Ending;
 use crate::faint::find_staves;
+use crate::fingerings::{Digit, Fingering, assign_digits, detect_digits};
 use crate::graces::mark_graces;
 use crate::hairpins::{Hairpin, assign_hairpins, detect_hairpins};
 use crate::heads::{
@@ -81,6 +82,8 @@ pub struct Page {
     pub chords: Vec<ChordSymbol>,
     /// Tempo, expression and other words beside the staves
     pub directions: Vec<Direction>,
+    /// The digits 1 to 5 at the notes, for the fingers
+    pub fingerings: Vec<Fingering>,
 }
 
 impl Page {
@@ -182,6 +185,8 @@ struct Cache {
     paper: Option<Margins>,
     /// Read from the paper that is left then
     directions: Option<Vec<Direction>>,
+    /// Digits for the fingers, found before any symbol was corrected
+    digits: Option<Vec<Digit>>,
 }
 
 type MeterInput = (Vec<System>, Vec<Clef>, Vec<Accidental>, Vec<Barline>);
@@ -647,12 +652,18 @@ impl Recognizer {
             lyrics,
             chords,
             directions: Vec::new(),
+            fingerings: Vec::new(),
         };
         let directions = cache
             .directions
             .get_or_insert_with(|| detect_directions(&self.level, views, &page, cache.paper.take()));
         page.directions = directions.clone();
         without_terms(&mut page.lyrics, directions, &page.staves);
+        let digits = cache
+            .digits
+            .get_or_insert_with(|| detect_digits(&self.level, printed_views, &page));
+        page.fingerings = assign_digits(digits, &page.heads, &page.staves);
+        corrections::fingerings(&mut page.fingerings, &by_hand.fingerings, views, &page.heads);
         corrections::directions(&mut page.directions, &by_hand.directions, views);
         let times = page.heads.iter().map(|h| (h.staff, h.x));
         let times: Vec<(usize, f32)> = times.chain(page.rests.iter().map(|r| (r.staff, r.x))).collect();

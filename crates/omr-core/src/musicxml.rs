@@ -7,6 +7,7 @@ use crate::barlines::{Barline, BarlineKind, measure_index};
 use crate::breaths::{BREATH, before_breaths};
 use crate::chords::{ChordSymbol, Harmony, harmony, is_german};
 use crate::curves::{Curve, CurveKind};
+use crate::fingerings::Fingering;
 use crate::graces::Grace;
 use crate::hairpins::{Hairpin, HairpinKind};
 use crate::heads::{NoteHead, StemDirection};
@@ -982,6 +983,7 @@ impl<'a> Writer<'a> {
             chord,
             chord.iter().any(|h| self.breaths.contains(h)),
         ));
+        out.push_str(&fingerings(&self.page.fingerings, head));
         if !out.is_empty() || !tuplet.is_empty() {
             out = format!("<notations>{out}{tuplet}</notations>");
         }
@@ -1114,6 +1116,21 @@ impl<'a> Writer<'a> {
                 },
             );
         }
+    }
+}
+
+/// The fingers for a note
+fn fingerings(all: &[Fingering], head: usize) -> String {
+    let one = |f: &Fingering| {
+        let place = if f.above { "above" } else { "below" };
+        let change = if f.change { " substitution=\"yes\"" } else { "" };
+        format!("<fingering{change} placement=\"{place}\">{}</fingering>", f.digit)
+    };
+    let own: String = all.iter().filter(|f| f.head == head).map(one).collect();
+    if own.is_empty() {
+        own
+    } else {
+        format!("<technical>{own}</technical>")
     }
 }
 

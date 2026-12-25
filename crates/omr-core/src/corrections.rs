@@ -13,6 +13,7 @@ use crate::curves::{Curve, CurveKind, drawn};
 use crate::directions::Direction;
 use crate::dynamics::Dynamic;
 use crate::endings::Ending;
+use crate::fingerings::{Fingering, in_order};
 use crate::graces::Grace;
 use crate::hairpins::{Hairpin, HairpinKind};
 use crate::heads::{Candidate, HeadKind, NoteHead, StemDirection};
@@ -99,6 +100,16 @@ pub struct ArticulationAt {
     /// Height of the mark itself, which tells whether it stands above or below the note.
     pub y: f32,
     pub kind: ArticulationKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FingeringAt {
+    /// Center of the head of its note
+    pub on: Point,
+    /// Center of the digit
+    pub place: Point,
+    /// 1 to 5
+    pub digit: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -244,6 +255,7 @@ pub struct Corrections {
     pub lyrics: Vec<Change<SyllableAt>>,
     pub chords: Vec<Change<ChordAt>>,
     pub directions: Vec<Change<DirectionAt>>,
+    pub fingerings: Vec<Change<FingeringAt>>,
     pub titles: Titles,
 }
 
@@ -669,6 +681,41 @@ pub(crate) fn directions(items: &mut Vec<Direction>, changes: &[Change<Direction
     let same = |a: &Direction, b: &Direction| a.contains(b.x, b.y);
     apply(items, changes, distance, make, same);
     items.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
+}
+
+pub(crate) fn fingerings(
+    all: &mut Vec<Fingering>,
+    changes: &[Change<FingeringAt>],
+    views: &[CleanStaff],
+    heads: &[NoteHead],
+) {
+    /// Largest distance between the place of the note and the center of a head, in staff spacings
+    const REACH: f32 = 1.0;
+    let distance = |f: &Fingering, p: Point| (f.x - p.0).hypot(f.y - p.1) / (0.7 * spacing(views, f.staff, f.x));
+    let make = |old: Option<&Fingering>, new: &FingeringAt, _: &[Fingering]| {
+        let far = |h: &NoteHead| (h.x - new.on.0).hypot(h.y - new.on.1) / spacing(views, h.staff, h.x);
+        let near = heads.iter().enumerate().map(|(i, h)| (far(h), i));
+        let (far, head) = near.min_by(|a, b| a.0.total_cmp(&b.0))?;
+        let (h, s) = (&heads[head], spacing(views, heads[head].staff, heads[head].x));
+        (far < REACH && (1..=5).contains(&new.digit)).then(|| Fingering {
+            staff: h.staff,
+            head,
+            digit: new.digit,
+            x: new.place.0,
+            y: new.place.1,
+            half_width: old.map_or(0.4 * s, |o| o.half_width),
+            half_height: old.map_or(0.6 * s, |o| o.half_height),
+            above: new.place.1 <= h.y,
+            change: false,
+            score: 1.0,
+            manual: true,
+        })
+    };
+    let same = |a: &Fingering, b: &Fingering| {
+        (a.x - b.x).abs() < a.half_width.min(b.half_width) && (a.y - b.y).abs() < a.half_height.min(b.half_height)
+    };
+    apply(all, changes, distance, make, same);
+    in_order(all);
 }
 
 /// The next notes to the left and to the right in the same measure, none of them closer than `least`.

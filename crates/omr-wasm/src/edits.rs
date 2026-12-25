@@ -2,7 +2,7 @@
 
 use omr_core::corrections::{
     AccidentalAt, ArticulationAt, Change, ChordAt, ClefAt, Corrections, CurveAt, DirectionAt, DynamicAt, EndingAt,
-    HairpinAt, Joint, JumpAt, NoteAt, OctaveAt, Point, RestAt, StaffFrame, SyllableAt, Titles,
+    FingeringAt, HairpinAt, Joint, JumpAt, NoteAt, OctaveAt, Point, RestAt, StaffFrame, SyllableAt, Titles,
 };
 use omr_core::{
     AccidentalKind, ArticulationKind, BREATH, BarlineKind, ClefKind, CurveKind, Grace, HairpinKind, JumpKind,
@@ -100,6 +100,11 @@ pub enum Edit {
     Directions {
         at: Option<Point>,
         new: Option<Direction>,
+    },
+    /// The digits 1 to 5 at the notes, for the fingers.
+    Fingerings {
+        at: Option<Point>,
+        new: Option<Fingering>,
     },
     Titles {
         title: String,
@@ -233,6 +238,14 @@ pub struct Direction {
     /// Missing in corrections that were stored before rehearsal marks were read.
     #[serde(default)]
     framed: bool,
+}
+
+/// `on` is the center of the head it belongs to, `place` that of the digit.
+#[derive(Deserialize)]
+pub struct Fingering {
+    on: Point,
+    place: Point,
+    digit: u8,
 }
 
 #[derive(Deserialize)]
@@ -449,6 +462,14 @@ pub fn corrections(edits: Vec<Edit>) -> Corrections {
                 text: d.text,
                 framed: d.framed,
             })),
+            Edit::Fingerings { at, new } => {
+                let new = new.filter(|f| (1..=5).contains(&f.digit));
+                out.fingerings.push(change(at, new, |f| FingeringAt {
+                    on: f.on,
+                    place: f.place,
+                    digit: f.digit,
+                }));
+            }
             Edit::Titles { title, composer, parts } => out.titles = Titles { title, composer, parts },
         }
     }
@@ -518,6 +539,8 @@ mod tests {
             {"layer":"lyrics","at":[5,6],"new":{"on":[1,2],"verse":1,"text":"Glo","hyphen":true}},
             {"layer":"chords","at":null,"new":{"on":[1,2],"place":null,"text":"Bb7"}},
             {"layer":"directions","at":[5,6],"new":{"on":[1,2],"y":3,"text":"poco rit."}},
+            {"layer":"fingerings","at":[5,6],"new":{"on":[1,2],"place":[1,9],"digit":3}},
+            {"layer":"fingerings","at":[5,6],"new":{"on":[1,2],"place":[1,9],"digit":6}},
             {"layer":"clefs","on":[1,2],"clef":"C4"},
             {"layer":"meter","meter":"6/8"},
             {"layer":"staves","at":null,"new":{"left":[1,2,3],"right":[9,2,3]}},
@@ -550,6 +573,8 @@ mod tests {
             c.directions[0].new.as_ref().map(|d| (d.text.as_str(), d.y)),
             Some(("poco rit.", 3.0))
         );
+        let digits: Vec<_> = c.fingerings.iter().map(|f| f.new.map(|f| (f.digit, f.place))).collect();
+        assert_eq!(digits, [Some((3, (1.0, 9.0))), None]);
         assert_eq!(c.clefs[0], ((1.0, 2.0), ClefKind::C, 2));
         assert_eq!((c.meter, c.staves.len()), (Some(Some((6, 8, None))), 1));
         assert_eq!((time("C|"), time("x")), (Some((2, 2, Some(MeterSymbol::Cut))), None));
