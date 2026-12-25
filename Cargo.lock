@@ -476,7 +476,7 @@ dependencies = [
 
 [[package]]
 name = "omr-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "image",
  "omr-core",
@@ -485,7 +485,7 @@ dependencies = [
 
 [[package]]
 name = "omr-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "image",
  "omr-testkit",
@@ -494,7 +494,7 @@ dependencies = [
 
 [[package]]
 name = "omr-pdf"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "hayro",
  "image",
@@ -502,7 +502,7 @@ dependencies = [
 
 [[package]]
 name = "omr-testkit"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "image",
  "roxmltree",
@@ -512,7 +512,7 @@ dependencies = [
 
 [[package]]
 name = "omr-wasm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "image",
  "omr-core",

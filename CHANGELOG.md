@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0
+
+- **Printed words:** names of voices and players above the staves, such as "Solo.", "SOPRANOS and ALTOS" or "S. A. T. B.",
+  words for the organ such as "both hands.", words in parentheses, and words that touch a slur or reach into the staff.
+  Metronome marks are read in worse prints, too.
+- **Lyrics:** more periods and commas, short hyphens of old prints, apostrophes in words like "O'er" and "wir's", and fewer
+  letters mistaken for similar ones, as in "by", "un" and "In".
+- **Signs:** ties that continue behind a jump, two curves between the same chords, dashed slurs around a staff line and over
+  line breaks, accents far away from the staff, and sharps that looked like naturals.
+- **Notes:** two voices that share a head with a flag, three voices with small notes, and clefs that cannot be read follow
+  similar systems.
+
 ## 0.2.0
 
 - **New signs:** trills, tremolos between two whole notes, and the dynamics sf, sfz and sffz. Trills and tremolos can also be
