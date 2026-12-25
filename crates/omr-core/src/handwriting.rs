@@ -668,7 +668,15 @@ impl StaffFinder<'_> {
         let h = cover.height();
         let near_bar = |x: f32| self.bars.iter().any(|b| (b.u0 - 0.5 * s..b.u1 + 0.5 * s).contains(&x));
 
-        for x in columns {
+        // The cores of all shapes at a height, for several neighboring columns together
+        const COLUMNS: usize = 8;
+        let mut cores: Vec<Option<[f32; COLUMNS]>> = Vec::new();
+        for (i, x) in columns.enumerate() {
+            if i % COLUMNS == 0 {
+                cores.clear();
+                cores.resize(h * shapes.len(), None);
+            }
+            let first = (x - i % COLUMNS) as i32;
             let x = x as f32;
             if near_bar(x) {
                 continue;
@@ -686,7 +694,9 @@ impl StaffFinder<'_> {
                     if shape.axes.1 > shape.axes.0 && !outside {
                         continue;
                     }
-                    let mut core = cover.mean(x, y, &shape.core);
+                    let known = &mut cores[y as usize * shapes.len() + k];
+                    let known = known.get_or_insert_with(|| cover.means(first, y as i32, &shape.core));
+                    let mut core = known[i % COLUMNS];
                     if outside && shape.hollow {
                         core = core.min(cover.mean(x, y, &shape.split));
                     }
