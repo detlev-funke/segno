@@ -53,6 +53,7 @@ mod shapes;
 mod sharpen;
 pub mod sheets;
 pub mod signatures;
+mod small_rests;
 mod speed;
 pub mod staff;
 pub mod symbols;

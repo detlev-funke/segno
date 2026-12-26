@@ -42,6 +42,7 @@ use crate::signatures::{
     Clef, Meter, MeterChange, MeterSymbol, WrittenMeter, detect_clef_changes, detect_clefs, detect_keys, detect_meter,
     detect_meter_changes, written_meter,
 };
+use crate::small_rests::rests_of_small_voices;
 use crate::staff::Staff;
 use crate::symbols::{CleanStaff, clean_staves};
 use crate::systems::{System, complete_barlines, detect_systems, staff_of_mark, unify_barlines};
@@ -495,6 +496,16 @@ impl Recognizer {
         known.accidentals = assign_accidentals(&mut heads, signs, views);
         known.accidentals.extend(key_signs.iter().copied());
         known.accidentals.extend(new_keys.iter().copied());
+        if !old {
+            let mut small = rests_of_small_voices(views, &heads, &known);
+            small.retain(|r| {
+                let reach = staves[r.staff].spacing_at(r.x);
+                !corrections::is_removed(&by_hand.rests, (r.x, r.y), reach)
+            });
+            let is_rest = |d: &Dynamic| d.mark == BREATH && small.iter().any(|r| r.contains(d.x, d.y));
+            known.dynamics.retain(|d| !is_rest(d));
+            known.rests.extend(small);
+        }
         detect_durations(views, &mut known, &mut heads);
         cross_staves(views, &mut systems, !by_hand.joints.is_empty(), &mut known, &mut heads);
         mark_brackets(views, &mut heads);
