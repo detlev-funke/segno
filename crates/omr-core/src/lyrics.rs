@@ -9,7 +9,9 @@ use crate::curves::{Curve, CurveKind};
 use crate::dynamics::Dynamic;
 use crate::heads::{Known, NoteHead, StemDirection};
 use crate::letters::{Font, Hit, Line, X_HEIGHT};
-use crate::reading::{Again, is_known, is_word, name_strokes, read_rows, split_words, typical, whole_w};
+use crate::reading::{
+    Again, Print, is_known, is_word, name_strokes, read_prose_rows, read_rows, split_words, typical, whole_w,
+};
 use crate::staff::LINES;
 use crate::symbols::{CleanStaff, coverage};
 use crate::systems::System;
@@ -97,14 +99,31 @@ impl Strip {
         if end <= top + s {
             return None;
         }
-        let (width, height) = (g.image.width() as usize, (end - top) as usize);
-        let image = g.part(level, top, height);
+        let height = (end - top) as usize;
+        Some(Strip::of_image(
+            &g.part(level, top, height),
+            staff,
+            (top, s),
+            taken,
+            highest,
+        ))
+    }
+
+    /// Strip that is straight already. `s`: about the height of the small letters.
+    pub(crate) fn of_image(
+        image: &GrayImage,
+        staff: usize,
+        (top, s): (f32, f32),
+        taken: &[[f32; 4]],
+        highest: f32,
+    ) -> Strip {
+        let (width, height) = (image.width() as usize, image.height() as usize);
         let mut out = Strip {
             staff,
             top,
             width,
             height,
-            ink: coverage(&image, s),
+            ink: coverage(image, s),
             owner: vec![0; width * height],
             pieces: Vec::new(),
             covered: Vec::new(),
@@ -112,7 +131,7 @@ impl Strip {
             cut: Vec::new(),
         };
         out.find_pieces(s, taken, highest);
-        Some(out)
+        out
     }
 
     /// Collects connected ink that can be letters, and erases everything else.
@@ -1206,6 +1225,66 @@ pub(crate) fn read_text(
         lines.push(l);
     }
     Text { x_height: x, lines }
+}
+
+/// Reads lines of text that is not sung, one in each strip in `which`, where the small letters are up to `x` high above the
+/// `baseline`. The result has one row for each strip with text. `print`: see [`read_prose_rows`]
+pub(crate) fn read_lines(
+    strips: &[Strip],
+    which: &[usize],
+    (baseline, x): (f32, f32),
+    print: &mut Option<Print>,
+) -> Vec<Row> {
+    let row = |&strip: &usize| {
+        let s = &strips[strip];
+        let gap = prose_gap(&on_line(s, baseline, x, None), x);
+        Row {
+            strip,
+            baseline,
+            own: None,
+            chunks: chunks(s, (baseline, None), x, gap, &[], x),
+        }
+    };
+    let mut rows: Vec<Row> = which.iter().map(row).collect();
+    rows.retain(|r| !r.chunks.is_empty());
+    if rows.is_empty() {
+        return rows;
+    }
+    read_prose_rows(strips, &mut rows, x, print);
+    for r in &mut rows {
+        for c in &mut r.chunks {
+            c.add_apostrophe(&strips[r.strip], r.baseline, x, |t| {
+                is_known(&t.replace('’', "'").to_lowercase())
+            });
+        }
+    }
+    let first: Vec<char> = rows.iter().flat_map(|r| &r.chunks).filter_map(|c| c.around.0).collect();
+    for c in rows.iter_mut().flat_map(|r| &mut r.chunks) {
+        c.add_mark();
+        c.add_around(&first);
+    }
+    rows
+}
+
+/// The smallest gap between the words of a single line, in x-heights. Narrow type has narrow gaps as well, but then the
+/// letters nearly touch each other.
+fn prose_gap(line: &[Piece], x: f32) -> f32 {
+    const USUAL: f32 = 0.3;
+    /// Price of a gap that is larger or smaller by one x-height, compared with a share of all gaps.
+    const PRICE: f32 = 1.0;
+    const NEAR: f32 = 0.05;
+    let mut gaps: Vec<f32> = Vec::new();
+    let mut end = None;
+    for p in line {
+        gaps.extend(end.map(|e: usize| (p.x0 as f32 - e as f32) / x));
+        end = end.max(Some(p.x1));
+    }
+    let price = |gap: f32| {
+        let near: f32 = gaps.iter().map(|g| (1.0 - (g - gap).abs() / NEAR).max(0.0)).sum();
+        near / gaps.len().max(1) as f32 + PRICE * (gap - USUAL).abs()
+    };
+    let all = (0..=13).map(|i| 0.14 + 0.02 * i as f32);
+    all.min_by(|a, b| price(*a).total_cmp(&price(*b))).unwrap_or(USUAL)
 }
 
 /// How many of the first words are only the number of the verse or several ones, as in "1.-3.". `places`: their notes.

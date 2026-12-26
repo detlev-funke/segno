@@ -1,12 +1,12 @@
 // Draws the letters of some free book fonts (SIL Open Font License) as small gray images for the recognition of lyrics
 // and chord symbols.
-// Usage: node letters.mjs   (writes letters.bin and chord_letters.bin in crates/omr-core/src)
+// Usage: node letters.mjs   (writes letters.bin, mark_letters.bin and chord_letters.bin in crates/omr-core/src)
 //
 // Format: x-height in pixels and number of fonts, one byte each. Then for each letter: font, height of the top edge
 // above the baseline (signed), width, height, code point (2 bytes, little endian) and the pixels from top left to bottom
 // right with 4 bits each, 0 = paper, 15 = ink, the first one in the lower half of a byte.
 //
-// The licence of the fonts applies to both files as well, see letters.LICENSE next to them. The fonts are only needed to
+// The licence of the fonts applies to all three files as well, see letters.LICENSE next to them. The fonts are only needed to
 // write them again: npm install --no-save $(node letters.mjs --fonts)
 import { writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -36,6 +36,8 @@ const CHORD_FONTS = [
   ['eb-garamond', '400Regular/EBGaramond_400Regular', 'EB Garamond'],
 ];
 const LETTERS = 'abcdefghijklmnopqrstuvwxyzäöüßABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÜéèàçñ0123456789.,;:!?’()„“”';
+/** Only in texts that are not sung */
+const MARKS = '–-&/©+*';
 /** Sharps and flats come from the music font, see glyphs.mjs. */
 const CHORD_LETTERS = 'ABCDEFGHabcdefghijmsuM0123456789()/#+°ø';
 
@@ -48,7 +50,7 @@ const FINE = 4; // subpixels per pixel
 const SIZE = 80 * FINE;
 /** Coverage of a letter in fine pixels; the baseline is at 50 * FINE, the origin at 20 * FINE. */
 function draw([dir, file, family], letter, fontSize) {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}"><text x="${20 * FINE}" y="${50 * FINE}" font-family="${family}" font-weight="${file.includes('700') ? 700 : 400}" font-style="${file.includes('Italic') ? 'italic' : 'normal'}" font-size="${fontSize}">${letter}</text></svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}"><text x="${20 * FINE}" y="${50 * FINE}" font-family="${family}" font-weight="${file.includes('700') ? 700 : 400}" font-style="${file.includes('Italic') ? 'italic' : 'normal'}" font-size="${fontSize}">${letter.replace('&', '&amp;')}</text></svg>`;
   const font = { fontFiles: [join(HERE, `node_modules/@expo-google-fonts/${dir}/${file}.ttf`)], loadSystemFonts: false };
   const { pixels } = new Resvg(svg, { background: 'white', font }).render();
   const at = (x, y) => 1 - pixels[4 * (y * SIZE + x)] / 255;
@@ -92,5 +94,6 @@ function write(name, fonts, letters, figures = {}) {
 }
 
 write('letters.bin', FONTS, LETTERS);
+write('mark_letters.bin', FONTS, MARKS);
 // The figures of Gelasio reach above and below the others, which is unusual for chord symbols.
 write('chord_letters.bin', CHORD_FONTS, CHORD_LETTERS, { Gelasio: CHORD_FONTS[0] });

@@ -288,6 +288,11 @@ impl Recognizer {
         }
     }
 
+    /// The page with even paper and ink, as the text is read from it
+    pub fn level(&self) -> &GrayImage {
+        &self.level
+    }
+
     pub fn run(&mut self, by_hand: &Corrections) -> Page {
         if self.changes != by_hand.staves {
             self.staves = self.detected.clone();

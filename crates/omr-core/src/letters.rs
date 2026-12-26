@@ -1,6 +1,7 @@
 //! Reads printed text without ML: a line is explained as a row of letter shapes from free book fonts, so that as little
 //! ink as possible remains unexplained. The shapes adapt to the letters of the page.
 
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 /// Shape of a letter: gray image of its ink, 0..1.
@@ -111,6 +112,14 @@ pub const X_HEIGHT: f32 = 12.0;
 pub fn fonts() -> Vec<Vec<Letter>> {
     // Written by tools/testdata/letters.mjs, which describes the format.
     decode(include_bytes!("letters.bin"))
+}
+
+/// The same with characters that only occur in texts that are not sung.
+pub(crate) fn prose_fonts() -> Vec<Vec<Letter>> {
+    let mut out = fonts();
+    let marks = decode(include_bytes!("mark_letters.bin"));
+    out.iter_mut().zip(marks).for_each(|(own, marks)| own.extend(marks));
+    out
 }
 
 /// The same for chord symbols, with other fonts and characters.
@@ -269,12 +278,15 @@ impl Language {
     }
 
     /// How unusual a letter is after another one; it has to explain so much more ink.
-    fn price(&self, before: Option<(char, usize)>, c: Option<(char, usize)>) -> f32 {
+    fn price(&self, before: Option<(char, usize)>, c: Option<(char, usize)>, prose: bool) -> f32 {
         const PRICE: f32 = 0.2;
         const WEIGHT: f32 = 1.3;
         let n = CLASSES.chars().count();
         let pair = (before.map_or(0, |b| b.1), c.map_or(0, |c| c.1));
         let (before, c) = (before.map(|b| b.0), c.map(|c| c.0));
+        if prose && let Some(price) = c.and_then(|c| price_in_prose(before, c)) {
+            return PRICE * price;
+        }
         let first = before.is_none_or(|b| !b.is_alphanumeric());
         let inside = before.is_some_and(|b| !b.is_alphabetic() && !"’'(„“".contains(b));
         let extra = match c {
@@ -298,6 +310,27 @@ impl Language {
             self.costs[pair.0 * n + pair.1]
         };
         PRICE * (extra + WEIGHT * cost)
+    }
+}
+
+/// Price of a letter after another one in texts that are not sung, for pairs that are unusual in lyrics: years, names in
+/// capitals and abbreviations
+fn price_in_prose(before: Option<char>, c: char) -> Option<f32> {
+    let joins = |c: char| "–-/&+".contains(c);
+    let Some(before) = before else {
+        return c.is_ascii_digit().then_some(4.0);
+    };
+    match (before, c) {
+        ('0'..='9', '0'..='9') => Some(3.0),
+        ('(' | '©' | '+', '0'..='9') => Some(4.0),
+        (b, '0'..='9') if joins(b) => Some(4.0),
+        (b, c) if b.is_uppercase() && c.is_uppercase() => Some(6.0),
+        (b, c) if (joins(b) || b == '(') && c.is_alphabetic() => Some(5.0),
+        ('.', c) if c.is_uppercase() => Some(9.0),
+        (':', c) if c.is_alphabetic() => Some(8.0),
+        (b, c) if b.is_alphanumeric() && (joins(c) || c == ')') => Some(6.0),
+        ('.' | '!' | '?', ')') => Some(6.0),
+        _ => None,
     }
 }
 
@@ -429,7 +462,10 @@ impl Font {
         let shared = Font::shared(&letters);
         let language = Language::known();
         let known: Vec<(char, usize)> = letters.iter().map(|l| (l.char, class(l.char))).collect();
-        let price = |a: Option<usize>, b: Option<usize>| language.price(a.map(|a| known[a]), b.map(|b| known[b]));
+        // Only the letters for such texts have them.
+        let prose = letters.iter().any(|l| l.char == '©');
+        let price =
+            |a: Option<usize>, b: Option<usize>| language.price(a.map(|a| known[a]), b.map(|b| known[b]), prose);
         let all = 0..letters.len();
         Font {
             shared,
@@ -1695,6 +1731,9 @@ const SYLLABLES: [&str; 2] = [include_str!("syllables.txt"), include_str!("words
 /// Less common words. The frequencies of letters do not count them, because each one occurs only once.
 const VOCABULARY: &str = include_str!("vocabulary.txt");
 
+/// Words of texts that are not sung: those of credits, and the most frequent ones of old books
+const PROSE: [&str; 2] = [include_str!("credits.txt"), include_str!("prose.txt")];
+
 /// A syllable that is known, and where from
 pub struct KnownSyllable {
     pub text: &'static str,
@@ -1723,6 +1762,33 @@ fn lines(list: &'static str) -> impl Iterator<Item = (u8, &'static str)> {
         let (names, words) = line.split_once(": ")?;
         Some((names.split(' ').map(bit).sum(), words))
     })
+}
+
+/// Whole words for texts that are not sung, with their languages. The second value tells whether they are common.
+pub fn known_words() -> impl Iterator<Item = (String, bool, u8)> {
+    let lists = SYLLABLES.iter().map(|t| (*t, true)).chain([(VOCABULARY, false)]);
+    let split = lists.flat_map(|(t, common)| lines(t).map(move |(languages, line)| (languages, line, common)));
+    // The first line of each language has the common ones.
+    let whole = PROSE.iter().enumerate().flat_map(|(list, t)| {
+        let mut seen = 0;
+        lines(t).map(move |(languages, line)| {
+            let common = list == 0 || seen & languages == 0;
+            seen |= languages;
+            (languages, line, common)
+        })
+    });
+    split.chain(whole).flat_map(|(languages, line, common)| {
+        let words = line.split(|c: char| !(c.is_alphabetic() || c == '\'' || c == '-'));
+        let words = words.map(|w| w.replace('-', ""));
+        words.filter(|w| !w.is_empty()).map(move |w| (w, common, languages))
+    })
+}
+
+/// Is it a word or a year of a text that is not sung? With or without a capital.
+pub fn is_prose_word(text: &str) -> bool {
+    static WORDS: LazyLock<HashSet<String>> = LazyLock::new(|| known_words().map(|w| w.0.to_lowercase()).collect());
+    let year = text.len() == 4 && text.parse().is_ok_and(|n: u32| (1400..2100).contains(&n));
+    year || WORDS.contains(&text.replace('’', "'").to_lowercase())
 }
 
 /// The syllables of songs and common words, and then those of less common ones.

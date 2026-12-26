@@ -4,17 +4,18 @@
 
 use crate::letters::{
     Fits, Font, HALO, Hit, LANGUAGES, Letter, Line, Shapes, Texts, X_HEIGHT, choose_capitals, explained, fonts,
-    known_syllables, mark_behind, printed, read, read_as, read_far, read_level, rise, similar, stretched,
-    with_narrow_capitals,
+    known_syllables, known_words, mark_behind, printed, prose_fonts, read, read_as, read_far, read_level, rise,
+    similar, stretched, with_narrow_capitals,
 };
 use crate::lyrics::{Chunk, Piece, Row, Strip, Sung, is_vowel, take_brackets};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, LazyLock};
 
 /// Paper beside a chunk, in x-heights.
 const MARGIN: f32 = 0.35;
 
 /// How the letters are printed: number of the font, width, edge and thickness, see [`printed`], and x-height
-type Print = (usize, f32, f32, f32, f32);
+pub(crate) type Print = (usize, f32, f32, f32, f32);
 
 /// Reads all chunks: first finds the font, then learns the shapes of the letters from the page. `x` is the x-height,
 /// `sung` the notes of each staff with the staff spacing.
@@ -95,6 +96,51 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut Vec<Row>, x: f32, system: &
     }
     let (f, width, _, _, x) = now;
     read_italics(strips, rows, x, system, &all, (f, width), &known);
+}
+
+/// Reads text that is not sung, in lines that are printed alike. `print`: how, if it is known from another size `x` of the
+/// small letters
+pub(crate) fn read_prose_rows(strips: &[Strip], rows: &mut Vec<Row>, x: f32, print: &mut Option<Print>) {
+    /// Less of the ink is explained in pictures.
+    const PICTURE: f32 = 0.3;
+    static FONTS: LazyLock<Vec<Vec<Letter>>> = LazyLock::new(prose_fonts);
+    let all = &*FONTS;
+    let known = Known::prose();
+    let system: Vec<usize> = (0..strips.len()).collect();
+    let (first, other) = match *print {
+        Some((f, width, edge, bold, _)) => ((f, width, edge, bold, x), None),
+        None => find_print(strips, rows, x, all, false),
+    };
+    let mut best: Option<(f32, Print, Vec<Row>)> = None;
+    for now in [Some(first), other].into_iter().flatten() {
+        let (f, width, edge, bold, x) = now;
+        let mut read = rows.clone();
+        let shapes = Shapes::new(all, f, |l| printed(&stretched(l, width), edge, bold));
+        let mut level = printed(&stretched(&all[f], width), edge, bold);
+        level.retain(is_small);
+        let level = Font::new(level);
+        for r in &mut read {
+            let lines: Vec<Line> = r.chunks.iter().map(|c| cut(&strips[r.strip], r, c, x)).collect();
+            r.chunks.iter_mut().zip(lines).for_each(|(c, line)| c.line = line);
+        }
+        learn(strips, &mut read, x, &system, (shapes, &level), &known, None);
+        let words = || read.iter().flat_map(|r| &r.chunks);
+        let letters = |c: &Chunk| c.text.chars().count() as f32;
+        let explained = words().map(|c| c.gain).sum::<f32>() / words().map(|c| c.line.energy()).sum::<f32>().max(1.0);
+        let sure = words().filter(|c| known.contains(&c.text)).map(letters).sum::<f32>();
+        let worth = explained + 0.25 * sure / words().map(letters).sum::<f32>().max(1.0);
+        if best.as_ref().is_none_or(|b| worth > b.0) {
+            best = Some((worth, now, read));
+        }
+        if explained < PICTURE {
+            break;
+        }
+    }
+    if let Some((_, now, read)) = best {
+        *rows = read;
+        *print = Some(now);
+        read_italics(strips, rows, x, &system, all, (now.0, now.1), &known);
+    }
 }
 
 /// The lines most of whose words are explained much worse than those of the others
@@ -612,9 +658,9 @@ pub(crate) fn is_word(text: &str) -> bool {
 /// Syllables that occur in many songs are more likely than others.
 #[derive(Clone)]
 struct Known {
-    all: BTreeMap<String, Kind>,
+    all: Arc<BTreeMap<String, Kind>>,
     /// Which syllables follow one another within a word, in small letters
-    pairs: HashSet<(String, String)>,
+    pairs: Arc<HashSet<(String, String)>>,
     /// Words of the page that are likely to come again, see [`read_italics`]
     echo: HashSet<String>,
     /// The languages of the page, see [`LANGUAGES`]; 0 if not known yet
@@ -634,6 +680,17 @@ struct Kind {
     /// Words begin with it, and not only nouns that lack their capital.
     usual: bool,
 }
+
+/// Longer than its parts, it is rarely read by mistake.
+const COMPOUND: Kind = Kind {
+    common: false,
+    word: true,
+    last: true,
+    ends: false,
+    part: false,
+    languages: 1,
+    usual: true,
+};
 
 const MARKS: &str = ",.!;:?";
 /// An apostrophe can stand for them.
@@ -662,6 +719,11 @@ impl Known {
     const MARKS: f32 = 0.8;
 
     fn new() -> Known {
+        static KNOWN: LazyLock<Known> = LazyLock::new(Known::of_syllables);
+        KNOWN.clone()
+    }
+
+    fn of_syllables() -> Known {
         let mut all: BTreeMap<String, Kind> = BTreeMap::new();
         for s in known_syllables() {
             let t = s.text.replace('\'', "’");
@@ -691,8 +753,42 @@ impl Known {
             .collect();
         pairs.extend(short.into_iter().filter(|p| p.1.chars().count() > 2));
         Known {
-            all,
-            pairs,
+            all: Arc::new(all),
+            pairs: Arc::new(pairs),
+            echo: HashSet::new(),
+            page: 0,
+        }
+    }
+
+    /// Whole words and the numbers of verses
+    fn prose() -> Known {
+        static KNOWN: LazyLock<Known> = LazyLock::new(Known::of_words);
+        KNOWN.clone()
+    }
+
+    fn of_words() -> Known {
+        let mut all: BTreeMap<String, Kind> = BTreeMap::new();
+        let mut add = |text: String, common: bool, languages: u8, usual: bool| {
+            let kind = all.entry(text).or_default();
+            kind.languages |= languages;
+            kind.usual |= usual;
+            kind.common |= common;
+            (kind.word, kind.last) = (true, true);
+        };
+        for (word, common, languages) in known_words() {
+            let word = word.replace('\'', "’");
+            let mut chars = word.chars();
+            let first = chars.next().filter(|c| c.is_lowercase());
+            let capital = first.map(|c| c.to_uppercase().chain(chars).collect());
+            add(word, common, languages, true);
+            capital.into_iter().for_each(|w| add(w, common, languages, true));
+        }
+        for number in 1..=30 {
+            add(number.to_string(), true, u8::MAX, true);
+        }
+        Known {
+            all: Arc::new(all),
+            pairs: Arc::default(),
             echo: HashSet::new(),
             page: 0,
         }
@@ -722,8 +818,57 @@ impl Known {
         self.all.contains_key(text.trim_end_matches(|c| MARKS.contains(c)))
     }
 
+    /// Does it only have whole words?
+    fn is_prose(&self) -> bool {
+        self.pairs.is_empty()
+    }
+
+    /// The same for words with brackets, dashes or numbers
+    fn bonus_with_signs(&self, text: &str) -> f32 {
+        let mut parts = text
+            .split(|c: char| "()–-/&+*©„“”".contains(c))
+            .map(|t| t.trim_end_matches(|c| MARKS.contains(c)))
+            .filter(|t| !t.is_empty())
+            .map(|t| match t.parse::<u32>() {
+                // Years are more likely than other numbers.
+                Ok(1400..=2099) if t.len() == 4 => Known::BONUS,
+                Ok(n) if t == n.to_string() => Known::PART,
+                Ok(_) => 0.0,
+                Err(_) if t.contains(|c: char| c.is_ascii_digit()) => -Known::IMPOSSIBLE,
+                Err(_) => self.bonus(t, (false, false)),
+            });
+        let first = parts.next().unwrap_or(0.0);
+        parts.fold(first, f32::min)
+    }
+
+    /// Two known words of German in one, as in "Weihnachtslied"
+    fn is_compound(&self, word: &str) -> bool {
+        const MIN: usize = 4;
+        let count = word.chars().count();
+        if !self.is_prose() || count < 2 * MIN || !word.starts_with(char::is_uppercase) {
+            return false;
+        }
+        let known = |t: &str| self.all.get(t).is_some_and(|k| k.languages & 1 != 0);
+        let ends: Vec<usize> = word.char_indices().map(|(i, _)| i).collect();
+        (MIN..=count - MIN).any(|i| {
+            let (first, second) = word.split_at(ends[i]);
+            let mut chars = second.chars();
+            let capital: String = chars
+                .next()
+                .into_iter()
+                .flat_map(char::to_uppercase)
+                .chain(chars)
+                .collect();
+            let joint = || first.strip_suffix('s').is_some_and(known);
+            known(&capital) && (known(first) || joint())
+        })
+    }
+
     /// `part`: it has a hyphen, so that it is no word of its own. `last`: it ends a longer word.
     fn bonus(&self, text: &str, (part, last): (bool, bool)) -> f32 {
+        if !text.chars().all(|c| c.is_alphabetic() || MARKS.contains(c) || c == '’') && self.is_prose() {
+            return self.bonus_with_signs(text);
+        }
         // An apostrophe can stand for a letter, as in “list’ning” and “ev’ry”.
         let word = text.trim_end_matches(|c| MARKS.contains(c));
         let mark = match text.len() - word.len() {
@@ -736,7 +881,8 @@ impl Known {
             let mut kinds = whole.chain([rest.to_string()]).filter_map(|t| self.all.get(&t));
             kinds.find(|k| k.part)
         };
-        let kind = self.all.get(word).or_else(shortened);
+        let compound = || self.is_compound(word).then_some(&COMPOUND);
+        let kind = self.all.get(word).or_else(shortened).or_else(compound);
         // Such a word begins with no "l".
         let capital = word.len() > 1 && word.starts_with('I') && kind.is_some_and(|k| k.common);
         let more = mark + if capital { Known::CAPITAL } else { 0.0 };
@@ -1271,7 +1417,7 @@ fn readings(
     // The punctuation that was read can follow all known texts.
     let end = c.hits.last().map(|h| h.letter);
     let end = end.filter(|&l| MARKS.contains(font.letters[l].char));
-    if last_round || !known.contains(&c.text) {
+    if last_round && !known.is_prose() || !known.contains(&c.text) {
         let all = read_as(&c.line, font, fits, texts, end, KNOWN, least);
         found.extend(all.into_iter().map(|r| r.1));
     }

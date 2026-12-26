@@ -1,0 +1,828 @@
+//! Text that is not sung: titles, names, further verses and the imprint. The lines are found on the whole page beside the
+//! staves, straightened, and read like the lyrics, see [`crate::reading`].
+
+use crate::dewarp::sample;
+use crate::letters::is_prose_word;
+use crate::lyrics::{Chunk, Row, Strip, darken, read_lines};
+use crate::reading::Print;
+use crate::recognize::Page;
+use crate::staff::Staff;
+use image::{GrayImage, Luma};
+use serde::{Deserialize, Serialize};
+
+/// What a line of text is about
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextKind {
+    Title,
+    Subtitle,
+    Composer,
+    Lyricist,
+    Arranger,
+    Rights,
+    /// Line of a verse that is printed as a text
+    Verse,
+    #[default]
+    Other,
+}
+
+/// Line of text, with the center and half the size of its box on the page
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TextLine {
+    pub text: String,
+    pub kind: TextKind,
+    /// Number of the verse, if it is known
+    pub verse: Option<u32>,
+    pub x: f32,
+    pub y: f32,
+    pub half_width: f32,
+    /// Half the height of a capital
+    pub half_height: f32,
+    /// Confidence, 0..1, from the share of the ink that the letters explain
+    pub score: f32,
+}
+
+impl TextLine {
+    /// Share of the letters in known words
+    fn known(&self) -> f32 {
+        let words = self.text.split(|c: char| !(c.is_alphanumeric() || c == '’'));
+        let (mut known, mut all) = (0, 0);
+        for w in words {
+            let count = w.chars().count();
+            all += count;
+            known += if count > 1 && is_prose_word(w) { count } else { 0 };
+        }
+        known as f32 / all.max(1) as f32
+    }
+
+    fn letters(&self) -> usize {
+        self.text.chars().filter(|c| c.is_alphanumeric()).count()
+    }
+
+    /// Is it certain that this is text, and no part of a picture or a sign?
+    fn is_text(&self) -> bool {
+        let known = self.known();
+        match self.letters() {
+            0..2 => false,
+            2..6 => self.score > 0.6 && known > 0.5,
+            _ => self.score > 0.45 && self.score + 0.25 * known > 0.58,
+        }
+    }
+
+    /// Which of two readings is better? Known words are hardly read by mistake.
+    fn worth(&self) -> f32 {
+        self.score + 0.25 * self.known()
+    }
+}
+
+/// Connected ink that can be a letter: left, top, right and bottom edge
+#[derive(Clone, Copy, Debug)]
+struct Blob {
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+}
+
+impl Blob {
+    fn height(&self) -> f32 {
+        self.y1 - self.y0
+    }
+
+    fn middle(&self) -> f32 {
+        (self.x0 + self.x1) / 2.0
+    }
+}
+
+/// Letters side by side, with the height of the small ones and the baseline as a parabola
+struct Found {
+    blobs: Vec<Blob>,
+    x: f32,
+    line: [f32; 3],
+}
+
+impl Found {
+    fn y_at(&self, x: f32) -> f32 {
+        let d = x - self.blobs[0].x0;
+        self.line[0] + d * (self.line[1] + d * self.line[2])
+    }
+
+    fn ends(&self) -> (f32, f32) {
+        let right = self.blobs.iter().map(|b| b.x1).fold(0.0, f32::max);
+        (self.blobs[0].x0, right)
+    }
+}
+
+const DARK: u8 = 140;
+
+/// Connected ink outside the staves and the known symbols
+fn blobs(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]], s: f32) -> Vec<Blob> {
+    let (w, h) = (level.width() as usize, level.height() as usize);
+    let raw = level.as_raw();
+    let mut seen = vec![false; w * h];
+    let mut out = Vec::new();
+    for start in 0..w * h {
+        if seen[start] || raw[start] >= DARK {
+            continue;
+        }
+        seen[start] = true;
+        let mut area = vec![start];
+        let (mut next, mut hidden) = (0, 0);
+        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+        while next < area.len() {
+            let (x, y) = (area[next] % w, area[next] / w);
+            next += 1;
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+            for v in y.saturating_sub(1)..(y + 2).min(h) {
+                for u in x.saturating_sub(1)..(x + 2).min(w) {
+                    let j = v * w + u;
+                    if !seen[j] && raw[j] < DARK {
+                        seen[j] = true;
+                        area.push(j);
+                    }
+                }
+            }
+        }
+        let b = Blob {
+            x0: x0 as f32,
+            y0: y0 as f32,
+            x1: x1 as f32,
+            y1: y1 as f32,
+        };
+        let height = b.height();
+        if !(0.4 * s..7.0 * s).contains(&height) || b.x1 - b.x0 > 8.0 * height {
+            continue;
+        }
+        for &i in &area {
+            let (x, y) = ((i % w) as f32, (i / w) as f32);
+            hidden += usize::from(
+                known
+                    .iter()
+                    .any(|k| (k[0]..k[2]).contains(&x) && (k[1]..k[3]).contains(&y)),
+            );
+        }
+        let (x, y) = (b.middle(), (b.y0 + b.y1) / 2.0);
+        let in_staff = staves.iter().any(|staff| {
+            let margin = 0.4 * staff.spacing_at(x);
+            (staff.x0 - margin..staff.x1 + margin).contains(&x)
+                && (staff.y_at(-2.0, x) - margin..staff.y_at(2.0, x) + margin).contains(&y)
+        });
+        if 2 * hidden < area.len() && !in_staff {
+            out.push(b);
+        }
+    }
+    out
+}
+
+/// Boxes of the symbols that were recognized
+pub fn known(page: &Page) -> Vec<[f32; 4]> {
+    let around = |x: f32, y: f32, w: f32, h: f32| [x - w, y - h, x + w, y + h];
+    let s = |i: usize, x: f32| page.staves[i].spacing_at(x);
+    let mut out: Vec<[f32; 4]> = Vec::new();
+    for h in &page.heads {
+        let s = s(h.staff, h.x);
+        out.push(around(h.x, h.y, 0.8 * s, 0.6 * s));
+        if let Some((x, y)) = h.stem_end {
+            out.push([x.min(h.x) - 0.3 * s, y.min(h.y), x.max(h.x) + 0.3 * s, y.max(h.y)]);
+        }
+    }
+    out.extend(
+        page.dynamics
+            .iter()
+            .map(|d| around(d.x, d.y, d.half_width, d.half_height)),
+    );
+    out.extend(
+        page.directions
+            .iter()
+            .map(|d| around(d.x, d.y, d.half_width, d.half_height)),
+    );
+    out.extend(
+        page.chords
+            .iter()
+            .map(|c| around(c.x, c.y, c.half_width, c.half_height)),
+    );
+    out.extend(page.rests.iter().map(|c| around(c.x, c.y, c.half_width, c.half_height)));
+    out.extend(
+        page.articulations
+            .iter()
+            .map(|c| around(c.x, c.y, c.half_width, c.half_height)),
+    );
+    let accidentals = page.accidentals.iter();
+    out.extend(accidentals.map(|a| [a.x - a.half_width, a.y - a.above, a.x + a.half_width, a.y + a.below]));
+    let sung = page.lyrics.iter().filter(|l| !l.added);
+    out.extend(sung.map(|l| around(l.x, l.y, l.half_width + 0.3 * l.half_height, 1.5 * l.half_height)));
+    out
+}
+
+/// Joins letters that stand side by side.
+fn rows_of(mut blobs: Vec<Blob>) -> Vec<Vec<Blob>> {
+    const GAP: f32 = 1.3;
+    const MAX_RATIO: f32 = 2.7;
+    blobs.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    let highest = blobs.iter().map(Blob::height).fold(0.0, f32::max);
+    let mut group: Vec<usize> = (0..blobs.len()).collect();
+    fn root(group: &mut [usize], mut i: usize) -> usize {
+        while group[i] != i {
+            group[i] = group[group[i]];
+            i = group[i];
+        }
+        i
+    }
+    for i in 0..blobs.len() {
+        let a = blobs[i];
+        for k in i + 1..blobs.len() {
+            let b = blobs[k];
+            if b.x0 - a.x1 > GAP * highest {
+                break;
+            }
+            let (low, high) = (a.height().min(b.height()), a.height().max(b.height()));
+            let overlap = a.y1.min(b.y1) - a.y0.max(b.y0);
+            if b.x0 - a.x1 < GAP * high
+                && overlap > 0.5 * low
+                && high < MAX_RATIO * low
+                && (a.y1 - b.y1).abs() < 0.6 * high
+            {
+                let (p, q) = (root(&mut group, i), root(&mut group, k));
+                group[p.max(q)] = p.min(q);
+            }
+        }
+    }
+    let mut out: Vec<Vec<Blob>> = vec![Vec::new(); blobs.len()];
+    for i in 0..blobs.len() {
+        out[root(&mut group, i)].push(blobs[i]);
+    }
+    out.retain(|r| r.len() > 1);
+    out
+}
+
+/// Most frequent height: that of the small letters, or of the capitals if there are only such
+fn x_height(blobs: &[Blob]) -> f32 {
+    let near = |h: f32| {
+        let one = |b: &Blob| (1.0 - ((b.height() - h) / (0.09 * h)).powi(2)).max(0.0);
+        blobs.iter().map(one).sum::<f32>()
+    };
+    let all = blobs.iter().map(Blob::height);
+    let most = all.max_by(|a, b| near(*a).total_cmp(&near(*b))).unwrap_or(1.0);
+    let ratios = (0..14).map(|i| 1.3 + 0.03 * i as f32);
+    let ratio = ratios.max_by(|&a, &b| near(most / a).total_cmp(&near(most / b)));
+    let small = ratio.filter(|r| near(most / r) >= 0.35 * near(most));
+    small.map_or(most, |r| most / r)
+}
+
+/// Baseline through the letters that stand on it, with a slight curve if there are many of them
+fn baseline(blobs: &[Blob], x: f32) -> [f32; 3] {
+    let from = blobs[0].x0;
+    let mut points: Vec<(f32, f32)> = blobs
+        .iter()
+        .filter(|b| b.height() > 0.75 * x)
+        .map(|b| (b.middle() - from, b.y1))
+        .collect();
+    let median = |mut v: Vec<f32>| {
+        v.sort_by(f32::total_cmp);
+        v.get(v.len() / 2).copied().unwrap_or(0.0)
+    };
+    let mut slopes = Vec::new();
+    for (i, a) in points.iter().enumerate() {
+        let far = points[i + 1..].iter().filter(|b| b.0 - a.0 > 3.0 * x);
+        slopes.extend(far.map(|b| (b.1 - a.1) / (b.0 - a.0)));
+    }
+    let slope = median(slopes).clamp(-0.2, 0.2);
+    let at = median(points.iter().map(|p| p.1 - slope * p.0).collect());
+    points.retain(|p| (p.1 - slope * p.0 - at).abs() < 0.22 * x);
+    let length = points.last().map_or(0.0, |p| p.0);
+    if points.len() < 12 || length < 15.0 * x {
+        return [at, slope, 0.0];
+    }
+    // Least squares of the rest
+    let n = points.len() as f32;
+    let (mut m, mut v) = ([[0.0f32; 3]; 3], [0.0f32; 3]);
+    for p in &points {
+        let t = p.0 / length;
+        let powers = [1.0, t, t * t];
+        let rest = p.1 - slope * p.0 - at;
+        for i in 0..3 {
+            v[i] += powers[i] * rest / n;
+            (0..3).for_each(|k| m[i][k] += powers[i] * powers[k] / n);
+        }
+    }
+    let Some(c) = solve(m, v) else {
+        return [at, slope, 0.0];
+    };
+    [at + c[0], slope + c[1] / length, c[2] / (length * length)]
+}
+
+fn solve(mut m: [[f32; 3]; 3], mut v: [f32; 3]) -> Option<[f32; 3]> {
+    for i in 0..3 {
+        let p = (i..3).max_by(|&a, &b| m[a][i].abs().total_cmp(&m[b][i].abs()))?;
+        if m[p][i].abs() < 1e-5 {
+            return None;
+        }
+        m.swap(i, p);
+        v.swap(i, p);
+        for k in i + 1..3 {
+            let f = m[k][i] / m[i][i];
+            (i..3).for_each(|c| m[k][c] -= f * m[i][c]);
+            v[k] -= f * v[i];
+        }
+    }
+    let mut out = [0.0; 3];
+    for i in (0..3).rev() {
+        let sum: f32 = (i + 1..3).map(|c| m[i][c] * out[c]).sum();
+        out[i] = (v[i] - sum) / m[i][i];
+    }
+    Some(out)
+}
+
+/// Height of the small letters in the straightened lines, and the row of their baseline
+const X: f32 = 16.0;
+const ABOVE: f32 = 2.7;
+const BELOW: f32 = 1.3;
+const BESIDE: f32 = 2.0;
+
+/// The paper of a line, straight and with letters of the usual size
+fn straight(level: &GrayImage, f: &Found) -> GrayImage {
+    let k = f.x / X;
+    let (x0, x1) = f.ends();
+    let width = ((x1 - x0) / k + 2.0 * BESIDE * X) as u32;
+    let parts = (k.ceil() as i32).max(1);
+    GrayImage::from_fn(width, ((ABOVE + BELOW) * X) as u32, |u, v| {
+        let mut sum = 0.0;
+        for a in 0..parts {
+            let px = x0 + (u as f32 + (a as f32 + 0.5) / parts as f32 - BESIDE * X) * k;
+            let base = f.y_at(px);
+            for b in 0..parts {
+                let py = base + (v as f32 + (b as f32 + 0.5) / parts as f32 - ABOVE * X) * k;
+                sum += sample(level, px - 0.5, py - 0.5);
+            }
+        }
+        Luma([(sum / (parts * parts) as f32) as u8])
+    })
+}
+
+/// Height of the small letters of a straightened line compared with [`X`], from the ink in its rows: it becomes much less
+/// above them. Letters that touch each other do not tell it.
+fn measured(image: &GrayImage) -> f32 {
+    /// Share of the ink of a usual row that still belongs to the capitals
+    const FAINT: f32 = 0.12;
+    /// So much less ink of a usual row is there above the small letters.
+    const EDGE: f32 = 0.22;
+    const CAPITALS: f32 = 1.45;
+    let mut values = image.as_raw().clone();
+    let middle = values.len() / 2;
+    let paper = f32::from(*values.select_nth_unstable(middle).1);
+    let (width, beside) = (image.width() as usize, (BESIDE * X) as usize);
+    let row = |k: usize| -> f32 {
+        let y = (ABOVE * X) as usize - 1 - k;
+        let all = &image.as_raw()[y * width + beside..(y + 1) * width - beside];
+        all.iter().map(|&v| (paper - f32::from(v) - 25.0).max(0.0)).sum()
+    };
+    let rows: Vec<f32> = (0..(ABOVE * X) as usize).map(row).collect();
+    let mean = |a: f32, b: f32| {
+        let (a, b) = (a.round() as usize, (b.round() as usize).min(rows.len()));
+        rows[a.min(b)..b].iter().sum::<f32>() / (b.max(a + 1) - a) as f32
+    };
+    let usual = mean(1.0, 0.6 * X);
+    let top = (2..rows.len()).find(|&k| rows[k] < FAINT * usual).unwrap_or(rows.len()) as f32;
+    let edges = (0..40).map(|i| (0.55 + 0.007 * i as f32) * top).map(|x| {
+        let less = mean(x - 0.14 * X, x) - mean(x, x + 0.2 * X);
+        (x, less / usual.max(1.0))
+    });
+    let edge = edges.max_by(|a, b| a.1.total_cmp(&b.1)).filter(|e| e.1 > EDGE);
+    edge.map_or(top / CAPITALS, |e| e.0) / X
+}
+
+/// Heights of the small letters that are tried, compared with the measured one
+const SIZES: [f32; 2] = [1.07, 0.98];
+/// Lines whose letters differ less in size are read together.
+const SAME_SIZE: f32 = 1.3;
+/// Less of the ink of pictures is explained by letters.
+const NOISE: f32 = 0.25;
+/// Share of the letters in known words of a line that need not be read again
+const GOOD: f32 = 0.93;
+
+/// `known`: boxes of the symbols, see [`known`]
+pub fn read_prose(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]]) -> Vec<TextLine> {
+    if staves.is_empty() {
+        return Vec::new();
+    }
+    let s = {
+        let mut all: Vec<f32> = staves.iter().map(|s| s.spacing_at((s.x0 + s.x1) / 2.0)).collect();
+        all.sort_by(f32::total_cmp);
+        all[all.len() / 2]
+    };
+    let found = rows_of(blobs(level, staves, known, s)).into_iter().map(|blobs| {
+        let x = x_height(&blobs);
+        let line = baseline(&blobs, x);
+        let mut found = Found { blobs, x, line };
+        // The first one makes the other rows of the capitals visible.
+        for _ in 0..2 {
+            found.x *= measured(&straight(level, &found)).clamp(0.5, 1.5);
+        }
+        found
+    });
+    let mut found: Vec<Found> = found.collect();
+    found.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let strip = |f: &Found| Strip::of_image(&straight(level, f), 0, (0.0, X), &[], 3.0);
+    let mut strips: Vec<Strip> = found.iter().map(strip).collect();
+    darken(&mut strips);
+    // Lines of about the same size are read together.
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for i in 0..found.len() {
+        match groups.last_mut() {
+            Some(g) if found[i].x < SAME_SIZE * found[g[0]].x => g.push(i),
+            _ => groups.push(vec![i]),
+        }
+    }
+    let mut reader = Reader {
+        best: found.iter().map(|_| None).collect(),
+        found: &found,
+        strips: &strips,
+    };
+    let mut prints = Vec::new();
+    for g in &groups {
+        let mut print = None;
+        reader.read(g, SIZES[0], &mut print);
+        for k in &SIZES[1..] {
+            reader.read(&reader.poor(g), *k, &mut print);
+        }
+        prints.push(print);
+    }
+    // Lines of other sizes are often printed in the same type. The letters of a long text are known best.
+    let clear = |g: &Vec<usize>| g.iter().filter(|&&i| reader.is_good(i)).count();
+    let most = (0..groups.len()).max_by_key(|&g| clear(&groups[g]));
+    if let Some(most) = most.filter(|&g| clear(&groups[g]) >= MIN_CLEAR) {
+        let others = groups.iter().enumerate().filter(|g| g.0 != most).flat_map(|g| g.1);
+        let mut which = reader.poor(&others.copied().collect::<Vec<usize>>());
+        if !which.is_empty() {
+            which.extend(
+                groups[most]
+                    .iter()
+                    .copied()
+                    .filter(|&i| reader.is_good(i))
+                    .take(TEACHERS),
+            );
+            reader.read(&which, 1.0, &mut prints[most]);
+        }
+    }
+    let first = staves.iter().map(|s| s.y_at(-2.0, (s.x0 + s.x1) / 2.0));
+    let first = first.fold(f32::MAX, f32::min);
+    for (g, print) in groups.iter().zip(&mut prints) {
+        let head = g.iter().copied().filter(|&i| found[i].line[0] < first);
+        reader.read_smaller(&head.collect::<Vec<usize>>(), print);
+    }
+    let lines = reader.best.into_iter().flatten().map(|b| b.0);
+    let mut out: Vec<TextLine> = lines.filter(TextLine::is_text).collect();
+    out.sort_by(|a, b| a.y.total_cmp(&b.y));
+    classify(&mut out, staves);
+    out
+}
+
+/// Finds out what the lines are about, from their place, size and words.
+fn classify(lines: &mut Vec<TextLine>, staves: &[Staff]) {
+    let top = |s: &Staff| s.y_at(-2.0, (s.x0 + s.x1) / 2.0);
+    let bottom = |s: &Staff| s.y_at(2.0, (s.x0 + s.x1) / 2.0);
+    let first = staves.iter().map(top).fold(f32::MAX, f32::min);
+    let last = staves.iter().map(bottom).fold(0.0, f32::max);
+    let (left, right) = (
+        staves.iter().map(|s| s.x0).fold(f32::MAX, f32::min),
+        staves.iter().map(|s| s.x1).fold(0.0, f32::max),
+    );
+    for l in lines.iter_mut() {
+        l.kind = credit(&l.text);
+    }
+    let head = |l: &TextLine| l.y < first && l.kind == TextKind::Other;
+    let largest = lines.iter().filter(|l| head(l) && l.letters() > 2);
+    let largest = largest.map(|l| l.half_height).fold(0.0, f32::max);
+    // More lines are a text, for instance the rest of the song before.
+    const MAX_LINES: usize = 3;
+    let count = lines
+        .iter()
+        .filter(|l| head(l) && l.half_height > 0.85 * largest && l.letters() > 2);
+    let has_title = count.count() <= MAX_LINES;
+    // One of the lines of this size, and the lines of the same size below it
+    let central = |l: &TextLine| (l.x - (left + right) / 2.0).abs() < 0.2 * (right - left);
+    let mut title: Option<(f32, f32)> = None;
+    for l in lines.iter_mut().filter(|l| has_title && head(l)) {
+        let large = l.half_height > 0.85 * largest && l.letters() > 2;
+        match title {
+            None if large => {
+                l.kind = TextKind::Title;
+                title = Some((l.y, l.half_height));
+            }
+            Some((y, h)) if large && l.y - y < 6.0 * h => {
+                l.kind = TextKind::Title;
+                title = Some((l.y, h));
+            }
+            Some((y, h)) if central(l) && l.y - y < 9.0 * h => l.kind = TextKind::Subtitle,
+            _ => (),
+        }
+    }
+    // The rights go over several lines.
+    for i in 1..lines.len() {
+        let l = &lines[i];
+        let above = lines[..i]
+            .iter()
+            .rev()
+            .find(|a| a.kind == TextKind::Rights && (a.x - l.x).abs() < a.half_width);
+        let near = above.is_some_and(|a| l.y - a.y < 5.0 * a.half_height && l.half_height < 1.2 * a.half_height);
+        if near && l.kind == TextKind::Other {
+            lines[i].kind = TextKind::Rights;
+        }
+    }
+    verses(lines, last);
+}
+
+/// Who wrote what, or whose rights it are
+fn credit(text: &str) -> TextKind {
+    const RIGHTS: [&str; 8] = [
+        "© ",
+        "(c)",
+        "copyright",
+        "rights",
+        "rechte",
+        "permission",
+        "verlag",
+        "publi",
+    ];
+    const COMPOSER: [&str; 9] = [
+        "musik",
+        "music",
+        "melodie",
+        "melody",
+        "weise:",
+        "komponist",
+        "composed",
+        "komponiert",
+        "composer",
+    ];
+    const LYRICIST: [&str; 8] = [
+        "text",
+        "worte",
+        "words",
+        "lyrics",
+        "dichtung",
+        "lyric",
+        "gedicht",
+        "übersetzung",
+    ];
+    const ARRANGER: [&str; 7] = [
+        "satz",
+        "arr",
+        "bearb",
+        "adapted",
+        "chorsatz",
+        "notensatz",
+        "arrangement",
+    ];
+    let small = text.to_lowercase();
+    if small.starts_with('©') || RIGHTS.iter().any(|w| small.contains(w)) {
+        return TextKind::Rights;
+    }
+    let start = small.trim_start_matches(|c: char| !c.is_alphabetic());
+    let begins = |all: &[&str]| all.iter().any(|w| start.starts_with(w));
+    // "Text und Musik: ..."
+    let music = begins(&COMPOSER) || begins(&LYRICIST) && COMPOSER.iter().any(|w| start.contains(w));
+    if music {
+        TextKind::Composer
+    } else if begins(&LYRICIST) {
+        TextKind::Lyricist
+    } else if begins(&ARRANGER) {
+        TextKind::Arranger
+    } else {
+        TextKind::Other
+    }
+}
+
+/// Number at the start of a line, and the text behind it. Digits can look like letters there.
+fn numbered(text: &str) -> Option<(&str, &str)> {
+    let (first, rest) = text.split_once(' ')?;
+    let sign = first.trim_end_matches(['.', ')', ',']);
+    let digits = !sign.is_empty() && sign.chars().all(|c| c.is_ascii_digit());
+    let unclear = || sign.chars().count() == 1 && ALIKE.iter().any(|a| a.0.contains(sign));
+    let capital = rest.starts_with(|c: char| c.is_uppercase() || "\"„“".contains(c));
+    let number = digits && sign.len() < 3 || sign.len() < first.len() && unclear();
+    (capital && number).then_some((sign, rest))
+}
+
+/// Signs that a digit is taken for
+const ALIKE: [(&str, &str); 7] = [
+    ("Sszgq9", "3589"),
+    ("bGho", "65"),
+    ("IlitfTr1", "1747"),
+    ("BEaß", "836"),
+    ("OoDUC0", "6890"),
+    ("Zz2", "27"),
+    ("A", "4"),
+];
+
+/// How well a sign at the start of a verse agrees with its number
+fn agreement(sign: &str, number: u32) -> f32 {
+    if sign.parse() == Ok(number) {
+        return 1.0;
+    }
+    let number = number.to_string();
+    let alike = |a: &(&str, &str)| a.0.contains(sign) && a.1.contains(&number);
+    if ALIKE.iter().any(alike) { 0.5 } else { 0.0 }
+}
+
+/// Finds the blocks of further verses: each begins with a number, and its lines stand below one another.
+fn verses(lines: &mut Vec<TextLine>, last_staff: f32) {
+    /// Between the lines of a verse, in heights of a capital
+    const MAX_DISTANCE: f32 = 2.6;
+    let below = |l: &TextLine| l.y > last_staff && l.kind == TextKind::Other;
+    let starts = (0..lines.len()).filter(|&i| below(&lines[i]) && numbered(&lines[i].text).is_some());
+    let mut blocks: Vec<Vec<usize>> = starts.map(|i| vec![i]).collect();
+    if blocks.is_empty() {
+        return;
+    }
+    for i in 0..lines.len() {
+        let l = &lines[i];
+        if !below(l) || blocks.iter().any(|b| b[0] == i) {
+            continue;
+        }
+        let follows = |b: &Vec<usize>| {
+            let before = &lines[b[b.len() - 1]];
+            let distance = (l.y - before.y) / (2.0 * before.half_height);
+            let beside = (l.x - before.x).abs() < l.half_width.min(before.half_width);
+            let alike = (0.7..1.4).contains(&(l.half_height / before.half_height));
+            (0.5..MAX_DISTANCE).contains(&distance) && beside && alike
+        };
+        if let Some(b) = blocks.iter_mut().find(|b| follows(b)) {
+            b.push(i);
+        }
+    }
+    // Columns from left to right, and each from top to bottom
+    let place = |b: &Vec<usize>| {
+        let l = &lines[b[0]];
+        (l.x - l.half_width, l.y)
+    };
+    let width = lines[blocks[0][0]].half_width;
+    blocks.sort_by(|a, b| {
+        let (a, b) = (place(a), place(b));
+        if (a.0 - b.0).abs() < width {
+            a.1.total_cmp(&b.1)
+        } else {
+            a.0.total_cmp(&b.0)
+        }
+    });
+    // A single line is rather an imprint like "L. Smith".
+    if blocks.iter().all(|b| b.len() == 1) {
+        return;
+    }
+    // They are counted on. The first number that agrees best with all signs is right.
+    let agree = |first: u32| -> f32 {
+        let signs = blocks.iter().map(|b| numbered(&lines[b[0]].text).map_or("", |n| n.0));
+        signs.zip(first..).map(|(sign, n)| agreement(sign, n)).sum()
+    };
+    let best = (1..=9).rev().max_by(|a, b| agree(*a).total_cmp(&agree(*b)));
+    let first = best.filter(|b| agree(*b) >= 0.5 * blocks.len() as f32);
+    for (i, b) in blocks.iter().enumerate() {
+        let number = first.map(|n| n + i as u32);
+        for &k in b {
+            lines[k].kind = TextKind::Verse;
+            lines[k].verse = number;
+        }
+        let line = &mut lines[b[0]];
+        if let (Some(n), Some((_, rest))) = (number, numbered(&line.text)) {
+            line.text = format!("{n}. {rest}");
+        }
+    }
+}
+
+/// So many clear lines show the letters of the others.
+const MIN_CLEAR: usize = 3;
+/// So many of them are read again with the others.
+const TEACHERS: usize = 6;
+
+/// How much of the ink of a word is explained
+fn share(c: &Chunk) -> f32 {
+    c.gain / c.line.energy().max(1.0)
+}
+
+/// Reads the lines several times and keeps the best text of each.
+struct Reader<'a> {
+    found: &'a [Found],
+    strips: &'a [Strip],
+    best: Vec<Option<(TextLine, Row)>>,
+}
+
+impl Reader<'_> {
+    fn is_good(&self, i: usize) -> bool {
+        self.best[i].as_ref().is_some_and(|l| l.0.known() > GOOD)
+    }
+
+    /// `k`: height of the small letters compared with the measured one
+    fn read(&mut self, which: &[usize], k: f32, print: &mut Option<Print>) {
+        for r in read_lines(self.strips, which, (ABOVE * X, k * X), print) {
+            let new = line(&self.found[r.strip], &r);
+            let best = &mut self.best[r.strip];
+            if best.as_ref().is_none_or(|b| new.worth() > b.0.worth()) {
+                *best = Some((new, r));
+            }
+        }
+    }
+
+    /// Part of a title can be printed in smaller letters. Words that are hardly explained are read again as such.
+    fn read_smaller(&mut self, which: &[usize], print: &mut Option<Print>) {
+        const SMALLER: f32 = 0.78;
+        const POOR: f32 = 0.55;
+        const BETTER: f32 = 0.08;
+        let mixed = |i: &usize| {
+            self.best[*i].as_ref().is_some_and(|(_, r)| {
+                let poor = r.chunks.iter().filter(|c| share(c) < POOR).count();
+                poor > 0 && poor < r.chunks.len()
+            })
+        };
+        let which: Vec<usize> = which.iter().copied().filter(mixed).collect();
+        if which.is_empty() {
+            return;
+        }
+        for small in read_lines(self.strips, &which, (ABOVE * X, SMALLER * X), print) {
+            let Some((best, row)) = &mut self.best[small.strip] else {
+                continue;
+            };
+            // Runs of poor words are replaced as a whole, because the gaps differ.
+            let mut chunks: Vec<Chunk> = Vec::new();
+            let mut rest = std::mem::take(&mut row.chunks).into_iter().peekable();
+            while let Some(c) = rest.next() {
+                let mut run = vec![c];
+                while share(&run[0]) < POOR && rest.peek().is_some_and(|c| share(c) < POOR) {
+                    run.extend(rest.next());
+                }
+                let (x0, x1) = (run[0].x0, run[run.len() - 1].x1);
+                let inside = |c: &&Chunk| (x0 - 2.0..x1 + 2.0).contains(&((c.x0 + c.x1) / 2.0));
+                let other: Vec<Chunk> = small.chunks.iter().filter(inside).cloned().collect();
+                let mean = |all: &[Chunk]| all.iter().map(share).sum::<f32>() / all.len().max(1) as f32;
+                let better = mean(&run) < POOR && mean(&other) > mean(&run) + BETTER;
+                chunks.extend(if better { other } else { run });
+            }
+            row.chunks = chunks;
+            *best = line(&self.found[small.strip], row);
+        }
+    }
+
+    /// The lines that are not clear yet, with a few others that show the shapes of the letters. Pictures stay unreadable.
+    fn poor(&self, which: &[usize]) -> Vec<usize> {
+        let text = |i: &usize| self.best[*i].as_ref().is_some_and(|l| l.0.score > NOISE);
+        let (good, mut poor): (Vec<usize>, Vec<usize>) =
+            which.iter().copied().filter(text).partition(|&i| self.is_good(i));
+        if !poor.is_empty() {
+            poor.extend(good.into_iter().take(TEACHERS));
+        }
+        poor
+    }
+}
+
+/// Removes gaps where text has none, as in "( 1 822–93)" and "süß , eia".
+fn tidy(text: &str) -> String {
+    let mut out = String::new();
+    let all: Vec<char> = text.chars().collect();
+    let digits = |from: usize| all[from..].iter().take_while(|c| c.is_ascii_digit()).count();
+    let mut open = false;
+    for (i, &c) in all.iter().enumerate() {
+        open = c == '(' || open && c != ')';
+        let next = all.get(i + 1).copied().unwrap_or(' ');
+        if c == ' ' {
+            let before = out.chars().last().unwrap_or(' ');
+            // Years stand in brackets.
+            let count = out.chars().rev().take_while(char::is_ascii_digit).count();
+            let year = open && count > 0 && count + digits(i + 1) == 4;
+            if before == ' ' || before == '(' || ",.;:)!?".contains(next) || year {
+                continue;
+            }
+        }
+        // A word follows a colon with a gap.
+        if c.is_alphabetic() && out.ends_with(':') {
+            out.push(' ');
+        }
+        out.push(c);
+    }
+    out.trim_end().to_string()
+}
+
+fn line(f: &Found, r: &Row) -> TextLine {
+    let mut text = String::new();
+    for c in &r.chunks {
+        if !text.is_empty() && !text.ends_with('-') {
+            text.push(' ');
+        }
+        text.push_str(&c.text);
+        if c.hyphen {
+            text.push('-');
+        }
+    }
+    let ink: f32 = r.chunks.iter().map(|c| c.line.energy()).sum();
+    let gain: f32 = r.chunks.iter().map(|c| c.gain).sum();
+    let (x0, x1) = f.ends();
+    let middle = (x0 + x1) / 2.0;
+    TextLine {
+        text: tidy(&text),
+        kind: TextKind::Other,
+        verse: None,
+        x: middle,
+        y: f.y_at(middle) - 0.72 * f.x,
+        half_width: (x1 - x0) / 2.0,
+        half_height: 0.72 * f.x,
+        score: gain / ink.max(1.0),
+    }
+}

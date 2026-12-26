@@ -41,6 +41,7 @@ mod margin;
 pub mod musicxml;
 mod octaves;
 mod ornaments;
+pub mod prose;
 mod reading;
 pub mod recognize;
 mod rehearsals;
