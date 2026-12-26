@@ -1707,7 +1707,12 @@ impl Marks<'_> {
                     None => 0,
                     Some(x) if self.old && d > &0.0 && joins_line(x, y) => 0,
                     Some(x) => {
-                        let apart = if self.old { 1.1 } else { 1.35 };
+                        // In small staves, the dots are as large as elsewhere, and so is the space between them.
+                        let apart = match self.old {
+                            true => 1.1,
+                            false if self.staff.is_small() => 1.6,
+                            false => 1.35,
+                        };
                         let next = |x: f32| find(x + 0.45 * s, x + apart * s, y);
                         let second = next(x);
                         // The lower ends of a digit 3 that stands partly in the staff
@@ -1984,5 +1989,25 @@ mod tests {
         // A beam belongs to one voice only.
         assert_eq!(shared(note(up, 8, true)), []);
         assert_eq!(shared(note(up, 2, false)), []);
+    }
+
+    #[test]
+    fn dots_of_small_staves_are_further_apart() {
+        let s = SPACING;
+        let mut page = Drawing::staff();
+        page.hollow_head(400.0, -1);
+        page.stem(400.0, -1, 1.0, page.y(6));
+        let y = page.y(-1);
+        for x in [400.0 + 1.3 * s, 400.0 + 2.85 * s] {
+            page.line((x, y), (x, y), 0.4 * s);
+        }
+        let dots = |views: Vec<CleanStaff>| {
+            let mut known = Known::default();
+            let mut heads = detect_heads(&views, &known);
+            detect_durations(&views, &mut known, &mut heads);
+            heads.iter().map(|h| (h.value, h.dots)).collect::<Vec<_>>()
+        };
+        assert_eq!(dots(page.views_with(11.4)), [(2, 2)]);
+        assert_eq!(dots(page.views_with(16.0)), [(2, 1)]);
     }
 }
