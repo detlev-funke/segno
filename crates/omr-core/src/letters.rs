@@ -620,12 +620,18 @@ impl Font {
         };
         let mut out: Vec<Letter> = built_in.iter().zip(&samples).zip(&learned).map(adapt).collect();
         for (a, b) in taken {
-            if let Some(m) = &medians[a] {
-                out[b] = Letter {
-                    char: out[b].char,
-                    ..m.clone()
-                };
-                shapes[b] = out[b].clone();
+            // The page has only one of the shapes of a letter, and [`Shapes::choose`] may prefer another one.
+            let char = out[b].char;
+            let Some(m) = &medians[a] else { continue };
+            for i in 0..out.len() {
+                if out[i].char == char {
+                    out[i] = Letter {
+                        char,
+                        font: out[i].font,
+                        ..m.clone()
+                    };
+                    shapes[i] = out[i].clone();
+                }
             }
         }
         out
@@ -2318,6 +2324,23 @@ mod tests {
         assert_eq!(taken(printed.stretched(0.86), [9, 0]), [(0, 1)]);
         // A letter that the page has besides
         assert!(taken(printed.stretched(0.86), [9, 5]).is_empty());
+        // It takes the place of every shape of this letter, as only one of them is kept.
+        {
+            let rows = [(4..6, 1..11), (10..12, 2..10), (4..9, 1..3), (4..9, 9..11)];
+            let other = Letter {
+                font: 1,
+                ..printed.stretched(1.2)
+            };
+            let mut built_in = vec![round.clone(), printed.stretched(0.86), other];
+            let line = self::line(&rows);
+            let font = Font::without_prices(built_in.clone());
+            let learned = font.adapted(&mut built_in, &[], &[(&line, &hit(0)[..]); 6], 6);
+            assert!(
+                learned[1..]
+                    .iter()
+                    .all(|l| l.char == 'D' && difference(l, &printed) < 0.05)
+            );
+        }
         // Now it is read as an "s", and stays one.
         let second = read(1, &Font::without_prices(first), &mut built_in);
         assert!(difference(&second[1], &wide) < 0.1, "{}", difference(&second[1], &wide));
