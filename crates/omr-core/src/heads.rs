@@ -115,7 +115,7 @@ pub struct NoteHead {
 /// Half axes of a normal head in staff spacings.
 const HEAD: (f32, f32) = (0.62, 0.46);
 const WHOLE: (f32, f32) = (0.85, 0.48);
-const CUE_SIZE: f32 = 0.75;
+pub(crate) const CUE_SIZE: f32 = 0.75;
 /// Size of the second voice in some piano reductions.
 const TINY_SIZE: f32 = 0.64;
 /// Staff spacing in pixels of the image below which thin lines are often broken.
@@ -862,6 +862,8 @@ struct StaffFinder<'a> {
     runs: Cow<'a, [u16]>,
     /// See [`Self::oval_parts`]: for each radius in twentieths and each angle.
     oval: Vec<[f32; 4]>,
+    /// Stems of two voices with heads between them: the one that points down and the one that points up.
+    pairs: std::sync::OnceLock<Vec<[Stem; 2]>>,
 }
 
 /// Radii that are searched for the rim of an oval, in twentieths of the usual one.
@@ -923,6 +925,7 @@ impl<'a> StaffFinder<'a> {
             oval: (FIRST_RADIUS..=LAST_RADIUS)
                 .flat_map(|r| (0..ANGLES).map(move |k| Self::oval_parts(staff, k, 0.05 * r as f32)))
                 .collect(),
+            pairs: std::sync::OnceLock::new(),
             known,
         }
     }
@@ -934,6 +937,9 @@ impl<'a> StaffFinder<'a> {
         let known = self.known;
         let mut found: Vec<NoteHead> = Vec::new();
         let strokes = self.strokes();
+        if !known.old && !self.coarse {
+            let _ = self.pairs.set(self.pairs_of_stems(&strokes));
+        }
         let mut stems = without_accidentals(&strokes, self.s, known.old);
         if known.old {
             // The thick rim of a half note runs beside its stem like the second stroke of an accidental.
@@ -1008,6 +1014,7 @@ impl<'a> StaffFinder<'a> {
         }
         if !known.old && !self.coarse {
             self.halves_beside_black(&mut chords);
+            self.small_above_shared(&mut chords);
             self.lowest_beside_second(&mut chords);
             for (stem, heads) in chords.iter_mut().filter(|(_, heads)| heads.is_empty()) {
                 heads.extend(self.chord_below_voice(stem));
@@ -1575,6 +1582,7 @@ impl<'a> StaffFinder<'a> {
     fn small_voice(&self, strokes: &[Stem], chords: &mut Vec<Chord>) {
         const MIN_NOTES: usize = 3;
         const MIN_CERTAIN: f32 = 0.9;
+        const CLEAR: f32 = 0.88;
         const MIN_BEST: f32 = 0.82;
         const MIN_OTHER: f32 = 0.75;
         /// A ledger line through a blurred head leaves some white.
@@ -1650,7 +1658,10 @@ impl<'a> StaffFinder<'a> {
                 let chord = chords.iter_mut().find(|c| c.0 == *stem);
                 let known = |h: &&NoteHead| h.size < 1.0 && h.stem == Some(direction);
                 let before = chord.as_ref().map_or(0, |c| c.1.iter().filter(known).count());
-                if best < MIN_BEST || !at_end || hits.len() <= before {
+                // A small head also fits between two usual ones that touch each other.
+                let clear = |h: &&NoteHead| h.size == 1.0 && filled(h) && h.score >= CLEAR && h.stem == Some(direction);
+                let usual = chord.as_ref().map_or(0, |c| c.1.iter().filter(clear).count());
+                if best < MIN_BEST || !at_end || hits.len() <= before || usual > hits.len() {
                     continue;
                 }
                 let tip = Some((stem.x, free));
@@ -2612,6 +2623,45 @@ impl<'a> StaffFinder<'a> {
         });
         let best = hits.max_by(|a, b| a.score.total_cmp(&b.score));
         best.unwrap_or(Hit { step, x, y, score: 0.0 })
+    }
+
+    /// The stem of a small note of the other voice ends at the head of the main voice right below it, which seems to be on
+    /// both stems.
+    fn small_above_shared(&self, chords: &mut [Chord]) {
+        const MIN_SCORE: f32 = 0.77;
+        const MAX_WHITE: f32 = 0.1;
+        /// Between the small head and the free end of the stem
+        const FREE: std::ops::Range<f32> = 1.4..2.6;
+        let (s, t) = (self.s, &self.cue);
+        let black = |h: &NoteHead| h.kind[0].value == HeadKind::Filled && h.size == 1.0;
+        let down: Vec<(i32, f32)> = chords
+            .iter()
+            .filter_map(|c| match c.1.as_slice() {
+                [h] if black(h) && h.stem == Some(StemDirection::Down) => Some((h.step, h.view.0)),
+                _ => None,
+            })
+            .collect();
+        for (stem, heads) in chords.iter_mut() {
+            let [h] = heads.as_slice() else { continue };
+            let shared = |d: &(i32, f32)| d.0 == h.step && (d.1 - h.view.0).abs() < 0.3 * s;
+            if !black(h) || h.stem != Some(StemDirection::Up) || !down.iter().any(shared) {
+                continue;
+            }
+            let x = stem.x - 0.55 * t.size * s * self.staff.head_size;
+            let hits = (h.step + 2..=h.step + 4).map(|step| self.match_step(t, step, x, true));
+            let clear = |o: &Hit| {
+                o.score >= MIN_SCORE
+                    && self.white(o, t) <= MAX_WHITE
+                    && self.has_ledgers(o, t)
+                    && FREE.contains(&((o.y - stem.top) / s))
+            };
+            if let Some(hit) = hits.filter(clear).max_by(|a, b| a.score.total_cmp(&b.score)) {
+                *heads = vec![NoteHead {
+                    tip: h.tip,
+                    ..self.note(&hit, t, Some(StemDirection::Up))
+                }];
+            }
+        }
     }
 
     /// The black head that belongs to another stem hides that this one has hollow heads.
@@ -4131,6 +4181,54 @@ impl<'a> StaffFinder<'a> {
         })
     }
 
+    fn pairs_of_stems(&self, strokes: &[Stem]) -> Vec<[Stem; 2]> {
+        const DISTANCE: std::ops::Range<f32> = 0.9..1.4;
+        const LENGTH: std::ops::Range<f32> = 2.0..6.0;
+        let s = self.s;
+        let stem = |m: &&Stem| {
+            LENGTH.contains(&((m.bottom - m.top) / s)) && !self.on_barline(m.x) && !self.in_sign(m, self.known)
+        };
+        let stems: Vec<&Stem> = strokes.iter().filter(stem).collect();
+        let pair = |a: &Stem, b: &Stem| {
+            let common = a.bottom.min(b.bottom) - a.top.max(b.top);
+            DISTANCE.contains(&((b.x - a.x) / s)) && b.top < a.top - s && b.bottom < a.bottom && common > s
+        };
+        let all = stems.iter().flat_map(|a| stems.iter().map(move |b| [**a, **b]));
+        all.filter(|[a, b]| pair(a, b)).collect()
+    }
+
+    /// Does the stem of the other voice pass right beside a small head at this place?
+    fn beside_stem(&self, x: f32, y: f32, left: bool) -> bool {
+        let s = self.s;
+        // The black edges of touching heads look like a stem as well, but there is no paper between them.
+        let free = |other: &Stem| {
+            let from = other.x + if left { 0.2 } else { -0.45 } * s;
+            [-0.7, 0.7].iter().any(|dy| {
+                let (x, y) = (floor(from), floor(y + dy * s));
+                self.staff.cover.total(x..x + (0.25 * s) as i32, y - 1..y + 2) < 0.3 * 0.75 * s
+            })
+        };
+        self.pairs.get().is_some_and(|pairs| {
+            pairs.iter().any(|[down, up]| {
+                let (own, other) = if left { (up, down) } else { (down, up) };
+                // Where both stems go on beside both heads, the upper head belongs to the stem that points up.
+                let middle = (down.top + up.bottom) / 2.0;
+                let in_place = if left {
+                    y < middle + 0.2 * s || up.bottom < y + 0.25 * s
+                } else {
+                    y > middle - 0.2 * s || down.top > y - 0.25 * s
+                };
+                in_place
+                    && x > down.x + 0.3 * s
+                    && x < up.x - 0.3 * s
+                    && free(other)
+                    && [own, other]
+                        .iter()
+                        .all(|m| m.top < y + 0.4 * s && m.bottom > y - 0.4 * s)
+            })
+        })
+    }
+
     /// Best head on a step near `x`. `far_left`: the left side has to be white.
     /// The last stem of a beam can be missing altogether in small photos. The beam still ends right above its head.
     fn heads_at_beam_ends(&self, found: &[NoteHead]) -> Vec<NoteHead> {
@@ -4307,6 +4405,10 @@ impl<'a> StaffFinder<'a> {
                     far = 0.0;
                     corners *= 0.5;
                 }
+                if t.size < 1.0 && far > 0.0 && self.beside_stem(x, y, far_left) {
+                    far = 0.0;
+                    corners *= 0.5;
+                }
                 let score = inside - 0.6 * far - 0.7 * corners - distance;
                 if score > best.score {
                     best = Hit { step, x, y, score };
@@ -4456,8 +4558,39 @@ impl<'a> StaffFinder<'a> {
             self.add_shifted(stem, &mut best.1);
             self.agree_on_kind(stem, &mut best.1);
             self.add_other_voice(stem, &mut best.1);
+            self.add_before_ledger(stem, &mut best.1);
         }
         best.1
+    }
+
+    /// A black head at the end of the stem whose own ledger line is too pale, while there is another one on the next line
+    /// further out.
+    fn add_before_ledger(&self, stem: &Stem, heads: &mut Vec<NoteHead>) {
+        const CLEAR: f32 = 0.88;
+        const MAX_WHITE: f32 = 0.05;
+        let (s, t) = (self.s, &self.normal);
+        let [h] = heads.as_slice() else { return };
+        let (Some(direction), Some(tip)) = (h.stem, h.tip) else {
+            return;
+        };
+        let clear = h.kind[0].value == HeadKind::Filled && h.size == 1.0 && h.score >= CLEAR;
+        let step = h.step - 2 * h.step.signum();
+        if !clear || step.abs() < 6 || step % 2 != 0 {
+            return;
+        }
+        let up = direction == StemDirection::Up;
+        let (x, end) = if up {
+            (stem.x - 0.55 * s * self.staff.head_size, stem.bottom)
+        } else {
+            (stem.x + 0.55 * s * self.staff.head_size, stem.top)
+        };
+        let hit = self.match_step(t, step, x, up);
+        if hit.score >= CLEAR && self.white(&hit, t) <= MAX_WHITE && (hit.y - end).abs() <= 0.5 * s {
+            heads.push(NoteHead {
+                tip: Some(tip),
+                ..self.note(&hit, t, Some(direction))
+            });
+        }
     }
 
     /// Further black heads of a chord whose clear heads are all a little above or below their steps, as the lines are not
@@ -7163,6 +7296,81 @@ mod tests {
             let (up, down) = (StemDirection::Up, StemDirection::Down);
             assert_eq!(notes(&page, 650.0..750.0), [(2, 4, up), (step, 4, down)]);
         }
+    }
+
+    #[test]
+    fn small_heads_between_the_stems_of_two_voices() {
+        // How far the stems are away, and where the lower one ends
+        for (distance, top) in [(0.55, -2), (0.6, -1)] {
+            let mut page = two_voices();
+            page.head(700.0 + 0.15 * SPACING, 0, CUE_SIZE);
+            page.head(700.0 - 0.15 * SPACING, -2, CUE_SIZE);
+            // The upper stem goes on beside the head of the other voice.
+            for (side, from, to) in [(1.0, 5, -3), (-1.0, top, -8)] {
+                let x = 700.0 + side * distance * SPACING;
+                page.line((x, page.y(from)), (x, page.y(to)), 3.0);
+            }
+            let (up, down) = (StemDirection::Up, StemDirection::Down);
+            assert_eq!(notes(&page, 650.0..750.0), [(-2, 4, down), (0, 4, up)]);
+        }
+    }
+
+    #[test]
+    fn heads_between_two_stems_belong_to_one_of_them() {
+        let (views, known) = (Drawing::staff().views(), Known::default());
+        let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+        let (x, s) = (views[0].geometry.from_page(700.0, 300.0).0, views[0].spacing);
+        let y = |step: i32| views[0].step_y(step);
+        let stem = |side: f32, top: i32, bottom: i32| Stem {
+            x: x + side * 0.55 * s,
+            top: y(top),
+            bottom: y(bottom),
+        };
+        // Both go on beside both heads.
+        let _ = finder.pairs.set(vec![[stem(-1.0, 1, -8), stem(1.0, 6, -3)]]);
+        // `true`: the stem of the other voice is on the left.
+        let beside = |step: i32| [true, false].map(|left| finder.beside_stem(x, y(step), left));
+        assert_eq!(beside(0), [true, false]);
+        assert_eq!(beside(-2), [false, true]);
+    }
+
+    #[test]
+    fn small_note_right_above_the_head_of_the_main_voice() {
+        let mut page = two_voices();
+        page.head(700.0, -1, 1.0);
+        page.stem(700.0, -1, 1.0, page.y(-8));
+        let (x, size) = (700.0 + 0.1 * SPACING, 0.62);
+        page.head(x, 2, size);
+        let stem = page.stem(x, 2, size, page.y(6));
+        // It goes on to the lower head.
+        page.line((stem, page.y(2)), (stem, page.y(-1)), 3.0);
+        let mut found = notes(&page, 650.0..750.0);
+        found.sort_by_key(|n| -n.0);
+        assert_eq!(found, [(2, 4, StemDirection::Up), (-1, 4, StemDirection::Down)]);
+    }
+
+    #[test]
+    fn touching_heads_are_no_small_head() {
+        let mut page = two_voices();
+        page.head(700.0, 0, 1.0);
+        page.head(700.0, 2, 0.9);
+        page.stem(700.0, 2, 1.0, page.y(-7));
+        let down = StemDirection::Down;
+        assert_eq!(notes(&page, 650.0..750.0), [(2, 4, down), (0, 4, down)]);
+    }
+
+    #[test]
+    fn head_on_a_pale_ledger_line_before_another_one() {
+        let mut page = Drawing::staff();
+        let line = page.y(-8);
+        page.line((700.0 - 0.9 * SPACING, line), (700.0 + 0.9 * SPACING, line), 2.0);
+        page.blot(700.0, line);
+        // A little low, and without its line
+        page.blot(700.0, page.y(-6) + 0.15 * SPACING);
+        page.stem(700.0, -6, 1.0, page.y(-14));
+        let mut steps: Vec<i32> = notes(&page, 650.0..750.0).iter().map(|n| n.0).collect();
+        steps.sort();
+        assert_eq!(steps, [-8, -6]);
     }
 
     #[test]
