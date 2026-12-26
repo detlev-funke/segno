@@ -5,9 +5,9 @@ mod edits;
 use image::GrayImage;
 use omr_core::{
     AccidentalKind, ArticulationKind, BarlineKind, Clef, ClefKind, Corrections, CurveKind, Cut, Fit, Grace,
-    HairpinKind, HeadKind, MeterSymbol, Page, Recognizer, Sheets, Staff, StemDirection, chord_places, confidence, cut,
-    document_to_musicxml, find_sheets, harmony, instruments, is_german, known_places, read_prose, sounds, to_musicxml,
-    turned, turns,
+    HairpinKind, HeadKind, MeterSymbol, Page, Recognizer, Sheets, Staff, StemDirection, TextLine, chord_places,
+    confidence, cut, document_to_musicxml, find_sheets, harmony, instruments, is_german, known_places, read_prose,
+    sounds, to_musicxml, turned, turns,
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -213,7 +213,7 @@ pub extern "C" fn prose_read() -> usize {
 /// Takes over the lines of text for the open page from [`page_input`]; the next [`page_run`] adds them.
 #[unsafe(no_mangle)]
 pub extern "C" fn prose_load() {
-    if let Ok(lines) = postcard::from_bytes(&INPUT.take()) {
+    if let Ok(lines) = postcard::from_bytes::<Vec<TextLine>>(&INPUT.take()) {
         PAGE.with_borrow_mut(|(_, open)| open.iter_mut().for_each(|p| p.set_texts(lines.clone())));
     }
 }

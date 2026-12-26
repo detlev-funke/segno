@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0
+
+- **Text around the staves:** the title, subtitle, names of those who wrote the music and the words, further verses, copyright notices
+  and other lines are read, shown in their places and written to the MusicXML. They follow a few seconds after the notes. Each line can
+  be changed, moved, added or deleted, and it can be chosen what it is, for example the title or a verse.
+- **For other websites:** each page has the lists `texts` and `titles`. `recognize(files, { texts: false })` leaves them out.
+
 ## 0.7.1
 
 - **Notes:** repeated chords are no longer taken for rests, and chords right behind several accidentals, half notes with a short stem

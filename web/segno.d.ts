@@ -57,6 +57,10 @@ export interface Page {
   staves: { system: number; clef: string; key: number; sure: number }[];
   lyrics: (Found & { text: string; verse: number })[];
   chords: (Found & { text: string })[];
+  /** Text that is not sung, one entry for each line. `verse`: number of a further verse below the staves */
+  texts: (Omit<Found, 'staff'> & { text: string; kind: 'title' | 'subtitle' | 'composer' | 'lyricist' | 'arranger' | 'rights' | 'verse' | 'other'; verse: number | null })[];
+  /** From these texts, or as the user has typed them; empty if there is nothing */
+  titles: { title: string; composer: string; lyricist: string; arranger: string };
   [list: string]: unknown;
 }
 
@@ -67,6 +71,8 @@ export interface Options {
   signal?: AbortSignal;
   /** Find the pages in photos and cut them out; true by default. If false, every image is one page. */
   crop?: boolean;
+  /** Read the title, names, further verses and other text around the staves as well; true by default. Without them it is faster. */
+  texts?: boolean;
 }
 
 /** Reads the notes without showing anything. Several images are the pages of one piece, a PDF has its own pages. */
@@ -84,8 +90,11 @@ export function edit(source?: Source | Source[] | FileList, options?: { name?: s
 export interface SegnoEventMap {
   /** A piece is being opened, by the user or by the website. */
   'segno-open': CustomEvent<{ name: string }>;
-  /** A page was read: at first, and again after each correction. */
-  'segno-result': CustomEvent<{ musicxml: string; page: Page; index: number; count: number; corrected: boolean }>;
+  /**
+   * A page was read: at first, again when its title and other texts are known, and after each correction. `texts`: whether they
+   * are in this result.
+   */
+  'segno-result': CustomEvent<{ musicxml: string; page: Page; index: number; count: number; corrected: boolean; texts: boolean }>;
   /** A file could not be opened or read. */
   'segno-error': CustomEvent<{ message: string }>;
   /** The user wants to download the notes. After `preventDefault()` the website takes them instead. */

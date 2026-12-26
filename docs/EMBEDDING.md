@@ -109,7 +109,7 @@ const [x, y] = onImage(pages[0], pages[0].notes[0].x, pages[0].notes[0].y);
 | Event | `event.detail` |
 |---|---|
 | `segno-open` | `name` of the piece that is being opened |
-| `segno-result` | `musicxml`, `page`, `index`, `count` and `corrected`, after the recognition and after each correction |
+| `segno-result` | `musicxml`, `page`, `index`, `count`, `corrected` and `texts`, after the recognition and after each correction. The title and other texts around the staves follow a few seconds after the notes, with an event of their own; from then on, `texts` is true |
 | `segno-error` | `message` |
 | `segno-download` | `musicxml` and `name`; `preventDefault()` keeps the browser from saving the file, for example to send it to your server |
 

@@ -1,0 +1,14 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>segno review {{NUMBER}}</title><style>{{CSS}}</style></head><body data-look="both" data-number="{{NUMBER}}" data-day="{{DAY}}">
+<header><h1>segno review {{NUMBER}}</h1>
+</header>
+<p class="help">Colored: recognized. Gray: only in the original. Tap a mistake to mark it, tap the mark to remove it. Pages that you tick as checked and that have no mark are left out of the next file, unless their result changes.</p>
+<p id="broken" role="alert" hidden></p>
+<main>
+{{SECTIONS}}
+</main>
+<aside><div class="row"><strong id="number" role="status"></strong><div class="looks" role="group" aria-label="View"><button type="button" data-look="original">Original</button><button type="button" data-look="both">Both</button><button type="button" data-look="notes">Result</button></div><button type="button" id="open" aria-expanded="false" aria-controls="more">More</button><button type="button" id="copy">Copy</button></div>
+<div id="more" hidden><div class="row"><label class="slide">Original <input id="paper" type="range" min="0" max="100" value="45" aria-label="Strength of the original"></label>
+<label class="slide">Size <input id="zoom" type="range" min="50" max="300" value="100" aria-label="Size of the pages"></label></div>
+<textarea id="text" readonly rows="6" aria-label="Checked pages and marks"></textarea><div class="row"><button type="button" id="next">Next unchecked page</button><button type="button" id="share" hidden>Share</button><button type="button" id="clear">Remove all marks</button></div></div><p id="done" role="status"></p></aside>
+{{DATA}}
+<script>{{SCRIPT}}</script></body></html>

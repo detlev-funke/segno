@@ -1,4 +1,4 @@
-letters.bin, chord_letters.bin and the TEXT_ shapes in glyphs.rs contain drawings of letters of these fonts. They are therefore under their license, the SIL Open Font License,
+letters.bin, mark_letters.bin, chord_letters.bin and the TEXT_ shapes in glyphs.rs contain drawings of letters of these fonts. They are therefore under their license, the SIL Open Font License,
 Version 1.1, which is copied below. The rest of this repository is not affected.
 
 Copyright 2026 The Arimo Project Authors (https://github.com/googlefonts/arimo)

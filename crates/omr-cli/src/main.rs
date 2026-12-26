@@ -5,8 +5,8 @@
 
 use image::{DynamicImage, GrayImage, Luma};
 use omr_core::{
-    Binarization, BinaryImage, DewarpOptions, Page, Staff, Verticals, binarize::level, cut_pages, debug, dewarp,
-    document_to_musicxml, find_staves, recognize, to_musicxml, turned, turns,
+    Binarization, BinaryImage, Corrections, DewarpOptions, Page, Recognizer, Staff, Verticals, binarize::level,
+    cut_pages, debug, dewarp, document_to_musicxml, find_staves, to_musicxml, turned, turns,
 };
 use omr_pdf::Document;
 use std::error::Error;
@@ -145,7 +145,10 @@ fn run_page(page: &GrayImage, out: &Path, turn: Option<u32>) -> Result<Page, Box
         img.image.save(out.join(format!("3-system-{:02}.png", i + 1)))?;
     }
     let start = Instant::now();
-    let result = recognize(&page);
+    let none = Corrections::default();
+    let mut recognizer = Recognizer::new(&page);
+    let mut result = recognizer.run(&none);
+    recognizer.read_texts(&mut result, &none);
     println!("{} notes in {} ms", result.heads.len(), start.elapsed().as_millis());
     std::fs::write(out.join("score.musicxml"), to_musicxml(&result))?;
     println!("MusicXML and debug images: {}", out.display());

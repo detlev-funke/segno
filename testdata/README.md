@@ -30,6 +30,12 @@ Once a person has verified the page, copy `build/staves.json` next to `page.jpg`
 page in `cargo test`, and its lines stay fixed even if the detection changes. Until then, the page is a draft:
 `cargo test --release --test symbols -- --ignored --nocapture drafts` compares it without failing.
 
+## Reviewing all pages
+
+`python3 tools/testdata/review-all.py` recognizes every page in the list `private/review/pages.json` and writes one file to
+`target/review/`, in which all of them can be looked at, ticked and marked. `review-all.py accept <text>` takes over what the
+reviewer has copied from it; ticked pages without marks are then left out as long as their result stays the same.
+
 ## Format of `truth.txt`
 
 ```

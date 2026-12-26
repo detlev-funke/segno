@@ -81,7 +81,8 @@ editor.open('/scans/song.jpg');
 ```
 
 - The element needs a height.
-- `segno-result` comes after the recognition and after each correction, for the page that is shown. For a piece of several pages,
+- `segno-result` comes after the recognition, again a few seconds later with the title and other texts (`detail.texts` is then true),
+  and after each correction, for the page that is shown. For a piece of several pages,
   call `await editor.wholePiece()` before saving.
 - `no-open` keeps the user from opening other files, `no-storage` keeps corrections out of the storage of the browser.
 
