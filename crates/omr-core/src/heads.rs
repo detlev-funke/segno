@@ -457,7 +457,20 @@ pub(crate) fn heads_on_staff(staves: &[CleanStaff], i: usize, known: &Known) -> 
             && signs.peek().is_some()
             && signs.all(|a| far(a) && !a.manual && outdoes(h, a, spacing(h.x)))
     };
-    let on_sign = |h: &NoteHead| known.on_sign((h.x, h.y)) && !written(h) && !of_other(h);
+    // Half notes in thirds, crossed by staff lines or ledger lines, look a little like a sharp.
+    let stacked = |h: &NoteHead| {
+        const MIN_STACKED: f32 = 0.88;
+        const MAX_SIGN: f32 = 0.4;
+        let clear = |n: &&NoteHead| n.score >= MIN_STACKED && n.kind[0].value == HeadKind::Hollow && n.size == 1.0;
+        let chord = found
+            .iter()
+            .filter(clear)
+            .filter(|n| n.tip.is_some() && n.tip == h.tip)
+            .count();
+        let mut signs = known.accidentals.iter().filter(|a| a.contains(h.x, h.y));
+        !known.old && clear(&h) && chord >= 3 && signs.all(|a| a.score < MAX_SIGN && !a.manual)
+    };
+    let on_sign = |h: &NoteHead| known.on_sign((h.x, h.y)) && !written(h) && !of_other(h) && !stacked(h);
     // Two notes on ledger lines look a little like letters, but not the other way round.
     let beats = |h: &NoteHead, d: &Dynamic| {
         let clear = h.score >= 0.95 && h.kind[0].value == HeadKind::Filled && h.step.abs() >= 7;
@@ -468,7 +481,9 @@ pub(crate) fn heads_on_staff(staves: &[CleanStaff], i: usize, known: &Known) -> 
         let mut letters = known.dynamics.iter().filter(|d| d.contains(h.x, h.y));
         letters.any(|d| !beats(h, d))
     };
-    found.retain(|h| !on_sign(h) && !on_letter(h));
+    let keep: Vec<bool> = found.iter().map(|h| !on_sign(h) && !on_letter(h)).collect();
+    let mut keep = keep.into_iter();
+    found.retain(|_| keep.next() == Some(true));
     found
 }
 
@@ -5649,6 +5664,34 @@ mod tests {
             };
             assert_eq!(detect_heads(&views, &known).len(), count);
         }
+    }
+
+    #[test]
+    fn stacked_half_notes_are_no_sharp() {
+        let found = |steps: &[i32], score: f32| {
+            let mut page = Drawing::staff();
+            for &step in steps {
+                page.hollow_head(700.0, step);
+            }
+            page.sign(AccidentalKind::Sharp, 700.0, 5, 1.0);
+            let mut sign = crate::accidentals::detect_accidentals(&page.views(), &[], false);
+            assert_eq!(sign.len(), 1);
+            sign[0].score = score;
+            let mut page = Drawing::staff();
+            for &step in steps {
+                page.hollow_head(700.0, step);
+            }
+            page.stem(700.0, steps[0], 1.0, page.y(14));
+            let known = Known {
+                accidentals: sign,
+                ..Known::default()
+            };
+            detect_heads(&page.views(), &known).len()
+        };
+        assert_eq!(found(&[3, 5, 7], 0.32), 3);
+        // A clear sign, and too few heads
+        assert!(found(&[3, 5, 7], 0.7) < 3);
+        assert_eq!(found(&[5], 0.32), 0);
     }
 
     #[test]

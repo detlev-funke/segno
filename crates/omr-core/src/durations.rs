@@ -1670,6 +1670,10 @@ impl Marks<'_> {
                         let apart = if self.old { 1.1 } else { 1.35 };
                         let next = |x: f32| find(x + 0.45 * s, x + apart * s, y);
                         let second = next(x);
+                        // The lower ends of a digit 3 that stands partly in the staff
+                        if !self.old && !self.staff.written && second.is_some_and(|x| flag_end(x, y)) {
+                            return 0;
+                        }
                         1 + second.is_some() as u32 + second.and_then(next).is_some() as u32
                     }
                 }
@@ -1861,6 +1865,31 @@ mod tests {
         assert_eq!(dots(0.8), [(2, 2)]);
         assert_eq!(dots(1.25), [(2, 2)]);
         assert_eq!(dots(2.0), [(2, 1)]);
+    }
+
+    #[test]
+    fn lower_half_of_a_digit_is_no_double_dot() {
+        let s = SPACING;
+        let dots = |digit: bool| {
+            let mut page = Drawing::staff();
+            page.head(400.0, 2, 1.0);
+            page.stem(400.0, 2, 1.0, page.y(-6));
+            let y = page.y(3);
+            for x in [400.0 + 1.1 * s, 400.0 + 1.8 * s] {
+                page.line((x, y), (x, y), 0.35 * s);
+            }
+            if digit {
+                // The digit goes on above the next line.
+                let x = 400.0 + 1.85 * s;
+                page.line((x, y - 0.2 * s), (x + 0.1 * s, y - 1.4 * s), 0.2 * s);
+            }
+            let (views, mut known) = (page.views(), Known::default());
+            let mut heads = detect_heads(&views, &known);
+            detect_durations(&views, &mut known, &mut heads);
+            heads.iter().map(|h| h.dots).collect::<Vec<_>>()
+        };
+        assert_eq!(dots(false), [2]);
+        assert_eq!(dots(true), [0]);
     }
 
     #[test]
