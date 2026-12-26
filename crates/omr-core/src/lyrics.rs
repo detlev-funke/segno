@@ -3435,6 +3435,18 @@ mod tests {
     const TEXT: &str = "the night and the day will come again for all of them";
 
     #[test]
+    fn two_songs_can_have_different_fonts() {
+        let other = ["dass sie leise sein", "stille Nacht so klar"];
+        let lines = [TEXT, TEXT, TEXT, TEXT, other[0], other[1]];
+        let height = |i: usize| 40 + 48 * i;
+        let print = |(i, text): (usize, &&'static str)| (*text, 20, height(i), if i < 4 { 7 } else { 4 });
+        let page = typeset(&lines.iter().enumerate().map(print).collect::<Vec<_>>());
+        let places: Vec<_> = (0..lines.len()).map(|i| (height(i) as f32, None)).collect();
+        let found: Vec<String> = read_lines(page, &places).into_iter().map(|r| r.1).collect();
+        assert_eq!(found, lines);
+    }
+
+    #[test]
     fn lines_beside_others_have_to_be_text() {
         let own = Some((20.0, 400.0));
         let page = |other: &str| typeset(&[(TEXT, 20, 60, 0), (other, 20, 120, 0)]);

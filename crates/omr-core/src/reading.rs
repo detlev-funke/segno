@@ -19,6 +19,11 @@ type Print = (usize, f32, f32, f32, f32);
 /// Reads all chunks: first finds the font, then learns the shapes of the letters from the page. `x` is the x-height,
 /// `sung` the notes of each staff with the staff spacing.
 pub(crate) fn read_rows(strips: &[Strip], rows: &mut Vec<Row>, x: f32, system: &[usize], sung: (&[Vec<Sung>], f32)) {
+    /// Lines that show another font, and the x-heights that are tried for it
+    const MIN_LINES: usize = 2;
+    const SIZES: [f32; 4] = [0.8, 0.9, 1.0, 1.1];
+    /// Even in the wrong font, some words of a text are read right, but none of pictures and other signs.
+    const MIN_KNOWN: f32 = 0.15;
     let all = fonts();
     // Lines that go only over a part of the width can be anything. They may only take part if they are certainly text.
     let (mut now, other) = find_print(strips, rows, x, &all, false);
@@ -30,6 +35,18 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut Vec<Row>, x: f32, system: &
         others.push(other);
     }
     let known = Known::new();
+    // Shares of the ink that the letters explain, and of the letters that belong to known words
+    let shares = |rows: &[Row]| {
+        let words = rows.iter().flat_map(|r| &r.chunks);
+        let words: Vec<&Chunk> = words.filter(|c| c.text.chars().count() > 1).collect();
+        let ink = words.iter().map(|c| c.line.energy()).sum::<f32>();
+        let letters = |c: &&Chunk| c.text.chars().count() as f32;
+        let sure = words.iter().copied().filter(|c| known.contains(&c.text));
+        (
+            words.iter().map(|c| c.gain).sum::<f32>() / ink.max(1.0),
+            sure.map(|c| letters(&c)).sum::<f32>() / words.iter().map(letters).sum::<f32>().max(1.0),
+        )
+    };
     let learned = |rows: &mut [Row], (f, width, edge, bold, x): Print| {
         let shapes = Shapes::new(&all, f, |l| printed(&stretched(l, width), edge, bold));
         let mut level = printed(&stretched(&all[f], width), edge, bold);
@@ -40,19 +57,7 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut Vec<Row>, x: f32, system: &
             r.chunks.iter_mut().zip(lines).for_each(|(c, line)| c.line = line);
         }
         learn(strips, rows, x, system, (shapes, &level), &known, Some(sung));
-        // Shares of the ink that the letters explain, and of the letters that belong to known words
-        let words: Vec<&Chunk> = rows
-            .iter()
-            .flat_map(|r| &r.chunks)
-            .filter(|c| c.text.chars().count() > 1)
-            .collect();
-        let ink = words.iter().map(|c| c.line.energy()).sum::<f32>();
-        let letters = |c: &&Chunk| c.text.chars().count() as f32;
-        let sure = words.iter().copied().filter(|c| known.contains(&c.text));
-        (
-            words.iter().map(|c| c.gain).sum::<f32>() / ink.max(1.0),
-            sure.map(|c| letters(&c)).sum::<f32>() / words.iter().map(letters).sum::<f32>().max(1.0),
-        )
+        shares(rows)
     };
     let mut others: Vec<Print> = others.into_iter().flatten().filter(|o| o.0 != now.0).collect();
     others.dedup_by_key(|o| o.0);
@@ -66,8 +71,42 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut Vec<Row>, x: f32, system: &
             (now, best) = (*other, found);
         }
     }
+    // The other song on the page can be printed in another font, in another size.
+    let apart = lines_apart(rows, x);
+    if apart.len() >= MIN_LINES {
+        let song: Vec<Row> = apart.iter().map(|&i| rows[i].clone()).collect();
+        let before = shares(&song);
+        let prints = SIZES.map(|k| find_print(strips, &song, k * x, &all, true));
+        let read = prints
+            .into_iter()
+            .flat_map(|p| [Some(p.0), p.1])
+            .flatten()
+            .map(|print| {
+                let mut read = song.clone();
+                (learned(&mut read, print), read)
+            });
+        let better = read.filter(|(found, _)| before.1 > MIN_KNOWN && is_better(*found, before));
+        let best = better.max_by(|(a, _), (b, _)| (a.0 + a.1).total_cmp(&(b.0 + b.1)));
+        for (i, r) in apart.into_iter().zip(best.into_iter().flat_map(|b| b.1)) {
+            rows[i] = r;
+        }
+    }
     let (f, width, _, _, x) = now;
     read_italics(strips, rows, x, system, &all, (f, width), &known);
+}
+
+/// The lines most of whose words are explained much worse than those of the others
+fn lines_apart(rows: &[Row], x: f32) -> Vec<usize> {
+    const POOR: f32 = 0.85;
+    const MIN_WORDS: usize = 4;
+    let typical = typical(rows);
+    let apart = |r: &Row| {
+        // Short ones are hard to read in any font.
+        let words = || r.chunks.iter().filter(|c| c.x1 - c.x0 > 1.2 * x);
+        let poor = words().filter(|c| c.score < POOR * typical).count();
+        words().count() >= MIN_WORDS && 3 * poor >= 2 * words().count()
+    };
+    (0..rows.len()).filter(|&i| apart(&rows[i])).collect()
 }
 
 /// Does another font explain the page certainly better? Both after its letters were learned: the shares of the ink that is
