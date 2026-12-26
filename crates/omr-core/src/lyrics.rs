@@ -1267,25 +1267,33 @@ pub(crate) fn with_signs(strip: &Strip, row: &Row, x: f32) -> Row {
     out
 }
 
-/// The smallest gap between the words of a single line, in x-heights. Narrow type has narrow gaps as well, but then the
-/// letters nearly touch each other.
+/// The smallest gap between the words of a single line, in x-heights: the gaps between letters and those between words have a
+/// clear distance, whether the letters nearly touch each other, as in narrow type, or are spaced out, as in many titles.
 fn prose_gap(line: &[Piece], x: f32) -> f32 {
     const USUAL: f32 = 0.3;
-    /// Price of a gap that is larger or smaller by one x-height, compared with a share of all gaps.
-    const PRICE: f32 = 1.0;
-    const NEAR: f32 = 0.05;
+    /// No gap between words is smaller, and wider ones say nothing more.
+    const SMALLEST: f32 = 0.24;
+    const WIDEST: f32 = 1.2;
+    /// Differences between small gaps are by chance.
+    const CHANCE: f32 = 0.15;
+    /// How clear the distance has to be
+    const CLEAR: f32 = 0.2;
     let mut gaps: Vec<f32> = Vec::new();
     let mut end = None;
     for p in line {
-        gaps.extend(end.map(|e: usize| (p.x0 as f32 - e as f32) / x));
+        gaps.extend(end.map(|e: usize| ((p.x0 as f32 - e as f32) / x).clamp(0.0, WIDEST)));
         end = end.max(Some(p.x1));
     }
-    let price = |gap: f32| {
-        let near: f32 = gaps.iter().map(|g| (1.0 - (g - gap).abs() / NEAR).max(0.0)).sum();
-        near / gaps.len().max(1) as f32 + PRICE * (gap - USUAL).abs()
+    gaps.sort_by(f32::total_cmp);
+    let clear = |p: &[f32]| {
+        let middle = p[0] + 0.45 * (p[1] - p[0]);
+        let unusual = 0.3 * (middle / USUAL).ln().abs();
+        (((p[1] + CHANCE) / (p[0] + CHANCE)).ln() - unusual, middle)
     };
-    let all = (0..=13).map(|i| 0.14 + 0.02 * i as f32);
-    all.min_by(|a, b| price(*a).total_cmp(&price(*b))).unwrap_or(USUAL)
+    let all = gaps.windows(2).filter(|p| p[1] >= SMALLEST && p[1] > p[0]).map(clear);
+    let best = all.max_by(|a, b| a.0.total_cmp(&b.0)).filter(|b| b.0 > CLEAR);
+    let median = gaps.get(gaps.len() / 2).copied().unwrap_or(0.0);
+    best.map_or(USUAL.max(1.6 * median), |b| b.1)
 }
 
 /// How many of the first words are only the number of the verse or several ones, as in "1.-3.". `places`: their notes.
@@ -2599,6 +2607,31 @@ mod tests {
         // A few stray parts below the size of the small letters do not count.
         let torn = [[(21, 0)].repeat(20), [(14, 0)].repeat(4)].concat();
         assert!((x_height(&[strip(&torn)], 20.0) - 21.0).abs() < 1.5);
+    }
+
+    #[test]
+    fn words_are_apart_if_their_gaps_are_wider_than_the_others() {
+        let words = |gaps: &[usize]| {
+            let mut x = 0;
+            let mut line = strip(&[(20, 0)]).pieces;
+            for (i, gap) in gaps.iter().enumerate() {
+                x += 10 + gap;
+                line.push(Piece {
+                    x0: x,
+                    x1: x + 10,
+                    id: i as u32 + 2,
+                    ..line[0]
+                });
+            }
+            let least = prose_gap(&line, 20.0);
+            1 + gaps.iter().filter(|g| **g as f32 / 20.0 >= least).count()
+        };
+        assert_eq!(words(&[2, 3, 2, 10, 2, 3, 9, 2]), 3);
+        // Narrow type
+        assert_eq!(words(&[0, 1, 0, 5, 1, 0, 6, 1]), 3);
+        // Spaced out, in one word and in two
+        assert_eq!(words(&[9, 10, 8, 9, 10]), 1);
+        assert_eq!(words(&[9, 10, 8, 22, 9, 10]), 2);
     }
 
     #[test]
