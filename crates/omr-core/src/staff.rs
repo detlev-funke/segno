@@ -331,7 +331,7 @@ impl<'a> Detector<'a> {
 
     fn combs_from_peaks(&self, peaks: &[(f32, f32)], slope: f32) -> Vec<Comb> {
         // The local spacing may differ clearly from the page average (perspective, small staves).
-        let (min_s, max_s) = (0.6 * self.scale.spacing, 1.6 * self.scale.spacing);
+        let (min_s, max_s) = (0.5 * self.scale.spacing, 1.9 * self.scale.spacing);
         const MIN_SCORE: f32 = 2.5;
         let mut combs = Vec::new();
         for (i, top) in peaks.iter().enumerate() {
@@ -879,5 +879,24 @@ mod tests {
     fn four_lines_are_not_a_staff() {
         let img = BinaryImage::from_fn(500, 200, |_, y| (50..98).contains(&y) && (y - 50) % 12 < 2);
         assert!(detect_staves(&img).is_empty());
+    }
+
+    #[test]
+    fn staves_of_two_sizes_are_on_the_same_page() {
+        // The small staves of the soloists above those of the piano: first line and distance of the lines
+        let staves: Vec<(usize, usize)> = (0..3)
+            .flat_map(|i| [(60, 11), (170, 11), (300, 20), (480, 20)].map(|(y, s)| (y + 640 * i, s)))
+            .collect();
+        let is_line = |y: usize| {
+            staves
+                .iter()
+                .any(|&(top, s)| y >= top && y < top + 4 * s + 2 && (y - top) % s < 2)
+        };
+        let page = BinaryImage::from_fn(1400, 1960, |x, y| (100..1300).contains(&x) && is_line(y));
+        let found: Vec<f32> = detect_staves(&page)
+            .iter()
+            .map(|s| s.spacing_at(700.0).round())
+            .collect();
+        assert_eq!(found, staves.iter().map(|&(_, s)| s as f32).collect::<Vec<_>>());
     }
 }

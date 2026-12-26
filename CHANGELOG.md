@@ -4,6 +4,8 @@
 
 - **Photos:** the pages are found, cut out of the full photo and straightened, and a photo of a double page becomes two pages.
   With *Crop the page*, the corners can be moved by hand, also with a finger.
+  Large photos are made smaller without broken lines, so that more notes are found.
+- **Staves of two sizes:** both are read if the larger ones are almost twice as large, as in chamber music with piano.
 - **For other websites:** `recognize(files, { crop: false })` and the attribute `no-crop` turn that off. Each page says how large
   it is and where it is on its image.
 

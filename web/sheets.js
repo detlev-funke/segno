@@ -17,6 +17,8 @@ function grayOf(data) {
 /** A part of an image on white paper, in another size. */
 function drawn(source, [x, y, w, h], [width, height]) {
   const { canvas, context } = drawing(width, height);
+  // Otherwise some browsers only take a few of the pixels, and thin lines break.
+  context.imageSmoothingQuality = 'high';
   context.fillStyle = '#fff';
   context.fillRect(0, 0, width, height);
   context.drawImage(source, x, y, w, h, 0, 0, width, height);
