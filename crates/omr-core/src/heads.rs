@@ -529,6 +529,12 @@ pub(crate) fn without_chords(signs: &mut Vec<Accidental>, heads: &[NoteHead]) {
 const MIN_CROSSES: usize = 3;
 const CLEAR_CROSS: f32 = 0.85;
 
+/// A few vague ones are more likely parts of something else.
+pub(crate) fn has_crosses<'a>(heads: impl IntoIterator<Item = &'a NoteHead>) -> bool {
+    let clear = |h: &&NoteHead| h.cross && h.score >= CLEAR_CROSS;
+    heads.into_iter().filter(clear).count() >= MIN_CROSSES
+}
+
 pub(crate) fn merge_heads(
     found: Vec<Vec<NoteHead>>,
     staves: &[CleanStaff],
@@ -537,8 +543,7 @@ pub(crate) fn merge_heads(
 ) -> Vec<NoteHead> {
     let all = found.into_iter().flatten().collect();
     let mut heads = resolve_neighbours(all, staves);
-    // A few vague ones are more likely parts of something else.
-    if heads.iter().filter(|h| h.cross && h.score >= CLEAR_CROSS).count() < MIN_CROSSES {
+    if !has_crosses(&heads) {
         heads.retain(|h| !h.cross);
     }
     for h in &mut heads {

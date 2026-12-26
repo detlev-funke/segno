@@ -23,9 +23,9 @@ use crate::fingerings::{Digit, Fingering, assign_digits, detect_digits};
 use crate::graces::mark_graces;
 use crate::hairpins::{Hairpin, assign_hairpins, detect_hairpins};
 use crate::heads::{
-    HeadKind, Known, NoteHead, StemDirection, add_written_signs, heads_on_staff, is_open, merge_heads, move_to_heads,
-    without_chords, without_sign_stems, without_written_heads, without_written_lyrics, without_written_meter,
-    without_written_stems,
+    HeadKind, Known, NoteHead, StemDirection, add_written_signs, has_crosses, heads_on_staff, is_open, merge_heads,
+    move_to_heads, without_chords, without_sign_stems, without_written_heads, without_written_lyrics,
+    without_written_meter, without_written_stems,
 };
 use crate::jumps::Jump;
 use crate::key_changes::{KeyChange, detect_key_changes, key_at, take_signs};
@@ -116,10 +116,8 @@ fn without_pores(
     let mut spacings: Vec<f32> = staves.iter().map(|s| s.spacing_at((s.x0 + s.x1) / 2.0)).collect();
     spacings.sort_by(f32::total_cmp);
     let black = || {
-        found
-            .iter()
-            .flatten()
-            .filter(|h| h.kind[0].value == HeadKind::Filled && h.size == 1.0)
+        let black = |h: &&NoteHead| h.kind[0].value == HeadKind::Filled && h.size == 1.0 && !h.cross;
+        found.iter().flatten().filter(black)
     };
     if black().count() < MIN_HEADS {
         return None;
@@ -130,7 +128,10 @@ fn without_pores(
         return None;
     }
     // A ledger line divides the hole of a half note into two that are hardly larger than pores.
-    for h in found.iter().flatten().filter(|h| is_open(h, &views[h.staff])) {
+    // The gaps between the arms of an x are as small.
+    let crosses = has_crosses(found.iter().flatten());
+    let open = |h: &&NoteHead| is_open(h, &views[h.staff]) || crosses && h.cross;
+    for h in found.iter().flatten().filter(open) {
         keep_hole(level, &mut solid, (h.x, h.y), staves[h.staff].spacing_at(h.x));
     }
     Some(solid)
@@ -869,3 +870,37 @@ mod tests {
         assert_eq!(read(&page.worn()), (true, printed));
     }
 }
+
+    /// Spoken notes, whose x has serifs that nearly close the gaps between its arms
+    #[test]
+    fn crosses_of_a_worn_copy() {
+        let mut page = Drawing::staff();
+        for x in [200.0, 330.0, 460.0, 590.0, 720.0, 850.0, 980.0] {
+            page.head(x, 0, 1.0);
+            page.head(x, -3, 1.0);
+            page.stem(x, -3, 1.0, page.y(7));
+        }
+        let xs = [265.0, 525.0, 785.0, 1045.0];
+        for x in xs {
+            let (y, arm) = (page.y(5), 0.42 * SPACING);
+            page.line((x - arm, y - arm), (x + arm, y + arm), 3.0);
+            page.line((x - arm, y + arm), (x + arm, y - arm), 3.0);
+            for (x0, y0) in [
+                (x - arm, y - arm),
+                (x + arm, y - arm),
+                (x - arm, y + arm),
+                (x + arm, y + arm),
+            ] {
+                page.line((x0 - 3.0, y0), (x0 + 3.0, y0), 5.0);
+            }
+            page.line((x + arm, y - arm), (x + arm, y - 3.4 * SPACING), 2.0);
+        }
+        let read = |image: &GrayImage| {
+            let mut reader = Recognizer::new(image);
+            let heads = reader.run(&Corrections::default()).heads;
+            let crosses = heads.iter().filter(|h| h.cross).map(|h| h.step).collect();
+            (reader.solid.is_some(), crosses)
+        };
+        assert_eq!(read(page.image()), (false, vec![5; xs.len()]));
+        assert_eq!(read(&page.worn()), (true, vec![5; xs.len()]));
+    }
