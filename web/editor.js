@@ -1,9 +1,11 @@
 // Shows a page with the recognized symbols, and changes them by hand.
-import { bookOf, helper, isAddress, readPages } from './engine.js';
+import { cropping } from './cropping.js';
+import { bookOf, helper, isAddress, readPages, slotOf } from './engine.js';
 import { centerY, clefAt, ends, on, pitchAt, pitchName, spacingAt, staffAt, stepAt } from './geometry.js';
 import { ARTICULATIONS, inspector, keyName, piece } from './inspector.js';
 import { curveElements, element, elements, frame, headAt, hitEngraved, labelOf, lineAt, placeOn, preview, staffUnder } from './engraving.js';
 import { CORNERS, LAYERS, corner, draw, drawSelection, ghost, hit, shade, tips } from './overlay.js';
+import { cutsOf, pagesOf, placed } from './sheets.js';
 
 const TOOLS = [
   ['', 'Select'],
@@ -101,8 +103,10 @@ export function createEditor(host, root) {
   let typing = false;
   /** First note of the tie or slur that is being added. */
   let first = null;
-  /** The open image as it was loaded: { canvas, gray, width, height, mark, turns }. */
+  /** The open page as it was cut out: { canvas, gray, width, height, corners, mark, turns }. */
   let scan = null;
+  /** The corners of its image are being changed. */
+  let crop = null;
   /** Draws PDF pages; started with the first PDF. */
   let pdf = null;
   let engraver = null;
@@ -139,6 +143,7 @@ export function createEditor(host, root) {
 
   /** Forgets the open page and counts the new one. */
   function begin(text) {
+    crop?.close();
     status(text, true);
     [page, key, steps, undone, wanted, stale, scan] = [null, null, [], [], null, false, null];
     select(null);
@@ -148,10 +153,16 @@ export function createEditor(host, root) {
   }
 
   /**
-   * Pages that belong together: { count, load: opens one of them, index: the one that is shown, read: those of which the
-   * worker knows the notes with all corrections }.
+   * The images of a piece: { count, load: opens one of them, parts: how many pages each of them has, 1 until it was opened,
+   * at: number of the page that is shown, read: numbers of those of which the worker knows the notes with all corrections,
+   * open: the image of that page, see `opened` }.
    */
   let book = null;
+  /** All pages in their order, as { image, part }. */
+  const listed = (own = book) => (own ? own.parts.flatMap((parts, image) => Array.from({ length: parts }, (_, part) => ({ image, part }))) : []);
+  const orderOf = (own) => listed(own).map(({ image, part }) => slotOf(image, part));
+  /** Index of the page that is shown */
+  const shownIndex = () => Math.max(0, orderOf(book).indexOf(book?.at));
 
   /** Opens images or a PDF and shows the first page. `title`: name of the piece, for the download. */
   async function open(files, title) {
@@ -163,7 +174,7 @@ export function createEditor(host, root) {
     try {
       const next = await bookOf(files, () => (pdf ??= helper('pdf')));
       if (id !== job) return;
-      book = { ...next, read: new Set() };
+      book = { ...next, parts: Array(next.count).fill(1), read: new Set(), at: 0 };
     } catch (e) {
       if (id === job) failed(e.message);
       return;
@@ -174,15 +185,16 @@ export function createEditor(host, root) {
 
   /** Shows the selection of pages if there are several. */
   function pages() {
-    const count = book?.count ?? 0;
+    const count = listed().length;
     $('pdfPage').hidden = $('downloadAll').hidden = count < 2;
     $('pdfPage').replaceChildren(...Array.from({ length: count }, (_, i) => new Option(`Page ${i + 1} of ${count}`, i)));
+    $('pdfPage').value = shownIndex();
     // Without anything in it, the bar would only take room.
     $('bar').hidden = count < 2 && host.hasAttribute('no-open') && !host.childElementCount;
     offerAll();
   }
   function offerAll() {
-    $('downloadAll').textContent = `Download all ${book?.count} pages`;
+    $('downloadAll').textContent = `Download all ${listed().length} pages`;
     $('downloadAll').disabled = false;
   }
   /** Is this the first message for the worker about these pages? Then it forgets the ones before. */
@@ -192,29 +204,50 @@ export function createEditor(host, root) {
     return first;
   }
 
+  /** `index`: counted over all pages. Its image can turn out to have two of them. */
   async function openPage(index) {
-    const id = begin(book.count > 1 ? `Reading page ${index + 1}…` : 'Reading the page…');
-    book.index = index;
+    const { image, part } = listed()[index];
+    const id = begin(listed().length > 1 ? `Reading page ${index + 1}…` : 'Reading the page…');
+    book.at = slotOf(image, part);
     $('pdfPage').value = index;
-    $('download').textContent = book.count > 1 ? `Download page ${index + 1}` : 'Download MusicXML';
     try {
-      const next = await book.load(index);
-      if (id === job) prepare(next);
+      const next = await opened(book, image, worker);
+      if (id !== job) return;
+      const { pages: own } = (book.open = next);
+      $('crop').disabled = false;
+      pages();
+      $('download').textContent = listed().length > 1 ? `Download page ${index + 1}` : 'Download MusicXML';
+      prepare(own[Math.min(part, own.length - 1)]);
     } catch (e) {
       if (id === job) failed(e.message);
     }
+  }
+
+  const sheetsKey = (mark) => `${mark}:sheets`;
+  /** Corners that apply without a choice of the user: null for what is found on the image, or none for the image as a whole. */
+  const usual = () => (host.hasAttribute('no-crop') ? [] : null);
+
+  /** Opens an image and cuts out its pages: { index, image, mark, pages }. */
+  async function opened(own, index, reader) {
+    if (own.open?.index === index) return own.open;
+    const image = await own.load(index);
+    const mark = fingerprint(image.gray, image.width, image.height);
+    const found = await pagesOf(image, reader, read(sheetsKey(mark), usual()));
+    image.close();
+    own.parts[index] = found.length;
+    return { index, image, mark, pages: found.map((page) => ({ ...page, image: index })) };
   }
 
   const turnKey = (mark) => `${mark}:turn`;
   /** Corrections belong to the page as it is turned. */
   const keyOf = (mark, turns) => (turns ? `${mark}:${turns}` : mark);
 
-  /** Lets the worker open the image, upright. */
+  /** Lets the worker open the page, upright. */
   function prepare(next) {
     scan = { ...next, mark: fingerprint(next.gray, next.width, next.height) };
     busy = true;
     const { gray, width, height, mark } = scan;
-    worker.send({ id: job, gray, width, height, turn: read(turnKey(mark), null), index: book.index, clear: isNew() });
+    worker.send({ id: job, gray, width, height, turn: read(turnKey(mark), null), index: book.at, clear: isNew() });
   }
 
   /** Shows the image, turned by quarters, and starts the recognition. */
@@ -248,13 +281,41 @@ export function createEditor(host, root) {
     const next = scan;
     write(turnKey(next.mark), ((next.turns ?? 0) + 1) % 4);
     begin('Turning the page…');
-    book.read.delete(book.index);
+    book.read.delete(book.at);
     prepare(next);
+  }
+
+  /** Shows the image with the corners of its pages, so that the user can move them. */
+  function cropPage() {
+    const { index, image, mark, pages: own } = book.open ?? {};
+    if (!image || crop) return;
+    const id = job;
+    const isWhole = own.length === 1 && own[0].corners.flat().join() === [0, 0, image.original[0], 0, ...image.original, 0, image.original[1]].join();
+    setTool('');
+    select(null);
+    app.classList.add('cropping');
+    app.querySelector('aside').scrollTop = 0;
+    crop = cropping($, image, isWhole ? [] : own.map((page) => page.corners), {
+      find: async () => (await cutsOf(image, worker, null)).flatMap((cut) => (cut.page ? [cut.page] : [])),
+      isUsual: !host.hasAttribute('no-crop'),
+      isChosen: read(sheetsKey(mark), null) !== null,
+      done: (corners) => {
+        crop = null;
+        app.classList.remove('cropping');
+        $('crop').focus();
+        if (id !== job || corners === undefined) return;
+        write(sheetsKey(mark), corners);
+        // Whoever still reads the pages of this book has the wrong ones.
+        const slots = [0, 1].map((part) => slotOf(index, part));
+        book = { ...book, parts: [...book.parts], open: null, read: new Set([...book.read].filter((slot) => !slots.includes(slot))) };
+        openPage(orderOf(book).indexOf(slots[0]));
+      },
+    });
   }
 
   /** Reads the page again with the current corrections. */
   function recognize() {
-    book.read.delete(book.index);
+    book.read.delete(book.at);
     if (busy) {
       stale = true;
       return;
@@ -274,7 +335,7 @@ export function createEditor(host, root) {
       return;
     }
     const first = !page;
-    page = data.page;
+    page = placed(data.page, scan, scan.turns, scan.image);
     for (const n of page.notes) n.name = pitchName(n.pitch, n.alter);
     const time = first ? `, read in ${(data.ms / 1000).toFixed(1)} s` : '';
     const none = 'No staves found. The page should be sharp and evenly lit. You can also add the staves by hand.';
@@ -283,37 +344,44 @@ export function createEditor(host, root) {
       stale = false;
       recognize();
     } else {
-      book.read.add(book.index);
+      book.read.add(book.at);
     }
     show();
-    if (!busy) tell('segno-result', { musicxml: page.musicxml, page, index: book.index, count: book.count, corrected: steps.length > 0 });
+    if (!busy) tell('segno-result', { musicxml: page.musicxml, page, index: shownIndex(), count: listed().length, corrected: steps.length > 0 });
   }
 
   /** Reads the pages that were not read yet, and answers the notes of all pages. */
   async function wholePiece() {
     const own = book;
     if (!own) throw new Error('No page is open.');
-    const progress = () => ($('downloadAll').textContent = `Reading page ${own.read.size + 1} of ${own.count}…`);
-    const missing = Array.from({ length: own.count }, (_, i) => i).filter((i) => !own.read.has(i));
+    const progress = () => ($('downloadAll').textContent = `Reading page ${own.read.size + 1} of ${listed(own).length}…`);
+    const known = (image) => Array.from({ length: own.parts[image] }, (_, part) => slotOf(image, part)).every((slot) => own.read.has(slot));
+    const missing = [...own.parts.keys()].filter((image) => !known(image));
     if (missing.length) progress();
     await readPages(worker, missing, {
       isNew,
-      scan: async (index) => {
-        const { gray, width, height } = own === book ? await own.load(index) : {};
+      scans: async (image, reader) => {
+        const { pages: all } = own === book ? await opened(own, image, reader) : {};
         if (own !== book) return null;
-        const mark = fingerprint(gray, width, height);
-        const edits = [0, 1, 2, 3].map((turns) => read(keyOf(mark, turns), []).flat());
-        return { gray, width, height, turn: read(turnKey(mark), null), edits };
+        if (all.length > 1) pages();
+        progress();
+        return all.flatMap(({ gray, width, height }, part) => {
+          const index = slotOf(image, part);
+          if (own.read.has(index)) return [];
+          const mark = fingerprint(gray, width, height);
+          const edits = [0, 1, 2, 3].map((turns) => read(keyOf(mark, turns), []).flat());
+          return [{ index, gray, width, height, turn: read(turnKey(mark), null), edits }];
+        });
       },
       // In the meantime the page may have been opened and corrected.
       skip: (index) => own !== book || own.read.has(index),
       done: (index) => {
         if (own !== book) return;
         own.read.add(index);
-        if (own.read.size < own.count) progress();
+        if (own.read.size < listed(own).length) progress();
       },
     });
-    const { musicxml } = own === book ? await worker.ask({ count: own.count }) : {};
+    const { musicxml } = own === book ? await worker.ask({ order: orderOf(own) }) : {};
     if (own !== book) throw new Error('Another file was opened.');
     return musicxml;
   }
@@ -896,6 +964,7 @@ export function createEditor(host, root) {
 
   function buttons() {
     $('download').disabled = $('done').disabled = !page?.notes.length;
+    $('crop').disabled = !book?.open;
     $('undo').disabled = !steps.length;
     $('redo').disabled = !undone.length;
     $('reset').hidden = !steps.length;
@@ -1561,6 +1630,10 @@ export function createEditor(host, root) {
     const field = 'input[type=text], select, input[type=range]';
     // After a click on a symbol, the focus is on what is around the editor: the page or a dialog.
     const near = e.composedPath().includes(host) || (target instanceof Node && target.contains(host));
+    if (crop) {
+      if (e.key === 'Escape' && mine() && near) crop.close();
+      return;
+    }
     if (!page || !mine() || e.altKey || target.closest?.(field) || !near) return;
     const command = e.ctrlKey || e.metaKey;
     const k = e.key.toLowerCase();
@@ -1663,7 +1736,7 @@ export function createEditor(host, root) {
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 10000);
   }
-  $('download').addEventListener('click', () => saveFile(page.musicxml, book.count > 1 ? `-page-${book.index + 1}` : ''));
+  $('download').addEventListener('click', () => saveFile(page.musicxml, listed().length > 1 ? `-page-${shownIndex() + 1}` : ''));
   $('downloadAll').addEventListener('click', downloadAll);
   $('finish').hidden = !host.hasAttribute('in-dialog');
   $('cancel').addEventListener('click', () => tell('segno-cancel'));
@@ -1671,7 +1744,7 @@ export function createEditor(host, root) {
     const own = book;
     $('done').disabled = true;
     try {
-      const musicxml = own.count > 1 ? await wholePiece() : page.musicxml;
+      const musicxml = listed(own).length > 1 ? await wholePiece() : page.musicxml;
       tell('segno-done', { musicxml, name });
     } catch (e) {
       if (own === book) failed(e.message);
@@ -1691,6 +1764,7 @@ export function createEditor(host, root) {
   const titleOf = (file) => (isAddress(file) ? decodeURIComponent(String(file).split(/[?#]/)[0].split('/').at(-1)) : (file.name ?? '')).replace(/\.\w+$/, '');
   $('pdfPage').addEventListener('change', () => openPage(+$('pdfPage').value));
   $('turn').addEventListener('click', turnPage);
+  $('crop').addEventListener('click', cropPage);
   $('file').addEventListener('change', () => {
     // The list is emptied together with the field.
     const files = [...$('file').files];
@@ -1738,20 +1812,21 @@ export function createEditor(host, root) {
       if (sources.length) open(sources, title ?? titleOf(sources[0]));
     },
     showPage(index) {
-      if (book && index !== book.index && index >= 0 && index < book.count) openPage(index);
+      if (book && index !== shownIndex() && listed()[index]) openPage(index);
     },
     wholePiece,
     get page() {
       return page;
     },
     get index() {
-      return book?.index ?? 0;
+      return shownIndex();
     },
     get count() {
-      return book?.count ?? 0;
+      return listed().length;
     },
     close() {
       job++;
+      crop?.close();
       gone.abort();
       resized.disconnect();
       [worker, pdf, engraver].forEach((h) => h?.stop());

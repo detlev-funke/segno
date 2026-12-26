@@ -1,7 +1,5 @@
 // Opens images and PDF files and reads their notes in workers, without showing anything.
-
-/** Larger images only take longer. */
-const MAX_SIDE = 3500;
+import { openGray, openImage, pagesOf, placed } from './sheets.js';
 
 const base = import.meta.url;
 /**
@@ -87,81 +85,62 @@ async function download(address) {
 export const isAddress = (source) => typeof source === 'string' || source instanceof URL;
 
 /**
- * The pages of a PDF or of images that belong together: { count, load: opens one of them }. `sources`: files, addresses,
- * or whatever else the browser can draw, such as a canvas. `pdf()`: the helper that draws PDF pages.
+ * The images of a piece, which are files or the pages of a PDF: { count, load: opens one of them }. A photo of a double page
+ * has two pages. `sources`: files, addresses, or whatever else the browser can draw, such as a canvas. `pdf()`: the helper that
+ * draws PDF pages.
  */
 export async function bookOf(sources, pdf) {
   const files = await Promise.all(sources.map((source) => (isAddress(source) ? download(source) : source)));
   for (const file of files) {
     if (await isPdf(file)) return pdfBook(await file.arrayBuffer(), pdf());
   }
-  return { count: files.length, load: (index) => imagePage(files[index]) };
+  return { count: files.length, load: (index) => openImage(files[index]) };
 }
 
 async function pdfBook(file, pdf) {
   const failed = (e) => Promise.reject(new Error(`The PDF could not be read (${e.message}).`));
   const { pages: count } = await pdf.ask({ file }, [file]).catch(failed);
-  const load = async (index) => {
-    const { gray, width, height } = await pdf.ask({ index }).catch(failed);
-    const canvas = Object.assign(document.createElement('canvas'), { width, height });
-    const pixels = new ImageData(width, height);
-    for (let i = 0; i < gray.length; i++) pixels.data.set([gray[i], gray[i], gray[i], 255], 4 * i);
-    canvas.getContext('2d').putImageData(pixels, 0, 0);
-    return { canvas, gray, width, height };
-  };
-  return { count, load };
-}
-
-async function imagePage(source) {
-  const bitmap = await createImageBitmap(source).catch(() => {
-    throw new Error('This file is not an image the browser can open. Try a PNG, JPEG or PDF.');
-  });
-  const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
-  const [width, height] = [bitmap.width, bitmap.height].map((v) => Math.max(1, Math.round(v * scale)));
-  const canvas = Object.assign(document.createElement('canvas'), { width, height });
-  const context = canvas.getContext('2d', { willReadFrequently: true });
-  context.fillStyle = '#fff';
-  context.fillRect(0, 0, width, height);
-  context.drawImage(bitmap, 0, 0, width, height);
-  const { data } = context.getImageData(0, 0, width, height);
-  const gray = new Uint8Array(width * height);
-  for (let i = 0; i < gray.length; i++) gray[i] = (data[4 * i] * 54 + data[4 * i + 1] * 183 + data[4 * i + 2] * 19) >> 8;
-  return { canvas, blob: source instanceof Blob ? source : null, gray, width, height };
+  return { count, load: async (index) => openGray(await pdf.ask({ index }).catch(failed)) };
 }
 
 // ---- Several pages ----
 
-/** So many pages are read at the same time; each of them takes a processor core and memory. */
+/** So many images are read at the same time; each of them takes a processor core and memory. */
 const readersFor = (count) => Math.min(count, 4, navigator.hardwareConcurrency || 2, navigator.deviceMemory || 4);
 
+/** The worker knows a page by this number, which stays the same if other images turn out to have two pages. */
+export const slotOf = (image, part) => 2 * image + part;
+
 /**
- * Reads pages, several at once, until the worker `main` knows the notes of all of them.
- * - `scan(index)`: the message that lets a worker read this page, or null to stop
+ * Reads the pages of images, several at once, until the worker `main` knows the notes of all of them.
+ * - `scans(image, worker)`: a message for each page of the image that lets a worker read it, with its `index`; null to stop
  * - `isNew()`: is this the first message for `main` about these pages?
  * - `skip(index)`: is the page known in the meantime?
- * - `done(index, page)`: is called after each page; `page` is only there if the message has `whole`
+ * - `done(index, page, turns)`: is called after each page; `page` is only there if the message has `whole`
  */
-export async function readPages(main, indices, { scan, isNew, skip = () => false, done }) {
-  const missing = [...indices];
+export async function readPages(main, images, { scans, isNew, skip = () => false, done }) {
+  const missing = [...images];
   const readWith = async (reader) => {
     while (missing.length) {
-      const index = missing.shift();
-      const message = await scan(index);
-      if (!message) return;
-      let page;
+      const image = missing.shift();
       try {
-        if (reader === main) {
-          ({ page } = await main.ask({ ...message, index, clear: isNew() }));
-        } else {
-          const answer = await reader.ask({ ...message, index, save: true, clear: true });
-          if (!skip(index)) await main.ask({ saved: answer.saved, index, clear: isNew() });
-          ({ page } = answer);
+        const messages = await scans(image, reader);
+        if (!messages) return;
+        for (const message of messages) {
+          const { index } = message;
+          let answer;
+          if (reader === main) {
+            answer = await main.ask({ ...message, clear: isNew() });
+          } else {
+            answer = await reader.ask({ ...message, save: true, clear: true });
+            if (!skip(index)) await main.ask({ saved: answer.saved, index, clear: isNew() });
+          }
+          done(index, answer.page, answer.turns);
         }
       } catch (e) {
         missing.length = 0;
-        throw new Error(`Page ${index + 1} could not be read (${e.message}).`);
+        throw new Error(`Page ${image + 1} could not be read (${e.message}).`);
       }
-      done(index, page);
     }
   };
   const count = readersFor(missing.length);
@@ -175,10 +154,11 @@ export async function readPages(main, indices, { scan, isNew, skip = () => false
 }
 
 /**
- * Reads the notes of one or several pages without showing anything. Several images are the pages of one piece.
+ * Reads the notes of one or several pages without showing anything. Several images are the pages of one piece, and photos can
+ * show two of them. With `crop: false`, every image is one page.
  * Answers { musicxml, pages }: the whole piece, and what was found on each page.
  */
-export async function recognize(source, { onProgress, signal } = {}) {
+export async function recognize(source, { onProgress, signal, crop = true } = {}) {
   signal?.throwIfAborted();
   const sources = Array.isArray(source) || (globalThis.FileList && source instanceof FileList) ? [...source] : [source];
   if (!sources.length) throw new Error('There is no file to read.');
@@ -193,23 +173,35 @@ export async function recognize(source, { onProgress, signal } = {}) {
   try {
     const book = await bookOf(sources, () => start('pdf'));
     const main = start('recognition');
-    const pages = [];
-    let [fresh, read] = [true, 0];
-    onProgress?.({ read, count: book.count });
+    /** By their numbers for the worker */
+    const pages = new Map();
+    let [fresh, read, count] = [true, 0, book.count];
+    onProgress?.({ read, count });
     await readPages(main, Array(book.count).keys(), {
       isNew: () => fresh && !(fresh = false),
-      scan: async (index) => {
-        const { gray, width, height } = await book.load(index);
-        return signal?.aborted ? null : { gray, width, height, turn: null, edits: [[], [], [], []], whole: true };
+      scans: async (image, worker) => {
+        const opened = await book.load(image);
+        if (signal?.aborted) return null;
+        const own = await pagesOf(opened, worker, crop ? null : []);
+        opened.close();
+        count += own.length - 1;
+        return own.map((page, part) => {
+          const index = slotOf(image, part);
+          pages.set(index, { page, image });
+          const { gray, width, height } = page;
+          return { index, gray, width, height, turn: null, edits: [[], [], [], []], whole: true };
+        });
       },
-      done: (index, page) => {
-        pages[index] = page;
-        onProgress?.({ read: ++read, count: book.count });
+      done: (index, found, turns) => {
+        const { page, image } = pages.get(index);
+        pages.set(index, placed(found, page, turns, image));
+        onProgress?.({ read: ++read, count });
       },
     });
     signal?.throwIfAborted();
-    const { musicxml } = await main.ask({ count: book.count });
-    return { musicxml, pages };
+    const order = [...pages.keys()].sort((a, b) => a - b);
+    const { musicxml } = await main.ask({ order });
+    return { musicxml, pages: order.map((index) => pages.get(index)) };
   } catch (e) {
     throw signal?.aborted ? signal.reason : e;
   } finally {

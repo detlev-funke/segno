@@ -4,15 +4,17 @@ import { createEditor } from './editor.js';
 import { MARKUP, STYLE } from './template.js';
 
 export { recognize } from './engine.js';
+export { onImage } from './sheets.js';
 
 /**
  * Opens the editor on top of the website and promises { musicxml, name } once the user is content with the notes, or null if
  * the user cancels. Without a `source`, the user opens a file or takes a photo there.
  */
-export function edit(source, { name } = {}) {
+export function edit(source, { name, crop = true } = {}) {
   const dialog = document.createElement('dialog');
   const editor = document.createElement('segno-editor');
   for (const attribute of ['in-dialog', 'whole-page']) editor.setAttribute(attribute, '');
+  editor.toggleAttribute('no-crop', !crop);
   dialog.style.cssText = 'padding:0;border:0;border-radius:10px;overflow:hidden;width:min(1500px,96vw);max-width:none;height:94dvh;max-height:none';
   editor.style.height = '100%';
   dialog.append(editor);
@@ -39,6 +41,7 @@ export function edit(source, { name } = {}) {
  * The editor as an element. Attributes:
  * - `no-open`: the website chooses the files, the user cannot
  * - `no-storage`: corrections are not kept in the storage of the browser
+ * - `no-crop`: an image is one page unless the user changes that; otherwise the pages are cut out of photos
  * - `in-dialog`: has buttons to cancel and to finish, see `edit`
  * - `whole-page`: takes keys as well as dropped and pasted files from anywhere on the page
  *

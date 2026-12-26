@@ -52,6 +52,29 @@ with `null` if the user cancels. Without a file, the user opens one or takes a p
 `recognize` takes files, addresses and canvases, one or several. Several images are the pages of one piece. An `AbortSignal` as
 `signal` stops it.
 
+### Photos
+
+Pages are cut out of photos and straightened, and a double page becomes two pages, so there can be more pages than images. Pass
+the files as they come from the camera: the page is taken from the original, which has more pixels than what segno reads in the
+end. An image that is filled by its page stays as it is. With `{ crop: false }`, every image is one page.
+
+All positions, such as `x` and `y` of a note, are pixels of the page that was read. Each entry of `pages` says where that is:
+
+| Property | |
+|---|---|
+| `width`, `height` | Size of the page that was read |
+| `image` | Which of the images it is from, counted from 0; in a PDF, its page |
+| `corners` | Its corners in the pixels of that image: top left, top right, bottom right and bottom left as the page is read, each as `[x, y]` |
+
+`onImage` maps a place on the page back to the image:
+
+```js
+import { onImage, recognize } from '/segno/segno.js';
+
+const { pages } = await recognize(files);
+const [x, y] = onImage(pages[0], pages[0].notes[0].x, pages[0].notes[0].y);
+```
+
 ## The editor as a part of the page
 
 ```html
@@ -72,6 +95,7 @@ with `null` if the user cancels. Without a file, the user opens one or takes a p
 |---|---|
 | `no-open` | The website chooses the files with `open()`; the user cannot open others. |
 | `no-storage` | Corrections are not kept in the storage of the browser. |
+| `no-crop` | An image is one page. The user can still crop it. For the dialog: `edit(file, { crop: false })` |
 | `whole-page` | Keys, dropped files and pasted files are taken from anywhere on the page, not only from the editor. |
 
 | Method or property | |
@@ -90,6 +114,10 @@ with `null` if the user cancels. Without a file, the user opens one or takes a p
 
 The new notes are drawn on top of the original, each symbol in its printed place, and can be changed there. The user can fade the
 original or hide it, or see the notes in a new layout.
+
+*Crop the page* shows the whole photo with the corners that were found. The user can drag them, take the whole image instead, or add
+the second page of a double page. The page is then read again. `pageCount` can grow when a photo with two pages is opened, and
+`segno-result` has the new number.
 
 The editor needs a height. Its styles and those of the website do not touch each other; the colors are custom properties such as
 `--cover`, `--panel`, `--desk` and `--ink`, listed at the top of `web/template.js`. It is dark only if the website allows that with

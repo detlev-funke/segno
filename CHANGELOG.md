@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Photos:** the pages are found, cut out of the full photo and straightened, and a photo of a double page becomes two pages.
+  With *Crop the page*, the corners can be moved by hand, also with a finger.
+- **For other websites:** `recognize(files, { crop: false })` and the attribute `no-crop` turn that off. Each page says how large
+  it is and where it is on its image.
+
 ## 0.6.0
 
 - **License:** segno is free to use, change and share under the MIT license.

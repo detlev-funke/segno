@@ -1,7 +1,7 @@
 /** What the browser can draw or load: a file, an address, a canvas, … */
 export type Source = Blob | string | URL | ImageBitmapSource;
 
-/** Something that was found on a page. All positions are in pixels of the upright image. */
+/** Something that was found on a page. All positions are in pixels of the page that was read, see `Page`. */
 export interface Found {
   x: number;
   y: number;
@@ -39,9 +39,18 @@ export interface Doubt {
   sum: number;
 }
 
+export type Corner = [x: number, y: number];
+
 /** One page. It has more lists than described here, which can still change between versions; the MusicXML has everything. */
 export interface Page {
   musicxml: string;
+  /** Size of the page that was read, upright, in pixels */
+  width: number;
+  height: number;
+  /** Which of the images it is from, counted from 0; in a PDF, its page. A photo can show two pages. */
+  image: number;
+  /** Where it is on that image, in its pixels: top left, top right, bottom right and bottom left corner of the upright page */
+  corners: [Corner, Corner, Corner, Corner];
   notes: Note[];
   rests: Timed[];
   measures: Doubt[];
@@ -52,20 +61,25 @@ export interface Page {
 }
 
 export interface Options {
-  /** Is called at the start and after each page. */
+  /** Is called at the start and after each page. `count` grows if a photo shows two pages. */
   onProgress?(progress: { read: number; count: number }): void;
   /** Stops the recognition; the promise is then rejected with the reason of the signal. */
   signal?: AbortSignal;
+  /** Find the pages in photos and cut them out; true by default. If false, every image is one page. */
+  crop?: boolean;
 }
 
 /** Reads the notes without showing anything. Several images are the pages of one piece, a PDF has its own pages. */
 export function recognize(source: Source | Source[] | FileList, options?: Options): Promise<{ musicxml: string; pages: Page[] }>;
 
+/** Where a place on a page is on its image, in the pixels of the image. */
+export function onImage(page: Pick<Page, 'width' | 'height' | 'corners'>, x: number, y: number): [x: number, y: number];
+
 /**
  * Opens the editor on top of the website and answers the corrected notes, or null if the user cancels. Without a source, the
  * user opens a file there.
  */
-export function edit(source?: Source | Source[] | FileList, options?: { name?: string }): Promise<{ musicxml: string; name: string } | null>;
+export function edit(source?: Source | Source[] | FileList, options?: { name?: string; crop?: boolean }): Promise<{ musicxml: string; name: string } | null>;
 
 export interface SegnoEventMap {
   /** A piece is being opened, by the user or by the website. */
@@ -78,7 +92,7 @@ export interface SegnoEventMap {
   'segno-download': CustomEvent<{ musicxml: string; name: string }>;
 }
 
-/** `<segno-editor>`. Attributes: `no-open`, `no-storage`, `whole-page` */
+/** `<segno-editor>`. Attributes: `no-open`, `no-storage`, `no-crop`, `whole-page` */
 export class SegnoEditor extends HTMLElement {
   /** `name`: used for the download; by default that of the first file */
   open(source: Source | Source[] | FileList, options?: { name?: string }): void;

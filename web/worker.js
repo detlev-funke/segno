@@ -8,9 +8,12 @@ const wasm = fetch(new URL('./omr_wasm.wasm', import.meta.url))
  * `turn` sets their number, `clear` begins a new document. With `edits`, reads the open image with these corrections.
  * With both, reads another page than the open one, where `edits` are the corrections for each number of turns; `save`
  * answers it in a form that another worker takes over with `saved`, and `whole` also what was found.
- * With `count`, answers the notes of so many pages as one document.
+ * With `order`, answers the notes of the pages with these numbers as one document.
+ * With `gray` and `original`, the size of an image, answers how to cut out its pages: those with these `corners`, or if that is
+ * null, those that are found. With `cut`, one of these answers, and the `pixels` of that part of the original, answers the page.
  */
-onmessage = async ({ data: { id, gray, width, height, turn, index, clear, edits, count, save, saved, whole } }) => {
+onmessage = async ({ data }) => {
+  const { id, gray, width, height, turn, index, clear, edits, order, save, saved, whole, original, corners, cut, pixels } = data;
   try {
     const { memory, ...run } = (await wasm).instance.exports;
     const send = (bytes) => {
@@ -20,8 +23,9 @@ onmessage = async ({ data: { id, gray, width, height, turn, index, clear, edits,
     };
     const bytes = (length) => new Uint8Array(memory.buffer, run.page_result(), length);
     const result = (length) => new TextDecoder().decode(bytes(length));
+    const sendJson = (value) => send(new TextEncoder().encode(JSON.stringify(value)));
     const recognize = (edits) => {
-      send(new TextEncoder().encode(JSON.stringify(edits)));
+      sendJson(edits);
       return JSON.parse(result(run.page_run()));
     };
     const open = () => {
@@ -29,19 +33,32 @@ onmessage = async ({ data: { id, gray, width, height, turn, index, clear, edits,
       return run.page_open(width, height, turn ?? -1, index);
     };
     if (clear) run.document_clear();
-    if (count) {
-      const musicxml = result(run.document_run(count));
+    if (original) {
+      send(gray);
+      run.sheets_find(width, height, !corners);
+      sendJson(corners);
+      postMessage({ id, cuts: JSON.parse(result(run.sheets_cuts(...original))) });
+    } else if (cut) {
+      sendJson(cut);
+      run.sheet_open();
+      send(pixels);
+      const page = bytes(run.sheet_cut()).slice();
+      postMessage({ id, pixels: page }, [page.buffer]);
+    } else if (order) {
+      sendJson(order);
+      const musicxml = result(run.document_run());
       postMessage(musicxml ? { id, musicxml } : { id, error: 'a page is missing' });
     } else if (saved) {
       send(saved);
       postMessage(run.page_load(index) ? { id } : { id, error: 'its notes were not passed on' });
     } else if (gray && edits) {
       run.page_aside(false);
-      const found = recognize(edits[open()]);
+      const turns = open();
+      const found = recognize(edits[turns]);
       const { error } = found;
       run.page_aside(true);
       const page = save && !error ? bytes(run.page_save(index)).slice() : null;
-      postMessage({ id, error, saved: page, page: whole ? found : undefined }, page ? [page.buffer] : []);
+      postMessage({ id, error, turns, saved: page, page: whole ? found : undefined }, page ? [page.buffer] : []);
     } else if (gray) {
       postMessage({ id, turns: open() });
     } else {

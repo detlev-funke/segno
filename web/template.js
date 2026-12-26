@@ -19,6 +19,24 @@ main.drag{outline:4px dashed var(--hot);outline-offset:-10px}
 #sheet{position:relative;margin:auto;background:#fff;box-shadow:0 6px 24px #0003;max-width:1500px;transition:none}
 #sheet img,#sheet svg{display:block;width:100%;height:auto}
 #sheet svg{position:absolute;inset:0;height:100%}
+#photoSheet{display:none;position:relative;margin:0 auto;max-width:min(1100px,calc((100cqh - 130px)*var(--shape)))}
+#photoSheet canvas{display:block;width:100%;height:auto}
+#corners{position:absolute;inset:0;width:100%;height:100%;overflow:visible;user-select:none;-webkit-user-select:none}
+#corners .outside{fill:#0009}
+#corners .edge{fill:none;stroke:#ffb400;stroke-width:3;vector-effect:non-scaling-stroke}
+#corners .wrong{stroke:#ff4a30}
+#corners text{fill:#ffb400;stroke:#10202f;paint-order:stroke;text-anchor:middle;dominant-baseline:central;font-family:system-ui,sans-serif;font-weight:700;pointer-events:none}
+#corners .corner{cursor:move;touch-action:none;outline:none}
+#corners .grip{fill:#ffb400;fill-opacity:.22}
+#corners .dot{fill:#ffb400;stroke:#10202f;stroke-width:2;vector-effect:non-scaling-stroke}
+#corners .corner:focus .grip{fill-opacity:.6}
+#corners .corner:focus-visible .grip{stroke:#fff;stroke-width:3;vector-effect:non-scaling-stroke}
+#cropPanel{display:none}
+.cropping #photoSheet,.cropping #cropPanel{display:block}
+.cropping main>:not(#photoSheet),.cropping aside>:not(#cropPanel){display:none!important}
+.cropping main{padding:28px}
+#loupe{display:block;width:100%;max-width:240px;border-radius:6px;margin:0 0 12px}
+#cropPanel [aria-pressed=true]{background:var(--cover);color:var(--on-cover);border-color:transparent;font-weight:600}
 #engraved{position:relative;touch-action:manipulation;user-select:none;-webkit-user-select:none;background:#fff;color:#000;margin:auto;max-width:1500px;box-shadow:0 6px 24px #0003;padding:2%}
 #engraved svg{display:block;width:100%;height:auto}
 #engraved svg.preview,#engraved svg.frame{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
@@ -140,8 +158,13 @@ export const MARKUP = `
 <select id="pdfPage" aria-label="Page" hidden></select>
 <div id="finish" hidden><button type="button" id="cancel">Cancel</button><button type="button" id="done" disabled>Use these notes</button></div>
 </header>
-<main id="main"><div id="sheet"><img id="image" alt="Page of sheet music"><svg id="overlay" role="img" aria-label="Recognized symbols"></svg></div><div id="engraved" hidden></div></main>
+<main id="main"><div id="sheet"><img id="image" alt="Page of sheet music"><svg id="overlay" role="img" aria-label="Recognized symbols"></svg></div><div id="engraved" hidden></div><div id="photoSheet"><canvas></canvas><svg id="corners" role="group" aria-label="Corners of the page"></svg></div></main>
 <aside>
+<div id="cropPanel"><p class="what"><strong>Corners of the page</strong>Drag them, or move them with the arrow keys.</p>
+<canvas id="loupe" width="480" height="300" aria-hidden="true"></canvas>
+<div class="row"><button type="button" id="cropFound">Automatic</button><button type="button" id="cropWhole">Whole image</button></div>
+<button type="button" id="cropSecond" class="wide"></button>
+<div class="row"><button type="button" id="cropCancel">Cancel</button><button type="button" id="cropDone" class="main">Read the page</button></div></div>
 <p id="status" role="status">Loading…</p>
 <fieldset class="tabs" id="views" aria-label="View"><label><input type="radio" name="view" value="image">Original</label><label><input type="radio" name="view" value="both" checked>Both</label><label><input type="radio" name="view" value="notes">New notes</label><label><input type="radio" name="view" value="engraved">New layout</label></fieldset>
 <label class="range" id="fade"><span>Original in the background</span><output id="photoOut"></output><input id="photo" type="range" min="0" max="100"></label>
@@ -163,7 +186,7 @@ export const MARKUP = `
 <fieldset id="layers"><legend>Show on the page</legend></fieldset>
 <label class="range" id="strength"><span>Strength of the colors</span><output id="alphaOut"></output><input id="alpha" type="range" min="0" max="100"></label>
 </div>
-<button type="button" id="turn" class="wide">Turn the page</button>
+<div class="row"><button type="button" id="crop">Crop the page</button><button type="button" id="turn">Turn the page</button></div>
 <label class="range"><span>Size of the page</span><output id="zoomOut"></output><input id="zoom" type="range" min="50" max="400" step="10"></label>
 <p class="note">Drag symbols to move them, in every view. Keys for the selected symbol: arrows up and down change the pitch, left and right go to the next one, 1, 2, 4, 8, 6 and 3 set the value from whole to thirty-second, a period adds a dot, Delete removes it. Enter in the text of a syllable goes on to the next one.</p>
 <p class="note">Development version. On pages written by hand, lyrics, chord symbols and grace notes are not read yet.</p>

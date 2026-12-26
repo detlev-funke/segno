@@ -53,7 +53,10 @@ folder, and `out/score.musicxml` contains all of them.
 cargo run --release --bin segno -- page-1.jpg page-2.jpg out
 ```
 
-The web page does the same: open several images at once or a PDF, correct each page, and download them as one score.
+Pages are cut out of photos and straightened, and a photo of a double page is two pages. With `--whole`, every image is one page.
+
+The web page does the same: open several images at once or a PDF, correct each page, and download them as one score. There,
+the corners of a page can also be moved by hand.
 
 ```bash
 cargo test --workspace

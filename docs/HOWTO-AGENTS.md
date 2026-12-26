@@ -59,7 +59,7 @@ const { musicxml, pages } = await recognize(files, {
 
 - It takes seconds per page, on slow devices up to a minute. Show the progress, and do not call it again for the same file.
 - `musicxml` is the whole piece as a string.
-- `pages[i].notes`, `rests`, `lyrics`, `chords` … are what was found, with positions in pixels.
+- `pages[i].notes`, `rests`, `lyrics`, `chords` … are what was found, with positions in pixels of the page that was read.
 - `pages[i].measures` lists the measures whose notes **do not add up**. If it is not empty, tell the user where to look, or open the
   editor.
 - A page without staves is no error: then `pages[i].staves` is empty. Check that before saving.
@@ -123,7 +123,8 @@ cargo install --locked --git https://github.com/detlev-funke/segno --tag v0.6.0 
 segno page-1.jpg page-2.jpg out
 ```
 
-The notes are in `out/score.musicxml`. All files of one call are the pages of **one** piece, so call it once for each piece. The
+The notes are in `out/score.musicxml`. Pages are cut out of photos, also both halves of a double page; `--whole` turns that off. All
+files of one call are the pages of **one** piece, so call it once for each piece. The
 other files in `out` are images for finding errors.
 
 **Headless browser**, with `npm install playwright` and the package from above:
@@ -184,8 +185,11 @@ server.close();
 
 ## Good input
 
-Straight and sharp, evenly lit, the whole page, about 200 to 300 dpi. Sides longer than 3500 pixels are made smaller by segno,
-so do not shrink images yourself, and do not turn them black and white. Sideways photos are turned upright automatically.
+Straight and sharp, evenly lit, the whole page, about 200 to 300 dpi. Do not shrink images yourself, and do not turn them black
+and white: segno cuts the page out of the original photo and makes it as small as needed. Do not crop them either. Sideways photos
+are turned upright automatically, and a photo of a double page becomes two pages, so do not expect one page for each file.
+`{ crop: false }` turns that off. Positions are pixels of the page that was read; `width`, `height`, `image` and `corners` of
+`pages[i]` say where it is on your image, and `onImage(pages[i], x, y)` maps them back, see EMBEDDING.md.
 
 ## Check your work
 
