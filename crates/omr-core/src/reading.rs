@@ -75,24 +75,6 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut Vec<Row>, x: f32, system: &
             (now, best) = (*other, found);
         }
     }
-    // The translation often stands below in italics.
-    if let Some(groups) = two_styles(strips, rows, &all, now) {
-        let mut changed = false;
-        for own in &groups {
-            let some: Vec<Row> = own.iter().map(|&i| rows[i].clone()).collect();
-            let mut read = some.clone();
-            let (print, _) = find_print(strips, &some, x, &all, true);
-            let (found, before) = (learned(&mut read, print), shares(&some));
-            // Those that the letters of the page fit anyway stay as they are.
-            if found.0 > CLEAR * before.0 {
-                own.iter().zip(read).for_each(|(&i, r)| rows[i] = r);
-                changed = true;
-            }
-        }
-        if changed {
-            return;
-        }
-    }
     // The other song on the page can be printed in another font, in another size.
     let apart = lines_apart(rows, x);
     if apart.len() >= MIN_LINES {
@@ -113,8 +95,21 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut Vec<Row>, x: f32, system: &
             rows[i] = r;
         }
     }
-    let (f, width, _, _, x) = now;
-    read_italics(strips, rows, x, system, &all, (f, width), &known);
+    let (f, width, _, _, size) = now;
+    read_italics(strips, rows, size, system, &all, (f, width), &known);
+    // The translation often stands below in italics.
+    if let Some(groups) = two_styles(strips, rows, &all, now) {
+        for own in &groups {
+            let some: Vec<Row> = own.iter().map(|&i| rows[i].clone()).collect();
+            let mut read = some.clone();
+            let (print, _) = find_print(strips, &some, x, &all, true);
+            let (found, before) = (learned(&mut read, print), shares(&some));
+            // Those that the letters of the page fit anyway stay as they are.
+            if found.0 > CLEAR * before.0 {
+                own.iter().zip(read).for_each(|(&i, r)| rows[i] = r);
+            }
+        }
+    }
 }
 
 /// Reads text that is not sung, in lines that are printed alike. `print`: how, if it is known from another size `x` of the
