@@ -58,17 +58,39 @@ function articulation({ kind, x, y, w, h, above, strokes }) {
 
 /** Joins the stems of each beam, by `before` and `after`. */
 function join(stems) {
-  // `beam` tells that a beam leads to the next note.
-  stems.sort((a, b) => a.staff - b.staff || a.measure - b.measure || a.up - b.up || a.small - b.small || a.x - b.x);
+  // `beam` tells that a beam leads to the next note. Small notes above those of the staff have beams of their own.
+  stems.sort((a, b) => a.staff - b.staff || a.measure - b.measure || a.up - b.up || a.size - b.size || a.x - b.x);
   stems.forEach((a, i) => {
     const next = stems[i + 1];
-    if (a.beam && next && next.staff === a.staff && next.measure === a.measure && next.up === a.up && next.small === a.small) [a.after, next.before] = [next, a];
+    if (a.beam && next && next.staff === a.staff && next.measure === a.measure && next.up === a.up && next.size === a.size) [a.after, next.before] = [next, a];
   });
   for (const first of stems.filter((a) => a.after && !a.before)) {
     const group = [];
     for (let a = first; a; a = a.after) group.push(a);
     if (group.some((a) => a.free)) straighten(group);
+    else if (group.length > 2) level(group);
   }
+}
+
+/**
+ * Printed beams are straight. A stem that meets a staff line or a slur behind its beam seems to be longer, so those that do not
+ * end on the line of the others are corrected.
+ */
+function level(group) {
+  const { s, up } = group[0];
+  const first = group[0].x;
+  let best = null;
+  for (const [i, a] of group.entries()) {
+    for (const b of group.slice(i + 1)) {
+      const slope = (b.tip - a.tip) / Math.max(1, b.x - a.x);
+      const at = (n) => a.tip + slope * (n.x - a.x);
+      // Too long is more likely than too short.
+      const off = (n) => (n.tip - at(n)) * (up ? -1 : 1);
+      const cost = group.reduce((sum, n) => sum + Math.min(s, Math.abs(off(n))) * (off(n) > 0 ? 0.5 : 1), 0) + 0.3 * Math.abs(slope * (group.at(-1).x - first));
+      if (!best || cost < best.cost) best = { cost, at };
+    }
+  }
+  for (const n of group) if (Math.abs(n.tip - best.at(n)) > 0.15 * s) n.tip = best.at(n);
 }
 
 /** Notes that were moved or added have no printed stem: they get one that ends at a straight beam. */
@@ -330,7 +352,7 @@ export function notation(page, { inPlace = false, tint } = {}) {
       const sides = chord.map((c) => c.x + (up ? 0.57 : -0.57) * s);
       const x = n.end ? sides.reduce((a, b) => (Math.abs(b - n.end[0]) < Math.abs(a - n.end[0]) ? b : a)) : sides[0];
       const flags = Math.max(0, Math.log2(n.value) - 2);
-      stems.set(chord, { x: n.end?.[0] ?? x, foot: [x, far], near, tip, free: !n.end, up, flags, s, beam: chord.some((c) => c.beam), small: Boolean(n.grace), staff: n.staff, measure: n.measure, own: n });
+      stems.set(chord, { x: n.end?.[0] ?? x, foot: [x, far], near, tip, free: !n.end, up, flags, s, beam: chord.some((c) => c.beam), small: Boolean(n.grace), size: n.grace ? 1 : n.cue ? 2 : 0, staff: n.staff, measure: n.measure, own: n });
     }
   }
   const flagged = [...stems.values()].filter((a) => a.flags);
