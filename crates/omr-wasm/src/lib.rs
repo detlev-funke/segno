@@ -200,6 +200,8 @@ fn accidental(kind: AccidentalKind) -> &'static str {
         AccidentalKind::Flat => "flat",
         AccidentalKind::Natural => "natural",
         AccidentalKind::Sharp => "sharp",
+        AccidentalKind::DoubleSharp => "double-sharp",
+        AccidentalKind::DoubleFlat => "double-flat",
     }
 }
 

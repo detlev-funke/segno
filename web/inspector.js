@@ -9,6 +9,8 @@ const SIGNS = [
   ['flat', '♭', 'Flat'],
   ['natural', '♮', 'Natural'],
   ['sharp', '♯', 'Sharp'],
+  ['double-sharp', 'x', 'Double sharp'],
+  ['double-flat', '♭♭', 'Double flat'],
 ];
 const BARS = ['single', 'double', 'final', 'repeat start', 'repeat end', 'repeat end and start'];
 const MARKS = ['pppp', 'ppp', 'pp', 'p', 'mp', 'mf', 'f', 'ff', 'fff', 'ffff', 'sf', 'sfz', 'sffz', 'fz', 'fp', BREATH];

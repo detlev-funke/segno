@@ -148,11 +148,13 @@ pub struct Sign {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum SignName {
     Flat,
     Natural,
     Sharp,
+    DoubleSharp,
+    DoubleFlat,
 }
 
 #[derive(Deserialize)]
@@ -358,6 +360,8 @@ pub fn corrections(edits: Vec<Edit>) -> Corrections {
                     SignName::Flat => AccidentalKind::Flat,
                     SignName::Natural => AccidentalKind::Natural,
                     SignName::Sharp => AccidentalKind::Sharp,
+                    SignName::DoubleSharp => AccidentalKind::DoubleSharp,
+                    SignName::DoubleFlat => AccidentalKind::DoubleFlat,
                 },
             })),
             Edit::Rests { at, new } => out.rests.push(change(at, new, |r| RestAt {

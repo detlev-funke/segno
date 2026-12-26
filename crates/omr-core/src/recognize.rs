@@ -1,8 +1,8 @@
 //! The whole recognition of a page.
 
 use crate::accidentals::{
-    Accidental, add_expected, assign_accidentals, complete_at_graces, detect_accidentals, is_dotted_note,
-    is_head_on_ledgers,
+    Accidental, add_double_sharps, add_expected, assign_accidentals, complete_at_graces, detect_accidentals,
+    is_dotted_note, is_head_on_ledgers, join_flats,
 };
 use crate::arpeggios::detect_arpeggios;
 use crate::articulations::{Articulation, ArticulationKind, detect_articulations};
@@ -15,7 +15,7 @@ use crate::corrections::{self, Change, Corrections, StaffFrame, Titles};
 use crate::cross_staff::cross_staves;
 use crate::curves::{Curve, CurveKind, OpenCurve, detect_curves};
 use crate::directions::{Direction, detect_directions, without_terms};
-use crate::durations::{detect_durations, join_beams};
+use crate::durations::{detect_durations, dots_of_rests, join_beams};
 use crate::dynamics::{Dynamic, detect_dynamics, detect_inside, is_flag, settle_doubtful};
 use crate::endings::Ending;
 use crate::faint::find_staves;
@@ -491,6 +491,8 @@ impl Recognizer {
             without_sign_stems(&mut heads, &signs, views);
         }
         add_expected(&heads, views, &known.barlines, &mut signs, old);
+        join_flats(&mut signs, views);
+        add_double_sharps(&heads, views, &mut signs);
         let reach = |a: &Accidental| 0.45 * staves[a.staff].spacing_at(a.x);
         signs.retain(|a| a.manual || !corrections::is_removed(&by_hand.accidentals, (a.x, a.y), reach(a)));
         known.accidentals = assign_accidentals(&mut heads, signs, views);
@@ -542,6 +544,7 @@ impl Recognizer {
             .collect();
         let mut doubtful = free_doubtful(doubtful, &heads, &known, views);
         doubtful.retain(|r| !on_arpeggio(r));
+        dots_of_rests(views, &known, &heads, &mut doubtful);
         let mut late = doubtful;
         if !old {
             // Where the music of each staff begins

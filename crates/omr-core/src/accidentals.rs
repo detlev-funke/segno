@@ -16,6 +16,8 @@ pub enum AccidentalKind {
     Flat,
     Natural,
     Sharp,
+    DoubleSharp,
+    DoubleFlat,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -189,6 +191,131 @@ pub(crate) fn add_expected(
     }
 }
 
+/// Two flats side by side at the same height are a single sign.
+pub(crate) fn join_flats(signs: &mut Vec<Accidental>, staves: &[CleanStaff]) {
+    const APART: Range<f32> = 0.5..1.15;
+    let flats = |a: &Accidental, b: &Accidental| {
+        let s = staves[a.staff].staff.spacing_at(a.x);
+        let same = a.staff == b.staff && a.step == b.step && !a.manual && !b.manual;
+        same && [a, b].iter().all(|f| f.kind == AccidentalKind::Flat) && APART.contains(&((b.x - a.x) / s))
+    };
+    let mut k = 0;
+    while k < signs.len() {
+        let first = signs[k];
+        if let Some(i) = signs.iter().position(|b| flats(&first, b)) {
+            let second = signs[i];
+            signs[k] = Accidental {
+                kind: AccidentalKind::DoubleFlat,
+                x: (first.x + second.x) / 2.0,
+                y: (first.y + second.y) / 2.0,
+                half_width: first.half_width + (second.x - first.x) / 2.0,
+                view: [first.view[0], first.view[1], second.view[2], second.view[3]],
+                score: first.score.min(second.score),
+                ..first
+            };
+            signs.remove(i);
+            k = 0;
+        } else {
+            k += 1;
+        }
+    }
+}
+
+/// Adds the double sharps before notes that have no other sign.
+pub(crate) fn add_double_sharps(heads: &[NoteHead], staves: &[CleanStaff], signs: &mut Vec<Accidental>) {
+    for h in heads.iter().filter(|h| !h.manual && h.size == 1.0) {
+        let view = &staves[h.staff];
+        let s = view.spacing;
+        let (x, y) = h.view;
+        let clash = |b: [f32; 4], x: f32, y: f32| {
+            (b[0] - 0.4 * s..b[2] + 0.4 * s).contains(&x) && (b[1] - 0.4 * s..b[3] + 0.4 * s).contains(&y)
+        };
+        let own = |a: &Accidental| {
+            let x0 = (a.view[0] + a.view[2]) / 2.0;
+            a.staff == h.staff && a.step == h.step && (0.7 * s..3.0 * s).contains(&(x - x0))
+        };
+        if view.written || signs.iter().any(own) {
+            continue;
+        }
+        let Some((cx, cy, score)) = double_sharp(view, (x - 2.4 * s, x - 1.1 * s), y) else {
+            continue;
+        };
+        let on_sign = signs.iter().any(|a| a.staff == h.staff && clash(a.view, cx, cy));
+        let on_head =
+            |o: &NoteHead| o.staff == h.staff && (o.view.0 - cx).abs() < 0.9 * s && (o.view.1 - cy).abs() < 0.6 * s;
+        if on_sign || heads.iter().any(on_head) {
+            continue;
+        }
+        let (px, py) = view.geometry.to_page(cx, cy);
+        let size = 0.5 * view.staff.spacing_at(px);
+        signs.push(Accidental {
+            staff: h.staff,
+            step: h.step,
+            kind: AccidentalKind::DoubleSharp,
+            x: px,
+            y: py,
+            half_width: size,
+            above: size,
+            below: size,
+            view: [cx - 0.5 * s, cy - 0.5 * s, cx + 0.5 * s, cy + 0.5 * s],
+            score,
+            manual: false,
+        });
+    }
+}
+
+/// Best place of a small bold x: ink in its middle and on all four arms, white between them and paper above and below, also in
+/// worn prints. With its quality.
+fn double_sharp(view: &CleanStaff, (from, to): (f32, f32), y: f32) -> Option<(f32, f32, f32)> {
+    const MIN_ARM: f32 = 0.45;
+    const MIN_INK: f32 = 0.62;
+    const MAX_WEDGE: f32 = 0.35;
+    const MIN_CONTRAST: f32 = 0.5;
+    const MAX_AROUND: f32 = 0.12;
+    let (s, cover) = (view.spacing, &view.cover);
+    let square = |x: f32, y: f32, r: f32| {
+        let (r, x, y) = ((r * s).max(1.0), x, y);
+        let rows = (y - r).round() as i32..(y + r).round() as i32 + 1;
+        let known = rows
+            .clone()
+            .any(|y| y >= 0 && (y as usize) < cover.height() && cover.known(y as usize));
+        known.then(|| cover.mean_in((x - r).round() as i32..(x + r).round() as i32 + 1, rows))
+    };
+    let quality = |x: f32, y: f32, size: f32| {
+        let arm = |dx: f32, dy: f32| {
+            let ink = [0.16, 0.25, 0.34].map(|t| square(x + dx * t * size * s, y + dy * t * size * s, 0.05));
+            let ink: Vec<f32> = ink.into_iter().flatten().collect();
+            (ink.len() > 1).then(|| ink.iter().sum::<f32>() / ink.len() as f32)
+        };
+        let arms = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].map(|(dx, dy)| arm(dx, dy));
+        let [Some(a), Some(b), Some(c), Some(d)] = arms else {
+            return None;
+        };
+        let ink = (a + b + c + d) / 4.0;
+        if a.min(b).min(c).min(d) < MIN_ARM || ink < MIN_INK {
+            return None;
+        }
+        let wedges = [(0.0, -1.0), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)];
+        let wedges = wedges.map(|(dx, dy)| square(x + dx * 0.4 * size * s, y + dy * 0.4 * size * s, 0.07));
+        let wedges: Vec<f32> = wedges.into_iter().flatten().collect();
+        let white = wedges.iter().sum::<f32>() / wedges.len().max(1) as f32;
+        let clear = wedges.len() >= 2 && wedges.iter().all(|&w| w <= MAX_WEDGE) && ink - white >= MIN_CONTRAST;
+        // Stems, barlines and the strokes of other signs go on, and beams are wider.
+        let paper = |side: f32| {
+            let (a, b) = (y + side * 0.62 * size * s, y + side * 0.8 * size * s);
+            let columns = (x - 0.45 * s) as i32..(x + 0.45 * s) as i32 + 1;
+            cover.mean_in(columns, a.min(b).round() as i32..a.max(b).round() as i32 + 1) <= MAX_AROUND
+        };
+        let middle = square(x, y, 0.08).is_none_or(|ink| ink >= MIN_INK);
+        (clear && middle && paper(-1.0) && paper(1.0)).then_some(ink - white)
+    };
+    let near = (0.25 * s) as i32;
+    let places = (from as i32..=to as i32).flat_map(|x| (-near..=near).map(move |dy| (x as f32, y + dy as f32)));
+    let found = places.flat_map(|(x, y)| [0.9, 1.05, 1.2].map(|size| (x, y, size)));
+    let found = found.filter_map(|(x, y, size)| quality(x, y, size).map(|q| (x, y, q)));
+    found.max_by(|a, b| a.2.total_cmp(&b.2))
+}
+
 /// Brackets around a natural blur its shape until it looks like a sharp. But only its left stroke goes on above the upper
 /// bar and only the right one below the lower bar. Is it certainly one? The other way around, a sharp with a bar on a staff
 /// line can look like a natural, but both of its strokes go on at both ends.
@@ -198,7 +325,9 @@ fn tell_natural(sign: &mut Accidental, view: &CleanStaff) -> bool {
     /// The other two ends; the slanted bars reach a little into them.
     const ENDS: f32 = 0.3;
     const MIN_RATIO: f32 = 1.7;
+    /// Of the ends that a natural lacks, and of the other two
     const BOTH: f32 = 0.6;
+    const BOTH_OTHERS: f32 = 0.45;
     const PALE: f32 = 0.12;
     const NOTHING: f32 = 0.12;
     let (s, cover) = (view.spacing, &view.cover);
@@ -221,7 +350,7 @@ fn tell_natural(sign: &mut Accidental, view: &CleanStaff) -> bool {
     let [Some(a), Some(b), Some(c), Some(d)] = ends else {
         return false;
     };
-    if sign.kind == AccidentalKind::Natural && a.min(b).min(c).min(d) >= BOTH {
+    if sign.kind == AccidentalKind::Natural && b.min(c) >= BOTH && a.min(d) >= BOTH_OTHERS {
         sign.kind = AccidentalKind::Sharp;
         return false;
     }
@@ -313,7 +442,7 @@ fn symbols(ends: bool, min: f32) -> [Symbol; 3] {
         let (origin, rows) = match k {
             AccidentalKind::Flat => (glyphs::FLAT.0, &glyphs::FLAT.1[..]),
             AccidentalKind::Natural => (glyphs::NATURAL.0, &glyphs::NATURAL.1[..]),
-            AccidentalKind::Sharp => (glyphs::SHARP.0, &glyphs::SHARP.1[..]),
+            _ => (glyphs::SHARP.0, &glyphs::SHARP.1[..]),
         };
         // The hole of a flat, the square of a natural or sharp.
         Symbol {
@@ -453,6 +582,51 @@ pub(crate) fn drawing(kind: AccidentalKind) -> (f32, &'static [&'static str]) {
 mod tests {
     use super::*;
     use crate::drawing::Drawing;
+
+    #[test]
+    fn double_accidentals() {
+        let found = |step: i32, double: bool, flats: bool| {
+            let mut page = Drawing::staff();
+            page.head(400.0, step, 1.0);
+            page.stem(400.0, step, 1.0, page.y(step) - 70.0);
+            let (x, y, r) = (365.0, page.y(step), 0.42 * crate::drawing::SPACING);
+            if double {
+                page.line((x - r, y - r), (x + r, y + r), 5.0);
+                page.line((x + r, y - r), (x - r, y + r), 5.0);
+            }
+            if flats {
+                page.sign(AccidentalKind::Flat, 352.0, step, 1.0);
+                page.sign(AccidentalKind::Flat, 368.0, step, 1.0);
+            }
+            let page = crate::recognize(page.image());
+            page.heads.iter().map(|h| h.accidental).collect::<Vec<_>>()
+        };
+        for step in [-3, 0, 4, 5] {
+            assert_eq!(
+                found(step, true, false),
+                [Some(AccidentalKind::DoubleSharp)],
+                "step {step}"
+            );
+        }
+        // The end of two beams with a stem encloses paper, too.
+        let mut page = Drawing::staff();
+        page.head(400.0, 1, 1.0);
+        page.stem(400.0, 1, 1.0, page.y(1) - 70.0);
+        for step in [2, 0] {
+            page.line((300.0, page.y(step)), (372.0, page.y(step)), 9.0);
+        }
+        page.line((370.0, page.y(2)), (370.0, page.y(-5)), 3.0);
+        let mut signs = Vec::new();
+        let views = page.views();
+        add_double_sharps(
+            &crate::heads::detect_heads(&views, &Default::default()),
+            &views,
+            &mut signs,
+        );
+        assert_eq!(signs, []);
+        assert_eq!(found(1, false, true), [Some(AccidentalKind::DoubleFlat)]);
+        assert_eq!(found(1, false, false), [None]);
+    }
 
     #[test]
     fn strokes_of_a_sharp_go_on_at_both_ends() {

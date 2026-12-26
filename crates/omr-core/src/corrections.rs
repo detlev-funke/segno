@@ -559,6 +559,8 @@ pub(crate) fn accidentals(signs: &mut Vec<Accidental>, changes: &[Change<Acciden
             AccidentalKind::Flat => (0.42, 1.75, 0.7),
             AccidentalKind::Natural => (0.35, 1.4, 1.4),
             AccidentalKind::Sharp => (0.5, 1.4, 1.4),
+            AccidentalKind::DoubleSharp => (0.5, 0.5, 0.5),
+            AccidentalKind::DoubleFlat => (0.8, 1.75, 0.7),
         };
         let (u, v) = view.geometry.from_page(x, y);
         let k = view.spacing;

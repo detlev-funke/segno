@@ -1064,6 +1064,8 @@ impl<'a> Writer<'a> {
                 AccidentalKind::Flat => "<accidental>flat</accidental>",
                 AccidentalKind::Natural => "<accidental>natural</accidental>",
                 AccidentalKind::Sharp => "<accidental>sharp</accidental>",
+                AccidentalKind::DoubleSharp => "<accidental>double-sharp</accidental>",
+                AccidentalKind::DoubleFlat => "<accidental>flat-flat</accidental>",
             });
             let stem = match head.stem {
                 Some(StemDirection::Up) => "<stem>up</stem>",
@@ -1381,6 +1383,8 @@ fn pitches(page: &Page, events: &[Event], key: i32) -> HashMap<usize, (i32, i32)
                     AccidentalKind::Flat => -1,
                     AccidentalKind::Natural => 0,
                     AccidentalKind::Sharp => 1,
+                    AccidentalKind::DoubleSharp => 2,
+                    AccidentalKind::DoubleFlat => -2,
                 };
                 altered.insert(pitch, alter);
             }
