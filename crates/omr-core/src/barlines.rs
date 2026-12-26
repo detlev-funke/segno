@@ -268,23 +268,35 @@ impl<'a> Finder<'a> {
     fn carries_beam(&self, stroke: &Stroke) -> bool {
         const LENGTH: f32 = 1.2;
         const MIN_SHARE: f32 = 0.9;
+        const SHORT: f32 = 0.4;
         let s = self.s;
-        // Half the thickness of a beam, and as long as the space next to a head
-        let band: Vec<Span> = (-(0.17 * s) as i32..=(0.17 * s) as i32)
-            .map(|dy| Span {
+        let area = |half_height: f32, length: f32| -> Vec<Span> {
+            let half = (half_height * s) as i32;
+            let row = |dy| Span {
                 dy,
                 x0: 0,
-                x1: (LENGTH * s) as i32,
-            })
-            .collect();
+                x1: (length * s) as i32,
+            };
+            (-half..=half).map(row).collect()
+        };
+        // Half the thickness of a beam, and as long as the space next to a head
+        let band = area(0.17, LENGTH);
+        let thin = area(0.07, SHORT);
         let cover = &self.staff.cover;
         let left = |y: f32| cover.mean(stroke.u0 - (0.15 + LENGTH) * s, y, &band);
         let right = |y: f32| cover.mean(stroke.u1 + 0.15 * s, y, &band);
+        // A tie or slur that crosses the stroke goes on at the other side, but not at the same height.
+        let goes_on = |x: f32, y: f32| (-5..=5).any(|k| cover.mean(x, y + 0.1 * s * k as f32, &thin) > 0.6);
         [(4, 1.0), (-4, -1.0)].into_iter().any(|(line, inwards)| {
             (0..=8).any(|k| {
                 let y = self.staff.step_y(line) + inwards * 0.1 * s * k as f32;
                 let (a, b) = (left(y), right(y));
-                a.max(b) >= MIN_SHARE && a.min(b) < 0.5
+                let other = if a > b {
+                    stroke.u1 + 0.15 * s
+                } else {
+                    stroke.u0 - (0.15 + SHORT) * s
+                };
+                a.max(b) >= MIN_SHARE && a.min(b) < 0.5 && !goes_on(other, y)
             })
         })
     }
