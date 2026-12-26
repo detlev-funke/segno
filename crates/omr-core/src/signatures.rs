@@ -771,11 +771,29 @@ impl KeyPlaces {
     }
 }
 
+/// Does the first sign of all keys stand behind the one that always follows it? Then they belong to a chord, whose signs are
+/// often placed like stairs.
+fn is_reversed(chain: &[Accidental], clef: &Clef, flat: bool) -> bool {
+    let kind = if flat {
+        AccidentalKind::Flat
+    } else {
+        AccidentalKind::Sharp
+    };
+    let place = |n: usize| {
+        let step = key_step(clef, flat, n);
+        chain.iter().position(|a| a.kind == kind && a.step == step)
+    };
+    matches!((place(0), place(1)), (Some(first), Some(second)) if second < first)
+}
+
 /// Number of signs that speak for the key minus those that are missing or too much.
 fn agreement(chain: &[Accidental], places: &KeyPlaces, clef: &Clef, key: i32) -> f32 {
     /// Something is there, but it is not clear what.
     const UNCLEAR: f32 = 0.2;
     let own = matching(chain, clef, key);
+    if key != 0 && is_reversed(chain, clef, key < 0) {
+        return -((key.unsigned_abs() as usize + chain.len()) as f32);
+    }
     let sign = |n: usize| {
         let flat = key < 0;
         if own.iter().any(|a| a.step == key_step(clef, flat, n)) || places.signs[n].is_some() {
@@ -1256,6 +1274,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn signs_of_a_chord_right_behind_the_clef_are_no_key() {
+        use crate::accidentals::detect_accidentals;
+        use crate::drawing::{Drawing, SPACING};
+        let key = |order: [usize; 2]| {
+            let mut page = Drawing::staff();
+            page.symbol((glyphs::CLEF_G.0, &glyphs::CLEF_G.1), 80.0, -2, 1.0);
+            // Upright strokes, as on every real page
+            for x in [400.0, 600.0, 800.0, 1000.0] {
+                page.line((x, page.y(4)), (x, page.y(-4)), 3.0);
+            }
+            let clef = detect_clefs(&page.views(), &System::from_joints(&[]))[0];
+            for (k, n) in order.into_iter().enumerate() {
+                let x = 80.0 + (2.5 + 1.1 * k as f32) * SPACING;
+                page.sign(AccidentalKind::Sharp, x, key_step(&clef, false, n), 1.0);
+            }
+            let views = page.views();
+            let systems = System::from_joints(&[]);
+            let clefs = detect_clefs(&views, &systems);
+            let mut signs = detect_accidentals(&views, &[], false);
+            assert_eq!(signs.len(), 2);
+            detect_keys(&views, &systems, &clefs, &mut signs, &[]).0
+        };
+        assert_eq!(key([0, 1]), [2]);
+        assert_eq!(key([1, 0]), [0]);
     }
 
     #[test]
