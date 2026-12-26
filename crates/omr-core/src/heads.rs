@@ -250,9 +250,13 @@ impl Known {
         }
     }
 
+    fn on_accidental(&self, (x, y): (f32, f32)) -> bool {
+        self.accidentals.iter().any(|a| a.contains(x, y))
+    }
+
     /// Is the point on an accidental, a rest or the time signature?
     fn on_sign(&self, (x, y): (f32, f32)) -> bool {
-        self.accidentals.iter().any(|a| a.contains(x, y))
+        self.on_accidental((x, y))
             || self.rests.iter().any(|r| r.contains(x, y))
             || self.meter.iter().any(|m| m.contains(x, y))
             || self.meter_changes.iter().any(|m| m.meter.contains(x, y))
@@ -454,7 +458,17 @@ pub(crate) fn heads_on_staff(staves: &[CleanStaff], i: usize, known: &Known) -> 
             && signs.all(|a| far(a) && !a.manual && outdoes(h, a, spacing(h.x)))
     };
     let on_sign = |h: &NoteHead| known.on_sign((h.x, h.y)) && !written(h) && !of_other(h);
-    found.retain(|h| !on_sign(h) && !known.dynamics.iter().any(|d| d.contains(h.x, h.y)));
+    // Two notes on ledger lines look a little like letters, but not the other way round.
+    let beats = |h: &NoteHead, d: &Dynamic| {
+        let clear = h.score >= 0.95 && h.kind[0].value == HeadKind::Filled && h.step.abs() >= 7;
+        let stem = h.tip.is_some_and(|t| (t.1 - h.view.1).abs() >= 2.5 * staves[i].spacing);
+        !known.old && clear && stem && h.size == 1.0 && d.can_be_notes()
+    };
+    let on_letter = |h: &NoteHead| {
+        let mut letters = known.dynamics.iter().filter(|d| d.contains(h.x, h.y));
+        letters.any(|d| !beats(h, d))
+    };
+    found.retain(|h| !on_sign(h) && !on_letter(h));
     found
 }
 
@@ -4083,6 +4097,9 @@ impl<'a> StaffFinder<'a> {
         const MAX_PORES: f32 = 0.34;
         /// A head in the middle of a third covers parts of both.
         const MIN_THIRD: [f32; 2] = [0.8, 0.68];
+        /// Both neighbors in the chord prove the head between them.
+        const MIN_BETWEEN: f32 = 0.67;
+        const MAX_WHITE_BETWEEN: f32 = 0.3;
         /// Flags are closer to the free end of the stem.
         const MIN_FREE: f32 = 2.0;
         let s = self.s;
@@ -4095,13 +4112,19 @@ impl<'a> StaffFinder<'a> {
         }
         let up = direction == StemDirection::Up;
         let side = if up { -1.0 } else { 1.0 };
+        let steps: Vec<i32> = heads.iter().map(|h| h.step).collect();
+        let between = |step: i32| steps.contains(&(step - 2)) && steps.contains(&(step + 2));
         let best = |step: i32| {
             let hits = [&self.normal, &self.steep, &self.wide].map(|t| {
                 let x = stem.x + side * 0.55 * t.width * s * self.staff.head_size;
                 (self.match_step(t, step, x, up), t)
             });
             let fits = |(h, t): &(Hit, &Template)| {
-                let max = if h.score >= MIN_CLEAR { MAX_PORES } else { MAX_WHITE };
+                let max = match h.score {
+                    MIN_CLEAR.. => MAX_PORES,
+                    _ if between(step) => MAX_WHITE_BETWEEN,
+                    _ => MAX_WHITE,
+                };
                 self.white(h, t) <= max && self.has_ledgers(h, t)
             };
             let hits = hits.into_iter().filter(fits);
@@ -4136,7 +4159,8 @@ impl<'a> StaffFinder<'a> {
             let on_stem = y > stem.top - 0.7 * s && y < stem.bottom + 0.7 * s && (y - tip.1).abs() >= MIN_FREE * s;
             if on_stem
                 && heads.iter().all(|h| (h.step - step).abs() >= 2)
-                && let Some(more) = best(step).filter(|m| m.0.score >= MIN_SCORE)
+                && let Some(more) =
+                    best(step).filter(|m| m.0.score >= if between(step) { MIN_BETWEEN } else { MIN_SCORE })
             {
                 // The better one of two neighbors
                 let next = best(step + 1).is_some_and(|n| n.0.score > more.0.score);
@@ -4239,6 +4263,7 @@ impl<'a> StaffFinder<'a> {
         const THICK_TOLERANCE: f32 = 1.15;
         const SURE: f32 = 0.85;
         const SURE_LENGTH: f32 = 2.5;
+        const MIN_TOUCHED: f32 = 0.66;
         let s = self.s;
         let up = direction == StemDirection::Up;
         // Cue notes have shorter stems, but have to match better in return.
@@ -4297,18 +4322,31 @@ impl<'a> StaffFinder<'a> {
         }
         // Stems of old prints are often broken. Behind a gap, the clear head one step further is meant, and not the part of it
         // that lies closer.
+        // In other prints, a stem can end at the ledger line below or above such a head.
         let last = if up { steps.first() } else { steps.last() };
-        if let Some(&last) = last.filter(|_| self.known.old && t.size == 1.0 && !wide) {
+        if let Some(&last) = last.filter(|_| !self.coarse && t.size == 1.0 && !wide) {
             const CLEAR: f32 = 0.95;
             const BETTER: f32 = 0.1;
             let (near, next) = (at_stem(last), at_stem(last + if up { -1 } else { 1 }));
-            let black = self.white(&near, t) <= 0.2 && self.white(&next, t) <= 0.05;
-            let better = near.score >= min_score && next.score >= CLEAR.max(near.score + BETTER);
+            let on_line = last.abs() >= 6 && last % 2 == 0;
+            let black = self.white(&next, t) <= 0.05 && (!self.known.old || self.white(&near, t) <= 0.2);
+            let proven = if self.known.old {
+                near.score >= min_score
+            } else {
+                on_line
+            };
+            let better = proven && next.score >= CLEAR.max(near.score + BETTER);
             if black && better && self.has_ledgers(&next, t) {
                 let at = if up { 0 } else { steps.len() };
                 steps.insert(at, next.step);
             }
         }
+        // The sign of the next note is so close to a black head that there is no paper between them.
+        let touched = |h: &Hit| {
+            let next = self.staff.geometry.to_page(h.x + s, h.y);
+            let printed = !self.known.old && !self.coarse && t.size == 1.0 && !wide;
+            printed && h.score < min_score && self.white(h, t) <= 0.02 && self.known.on_accidental(next)
+        };
         let score = |x: f32, far_left: bool| {
             steps
                 .iter()
@@ -4325,6 +4363,7 @@ impl<'a> StaffFinder<'a> {
                         self.match_step(t, k, x, far_left)
                     };
                     let h = Some(hit).filter(|h| self.has_ledgers(h, t))?;
+                    let min_score = if touched(&h) { MIN_TOUCHED } else { min_score };
                     (h.score >= min_score - if t.size < 1.0 && !self.known.old { 0.05 } else { 0.0 })
                         .then_some((h, h.score >= min_score))
                 })
@@ -5526,6 +5565,64 @@ mod tests {
         assert_eq!(steps(350.0..450.0), [-8]);
         // Below the line
         assert_eq!(steps(650.0..750.0), [-9]);
+    }
+
+    #[test]
+    fn stem_that_begins_at_the_ledger_line_below_its_head() {
+        let mut page = Drawing::staff();
+        page.head(700.0, 7, 1.0);
+        let stem = 700.0 - 0.55 * SPACING;
+        page.line((stem, page.y(6) + 0.7 * SPACING), (stem, page.y(-1)), 3.0);
+        assert_eq!(notes(&page, 650.0..750.0), [(7, 4, StemDirection::Down)]);
+    }
+
+    #[test]
+    fn head_that_touches_the_sign_of_the_next_note() {
+        let mut page = Drawing::staff();
+        page.head(700.0, 1, 1.0);
+        page.stem(700.0, 1, 1.0, page.y(-6));
+        page.sign(AccidentalKind::Sharp, 720.0, 2, 1.0);
+        let views = page.views();
+        let accidentals = crate::accidentals::detect_accidentals(&views, &[], false);
+        for (accidentals, count) in [(accidentals, 1), (Vec::new(), 0)] {
+            let known = Known {
+                accidentals,
+                ..Known::default()
+            };
+            assert_eq!(detect_heads(&views, &known).len(), count);
+        }
+    }
+
+    #[test]
+    fn ragged_head_between_two_others() {
+        let known = Known::default();
+        let chord = |middle: bool| {
+            let mut page = Drawing::staff();
+            for step in [-5, -1] {
+                page.head(700.0, step, 1.0);
+            }
+            if middle {
+                page.head(700.0, -3, 0.7);
+            }
+            page.stem(700.0, -5, 1.0, page.y(6));
+            page.views()
+        };
+        // Only these heads of the chord were found before.
+        let completed = |others: &[i32]| -> Vec<i32> {
+            let mut heads = detect_heads(&chord(false), &known);
+            heads.retain(|h| others.contains(&h.step));
+            assert_eq!(heads.len(), others.len());
+            let (x, top) = heads[0].tip.unwrap();
+            let views = chord(true);
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let bottom = finder.staff.step_y(-5);
+            finder.add_ragged(&Stem { x, top, bottom }, &mut heads);
+            let mut steps: Vec<i32> = heads.iter().map(|h| h.step).collect();
+            steps.sort();
+            steps
+        };
+        assert_eq!(completed(&[-5, -1]), [-5, -3, -1]);
+        assert_eq!(completed(&[-1]), [-5, -1]);
     }
 
     #[test]

@@ -6,7 +6,7 @@
 
 use crate::binarize::{Binarization, BinaryImage, level};
 use crate::faint::turns;
-use crate::staff::detect_staves;
+use crate::staff::detect_staves_of_photo;
 use image::GrayImage;
 use image::imageops::{FilterType, crop_imm, resize, rotate90, rotate270};
 use serde::{Deserialize, Serialize};
@@ -136,7 +136,7 @@ fn upright(image: &GrayImage) -> Level {
 
 fn lines(image: &GrayImage) -> Vec<Line> {
     let level = level(image, Binarization::Auto);
-    let staves = detect_staves(&BinaryImage::from_level(&level));
+    let staves = detect_staves_of_photo(&BinaryImage::from_level(&level));
     let line = |s: &crate::staff::Staff| Line {
         from: (s.x0, s.center_y(s.x0)),
         to: (s.x1, s.center_y(s.x1)),

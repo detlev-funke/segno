@@ -20,7 +20,8 @@ const GOOD_SPACING: f32 = 11.0;
 pub fn find_staves(image: &GrayImage, level: &GrayImage) -> Vec<Staff> {
     let bin = BinaryImage::from_level(level);
     let plain = joined(detect_staves(&bin));
-    if is_complete(&plain) {
+    let complete = is_complete(&plain);
+    if complete && !plain.iter().any(|s| is_shorter(s, &plain)) {
         return plain;
     }
     let Some(scale) = estimate_scale(&ColumnRuns::new(&bin)) else {
@@ -29,11 +30,40 @@ pub fn find_staves(image: &GrayImage, level: &GrayImage) -> Vec<Staff> {
     let zoom = (GOOD_SPACING / scale.spacing).ceil().clamp(1.0, 4.0);
     let found = detect_staves(&thin_lines(image, level, scale.spacing, zoom as u32));
     let found = joined(found.into_iter().map(|s| shrunk(s, zoom)).collect());
-    if length(&found) > 1.02 * length(&plain) {
+    if !complete && length(&found) > 1.02 * length(&plain) {
         found
     } else {
-        plain
+        lengthened(plain, &found)
     }
+}
+
+/// How much later a staff begins than others, or how much earlier it ends, if a part may be missing. In staff spacings.
+const SHORTER: f32 = 4.0;
+
+fn is_shorter(staff: &Staff, all: &[Staff]) -> bool {
+    let far = SHORTER * staff.spacing_at(staff.x0);
+    all.iter().any(|o| o.x0 < staff.x0 - far || o.x1 > staff.x1 + far)
+}
+
+/// Puts longer ones from `found` in the place of staves whose lines get pale towards an end.
+fn lengthened(staves: Vec<Staff>, found: &[Staff]) -> Vec<Staff> {
+    const MIN_CONFIDENCE: f32 = 0.9;
+    let ends = staves
+        .iter()
+        .fold((f32::MAX, 0.0f32), |(a, b), s| (a.min(s.x0), b.max(s.x1)));
+    let longer = |staff: &Staff| {
+        let s = staff.spacing_at(staff.x0);
+        let x = (staff.x0 + staff.x1) / 2.0;
+        let same = |f: &&Staff| {
+            let covers = f.x0 < staff.x0 + s && f.x1 > staff.x1 - s;
+            let within = f.x0 > ends.0 - 2.0 * s && f.x1 < ends.1 + 2.0 * s;
+            let more = (f.x1 - f.x0) - (staff.x1 - staff.x0) > SHORTER * s;
+            covers && within && more && (f.center_y(x) - staff.center_y(x)).abs() < 0.3 * s
+        };
+        found.iter().filter(same).find(|f| f.confidence >= MIN_CONFIDENCE)
+    };
+    let one = |s: &Staff| longer(s).filter(|_| is_shorter(s, &staves)).unwrap_or(s).clone();
+    staves.iter().map(one).collect()
 }
 
 /// Total length of the staves, as far as there is ink.
@@ -233,5 +263,57 @@ fn shrunk(staff: Staff, zoom: f32) -> Staff {
         x1: staff.x1 / zoom,
         thickness: staff.thickness / zoom,
         ..staff
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::corrections::{StaffFrame, straight};
+
+    #[test]
+    fn staff_whose_lines_get_pale() {
+        // Black lines from here on, and pale ones before. The first line of the page is indented.
+        let page = |dark_from: u32, pale_from: u32| {
+            GrayImage::from_fn(1000, 700, |x, y| {
+                let on_line = |top: u32| y >= top && y < top + 50 && (y - top) % 12 < 2;
+                image::Luma([match x {
+                    ..980 if x >= 100 && on_line(100) => 0,
+                    ..980 if x >= dark_from && on_line(300) => 0,
+                    ..980 if x >= pale_from && on_line(300) => 205,
+                    ..980 if x >= 50 && on_line(500) => 0,
+                    _ => 240,
+                }])
+            })
+        };
+        let starts_at = |image: &GrayImage, expected: [f32; 3]| {
+            let level = level(image, Binarization::Auto);
+            let starts: Vec<f32> = find_staves(image, &level).iter().map(|s| s.x0).collect();
+            let near = starts.iter().zip(expected).all(|(a, b)| (a - b).abs() < 12.0);
+            assert!(starts.len() == 3 && near, "{starts:?} instead of {expected:?}");
+        };
+        starts_at(&page(160, 50), [100.0, 50.0, 50.0]);
+        starts_at(&page(160, 160), [100.0, 160.0, 50.0]);
+    }
+
+    #[test]
+    fn longer_staves_replace_only_shorter_ones() {
+        let staff = |x0: f32, x1: f32, y: f32| {
+            straight(&StaffFrame {
+                left: (x0, y, y + 48.0),
+                right: (x1, y, y + 48.0),
+            })
+        };
+        let all = vec![
+            staff(50.0, 900.0, 100.0),
+            staff(200.0, 900.0, 300.0),
+            staff(50.0, 900.0, 500.0),
+        ];
+        let start = |found: Staff| lengthened(all.clone(), &[found])[1].x0;
+        assert_eq!(start(staff(52.0, 900.0, 301.0)), 52.0);
+        // Another staff, one that ends earlier, and one that is longer than all others
+        assert_eq!(start(staff(52.0, 900.0, 310.0)), 200.0);
+        assert_eq!(start(staff(52.0, 800.0, 301.0)), 200.0);
+        assert_eq!(start(staff(10.0, 900.0, 301.0)), 200.0);
     }
 }

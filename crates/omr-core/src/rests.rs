@@ -302,6 +302,17 @@ fn is_dash(m: &Match, all: &[Component], s: f32) -> bool {
     })
 }
 
+/// Whether the same shape fits one space higher as well, on the same slanted stroke. Some prints have a steeper
+/// sixteenth rest with smaller hooks than our shape, so that only its lower part is found.
+fn is_lower_hook(staff: &CleanStaff, hook: &Shapes, m: &Match) -> bool {
+    const OFFSET: Range<f32> = 0.05..0.45;
+    /// Above an eighth rest, nothing fits at all.
+    const MIN_HOOK: f32 = 0.25;
+    let column = |f: f32| (m.x + f * staff.spacing) as i32;
+    hook.best_above(MIN_HOOK, staff, 0, m.step + 2, column(OFFSET.start)..column(OFFSET.end))
+        .is_some()
+}
+
 /// Is there nothing else in this part of the staff? Then even a pale block is a rest for the whole measure.
 fn is_alone(staff: &CleanStaff, m: &Match) -> bool {
     const MAX_INK: f32 = 0.06;
@@ -631,6 +642,11 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
         }
     });
     let shapes = Shapes::new(&symbols);
+    // The stroke of a sixteenth rest goes on beyond each of its two hooks.
+    let hook = Shapes::new(&[Symbol {
+        ends: false,
+        ..symbols[3]
+    }]);
     let mut out: Vec<Rest> = Vec::new();
     let bars = |i: usize| -> Vec<Barline> { barlines.iter().filter(|b| b.staff == i).copied().collect() };
     let find = |(i, staff): (usize, &CleanStaff)| shapes::find(staff, &shapes, (-REACH..=REACH).step_by(2), &bars(i));
@@ -666,6 +682,8 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
             }
             let value = if VALUES[m.symbol] <= 2 && m.step.abs() > 4 {
                 hangs(staff, &m).map_or(VALUES[m.symbol], |hangs| if hangs { 1 } else { 2 })
+            } else if VALUES[m.symbol] == 8 && !old && is_lower_hook(staff, &hook, &m) {
+                16
             } else {
                 VALUES[m.symbol]
             };
@@ -745,6 +763,21 @@ mod tests {
         assert_eq!(doubtful(vec![at(0, 0.0), at(1, 40.0)]), [true, true]);
         // In another system
         assert_eq!(doubtful(vec![at(1, 0.0), at(2, 0.0)]), [true, true]);
+    }
+
+    #[test]
+    fn two_hooks_on_one_stroke_are_a_sixteenth_rest() {
+        let (origin, rows) = glyphs::REST_EIGHTH;
+        let found = |steps: &[i32]| {
+            let mut page = Drawing::staff();
+            for &step in steps {
+                page.symbol((origin, &rows), 700.0 + 0.13 * step as f32 * SPACING, step, 1.0);
+            }
+            let rests = detect_rests(&page.views(), &[], false);
+            rests.iter().map(|r| r.value).collect::<Vec<_>>()
+        };
+        assert_eq!(found(&[0]), [8]);
+        assert_eq!(found(&[0, 2]), [16]);
     }
 
     #[test]

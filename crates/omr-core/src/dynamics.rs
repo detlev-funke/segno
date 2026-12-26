@@ -33,6 +33,12 @@ impl Dynamic {
     pub fn contains(&self, x: f32, y: f32) -> bool {
         (x - self.x).abs() <= self.half_width && (y - self.y).abs() <= self.half_height
     }
+
+    /// Two heads with their stems down look a little like "pp".
+    pub(crate) fn can_be_notes(&self) -> bool {
+        const MAX_SCORE: f32 = 0.65;
+        self.score < MAX_SCORE && self.mark.chars().all(|c| c == 'p')
+    }
 }
 
 const MARKS: [&str; 11] = ["p", "pp", "ppp", "mp", "mf", "f", "ff", "fff", "sf", "sfz", "sffz"];

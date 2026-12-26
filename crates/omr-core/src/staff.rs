@@ -12,6 +12,7 @@ use crate::binarize::BinaryImage;
 use crate::corrections::{StaffFrame, straight};
 use crate::runs::{ColumnRuns, Scale, estimate_scale, estimate_scale_where};
 use serde::{Deserialize, Serialize};
+use std::ops::Range;
 
 pub const LINES: usize = 5;
 
@@ -85,19 +86,33 @@ impl Staff {
     }
 }
 
+/// How much the spacing of a staff may differ from the page average (perspective, small staves).
+const USUAL: Range<f32> = 0.6..1.6;
+
 /// Finds all staves, sorted from top to bottom.
 pub fn detect_staves(img: &BinaryImage) -> Vec<Staff> {
+    staves_with_spacings(img, USUAL)
+}
+
+/// The same for the small image of a whole photo, where the staves of the sizes in between can be missing. For reading, the
+/// lines of a page would be a little less exact.
+pub(crate) fn detect_staves_of_photo(img: &BinaryImage) -> Vec<Staff> {
+    staves_with_spacings(img, 0.5..1.9)
+}
+
+/// `near`: how much the spacing of a staff may differ from the page average
+fn staves_with_spacings(img: &BinaryImage, near: Range<f32>) -> Vec<Staff> {
     let runs = ColumnRuns::new(img);
     let Some(scale) = estimate_scale(&runs) else {
         return Vec::new();
     };
-    let mut kept = staves_of_size(&runs, scale, img.height(), Vec::new());
+    let mut kept = staves_of_size(&runs, scale, &near, img.height(), Vec::new());
     // In chamber music, the staves of the other instruments are much smaller than those of the piano.
     if let Some(other) = other_size(&runs, scale, &kept) {
         let length = |s: &Staff| s.x1 - s.x0;
         let longest = kept.iter().map(length).fold(0.0, f32::max);
         let first = kept.len();
-        kept = staves_of_size(&runs, other, img.height(), kept);
+        kept = staves_of_size(&runs, other, &near, img.height(), kept);
         let more = kept.split_off(first);
         kept.extend(more.into_iter().filter(|s| length(s) > MIN_SHARE * longest));
     }
@@ -136,8 +151,14 @@ fn other_size(runs: &ColumnRuns, scale: Scale, found: &[Staff]) -> Option<Scale>
 }
 
 /// Adds the staves with about this spacing to `kept`, unless they are in the same place.
-fn staves_of_size(runs: &ColumnRuns, scale: Scale, height: usize, mut kept: Vec<Staff>) -> Vec<Staff> {
-    let detector = Detector::new(runs, scale, height);
+fn staves_of_size(
+    runs: &ColumnRuns,
+    scale: Scale,
+    near: &Range<f32>,
+    height: usize,
+    mut kept: Vec<Staff>,
+) -> Vec<Staff> {
+    let detector = Detector::new(runs, scale, near, height);
     let combs: Vec<Vec<Comb>> = (0..detector.strips()).map(|i| detector.find_combs(i)).collect();
     // Best tracks first. While being extended they grow over their own fragments, which are then
     // dropped without expensive refinement.
@@ -175,7 +196,7 @@ pub(crate) fn snap_staff(img: &BinaryImage, frame: &StaffFrame) -> Option<Staff>
     let runs = ColumnRuns::new(img);
     let spacing = rough.spacing_at((rough.x0 + rough.x1) / 2.0);
     let thickness = estimate_scale(&runs).map_or(0.12 * spacing, |s| s.thickness);
-    let detector = Detector::new(&runs, Scale { spacing, thickness }, img.height());
+    let detector = Detector::new(&runs, Scale { spacing, thickness }, &USUAL, img.height());
     let near = |s: &Comb, x: f32| {
         (s.center - rough.center_y(x)).abs() < 1.2 * spacing && (s.spacing / rough.spacing_at(x) - 1.0).abs() < 0.3
     };
@@ -228,6 +249,8 @@ type Track = Vec<(usize, Comb)>;
 struct Detector<'a> {
     runs: &'a ColumnRuns,
     scale: Scale,
+    /// Of the staves to look for
+    spacings: Range<f32>,
     height: usize,
     strip_width: usize,
     /// Longer runs belong to symbols, not to a staff line.
@@ -235,10 +258,11 @@ struct Detector<'a> {
 }
 
 impl<'a> Detector<'a> {
-    fn new(runs: &'a ColumnRuns, scale: Scale, height: usize) -> Self {
+    fn new(runs: &'a ColumnRuns, scale: Scale, near: &Range<f32>, height: usize) -> Self {
         Self {
             runs,
             scale,
+            spacings: near.start * scale.spacing..near.end * scale.spacing,
             height,
             strip_width: ((2.0 * scale.spacing).round() as usize).max(8),
             max_line_run: (1.8 * scale.thickness + 1.0).ceil() as u32,
@@ -330,8 +354,7 @@ impl<'a> Detector<'a> {
     }
 
     fn combs_from_peaks(&self, peaks: &[(f32, f32)], slope: f32) -> Vec<Comb> {
-        // The local spacing may differ clearly from the page average (perspective, small staves).
-        let (min_s, max_s) = (0.5 * self.scale.spacing, 1.9 * self.scale.spacing);
+        let (min_s, max_s) = (self.spacings.start, self.spacings.end);
         const MIN_SCORE: f32 = 2.5;
         let mut combs = Vec::new();
         for (i, top) in peaks.iter().enumerate() {
@@ -893,7 +916,7 @@ mod tests {
                 .any(|&(top, s)| y >= top && y < top + 4 * s + 2 && (y - top) % s < 2)
         };
         let page = BinaryImage::from_fn(1400, 1960, |x, y| (100..1300).contains(&x) && is_line(y));
-        let found: Vec<f32> = detect_staves(&page)
+        let found: Vec<f32> = detect_staves_of_photo(&page)
             .iter()
             .map(|s| s.spacing_at(700.0).round())
             .collect();

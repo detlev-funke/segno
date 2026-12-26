@@ -1489,9 +1489,10 @@ fn main_voice_fills(events: &[Event], length: u32) -> bool {
 /// A note without a stem that lasts the whole measure is a voice of its own next to two others.
 fn lasting(events: &[Event], length: u32) -> Option<usize> {
     let both = [StemDirection::Up, StemDirection::Down];
-    if !both.iter().all(|&d| events.iter().any(|e| e.stem == Some(d))) || fill(events, length) {
+    if fill(events, length) {
         return None;
     }
+    let opposite = both.iter().all(|&d| events.iter().any(|e| e.stem == Some(d)));
     (0..events.len()).find(|&i| {
         let whole = events[i].stem.is_none() && events[i].rest.is_none() && events[i].duration == length;
         let others = || {
@@ -1503,8 +1504,12 @@ fn lasting(events: &[Event], length: u32) -> Option<usize> {
         };
         // It begins together with the first note of each of them.
         let first = |d: StemDirection| events[..i].iter().filter(|e| e.stem == Some(d)).count() <= 1;
-        let begins = both.iter().all(|&d| first(d)) && events[..i].iter().all(|e| e.stem.is_some());
-        whole && begins && fill(&others().collect::<Vec<_>>(), length)
+        let begins = events[..i].iter().all(|e| e.stem.is_some());
+        let fills = |others: Vec<Event>| match opposite {
+            true => both.iter().all(|&d| first(d)) && fill(&others, length),
+            false => i <= 2 && parallel(&others, length).is_some(),
+        };
+        whole && begins && fills(others().collect())
     })
 }
 
@@ -1531,7 +1536,7 @@ fn splits(events: &[Event], length: u32) -> Vec<Vec<bool>> {
     let (up, down) = (sum(StemDirection::Up), sum(StemDirection::Down));
     let free: Vec<usize> = (0..events.len()).filter(|&i| events[i].stem.is_none()).collect();
     if up > length || down > length || free.len() > MAX_FREE {
-        return Vec::new();
+        return parallel(events, length).into_iter().collect();
     }
     let total: u32 = free.iter().map(|&i| events[i].duration).sum();
     (0..1u32 << free.len())
@@ -1547,6 +1552,28 @@ fn splits(events: &[Event], length: u32) -> Vec<Vec<bool>> {
         .chain(last_rest_shared(events, length))
         .chain(brief_unison(events, length))
         .collect()
+}
+
+/// Two voices whose stems are on the same side, since a third one is below or above them: all notes of one voice have the
+/// same value and begin together with one of the other voice.
+fn parallel(events: &[Event], length: u32) -> Option<Vec<bool>> {
+    /// Largest distance of notes at the same place, compared with the length of the measure
+    const TOGETHER: f32 = 0.05;
+    let (first, last) = (events.first()?, events.last()?);
+    let stem = first.stem?;
+    if events.iter().any(|e| e.stem != Some(stem) || e.cue || e.grace) {
+        return None;
+    }
+    let far = TOGETHER * (last.x - first.x);
+    let divided = |e: &Event| {
+        let second = |o: &Event| o.duration == e.duration;
+        let sum = |v: bool| -> u32 { events.iter().filter(|o| second(o) == v).map(|o| o.duration).sum() };
+        let partner = |o: &Event| events.iter().any(|m| !second(m) && (m.x - o.x).abs() < far);
+        !e.joined && sum(true) == length && sum(false) == length && events.iter().filter(|o| second(o)).all(partner)
+    };
+    // The longer notes are the accompaniment.
+    let slow = events.iter().filter(|e| divided(e)).max_by_key(|e| e.duration)?;
+    Some(events.iter().map(|e| e.duration == slow.duration).collect())
 }
 
 /// A single voice whose notes have a second stem in some places, where another voice joins in for a moment.
@@ -1685,16 +1712,14 @@ fn brief_voice(events: &[Event], length: u32, staff: &Staff) -> Option<Vec<bool>
         let own = events.iter().zip(second).filter(|(_, s)| !**s);
         own.map(|(e, _)| e.duration).sum::<u32>() == length
     };
-    // The other voice has all its stems on the same side.
+    // Each voice has its stems on the same side, the first one rather at the top.
     let mixed = |second: &Vec<bool>| {
-        let of = |d: StemDirection| {
-            events
-                .iter()
-                .zip(second)
-                .filter(|(e, s)| **s && e.stem == Some(d))
-                .count()
+        let of = |voice: bool, d: StemDirection| {
+            let own = events.iter().zip(second).filter(|(_, s)| **s == voice);
+            own.filter(|(e, _)| e.stem == Some(d)).count()
         };
-        of(StemDirection::Up).min(of(StemDirection::Down))
+        let [first, other] = [false, true].map(|v| (of(v, StemDirection::Up), of(v, StemDirection::Down)));
+        (other.0.min(other.1), first.0.min(first.1), other.0)
     };
     (0..1u32 << pairs.len()).map(divide).filter(main).min_by_key(mixed)
 }
@@ -1851,6 +1876,29 @@ mod tests {
     }
 
     #[test]
+    fn two_voices_have_their_stems_on_the_same_side() {
+        let up = Some(StemDirection::Up);
+        let mut notes = vec![
+            (0.0, up, 4, 0),
+            (0.0, up, 2, 0),
+            (0.1, None, 1, 0),
+            (3.0, up, 8, 0),
+            (5.0, up, 8, 0),
+        ];
+        notes.extend([(8.0, up, 4, 0), (8.0, up, 2, 0), (11.0, up, 8, 0), (13.0, up, 8, 0)]);
+        let (events, staff) = placed(&notes);
+        assert!(fits(&events, WHOLE));
+        assert_eq!(
+            voices(&events, WHOLE, &staff),
+            [vec![0, 3, 4, 5, 7, 8], vec![1, 6], vec![2]]
+        );
+        // The second half note begins between two others.
+        notes[6].0 = 9.5;
+        notes.swap(6, 7);
+        assert!(!fits(&placed(&notes).0, WHOLE));
+    }
+
+    #[test]
     fn another_voice_joins_in_for_single_notes() {
         let (up, down) = (Some(StemDirection::Up), Some(StemDirection::Down));
         let mut notes: Vec<(f32, Option<StemDirection>, u32, u32)> =
@@ -1863,6 +1911,12 @@ mod tests {
         let second: Vec<usize> = (0..second.len()).filter(|&i| second[i]).collect();
         assert_eq!(second, [8, 11]);
         assert!(brief_voice(&events, 5 * WHOLE / 4, &staff).is_none());
+        // Either note of the pair would do: the first voice has its stems up.
+        let (events, staff) = placed(&[(0.0, up, 4, 0), (5.0, up, 4, 0), (10.0, up, 4, 0), (10.1, down, 4, 0)]);
+        assert_eq!(
+            brief_voice(&events, 3 * WHOLE / 4, &staff).unwrap(),
+            [false, false, false, true]
+        );
         // Notes one after the other are no second voice.
         notes[9].0 = 27.0;
         let (events, staff) = placed(&notes);

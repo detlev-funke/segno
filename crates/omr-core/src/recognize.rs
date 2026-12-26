@@ -446,6 +446,9 @@ impl Recognizer {
         without_text_lines(&mut heads, &known.barlines, &clefs, written);
         without_written_lyrics(&mut heads, views, &systems);
         without_written_meter(&mut heads, views, &systems, &known.barlines);
+        // What is left of the heads on a pale mark is better than it, see `heads_on_staff`.
+        let mark_on = |d: &Dynamic| heads.iter().any(|h| d.contains(h.x, h.y));
+        known.dynamics.retain(|d| !d.can_be_notes() || !mark_on(d));
         corrections::notes(&mut heads, &by_hand.notes, views, &known.barlines);
         let arpeggios = if old {
             Vec::new()
