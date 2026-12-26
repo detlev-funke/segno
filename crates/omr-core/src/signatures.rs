@@ -3,6 +3,8 @@
 //! All of them have a fixed place: they follow each other at the start of the line, and clefs and digits are at
 //! known heights. The staves of a system support each other.
 
+use std::ops::Range;
+
 use crate::accidentals::{Accidental, AccidentalKind, best_sign, shapes};
 use crate::barlines::Barline;
 use crate::components::{Component, components};
@@ -99,6 +101,9 @@ const OLD_F: usize = 3;
 /// Clefs differ most between fonts, but there is nothing to confuse them with.
 const MIN_CLEF: f32 = 0.12;
 const MIN_C_CLEF: f32 = 0.22;
+/// The same for one that is blurred, and how well the other clefs may fit then, compared with it.
+const MIN_BLOCK: f32 = 0.08;
+const MAX_OTHER: f32 = 0.3;
 /// Minimum of a single digit and of a whole time signature, averaged over the system.
 const MIN_DIGIT: f32 = 0.15;
 const MIN_METER: f32 = 0.3;
@@ -122,7 +127,12 @@ const METERS: [(u32, u32); 14] = [
 ];
 
 /// Clefs within the lines, which are smaller. Each of them changes the clef that is valid there.
-pub fn detect_clef_changes(staves: &[CleanStaff], barlines: &[Barline], clefs: &[Clef]) -> Vec<Clef> {
+pub fn detect_clef_changes(
+    staves: &[CleanStaff],
+    systems: &[System],
+    barlines: &[Barline],
+    clefs: &[Clef],
+) -> Vec<Clef> {
     const SIZES: [f32; 5] = [0.66, 0.73, 0.8, 0.88, 0.97];
     const KINDS: [(ClefKind, i32); 2] = [(ClefKind::G, -2), (ClefKind::F, 2)];
     /// Unlike at the start of the line, there are many other symbols.
@@ -145,10 +155,13 @@ pub fn detect_clef_changes(staves: &[CleanStaff], barlines: &[Barline], clefs: &
         Shapes::with_sizes(&[symbol], 0.78, &SIZES)
     });
     // The clefs at the start of the lines show what they look like in this print.
-    let samples = KINDS.into_iter().filter_map(|(kind, step)| {
+    // C clefs differ so much between prints that only those are found that look like one at the start of a line.
+    let printed = [(ClefKind::C, 0), (ClefKind::C, 2)];
+    let samples = KINDS.into_iter().chain(printed).filter_map(|(kind, step)| {
+        let min = if kind == ClefKind::C { 0.0 } else { MIN_SAMPLE };
         let own = clefs
             .iter()
-            .filter(|c| c.kind == kind && c.step == step && !c.old && c.score > MIN_SAMPLE);
+            .filter(|c| c.kind == kind && c.step == step && !c.old && c.score > min);
         let best = own.max_by(|a, b| a.score.total_cmp(&b.score))?;
         // Clef changes are smaller.
         const SIZES: [f32; 6] = [0.66, 0.71, 0.76, 0.81, 0.86, 0.92];
@@ -159,14 +172,15 @@ pub fn detect_clef_changes(staves: &[CleanStaff], barlines: &[Barline], clefs: &
         let (above, below) = (y - view(best.rows[0]), view(best.rows[1]) - y);
         let center = ((start + best.end) / 2.0, step);
         Some((
-            kind,
+            (kind, step),
             Sample::new(staff, center, (best.end - start) / 2.0, above, below, &SIZES),
         ))
     });
-    let samples: Vec<(ClefKind, Sample)> = samples.collect();
-    let step_of = |kind: ClefKind| KINDS.iter().find(|k| k.0 == kind).map_or(0, |k| k.1);
+    let samples: Vec<((ClefKind, i32), Sample)> = samples.collect();
     let mut out = Vec::new();
     const MIN_LIKENESS: f32 = 0.68;
+    /// The same where other clefs show that there is a change
+    const MIN_EXPECTED: f32 = 0.6;
     for (i, staff) in staves.iter().enumerate() {
         let bars: Vec<Barline> = barlines.iter().filter(|b| b.staff == i).copied().collect();
         let places = shapes.iter().zip(KINDS).flat_map(|(shape, (kind, step))| {
@@ -175,24 +189,54 @@ pub fn detect_clef_changes(staves: &[CleanStaff], barlines: &[Barline], clefs: &
         });
         let mut places: Vec<(ClefKind, Match)> = places.collect();
         for (kind, sample) in &samples {
-            for m in sample.find(staff, step_of(*kind), clefs[i].end, MIN_LIKENESS, &bars) {
+            for m in sample.find(staff, kind.1, clefs[i].end, MIN_LIKENESS, &bars) {
                 let clash = |o: &Match| (o.x - m.x).abs() < o.half_width + m.half_width;
                 if !places.iter().any(|(_, o)| clash(o)) {
-                    places.push((*kind, m));
+                    places.push((kind.0, m));
                 }
             }
         }
         places.retain(|(_, m)| m.x - m.half_width > clefs[i].end);
         places.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+        // Another change that has to be in these columns, although it is less clear
+        let missed = |wanted: &dyn Fn((ClefKind, i32)) -> bool, columns: Range<f32>| {
+            let own = samples.iter().filter(|(kind, _)| wanted(*kind));
+            let found = own.flat_map(|(kind, sample)| {
+                let found = sample.find(staff, kind.1, columns.start, MIN_EXPECTED, &bars);
+                found.into_iter().map(|m| (kind.0, m))
+            });
+            let within = found.filter(|(_, m)| m.x + m.half_width < columns.end);
+            within.max_by(|a, b| a.1.score.total_cmp(&b.1.score))
+        };
         let mut valid = (clefs[i].kind, clefs[i].step);
+        let mut end = clefs[i].end;
         for (kind, m) in places {
-            if (kind, m.step) != valid {
-                valid = (kind, m.step);
+            if (kind, m.step) == valid {
+                // Nobody prints a clef that is valid already, so there was another one in between.
+                let Some((kind, m)) = missed(&|k| k != valid, end..m.x - m.half_width) else {
+                    continue;
+                };
                 out.push(clef(staff, i, kind, &m));
             }
+            valid = (kind, m.step);
+            end = m.x + m.half_width;
+            out.push(clef(staff, i, kind, &m));
+        }
+        // The next line begins with the clef that is valid at the end of this one.
+        let next = next_line(i, systems).map(|n| &clefs[n]).filter(|c| c.score > 0.0);
+        let next = next.map(|c| (c.kind, c.step)).filter(|&n| n != valid);
+        if let Some((kind, m)) = next.and_then(|n| missed(&|k| k == n, end..f32::MAX)) {
+            out.push(clef(staff, i, kind, &m));
         }
     }
     out
+}
+
+/// The staff with the same place in the next system, if that has as many staves.
+fn next_line(staff: usize, systems: &[System]) -> Option<usize> {
+    let own = systems.iter().position(|s| s.staves.contains(&staff))?;
+    let (own, next) = (&systems[own].staves, &systems.get(own + 1)?.staves);
+    (own.len() == next.len()).then(|| next.start + staff - own.start)
 }
 
 fn clef(staff: &CleanStaff, index: usize, kind: ClefKind, m: &Match) -> Clef {
@@ -238,7 +282,22 @@ pub fn detect_clefs(staves: &[CleanStaff], systems: &[System]) -> Vec<Clef> {
         // C clefs are rare and consist of strokes that other shapes have as well.
         let sure = |(kind, m): &(ClefKind, Match)| *kind != ClefKind::C || m.score >= MIN_C_CLEF;
         let hits = CLEFS.iter().filter_map(best).filter(sure);
-        let (kind, m) = hits.max_by(|a, b| a.1.score.total_cmp(&b.1.score))?;
+        let best = hits.max_by(|a, b| a.1.score.total_cmp(&b.1.score));
+        // Blurred ones are hardly more than a block, but nothing else fits there at all.
+        let block = || {
+            let fits = |&(kind, step, shape): &(ClefKind, i32, usize)| {
+                Some((kind, shapes.best_above(0.0, staff, shape, step, columns.clone())?))
+            };
+            let all: Vec<(ClefKind, Match)> = CLEFS.iter().filter_map(fits).collect();
+            let others = all
+                .iter()
+                .filter(|(kind, _)| *kind != ClefKind::C)
+                .map(|(_, m)| m.score);
+            let others = others.fold(0.0, f32::max);
+            let best = all.iter().max_by(|a, b| a.1.score.total_cmp(&b.1.score)).copied();
+            best.filter(|(_, m)| !staff.written && m.score >= MIN_BLOCK && others <= MAX_OTHER * m.score)
+        };
+        let (kind, m) = best.or_else(block)?;
         Some(Clef {
             old: m.symbol == OLD_F,
             ..clef(staff, i, kind, &m)
@@ -1023,6 +1082,75 @@ mod tests {
         assert_eq!(kind(&found), Some(ClefKind::G));
         found[1] = None;
         assert_eq!(kind(&found), Some(ClefKind::F));
+    }
+
+    /// Two systems of one staff each with these clefs: line, column and size
+    fn changes(clefs: &[(ClefKind, usize, f32, f32)]) -> Vec<(usize, ClefKind, i32)> {
+        use crate::corrections::Joint;
+        use crate::drawing::Drawing;
+        let staff = |line: usize| {
+            let mut page = Drawing::staff();
+            for &(kind, _, x, size) in clefs.iter().filter(|c| c.1 == line) {
+                let (step, origin, rows): (i32, f32, &[&str]) = match kind {
+                    ClefKind::G => (-2, glyphs::CLEF_G.0, &glyphs::CLEF_G.1),
+                    ClefKind::F => (2, glyphs::CLEF_F.0, &glyphs::CLEF_F.1),
+                    ClefKind::C => (2, glyphs::CLEF_C.0, &glyphs::CLEF_C.1),
+                };
+                page.symbol((origin, rows), x, step, size);
+            }
+            page.views().remove(0)
+        };
+        let staves = [staff(0), staff(1)];
+        let systems = System::from_joints(&[Joint::Separate]);
+        let clefs = detect_clefs(&staves, &systems);
+        let found = detect_clef_changes(&staves, &systems, &[], &clefs);
+        found.iter().map(|c| (c.staff, c.kind, c.step)).collect()
+    }
+
+    #[test]
+    fn c_clef_that_is_hardly_more_than_a_block() {
+        use crate::drawing::Drawing;
+        const SIZE: f32 = 0.85;
+        // How far each clef is smeared to both sides, in pixels
+        const SMEARED: i32 = 12;
+        let clef = |(origin, rows): (f32, &[&str]), step: i32| {
+            let mut page = Drawing::staff();
+            for dx in -SMEARED..=SMEARED {
+                page.symbol((origin, rows), 100.0 + dx as f32, step, SIZE);
+            }
+            detect_clefs(&page.views(), &System::from_joints(&[])).remove(0)
+        };
+        let c = clef((glyphs::CLEF_C.0, &glyphs::CLEF_C.1), 2);
+        assert_eq!((c.kind, c.step), (ClefKind::C, 2));
+        assert!(c.score > 0.0 && c.score < MIN_C_CLEF, "{}", c.score);
+        assert_eq!(clef((glyphs::CLEF_F.0, &glyphs::CLEF_F.1), 2).kind, ClefKind::F);
+    }
+
+    #[test]
+    fn changes_to_a_c_clef() {
+        let (c, f) = (ClefKind::C, ClefKind::F);
+        // The next line shows what it looks like.
+        assert_eq!(
+            changes(&[(f, 0, 80.0, 1.0), (c, 0, 700.0, 0.8), (c, 1, 80.0, 1.0)]),
+            [(0, c, 2)]
+        );
+        assert_eq!(
+            changes(&[
+                (f, 0, 80.0, 1.0),
+                (c, 0, 500.0, 0.8),
+                (f, 0, 900.0, 0.8),
+                (c, 1, 80.0, 1.0)
+            ]),
+            [(0, c, 2), (0, f, 2)]
+        );
+        assert_eq!(changes(&[(f, 0, 80.0, 1.0), (c, 1, 80.0, 1.0)]), []);
+        // Another size makes it less clear, but the clefs around it show that there has to be one.
+        let doubtful = (c, 0, 500.0, 0.6);
+        assert_eq!(changes(&[(f, 0, 80.0, 1.0), doubtful, (c, 1, 80.0, 1.0)]), [(0, c, 2)]);
+        assert_eq!(
+            changes(&[(f, 0, 80.0, 1.0), doubtful, (f, 0, 900.0, 0.8), (c, 1, 80.0, 1.0)]),
+            [(0, c, 2), (0, f, 2)]
+        );
     }
 
     #[test]

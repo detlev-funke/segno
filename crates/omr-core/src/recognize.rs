@@ -170,7 +170,7 @@ struct Cache {
     /// Taller views of some staves.
     gaps: Option<Vec<(usize, CleanStaff)>>,
     clefs: Memo<Vec<System>, Vec<Clef>>,
-    clef_changes: Memo<(Vec<Barline>, Vec<Clef>), Vec<Clef>>,
+    clef_changes: Memo<ClefInput, Vec<Clef>>,
     accidentals: Memo<(Vec<Barline>, bool), Vec<Accidental>>,
     rests: Memo<(Vec<Barline>, bool), Vec<Rest>>,
     repeats: Memo<(Vec<System>, Vec<Clef>), Repeats>,
@@ -189,6 +189,7 @@ struct Cache {
     digits: Option<Vec<Digit>>,
 }
 
+type ClefInput = (Vec<System>, Vec<Barline>, Vec<Clef>);
 type MeterInput = (Vec<System>, Vec<Clef>, Vec<Accidental>, Vec<Barline>);
 
 /// Last result of a step together with its input.
@@ -342,9 +343,11 @@ impl Recognizer {
         labels.extend(repeats.as_text());
         let on_chord = |x: f32, y: f32| labels.iter().any(|c| c.contains(x, y));
 
-        let input = (barlines.clone(), clefs.clone());
+        let input = (systems.clone(), barlines.clone(), clefs.clone());
         let changes = &mut cache.clef_changes;
-        let mut clef_changes = changes.get(input, |(bars, clefs)| detect_clef_changes(views, bars, clefs));
+        let mut clef_changes = changes.get(input, |(systems, bars, clefs)| {
+            detect_clef_changes(views, systems, bars, clefs)
+        });
         corrections::clef_changes(&mut clef_changes, &by_hand.clef_changes, views);
         let on_clef = |x: f32, y: f32| clef_changes.iter().any(|c| c.contains(x, y));
 
