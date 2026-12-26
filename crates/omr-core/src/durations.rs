@@ -423,10 +423,13 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             .filter(|(_, r)| r.staff == i && !r.manual)
         {
             let y = staff.step_y(r.step);
-            rest_dots.push((
-                k,
-                marks.dots(&occupied, r.view.0 + r.view_half_width, y, &[-0.5, 0.5], usual),
-            ));
+            // Dots stand between the lines, but those of small rests beside the staff anywhere.
+            let shifts: &[f32] = if r.step % 2 == 0 {
+                &[-0.5, 0.5]
+            } else {
+                &[0.0, -0.5, -1.0]
+            };
+            rest_dots.push((k, marks.dots(&occupied, r.view.0 + r.view_half_width, y, shifts, usual)));
         }
     }
     for (k, dots) in rest_dots {
@@ -1786,6 +1789,38 @@ mod tests {
     use super::*;
     use crate::drawing::{Drawing, SPACING};
     use crate::heads::detect_heads;
+    use crate::rests::Rest;
+    use crate::{detect_rests, glyphs};
+
+    #[test]
+    fn dot_of_a_rest_between_the_usual_heights() {
+        let rest = |page: &mut Drawing, step: i32| {
+            page.symbol((glyphs::REST_QUARTER.0, &glyphs::REST_QUARTER.1), 700.0, step, 1.0);
+        };
+        let mut page = Drawing::staff();
+        rest(&mut page, 0);
+        let at_home = detect_rests(&page.views(), &[], false)[0];
+        let dots = |step: i32, dot: i32| {
+            let mut page = Drawing::staff();
+            rest(&mut page, step);
+            let place = (700.0 + 0.95 * SPACING, page.y(dot));
+            page.line(place, place, 0.34 * SPACING);
+            let views = page.views();
+            let up = step as f32 * views[0].spacing / 2.0;
+            let mut known = Known {
+                rests: vec![Rest {
+                    step,
+                    view: (at_home.view.0, at_home.view.1 - up),
+                    ..at_home
+                }],
+                ..Known::default()
+            };
+            detect_durations(&views, &mut known, &mut []);
+            known.rests[0].dots
+        };
+        assert_eq!(dots(2, 3), 1);
+        assert_eq!(dots(1, 1), 1);
+    }
 
     #[test]
     fn one_beam_less_at_the_end_of_a_group() {
