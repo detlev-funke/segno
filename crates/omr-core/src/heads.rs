@@ -784,8 +784,8 @@ pub(crate) struct Template {
     pub left: Vec<Span>,
     pub right: Vec<Span>,
     /// Corners of the bounding box that an oval leaves empty.
-    left_corners: Vec<Span>,
-    right_corners: Vec<Span>,
+    pub left_corners: Vec<Span>,
+    pub right_corners: Vec<Span>,
 }
 
 /// Is the head hollow, and not a black one with many pores?
@@ -2675,6 +2675,11 @@ impl<'a> StaffFinder<'a> {
             if (self.staff.step_y(step) - stem.bottom).abs() > 0.6 * s {
                 continue;
             }
+            // The lower voice can have both.
+            let known = |h: &NoteHead| h.step == step && (h.x - x0).abs() < 0.5 * s;
+            if lower.iter().any(known) {
+                continue;
+            }
             let reach = (0.18 * s) as i32;
             let shifts = (-reach..=reach).flat_map(|dy| (-reach..=reach).map(move |dx| (dx as f32, dy as f32)));
             let inside = |x: f32, y: f32| self.staff.cover_solid.mean(x, y, &t.inside);
@@ -3387,6 +3392,18 @@ impl<'a> StaffFinder<'a> {
         const WORN: (f32, f32) = (0.74, 0.25);
         let (min_score, max_white) = if self.known.worn { WORN } else { DULL };
         !self.known.old && !self.coarse && h.score >= min_score && white <= max_white
+    }
+
+    /// Has the head an upright stroke on its left side like the bowl of a flat? A pale flat is only found later.
+    fn is_bowl_of_flat(&self, h: &Hit) -> bool {
+        const MIN_ROWS: f32 = 0.7;
+        const INK: f32 = 0.35;
+        let (cover, s) = (&self.staff.cover, self.s);
+        let columns = (h.x - 0.7 * s).max(0.0) as usize..=((h.x - 0.1 * s).max(0.0) as usize).min(cover.width() - 1);
+        let rows = (h.y - 1.7 * s).max(0.0) as usize..(h.y - 0.7 * s).max(0.0) as usize;
+        let all = rows.len().max(1) as f32;
+        let dark = rows.filter(|&y| columns.clone().any(|x| cover.at(x, y) >= INK));
+        dark.count() as f32 >= MIN_ROWS * all
     }
 
     /// Is the head really the gap between two flags of the note? The curve of the flag passes for its stem.
@@ -5344,17 +5361,20 @@ impl<'a> StaffFinder<'a> {
             return Vec::new();
         }
         // Seconds: the neighboring head is on the other side of the stem.
+        let is_dull =
+            |h: &Hit| filled && t.size == 1.0 && self.is_dull(h, white(h)) && (up || !self.is_bowl_of_flat(h));
+        let is_black = |h: &Hit| white(h) <= MIN_HOLE || is_dull(h);
         let mut hits = main.clone();
         for h in score(other_x, !up)
             .into_iter()
             .flatten()
-            .filter(|h| !filled || white(h) <= MIN_HOLE)
+            .filter(|h| !filled || is_black(h))
             .filter(|h| !wide || white(h) >= MIN_WIDE_HOLE)
             // The white between a stem and a dot looks similar.
             .filter(|h| !(self.known.old && wide) || h.score >= 0.85)
         {
             // Flags end next to black heads.
-            let alike = |m: &Hit| (white(m) > MIN_HOLE) == (white(&h) > MIN_HOLE);
+            let alike = |m: &Hit| is_black(m) == is_black(&h);
             if main.iter().any(|m| (m.step - h.step).abs() == 1 && alike(m)) && !main.iter().any(|m| m.step == h.step) {
                 hits.push(h);
             }
@@ -6790,6 +6810,38 @@ mod tests {
         assert_eq!(found(true), [black, (3, HeadKind::Hollow, StemDirection::Down)]);
         assert_eq!(found(false).len(), 2);
         assert!(found(false).iter().all(|h| h.0 == 5 && h.1 == HeadKind::Filled));
+    }
+
+    /// The pale head of a second on the other side of the stem, and the bowl of a pale flat at the same place
+    #[test]
+    fn dull_second_is_no_flat() {
+        let found = |flat: bool| {
+            let mut page = Drawing::staff();
+            page.head(700.0, 0, 1.0);
+            let x = page.stem(700.0, 0, 1.0, page.y(-7));
+            page.hollow_head(x - 0.6 * SPACING, -1);
+            page.small_blot(x - 0.6 * SPACING, page.y(-1), 0.53);
+            if flat {
+                let left = x - 1.1 * SPACING;
+                page.line((left, page.y(-1)), (left, page.y(3)), 3.0);
+            }
+            let found = notes(&page, 650.0..750.0);
+            found.iter().map(|n| n.0).collect::<Vec<i32>>()
+        };
+        assert_eq!((found(false), found(true)), (vec![-1, 0], vec![0]));
+    }
+
+    /// The stem of the upper voice goes on to a head that belongs to the second of the lower one.
+    #[test]
+    fn head_of_a_second_belongs_to_one_voice() {
+        let mut page = Drawing::staff();
+        page.head(700.0, 1, 1.0);
+        page.head(700.0, -3, 1.0);
+        page.stem(700.0, -3, 1.0, page.y(8));
+        let x = page.stem(700.0, -3, 1.0, page.y(-10));
+        page.head(x - 0.6 * SPACING, -4, 1.0);
+        let (up, down) = (StemDirection::Up, StemDirection::Down);
+        assert_eq!(notes(&page, 650.0..750.0), [(-4, 4, down), (1, 4, up), (-3, 4, down)]);
     }
 
     /// Two voices whose rims merge look like a black head between them.

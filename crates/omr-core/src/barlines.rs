@@ -345,6 +345,9 @@ impl<'a> Finder<'a> {
     fn carries_head(&self, strokes: &[Stroke], i: usize) -> bool {
         let stroke = &strokes[i];
         const MIN_INK: f32 = 0.3;
+        /// The same for a head with a thin rim whose round shape is clear
+        const MIN_THIN: f32 = 0.2;
+        const MAX_CORNERS: f32 = 0.25;
         const MIN_TOUCHING: f32 = 0.1;
         // Stems are much more frequent than pale barlines.
         let min_inside = if stroke.pale || self.carries_beam(stroke) {
@@ -426,18 +429,26 @@ impl<'a> Finder<'a> {
             let y = self.staff.step_y(step);
             (from..=to).contains(&y)
                 && [
-                    (u0 - reach, &self.head.left, room_left),
-                    (u1 + reach, &self.head.right, room_right),
+                    (u0 - reach, &self.head.left, &self.head.left_corners, room_left),
+                    (u1 + reach, &self.head.right, &self.head.right_corners, room_right),
                 ]
                 .into_iter()
-                .filter(|side| side.2)
-                .any(|(x, far, _)| {
+                .filter(|side| side.3)
+                .any(|(x, far, corners, _)| {
                     (0..12).any(|d| {
                         let x = x + (d % 4 - 1) as f32 * 0.08 * self.s * if x < u0 { 1.0 } else { -1.0 };
                         let y = y + (d / 4 - 1) as f32 * 0.12 * self.s;
                         let inside = solid.mean(x, y, &self.head.inside);
-                        // White fields enclosed by barline, stem and lines are filled like the hole of a head.
-                        if cover.mean(x, y, &self.head.inside) < MIN_INK || !touched(x < u0, y) {
+                        let ink = cover.mean(x, y, &self.head.inside);
+                        // White fields enclosed by barline, stem and lines are filled like the hole of a head, but up to
+                        // their corners.
+                        let round = || {
+                            ink >= MIN_THIN
+                                && inside >= 0.93
+                                && solid.mean(x, y, far) < 0.1
+                                && solid.mean(x, y, corners) < MAX_CORNERS
+                        };
+                        if ink < MIN_INK && !round() || !touched(x < u0, y) {
                             return false;
                         }
                         // An accidental may touch the far side; then the head itself has to be clear.
@@ -671,6 +682,28 @@ mod tests {
             detect_barlines(&page.views()).len()
         };
         assert_eq!((bars(false), bars(true)), (3, 1));
+    }
+
+    /// The stem of a half note with a thin rim, exactly as long as the staff is high
+    #[test]
+    fn stem_of_a_thin_half_note_is_no_barline() {
+        let mut page = Drawing::staff();
+        let y = page.y(-3);
+        let point = |k: i32| {
+            let (sin, cos) = (k as f32 * std::f32::consts::TAU / 24.0).sin_cos();
+            // Like a head, it leans to the right.
+            (500.0 + 11.0 * cos, y - 7.5 * sin - 2.5 * cos)
+        };
+        for k in 0..24 {
+            page.line(point(k), point(k + 1), 1.6);
+        }
+        page.line((511.0, page.y(4)), (511.0, page.y(-4)), 3.0);
+        page.line((900.0, page.y(4)), (900.0, page.y(-4)), 3.0);
+        let bars: Vec<i32> = detect_barlines(&page.views())
+            .iter()
+            .map(|b| b.x.round() as i32)
+            .collect();
+        assert_eq!(bars, [900]);
     }
 
     /// The field between a barline, the stems of a natural and its slanted strokes is as large as a head.
