@@ -1,13 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
 - **Photos:** the pages are found, cut out of the full photo and straightened, and a photo of a double page becomes two pages.
   With *Crop the page*, the corners can be moved by hand, also with a finger.
   Large photos are made smaller without broken lines, so that more notes are found.
-- **Staves of two sizes:** both are read if the larger ones are almost twice as large, as in chamber music with piano.
-- **For other websites:** `recognize(files, { crop: false })` and the attribute `no-crop` turn that off. Each page says how large
-  it is and where it is on its image.
+- **Worn copies:** heads and beams with holes or pale spots in them are found.
+- **Staves of two sizes:** both are read on one page, as in chamber music with piano.
+- **Fingerings:** the digits 1 to 5 at the notes are read, can be moved, changed and added by hand, and are part of the MusicXML.
+- **Notes:** voices that join in only for single notes, two voices with their stems on the same side, whole groups with a beam on a
+  staff line, whole notes that are open at a staff line, and dots further away from their note.
+- **Signs:** changes to and from a C clef within a line, barlines right in front of an accidental, and sixteenth rests with small
+  hooks.
+- **Lyrics:** more syllables of sharp photos.
+- **For other websites:** `recognize(files, { crop: false })` and the attribute `no-crop` turn the search for pages off. Each page
+  says how large it is and where it is on its image.
+- **Command line:** large images are made smaller like in the app, and pages are cut out unless `--whole` is given.
 
 ## 0.6.0
 

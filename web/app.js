@@ -15,6 +15,7 @@ const EXAMPLES = [
   ['marks.png', 'Piano with articulations'],
   ['fingers.png', 'Piano with fingerings'],
   ['ornaments.png', 'Piano with arpeggios and octave lines'],
+  ['sonata.png', 'Violin and piano with staves of two sizes'],
   ['duet-1.png duet-2.png', 'Two pages with repeats'],
 ];
 
