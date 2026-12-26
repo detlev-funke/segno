@@ -627,7 +627,7 @@ fn limits(label: &str) -> Limits {
 }
 
 fn check(name: &str) {
-    let length = if ["lyrics", "trio", "graces"].contains(&name) {
+    let length = if ["lyrics", "trio", "graces", "fingers"].contains(&name) {
         576
     } else {
         768
@@ -659,6 +659,58 @@ fn check(name: &str) {
     });
     let failures: Vec<String> = failures.into_iter().flatten().collect();
     assert!(failures.is_empty(), "not accurate enough: {failures:?}");
+}
+
+#[test]
+fn fingers() {
+    check("fingers");
+}
+
+/// The fingerings of a score, each with the pitch of its note, in a fixed order.
+fn fingered_notes(musicxml: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for note in musicxml.split("<note").skip(1) {
+        let place =
+            ["step", "octave", "staff"].map(|tag| note.split(&format!("<{tag}>")).nth(1).map_or("", |t| &t[..1]));
+        for digit in note.split("<fingering").skip(1) {
+            let digit = digit.split_once('>').map_or("", |t| &t.1[..1]);
+            out.push(format!("{} {digit}", place.join(" ")));
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn fingerings() {
+    let truth = fingered_notes(&std::fs::read_to_string(omr_testkit::fixture_path("fingers", "musicxml")).unwrap());
+    assert!(truth.len() > 100);
+    let failures = parallel(CASES, |(case, _)| {
+        let found = fingered_notes(&to_musicxml(&pages::read("fingers", case).1));
+        let missing = without(&truth, &found).len();
+        let wrong = without(&found, &truth).len();
+        println!(
+            "fingers/{case:12} {} fingerings: {missing} missing, {wrong} wrong",
+            truth.len()
+        );
+        (missing > 0 || wrong > 0).then_some(case)
+    });
+    let failures: Vec<&str> = failures.into_iter().flatten().collect();
+    assert!(failures.is_empty(), "fingerings missing or wrong: {failures:?}");
+}
+
+/// The items of a sorted list that another one does not have, as often as they are missing.
+fn without(all: &[String], others: &[String]) -> Vec<String> {
+    let mut others = others.to_vec();
+    let mut out = all.to_vec();
+    out.retain(|item| match others.iter().position(|o| o == item) {
+        Some(i) => {
+            others.swap_remove(i);
+            false
+        }
+        None => true,
+    });
+    out
 }
 
 #[test]

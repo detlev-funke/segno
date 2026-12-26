@@ -15,6 +15,7 @@ const TOOLS = [
   ['dynamics', 'Dynamics, breath'],
   ['directions', 'Tempo, expression'],
   ['articulations', 'Articulation'],
+  ['fingerings', 'Finger'],
   ['hairpins', 'Crescendo'],
   ['octaves', 'Octave line'],
   ['lyrics', 'Lyrics'],
@@ -34,6 +35,7 @@ const HINTS = {
   dynamics: 'Click where the mark belongs. Choose which one it is in the panel.',
   directions: 'Click where the words belong, then type them in the panel.',
   articulations: 'Click above or below the note. Choose which mark it is in the panel.',
+  fingerings: 'Click above or below the note. Choose the finger in the panel.',
   hairpins: 'Click where the middle of the crescendo or diminuendo belongs, then drag its ends.',
   octaves: 'Click above or below the notes that sound an octave higher or lower, then drag the ends of the line.',
   lyrics: 'Click a note, then type its syllable.',
@@ -115,7 +117,7 @@ export function createEditor(host, root) {
   /** Name of the open file without its extension, for the download. */
   let name = '';
   /** Settings for the next new symbol: those of the last one. */
-  const last = { notes: { value: 4, dots: 0 }, rests: { value: 4, dots: 0 }, accidentals: { kind: 'sharp' }, dynamics: { mark: 'mf' }, articulations: { kind: 'accent' }, hairpins: { opens: true }, barlines: { kind: 'single' }, lyrics: { verse: 0 }, chords: { text: 'C' }, keychanges: { key: 0 }, jumps: { kind: 'segno' }, directions: { text: 'rit.', framed: false } };
+  const last = { notes: { value: 4, dots: 0 }, rests: { value: 4, dots: 0 }, accidentals: { kind: 'sharp' }, dynamics: { mark: 'mf' }, articulations: { kind: 'accent' }, fingerings: { digit: 1 }, hairpins: { opens: true }, barlines: { kind: 'single' }, lyrics: { verse: 0 }, chords: { text: 'C' }, keychanges: { key: 0 }, jumps: { kind: 'segno' }, directions: { text: 'rit.', framed: false } };
 
   function status(text, working = false) {
     $('status').textContent = text;
@@ -385,6 +387,7 @@ export function createEditor(host, root) {
     dynamics: (d) => ({ on: on(page, d.staff, d.x), y: d.y, mark: d.mark }),
     directions: (d) => ({ on: on(page, d.staff, d.x), y: d.y, text: d.text, framed: d.framed ?? false }),
     articulations: (a) => ({ on: on(page, a.staff, a.x), y: a.y, kind: a.kind }),
+    fingerings: (f) => ({ on: center(f.note), place: [f.x, f.y], digit: f.digit }),
     barlines: (b) => ({ on: on(page, b.staff, b.x), kind: b.kind }),
     changes: (c) => ({ on: on(page, c.staff, c.x), clef: c.clef }),
     hairpins: (h) => ({ on: on(page, h.staff, h.from[0]), opens: h.opens, from: h.from, to: h.to }),
@@ -463,7 +466,8 @@ export function createEditor(host, root) {
       const sign = layer === 'notes' && signOf(item);
       // Marks that were set by hand would go to the note beside it.
       const alone = layer === 'notes' ? page.articulations.filter((a) => a.manual && a.note === index && only(item)) : [];
-      commit([removal(layer, item), ...alone.map((a) => removal('articulations', a)), ...(sign ? [removal('accidentals', sign)] : [])]);
+      const fingers = layer === 'notes' ? page.fingerings.filter((f) => f.note === index) : [];
+      commit([removal(layer, item), ...alone.map((a) => removal('articulations', a)), ...fingers.map((f) => removal('fingerings', f)), ...(sign ? [removal('accidentals', sign)] : [])]);
     }
     select(null);
   }
@@ -509,6 +513,22 @@ export function createEditor(host, root) {
     if (Math.abs(y - near.y) < s) y = near.y + 1.2 * outwards * s;
     while (marks.some((a) => Math.abs(a.y - y) < 0.9 * s)) y += 0.3 * outwards * s;
     return { ...place, x: near.x, y };
+  }
+
+  /** Place of a digit for a finger: at the closest note, and beside the marks that it already has on this side. */
+  function finger(place, own) {
+    const s = spacingAt(page.staves[place.staff], place.x);
+    const all = page.notes.map((n, note) => ({ n, note })).filter(({ n }) => n.staff === place.staff);
+    if (!all.length) return null;
+    const far = ({ n }) => Math.hypot(n.x - place.x, 0.3 * (n.y - place.y));
+    const { n, note } = all.reduce((a, b) => (far(b) < far(a) ? b : a));
+    // One dropped right on its note goes above it.
+    let y = Math.abs(place.y - n.y) < 1.1 * s && Math.abs(place.x - n.x) < s ? n.y - 1.4 * s : place.y;
+    const x = Math.abs(place.x - n.x) < 0.8 * s ? n.x : place.x;
+    const others = page.fingerings.filter((f) => f !== own && Math.abs(f.x - x) < 0.7 * s);
+    const outwards = y < n.y ? -1 : 1;
+    while (others.some((f) => Math.abs(f.y - y) < 1.1 * s)) y += 0.3 * outwards * s;
+    return { ...place, note, x, y };
   }
 
   /** Symbols that reach from one place to another. */
@@ -570,6 +590,10 @@ export function createEditor(host, root) {
       if (Math.abs(dx) > 0.6 * spacingAt(page.staves[item.staff], x)) change({ on: item.on + dx, x: item.x + dx, y: y ?? item.y });
       return;
     }
+    if (layer === 'fingerings') {
+      if (note !== item.note || x !== item.x || y !== item.y) change({ staff, note, x, y });
+      return;
+    }
     const s = spacingAt(page.staves[staff], x);
     // Small movements to the side are not meant when a symbol is moved up or down.
     const still = Math.abs(x - item.x) < 0.6 * s && !['barlines', 'changes', 'keychanges'].includes(layer);
@@ -614,7 +638,9 @@ export function createEditor(host, root) {
     });
     const marked = page.articulations.filter((a) => alone && (a.manual || far) && a.note === index);
     const marks = marked.map((a) => replace('articulations', a, { staff: next.staff, x, y: a.y + y - item.y }));
-    return [...curves, ...lyrics, ...marks];
+    const shifted = page.fingerings.filter((f) => f.note === index && (f.manual || far));
+    const fingers = shifted.map((f) => ({ ...removal('fingerings', f), new: { on: [x, y], place: [f.x + x - item.x, f.y + y - item.y], digit: f.digit } }));
+    return [...curves, ...lyrics, ...marks, ...fingers];
   }
 
   /** Position of a note in reading order within its voice: line, then from left to right. */
@@ -1027,7 +1053,7 @@ export function createEditor(host, root) {
     frame(target, page, selection);
     if (selection) element(target, selection.layer, selection.index)?.classList.add('on');
     if (selection?.layer === 'curves') curveElements(target, page, selection.index).forEach((e) => e.classList.add('on'));
-    if (['dynamics', 'directions', 'articulations', 'hairpins', 'octaves', 'lyrics', 'chords', 'endings', 'jumps', 'keychanges'].includes(selection?.layer)) {
+    if (['dynamics', 'directions', 'articulations', 'fingerings', 'hairpins', 'octaves', 'lyrics', 'chords', 'endings', 'jumps', 'keychanges'].includes(selection?.layer)) {
       for (const [layer, i, e] of elements(target, page)) if (layer === selection.layer && i === selection.index) e.classList.add('on');
     }
     if (selection?.layer === 'barlines') {
@@ -1091,7 +1117,7 @@ export function createEditor(host, root) {
   const DOUBTFUL = 50;
   /** Symbols that should be checked, the least certain first. */
   function doubtful() {
-    const layers = ['notes', 'rests', 'accidentals', 'curves', 'dynamics', 'directions', 'articulations', 'hairpins', 'octaves', 'barlines', 'changes', 'keychanges', 'endings', 'jumps', 'lyrics', 'chords'];
+    const layers = ['notes', 'rests', 'accidentals', 'curves', 'dynamics', 'directions', 'articulations', 'fingerings', 'hairpins', 'octaves', 'barlines', 'changes', 'keychanges', 'endings', 'jumps', 'lyrics', 'chords'];
     const all = layers.flatMap((layer) => page[layer].map((item, index) => ({ layer, index, item })));
     const found = all.filter(({ layer, item }) => item.sure <= DOUBTFUL && !(isEngraved() && ['accidentals', 'changes'].includes(layer)));
     return found.sort((a, b) => a.item.sure - b.item.sure || a.item.staff - b.item.staff || a.item.x - b.item.x);
@@ -1140,6 +1166,7 @@ export function createEditor(host, root) {
     if (layer === 'dynamics') return { staff, x, y, label: last.dynamics.mark };
     if (layer === 'directions') return { staff, x, y, label: last.directions.text };
     if (layer === 'articulations') return beside({ staff, x, y, label: ARTICULATIONS[last.articulations.kind] });
+    if (layer === 'fingerings') return finger({ staff, x, y, label: last.fingerings.digit });
     if (layer === 'hairpins' || layer === 'octaves') return { staff, x, ...spread(staff, x, y) };
     if (layer === 'chords') return { staff: below(x, y, staff), x, y, label: last.chords.text };
     if (layer === 'rests') return { staff, x, step: Math.abs(step) < 5 ? 0 : 2 * Math.round(step / 2) };
@@ -1162,6 +1189,7 @@ export function createEditor(host, root) {
     if (layer === 'dynamics') return { staff: item.staff, x: px, y: py, label: item.mark };
     if (layer === 'directions') return { staff: item.staff, x: px, y: py, label: item.text };
     if (layer === 'articulations') return beside({ staff: item.staff, x: px, y: py, label: ARTICULATIONS[item.kind] }, item);
+    if (layer === 'fingerings') return finger({ staff: item.staff, x: px, y: py, label: item.digit }, item);
     if (layer === 'chords') return { staff: item.staff, x: px, y: py, on: item.on + x - d.x, label: item.text };
     // Inside the lines of another staff, the symbol changes to that one.
     const other = staffAt(page, x, y, 2.6);
@@ -1344,7 +1372,7 @@ export function createEditor(host, root) {
   const current = () => page && paper.xml === page.musicxml;
 
   /** They have no step on the staff. */
-  const FREE = ['dynamics', 'directions', 'articulations', 'hairpins', 'octaves', 'barlines', 'chords', 'endings', 'jumps', 'keychanges'];
+  const FREE = ['dynamics', 'directions', 'articulations', 'fingerings', 'hairpins', 'octaves', 'barlines', 'chords', 'endings', 'jumps', 'keychanges'];
   /** Where the dragged symbol, or a new one, would go: on the screen and on the page. */
   function drop(d, x, y) {
     const { layer, index } = d.target;
@@ -1382,10 +1410,14 @@ export function createEditor(host, root) {
       Object.assign(place, { on: still ? item.on : place.x, y: item.y });
       shown.label = item.text;
     }
-    if (['dynamics', 'directions', 'articulations', 'hairpins', 'octaves', 'endings', 'jumps'].includes(layer) && still && place.staff === item.staff && Math.abs(y - d.y) < place.line.s) place.y = item.y;
+    if (['dynamics', 'directions', 'articulations', 'fingerings', 'hairpins', 'octaves', 'endings', 'jumps'].includes(layer) && still && place.staff === item.staff && Math.abs(y - d.y) < place.line.s) place.y = item.y;
     if (layer === 'articulations') {
       Object.assign(place, beside(place, item));
       shown.label = ARTICULATIONS[item.kind];
+    }
+    if (layer === 'fingerings') {
+      Object.assign(place, finger(place, item));
+      shown.label = item.digit;
     }
     return { place, shown };
   }
@@ -1415,6 +1447,12 @@ export function createEditor(host, root) {
       if (!found) return null;
       Object.assign(place, found);
       shown.label = ARTICULATIONS[last.articulations.kind];
+    }
+    if (layer === 'fingerings') {
+      const found = finger(place);
+      if (!found) return null;
+      Object.assign(place, found);
+      shown.label = last.fingerings.digit;
     }
     return { place, shown };
   }

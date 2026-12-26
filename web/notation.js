@@ -134,7 +134,7 @@ export function notation(page, { inPlace = false, tint } = {}) {
     const at = (line) => line.reduce((a, b) => (Math.abs(b[0] - x) < Math.abs(a[0] - x) ? b : a))[1];
     return (at(lines[4]) - at(lines[0])) / 4;
   };
-  const groups = { staves: [], barlines: [], signatures: [], rests: [], accidentals: [], notes: [], curves: [], dynamics: [], directions: [], articulations: [], hairpins: [], octaves: [], repeats: [], chords: [], lyrics: [], measures: [] };
+  const groups = { staves: [], barlines: [], signatures: [], rests: [], accidentals: [], notes: [], curves: [], dynamics: [], directions: [], articulations: [], fingerings: [], hairpins: [], octaves: [], repeats: [], chords: [], lyrics: [], measures: [] };
   const glyph = (layer, name, x, y, s, title) => {
     const k = s / UNITS;
     put(layer, `<path transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${k.toFixed(4)} ${(-k).toFixed(4)})" d="${OUTLINES[name]}"><title>${title}</title></path>`);
@@ -264,6 +264,11 @@ export function notation(page, { inPlace = false, tint } = {}) {
   for (const a of page.articulations) {
     own = a;
     put('articulations', articulation(a));
+  }
+  for (const f of page.fingerings) {
+    own = f;
+    // Digits of the font are two thirds as high as its size.
+    text('fingerings', f.x, f.y + f.h, (2 * f.h) / 0.67, f.digit, 'text-anchor="middle" font-weight="700"');
   }
   for (const k of page.keychanges) {
     own = k;

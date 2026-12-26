@@ -13,6 +13,7 @@ const EXAMPLES = [
   ['slurs.png', 'Piano with ties and slurs'],
   ['graces.png', 'Piano with grace notes'],
   ['marks.png', 'Piano with articulations'],
+  ['fingers.png', 'Piano with fingerings'],
   ['ornaments.png', 'Piano with arpeggios and octave lines'],
   ['duet-1.png duet-2.png', 'Two pages with repeats'],
 ];

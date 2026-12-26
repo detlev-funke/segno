@@ -37,6 +37,12 @@ pub struct Fingering {
     pub manual: bool,
 }
 
+impl Fingering {
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        (x - self.x).abs() <= self.half_width && (y - self.y).abs() <= self.half_height
+    }
+}
+
 /// A digit on the page that is not assigned to a note yet
 #[derive(Clone, Debug)]
 pub(crate) struct Digit {
@@ -55,7 +61,7 @@ const SLANTED: [usize; 2] = [3, 12];
 const HEIGHT: std::ops::Range<f32> = 0.8..1.65;
 const WIDTH: std::ops::Range<f32> = 0.3..1.35;
 /// Largest distance from the notes, their stems and the staff in staff spacings: up to three digits above each other
-const REACH: f32 = 5.0;
+const REACH: f32 = 5.8;
 /// How far a digit can stand to the left and to the right of the head
 const LEFT: f32 = 2.3;
 const RIGHT: f32 = 1.2;

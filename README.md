@@ -17,7 +17,7 @@ slurs and endings may reach over the end of a line or page. Still missing: handw
 ## Correcting a page
 
 On the web page, every step of the recognition can be corrected by hand: staves, barlines, clefs, key and time
-signatures, accidentals, rests, dynamics, breath marks, notes, articulations, arpeggios, trills, tremolos, fermatas, ties, slurs, hairpins, octave
+signatures, accidentals, rests, dynamics, breath marks, notes, articulations, arpeggios, trills, tremolos, fermatas, fingerings, ties, slurs, hairpins, octave
 lines, lyrics,
 chord symbols, tempo and expression, clef and key changes, endings, and the signs and words for repeats. Symbols are moved by drag and drop.
 The new notes lie exactly on the printed ones; the original can be faded or hidden, and there is a view with a new layout, too. Colors can show how sure the recognition is about every

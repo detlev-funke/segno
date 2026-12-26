@@ -212,6 +212,11 @@ export function inspector(page, selection, act) {
         row(button(`Delete ${item.kind}`, remove, 'delete')),
       ];
     },
+    fingerings: () => [
+      heading(`Finger ${item.digit} for ${page.notes[item.note]?.name ?? 'a note'}`, `${place(item)}. Drag it to another note to move it.`),
+      choice('Finger', [1, 2, 3, 4, 5].map((d) => [d, String(d)]), item.digit, (digit) => change({ digit })),
+      row(button('Delete finger', remove, 'delete')),
+    ],
     hairpins: () => [
       heading(item.opens ? 'Crescendo' : 'Diminuendo', `${place(item)}. Drag an end on the page to move it.`),
       choice(

@@ -663,6 +663,10 @@ impl Recognizer {
             .digits
             .get_or_insert_with(|| detect_digits(&self.level, printed_views, &page));
         page.fingerings = assign_digits(digits, &page.heads, &page.staves);
+        // The tip of a "1" or "4" looks like a small wedge, and the digits of a chord like an arpeggio.
+        let digits = &page.fingerings;
+        let is_digit = |a: &Articulation| digits.iter().any(|f| f.contains(a.x, a.y) || a.contains(f.x, f.y));
+        page.articulations.retain(|a| a.manual || !is_digit(a));
         corrections::fingerings(&mut page.fingerings, &by_hand.fingerings, views, &page.heads);
         corrections::directions(&mut page.directions, &by_hand.directions, views);
         let times = page.heads.iter().map(|h| (h.staff, h.x));

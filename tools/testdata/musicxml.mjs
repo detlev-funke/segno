@@ -126,6 +126,13 @@ function articulations(marks) {
   return `<notations>${inner ? `<articulations>${inner}</articulations>` : '<fermata/>'}</notations>`;
 }
 
+/** Digits for the fingers of a chord, a higher one for a higher note. */
+function fingers(random, count) {
+  const digits = [1, 2, 3, 4, 5];
+  while (digits.length > count) digits.splice(random.pick(digits.map((_, i) => i)), 1);
+  return digits;
+}
+
 /** Kinds of the endings of chord symbols in MusicXML, with the notes that are added to them. */
 const KINDS = {
   '': ['major'],
@@ -168,6 +175,7 @@ export function makeScore(opts) {
   const h = rng(opts.seed + 300);
   const w = rng(opts.seed + 500);
   const g = rng(opts.seed + 300);
+  const f = rng(opts.seed + 600);
   const measureLen = (opts.beats * 4 * DIVISIONS) / opts.beatType;
   const parts = opts.parts.map((part, pi) => {
     const pos = part.staves.map((s) => Math.round((s.low + s.high) / 2));
@@ -276,13 +284,16 @@ export function makeScore(opts) {
             const id = ids++;
             const place = (what, k) => (s.curves ? `{${what}${id}.${k}}` : '');
             const arpeggio = steps.length > 1 && s.arpeggios && w.chance(s.arpeggios) && !again ? '<notations><arpeggiate/></notations>' : '';
+            // Below the staff, Verovio puts the digits of a chord in the wrong order.
+            const digits = s.fingers && f.chance(s.fingers) && (si === 0 || steps.length === 1) ? fingers(f, steps.length) : null;
+            const finger = (k) => (digits ? `<notations><technical><fingering placement="${si === 0 ? 'above' : 'below'}">${digits[k]}</fingering></technical></notations>` : '');
             const graces = s.graces && g.chance(s.graces) ? graceNotes(steps[0], si) : null;
             if (graces) xml += graces;
             const timed = tail.replace('</duration>', (t) => t + '{}');
             steps.forEach((d, k) => {
               const own = timed.replace('{}', place('t', k));
               const first = k === 0;
-              xml += `<note>${first ? '' : '<chord/>'}${pitch(d)}${own}${first ? accidental : ''}<staff>${si + 1}</staff>${first ? beamTags(cell, i) : ''}${place('n', k)}${arpeggio}${first ? (graces ? GRACE_SLUR.stop : '') + breath + marks + lyric : ''}</note>`;
+              xml += `<note>${first ? '' : '<chord/>'}${pitch(d)}${own}${first ? accidental : ''}<staff>${si + 1}</staff>${first ? beamTags(cell, i) : ''}${place('n', k)}${finger(k)}${arpeggio}${first ? (graces ? GRACE_SLUR.stop : '') + breath + marks + lyric : ''}</note>`;
             });
             if (again) previous.tied = steps.length;
             struck[si].push({ id, steps, alters: steps.map(sounding), tied: 0, stop: again ? steps.length : 0, line });

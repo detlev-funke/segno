@@ -219,10 +219,11 @@ export function hitEngraved(root, page, x, y, reach) {
     if (d <= reach && (!best || c < best.c)) best = { layer: g.id.startsWith('note') ? 'notes' : 'rests', index: Number(g.id.split('-')[1]), box, c };
   }
   // Marks are small and close to their note, sometimes inside of its box.
-  const mark = near.map((n) => n.closest('.artic, .fermata, .arpeg, .trill')).find(Boolean);
+  const mark = near.map((n) => n.closest('.artic, .fermata, .arpeg, .trill, .fing')).find(Boolean);
   if (mark && !(best && best.c < 4)) {
-    const index = articulationOf(page, mark);
-    if (index >= 0) return { layer: 'articulations', index, box: mark.getBoundingClientRect() };
+    const layer = mark.matches('.fing') ? 'fingerings' : 'articulations';
+    const index = layer === 'fingerings' ? fingeringOf(page, mark) : articulationOf(page, mark);
+    if (index >= 0) return { layer, index, box: mark.getBoundingClientRect() };
   }
   const text = syllableAt(root, page, x, y, best ? 0 : reach);
   if (text) return text;
@@ -309,6 +310,13 @@ function articulationOf(page, g) {
   return own.find((i) => page.articulations[i].above === above) ?? own[0];
 }
 
+/** The fingering of the page that an engraved digit stands for. Those of one note are in the same order. */
+function fingeringOf(page, g) {
+  const same = [...g.closest('svg').querySelectorAll('.fing')].filter((f) => f.dataset.startid === g.dataset.startid);
+  const note = Number(g.dataset.startid?.split('-')[1]);
+  return page.fingerings.flatMap((f, i) => (f.note === note ? [i] : []))[same.indexOf(g)] ?? -1;
+}
+
 /** The hairpin or octave line of the page that an engraved one stands for. Over a line break, it has one element in each line. */
 function spanAt(root, page, g, all) {
   const r = g.getBoundingClientRect();
@@ -392,6 +400,10 @@ export function* elements(root, page) {
     const i = articulationOf(page, g);
     if (i >= 0) yield ['articulations', i, g];
   }
+  for (const g of root.querySelectorAll('.fing')) {
+    const i = fingeringOf(page, g);
+    if (i >= 0) yield ['fingerings', i, g];
+  }
   for (const g of root.querySelectorAll('.hairpin')) {
     const i = spanAt(root, page, g, page.hairpins);
     if (i >= 0) yield ['hairpins', i, g];
@@ -432,7 +444,7 @@ export function preview(layer, root, item) {
       svg.append(el('line', { x1: cx - 1.1 * s, x2: cx + 1.1 * s, y1: ly, y2: ly }));
     }
   } else {
-    const [w, h] = { rests: [0.5 * s, s], hairpins: [3 * s, 0.6 * s], octaves: [3 * s, 0.6 * s], endings: [5 * s, 0.6 * s], keychanges: [s, 2 * s], articulations: [0.8 * s, 0.5 * s] }[layer] ?? [1.2 * s, 0.8 * s];
+    const [w, h] = { rests: [0.5 * s, s], hairpins: [3 * s, 0.6 * s], octaves: [3 * s, 0.6 * s], endings: [5 * s, 0.6 * s], keychanges: [s, 2 * s], articulations: [0.8 * s, 0.5 * s], fingerings: [0.4 * s, 0.6 * s] }[layer] ?? [1.2 * s, 0.8 * s];
     svg.append(el('rect', { x: cx - w, y: cy - h, width: 2 * w, height: 2 * h, rx: 3 }));
   }
   if (label) svg.append(el('text', { x: cx + 1.4 * s, y: cy - s, 'font-size': Math.max(14, 1.6 * s), class: 'label' }, label));

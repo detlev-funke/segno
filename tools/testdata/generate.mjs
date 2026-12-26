@@ -135,6 +135,17 @@ const SCORES = [
     parts: [{ name: 'Piano', staves: [{ ...treble, chords: true, marks: 0.4 }, { ...bass, marks: 0.4 }] }],
   },
   {
+    name: 'fingers',
+    title: 'Fingerings',
+    seed: 14,
+    measures: 26,
+    dynamics: { 2: 'p', 9: 'f' },
+    beats: 3,
+    beatType: 4,
+    fifths: -2,
+    parts: [{ name: 'Piano', staves: [{ ...treble, chords: true, fingers: 0.5 }, { ...bass, fingers: 0.4 }] }],
+  },
+  {
     name: 'ornaments',
     title: 'Arpeggios, octave lines and dashed slurs',
     seed: 12,
@@ -421,7 +432,9 @@ function drawPng(svg) {
   // The accidentals of chord symbols are in a font that Resvg does not know.
   const sign = (all, content) => (/\uea64|\uea66/.test(content) ? `<tspan font-family="DejaVu Sans" font-size="405px">${content.replace('\uea64', '♭').replace('\uea66', '♯')}</tspan>` : all);
   const drawn = svg.replaceAll('currentColor', 'black').replace(/<tspan font-family="Leipzig"[^>]*>([^<]*)<\/tspan>/g, sign);
-  return new Resvg(drawn, {
+  // Prints have digits with serifs for the fingers.
+  const digits = drawn.replace(/(<g [^>]*class="fing"[^>]*>\s*<text )/g, '$1font-family="Liberation Serif" font-weight="bold" ');
+  return new Resvg(digits, {
     fitTo: { mode: 'width', value: width },
     background: 'white',
   }).render();
