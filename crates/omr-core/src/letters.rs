@@ -556,8 +556,8 @@ impl Font {
     }
 }
 
-/// Small letters that were always read as another one, because their shape in the font of the page is too different from the
-/// print, as pairs of the wrong one and the right one: the print of the wrong one looks like the right one in `others`, the
+/// Letters that were always read as another one of the same case, because their shape in the font of the page is too
+/// different from the print, as pairs of the wrong one and the right one: the print of the wrong one looks like the right one in `others`, the
 /// other fonts. `counts`: how often each one was read.
 fn taken_for(
     medians: &[Option<Letter>],
@@ -569,16 +569,37 @@ fn taken_for(
     const BETTER: f32 = 0.65;
     /// The right one was hardly ever read.
     const RARE: usize = 3;
-    let small = |l: &Letter| l.char.is_ascii_lowercase();
+    const WIDTHS: [f32; 7] = [0.8, 0.86, 0.93, 1.0, 1.07, 1.14, 1.2];
+    let letters = medians
+        .iter()
+        .enumerate()
+        .filter(|m| built_in[m.0].char.is_ascii_alphabetic());
     let mut out = Vec::new();
-    for (a, m) in medians.iter().enumerate().filter(|m| small(&built_in[m.0])) {
+    for (a, m) in letters {
         let Some(m) = m else { continue };
         let apart = |c: char| {
             let same = built_in.iter().chain(others).filter(|l| l.char == c);
-            same.map(|l| difference(m, l)).fold(1.0, f32::min)
+            // The widths of the capitals compared with those of the small letters are different in each font.
+            let widths = if c.is_uppercase() { &WIDTHS[..] } else { &[1.0] };
+            let of = |l: &Letter| {
+                widths
+                    .iter()
+                    .map(|w| difference(m, &l.stretched(*w)))
+                    .fold(1.0, f32::min)
+            };
+            same.map(of).fold(1.0, f32::min)
         };
         let own = apart(built_in[a].char);
-        let rare = (0..built_in.len()).filter(|&b| small(&built_in[b]) && counts[b] < RARE);
+        let count = |c: char| {
+            let same = built_in.iter().zip(counts).filter(|l| l.0.char == c);
+            same.map(|l| l.1).sum::<usize>()
+        };
+        let rare = (0..built_in.len()).filter(|&b| {
+            let l = &built_in[b];
+            // Of the capitals of several fonts, the page has those of one.
+            let alike = l.char.is_uppercase() == built_in[a].char.is_uppercase() && l.font == built_in[a].font;
+            alike && l.char.is_ascii_alphabetic() && count(l.char) < RARE
+        });
         let best = rare
             .map(|b| (apart(built_in[b].char), b))
             .min_by(|a, b| a.0.total_cmp(&b.0));
@@ -2167,6 +2188,28 @@ mod tests {
         let first = read(0, &Font::without_prices(built_in.clone()), &mut built_in);
         assert!(difference(&first[1], &wide) < 0.1, "the printed one");
         assert!(difference(&first[0], &c) < difference(&first[0], &wide), "still a c");
+        // Capitals of the page can be wider as well.
+        let round = small_letter('O', 12, &[(2..4, 2..8), (8..10, 2..8), (4..8, 0..2), (4..8, 8..10)]);
+        let d = |right: usize| {
+            let bars = [0..2, 8..10].map(|rows| (2..right - 1, rows));
+            small_letter(
+                'D',
+                right + 4,
+                &[&[(2..4, 0..10), (right..right + 2, 1..9)][..], &bars].concat(),
+            )
+        };
+        let printed = d(8);
+        let medians = [
+            Some(Letter {
+                char: 'O',
+                ..printed.clone()
+            }),
+            None,
+        ];
+        let taken = |narrow: Letter, counts: [usize; 2]| taken_for(&medians, &[round.clone(), narrow], &[], &counts);
+        assert_eq!(taken(printed.stretched(0.86), [9, 0]), [(0, 1)]);
+        // A letter that the page has besides
+        assert!(taken(printed.stretched(0.86), [9, 5]).is_empty());
         // Now it is read as an "s", and stays one.
         let second = read(1, &Font::without_prices(first), &mut built_in);
         assert!(difference(&second[1], &wide) < 0.1, "{}", difference(&second[1], &wide));
