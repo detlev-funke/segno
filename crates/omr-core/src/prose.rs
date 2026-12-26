@@ -67,7 +67,9 @@ impl TextLine {
         match self.letters() {
             0..2 => false,
             2..6 => self.score > 0.6 && known > 0.5,
-            _ => self.score > 0.45 && self.score + 0.25 * known > 0.58,
+            6..12 => self.score > 0.45 && self.score + 0.25 * known > 0.58,
+            // Pictures and signs seldom look like so many letters side by side.
+            _ => self.score > 0.42 && self.score + 0.25 * known > 0.53,
         }
     }
 
@@ -281,6 +283,39 @@ fn x_height(blobs: &[Blob]) -> f32 {
     small.map_or(most, |r| most / r)
 }
 
+/// The height of the small letters, if there are also others that are as much higher as usual
+fn small_height(blobs: &[Blob]) -> Option<f32> {
+    const MIN_COUNT: usize = 3;
+    /// Share of the small ones
+    const SHARE: f32 = 0.15;
+    let x = x_height(blobs);
+    let count = |from: f32, to: f32| {
+        blobs
+            .iter()
+            .filter(|b| (from * x..to * x).contains(&b.height()))
+            .count()
+    };
+    let (small, high) = (count(0.85, 1.15), count(1.3, 1.65));
+    (small.min(high) >= MIN_COUNT && high as f32 > SHARE * small as f32).then_some(x)
+}
+
+/// Few high letters are hardly seen in the ink of the rows, but they are blobs of their own. These are a bit higher than the
+/// measured height of the other lines, because their edges are soft.
+fn correct_heights(found: &mut [Found]) {
+    const WRONG: f32 = 0.8;
+    const USUAL: f32 = 0.9;
+    let small: Vec<Option<f32>> = found.iter().map(|f| small_height(&f.blobs)).collect();
+    let ratios = found.iter().zip(&small).filter_map(|(f, x)| Some(f.x / (*x)?));
+    let mut ratios: Vec<f32> = ratios.filter(|r| (WRONG..1.1).contains(r)).collect();
+    ratios.sort_by(f32::total_cmp);
+    let usual = ratios.get(ratios.len() / 2).copied().unwrap_or(USUAL);
+    for (f, x) in found.iter_mut().zip(small) {
+        if let Some(x) = x.filter(|x| f.x < WRONG * x) {
+            f.x = usual * x;
+        }
+    }
+}
+
 /// Baseline through the letters that stand on it, with a slight curve if there are many of them
 fn baseline(blobs: &[Blob], x: f32) -> [f32; 3] {
     let from = blobs[0].x0;
@@ -424,6 +459,7 @@ pub fn read_prose(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]]) -> Ve
     };
     let rows = rows_of(blobs(level, staves, known, s)).into_iter();
     let mut found: Vec<Found> = rows.map(|blobs| Found::new(blobs, level)).collect();
+    correct_heights(&mut found);
     found.sort_by(|a, b| a.x.total_cmp(&b.x));
     let strip = |f: &Found| Strip::of_image(&straight(level, f), 0, (0.0, X), &[], 3.0);
     let mut strips: Vec<Strip> = found.iter().map(strip).collect();
@@ -694,7 +730,15 @@ fn verses(lines: &mut [TextLine], last_staff: f32) {
             let distance = (l.y - before.y) / (2.0 * before.half_height);
             let beside = (l.x - before.x).abs() < l.half_width.min(before.half_width);
             let alike = (0.7..1.4).contains(&(l.half_height / before.half_height));
-            (0.5..MAX_DISTANCE).contains(&distance) && beside && alike
+            // One of its lines may be missing, but the others begin in the same place.
+            let left = |l: &TextLine| l.x - l.half_width;
+            let same = (left(l) - left(before)).abs() < 2.0 * l.half_height;
+            let twice = b.len() > 1 && {
+                let above = &lines[b[b.len() - 2]];
+                let pitch = (before.y - above.y) / (2.0 * before.half_height);
+                (1.7..2.3).contains(&(distance / pitch.max(0.1)))
+            };
+            ((0.5..MAX_DISTANCE).contains(&distance) || twice && same) && beside && alike
         };
         if let Some(b) = blocks.iter_mut().find(|b| follows(b)) {
             b.push(i);
@@ -922,5 +966,68 @@ fn line(f: &Found, r: &Row) -> TextLine {
         half_height: 0.72 * f.x,
         score: gain / ink.max(1.0),
         manual: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A line with its left edge at 100
+    fn line(text: &str, y: f32) -> TextLine {
+        let half_width = 5.0 * text.chars().count() as f32;
+        TextLine {
+            text: text.to_string(),
+            kind: TextKind::Other,
+            verse: None,
+            x: 100.0 + half_width,
+            y,
+            half_width,
+            half_height: 10.0,
+            score: 1.0,
+            manual: false,
+        }
+    }
+
+    #[test]
+    fn a_verse_continues_below_a_line_that_was_not_found() {
+        let kinds = |last: f32| {
+            let first = line("2. The river and the hill", 500.0);
+            let mut lines = vec![
+                first,
+                line("are sleeping in the light", 540.0),
+                line("and all is still.", last),
+            ];
+            verses(&mut lines, 400.0);
+            lines.iter().map(|l| l.verse).collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(580.0), [Some(2); 3]);
+        assert_eq!(kinds(620.0), [Some(2); 3]);
+        assert_eq!(kinds(680.0), [Some(2), Some(2), None]);
+    }
+
+    #[test]
+    fn few_tall_letters_do_not_hide_the_size_of_the_small_ones() {
+        let found = |tall: usize, x: f32| {
+            let height = |i: usize| if i < tall { 24.0 } else { 17.0 };
+            let blob = |i: usize| Blob {
+                x0: 20.0 * i as f32,
+                x1: 20.0 * i as f32 + 14.0,
+                y0: 100.0 - height(i),
+                y1: 100.0,
+            };
+            Found {
+                blobs: (0..24).map(blob).collect(),
+                x,
+                line: [100.0, 0.0, 0.0],
+            }
+        };
+        // Judging by the ink, the capitals of the last two seem to have two thirds of their height in the small letters.
+        let mut lines = vec![found(10, 16.0), found(9, 16.0), found(6, 11.6), found(0, 11.6)];
+        correct_heights(&mut lines);
+        assert_eq!(
+            lines.iter().map(|f| f.x.round()).collect::<Vec<_>>(),
+            [16.0, 16.0, 16.0, 12.0]
+        );
     }
 }
