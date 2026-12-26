@@ -599,7 +599,10 @@ fn on_staff(
             own[1..n].iter().for_each(|b| mark.add(b));
             let lone = own.len() == n + 1 && accent(own[n]);
             let apart = stands_higher(&own[n..], &mark);
-            let curve = own.len() == n + 1 && is_curve(own[n], s);
+            // Below it, there can be the notes it belongs to.
+            let notes = |b: &Blob| (b.x1 - b.x0).min(b.y1 - b.y0) > 3.0 * s;
+            let behind = &own[n..];
+            let curve = behind.iter().any(|b| is_curve(b, s)) && behind.iter().all(|b| is_curve(b, s) || notes(b));
             let clear = |d: &Dynamic| {
                 let min = if (lone || apart) && d.mark.len() > 1 {
                     MIN_TOUCHING
