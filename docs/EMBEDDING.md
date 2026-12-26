@@ -56,7 +56,8 @@ with `null` if the user cancels. Without a file, the user opens one or takes a p
 
 Pages are cut out of photos and straightened, and a double page becomes two pages, so there can be more pages than images. Pass
 the files as they come from the camera: the page is taken from the original, which has more pixels than what segno reads in the
-end. An image that is filled by its page stays as it is. With `{ crop: false }`, every image is one page.
+end. An image that is filled by its page is not cut, and only gets smaller if its staves are larger than needed. With
+`{ crop: false }`, every image is one page.
 
 All positions, such as `x` and `y` of a note, are pixels of the page that was read. Each entry of `pages` says where that is:
 

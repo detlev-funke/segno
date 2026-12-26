@@ -40,8 +40,9 @@ export function cropping($, image, corners, { find, isUsual, isChosen, done }) {
   let pages = corners.length ? corners.map((page) => page.map((p) => [...p])) : [whole(image.original)];
   /** The user has not changed what was found. */
   let automatic = isUsual && !isChosen;
-  /** [page, corner] */
+  /** What is dragged: its corner `at` as [page, corner] */
   let held = null;
+  /** The corner that is shown larger */
   let last = [0, 0];
 
   $('photoSheet').querySelector('canvas').replaceWith(image.canvas);
@@ -52,24 +53,39 @@ export function cropping($, image, corners, { find, isUsual, isChosen, done }) {
   const pixel = () => width / (svg.getBoundingClientRect().width || width);
   const isWhole = () => pages.length === 1 && same(pages[0], whole(image.original));
 
+  const gripOf = ([page, corner]) => svg.querySelector(`[data-corner="${page} ${corner}"]`);
+
+  function build() {
+    const several = pages.length > 1;
+    const parts = pages.flatMap((_, i) => {
+      const number = element('text', {});
+      number.textContent = several ? i + 1 : '';
+      const corners = NAMES.map((name, k) => {
+        const label = `${several ? `Page ${i + 1}, ` : ''}corner ${name}`;
+        const corner = element('g', { class: 'corner', tabindex: 0, role: 'button', 'aria-label': label, 'data-corner': `${i} ${k}` });
+        corner.append(element('circle', { class: 'grip' }), element('circle', { class: 'dot' }));
+        return corner;
+      });
+      return [element('polygon', {}), number, ...corners];
+    });
+    svg.replaceChildren(element('path', { class: 'outside', 'fill-rule': 'evenodd' }), ...parts);
+  }
+
+  const set = (target, attributes) => Object.entries(attributes).forEach(([key, value]) => target.setAttribute(key, value));
+
+  /** Draws the pages anew only if their number has changed: a finger loses an element that is replaced. */
   function show() {
     const unit = pixel();
-    const center = (page) => [0, 1].map((k) => page.reduce((sum, p) => sum + p[k], 0) / 4);
-    const outside = `M0 0H${width}V${height}H0Z${pages.map((page) => `M${page.join('L')}Z`).join('')}`;
-    svg.replaceChildren(element('path', { class: 'outside', d: outside, 'fill-rule': 'evenodd' }));
+    if (svg.querySelectorAll('polygon').length !== pages.length) build();
+    set(svg.querySelector('.outside'), { d: `M0 0H${width}V${height}H0Z${pages.map((page) => `M${page.join('L')}Z`).join('')}` });
     pages.forEach((page, i) => {
-      svg.append(element('polygon', { class: isValid(page) ? 'edge' : 'edge wrong', points: page.join(' ') }));
-      if (pages.length > 1) {
-        const [x, y] = center(page);
-        const number = element('text', { x, y, 'font-size': 44 * unit, 'stroke-width': 8 * unit });
-        number.textContent = i + 1;
-        svg.append(number);
-      }
-      page.forEach(([x, y], k) => {
-        const name = `${pages.length > 1 ? `Page ${i + 1}, ` : ''}corner ${NAMES[k]}`;
-        const corner = element('g', { class: 'corner', tabindex: 0, role: 'button', 'aria-label': name, 'data-corner': `${i} ${k}` });
-        corner.append(element('circle', { class: 'grip', cx: x, cy: y, r: 24 * unit }), element('circle', { class: 'dot', cx: x, cy: y, r: 9 * unit }));
-        svg.append(corner);
+      set(svg.querySelectorAll('polygon')[i], { class: isValid(page) ? 'edge' : 'edge wrong', points: page.join(' ') });
+      const [x, y] = [0, 1].map((k) => page.reduce((sum, p) => sum + p[k], 0) / 4);
+      set(svg.querySelectorAll('text')[i], { x, y, 'font-size': 44 * unit, 'stroke-width': 8 * unit });
+      page.forEach(([cx, cy], k) => {
+        const [grip, dot] = gripOf([i, k]).children;
+        set(grip, { cx, cy, r: 24 * unit });
+        set(dot, { cx, cy, r: 9 * unit });
       });
     });
     $('cropWhole').setAttribute('aria-pressed', isWhole());
@@ -109,7 +125,6 @@ export function cropping($, image, corners, { find, isUsual, isChosen, done }) {
     last = [page, corner];
     show();
   }
-  const focus = ([page, corner]) => svg.querySelector(`[data-corner="${page} ${corner}"]`)?.focus();
 
   const listen = (target, type, action) => target.addEventListener(type, action, { signal: ended.signal });
   const point = (e) => {
@@ -123,21 +138,25 @@ export function cropping($, image, corners, { find, isUsual, isChosen, done }) {
     if (e.button || near[0] > 26 * pixel()) return;
     const at = near.slice(1);
     const [px, py] = pages[at[0]][at[1]];
-    held = { at, dx: px - x, dy: py - y };
+    // Both pages meet at the fold, and their corners there move together.
+    const beside = pages.flatMap((page, i) => (i === at[0] ? [] : page.map((p, k) => [Math.hypot(p[0] - px, p[1] - py), i, k])));
+    const partner = beside.filter(([distance]) => distance < 12 * pixel()).sort((a, b) => a[0] - b[0])[0]?.slice(1);
+    held = { at, partner, dx: px - x, dy: py - y };
     last = at;
     svg.setPointerCapture(e.pointerId);
     show();
-    focus(at);
+    gripOf(at).focus();
     e.preventDefault();
   });
   listen(svg, 'pointermove', (e) => {
     if (!held) return;
     const [x, y] = point(e);
+    if (held.partner) moveTo(held.partner, x + held.dx, y + held.dy);
     moveTo(held.at, x + held.dx, y + held.dy);
   });
   for (const type of ['pointerup', 'pointercancel']) {
     listen(svg, type, () => {
-      if (held) focus(held.at);
+      if (held) gripOf(held.at).focus();
       held = null;
     });
   }
@@ -155,7 +174,6 @@ export function cropping($, image, corners, { find, isUsual, isChosen, done }) {
     const far = (e.shiftKey ? 20 : 2) * pixel();
     const [x, y] = pages[at[0]][at[1]];
     moveTo(at, x + step[0] * far, y + step[1] * far);
-    focus(at);
   });
 
   listen($('cropWhole'), 'click', () => {

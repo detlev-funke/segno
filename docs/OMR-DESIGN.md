@@ -21,8 +21,8 @@ Goal: recognize printed sheet music directly in the browser and in an app, **wit
 ### 1. Preprocessing
 - Grayscale, then binarization: Otsu for scans, Sauvola (adaptive) for photos
 - Photos out of focus are sharpened first (Richardson-Lucy, with the blur measured at the symbols on the staves)
-- Photos: find one or two pages, cut them out of the original and rectify them with a homography. The staves are the strongest evidence: staves that share a margin are one page. From there, straight edges are searched outwards on each side: the end of the paper on the image without its ink, the fold on the image with it. Where there is no edge, the page goes on to the border of the image, because nothing may be lost. An image that is filled by its page stays as it is, pixel by pixel.
-- The size of a page follows from its staves: a staff spacing of 13 pixels is read best. Larger ones are made smaller, nothing is enlarged.
+- Photos: find one or two pages, cut them out of the original and rectify them with a homography. The staves are the strongest evidence: staves that share a margin are one page. From there, straight edges are searched outwards on each side: the end of the paper on the image without its ink, the fold on the image with it. Where there is no edge, the page goes on to the border of the image, because nothing may be lost. An image that is filled by its page is not cut.
+- The size of a page follows from its staves: a staff spacing of 13 pixels is read best. Pages of photos are made smaller to that size. Images that are not cut stay as they are, pixel by pixel, up to a spacing of 15. Nothing is enlarged, and no side is longer than 3500 pixels.
 
 ### 2. Local staff detection
 - Divide the image into narrow vertical strips

@@ -19,14 +19,14 @@ main.drag{outline:4px dashed var(--hot);outline-offset:-10px}
 #sheet{position:relative;margin:auto;background:#fff;box-shadow:0 6px 24px #0003;max-width:1500px;transition:none}
 #sheet img,#sheet svg{display:block;width:100%;height:auto}
 #sheet svg{position:absolute;inset:0;height:100%}
-#photoSheet{display:none;position:relative;margin:0 auto;max-width:min(1100px,calc((100cqh - 130px)*var(--shape)))}
+#photoSheet{display:none;position:relative;margin:0 auto;max-width:calc(100cqh*var(--shape))}
 #photoSheet canvas{display:block;width:100%;height:auto}
 #corners{position:absolute;inset:0;width:100%;height:100%;overflow:visible;user-select:none;-webkit-user-select:none}
 #corners .outside{fill:#0009}
 #corners .edge{fill:none;stroke:#ffb400;stroke-width:3;vector-effect:non-scaling-stroke}
 #corners .wrong{stroke:#ff4a30}
 #corners text{fill:#ffb400;stroke:#10202f;paint-order:stroke;text-anchor:middle;dominant-baseline:central;font-family:system-ui,sans-serif;font-weight:700;pointer-events:none}
-#corners .corner{cursor:move;touch-action:none;outline:none}
+#corners .corner{cursor:move;outline:none}
 #corners .grip{fill:#ffb400;fill-opacity:.22}
 #corners .dot{fill:#ffb400;stroke:#10202f;stroke-width:2;vector-effect:non-scaling-stroke}
 #corners .corner:focus .grip{fill-opacity:.6}
@@ -34,8 +34,8 @@ main.drag{outline:4px dashed var(--hot);outline-offset:-10px}
 #cropPanel{display:none}
 .cropping #photoSheet,.cropping #cropPanel{display:block}
 .cropping main>:not(#photoSheet),.cropping aside>:not(#cropPanel){display:none!important}
-.cropping main{padding:28px}
-#loupe{display:block;width:100%;max-width:240px;border-radius:6px;margin:0 0 12px}
+.cropping main{padding:28px;container-type:size;touch-action:none}
+#loupe{display:block;width:240px;max-width:100%;border-radius:6px;margin:0 0 12px}
 #cropPanel [aria-pressed=true]{background:var(--cover);color:var(--on-cover);border-color:transparent;font-weight:600}
 #engraved{position:relative;touch-action:manipulation;user-select:none;-webkit-user-select:none;background:#fff;color:#000;margin:auto;max-width:1500px;box-shadow:0 6px 24px #0003;padding:2%}
 #engraved svg{display:block;width:100%;height:auto}
@@ -147,7 +147,7 @@ legend,.head{font-weight:600;padding:0;margin:0 0 4px}
 .range input{grid-column:1/-1;width:100%;height:32px;accent-color:var(--cover)}
 .note{font-size:14px;color:var(--soft);margin:0 0 8px}
 a{color:inherit}
-@container(max-width:760px){#app{grid-template:auto minmax(0,1fr) auto/minmax(0,1fr)}main{padding:10px}aside{padding:14px 16px;max-height:46cqh;border-top:1px solid var(--line)}header{padding-block:8px;gap:8px 12px}#status{font-size:16px;margin-bottom:10px}.selected #adding,.selected #saved,.selected #views{display:none}}
+@container(max-width:760px){.cropping #cropPanel{display:grid;grid-template-columns:1fr 136px;gap:8px}#cropPanel>*{margin:0}#cropPanel>:nth-child(n+3){grid-column:1/-1}#app{grid-template:auto minmax(0,1fr) auto/minmax(0,1fr)}main{padding:10px}aside{padding:14px 16px;max-height:46cqh;border-top:1px solid var(--line)}header{padding-block:8px;gap:8px 12px}#status{font-size:16px;margin-bottom:10px}.selected #adding,.selected #saved,.selected #views{display:none}}
 `;
 
 export const MARKUP = `
