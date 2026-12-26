@@ -4,6 +4,7 @@
 //! which touch nothing, tell the [`Style`], and only digits of exactly this style are searched around the notes then. There,
 //! stems, staff lines and ledger lines can go through them: what they hide counts neither for nor against a digit.
 
+use crate::barlines::BarlineKind;
 use crate::heads::NoteHead;
 use crate::letters::{Letter, chord_fonts, fonts};
 use crate::margin::{Blob, INK, Picture};
@@ -82,6 +83,8 @@ struct Style {
     font: usize,
     /// Pixels in the paper for each of a [`Letter`]
     scale: f32,
+    /// How often it has to be softened to look like the page
+    soft: usize,
     /// The clear digits that show it: index of the paper, digit and box
     clear: Vec<(usize, u8, Blob)>,
 }
@@ -101,7 +104,7 @@ pub(crate) fn detect_digits(level: &GrayImage, views: &[CleanStaff], page: &Page
     let templates: Vec<Template> = fonts[style.font]
         .iter()
         .filter(|l| DIGITS.contains(&l.char))
-        .map(|l| Template::new(l, style.scale))
+        .map(|l| Template::new(l, style.scale, style.soft))
         .collect();
     /// Digits as similar as this to those of the font show how it is printed here.
     const CLEAR: f32 = 0.88;
@@ -165,7 +168,7 @@ pub(crate) fn detect_digits(level: &GrayImage, views: &[CleanStaff], page: &Page
 }
 
 /// Middle, half width and half height of all words, numbers and signs that are no digits for the fingers
-fn text(page: &Page) -> Vec<[f32; 4]> {
+fn others(page: &Page) -> Vec<[f32; 4]> {
     let mut out = Vec::new();
     out.extend(page.chords.iter().map(|c| [c.x, c.y, c.half_width, c.half_height]));
     out.extend(
@@ -177,6 +180,22 @@ fn text(page: &Page) -> Vec<[f32; 4]> {
     out.extend(page.directions.iter().map(|d| [d.x, d.y, d.half_width, d.half_height]));
     out.extend(page.dynamics.iter().map(|d| [d.x, d.y, d.half_width, d.half_height]));
     out.extend(page.jumps.iter().map(|j| [j.x, j.y, j.half_width, j.half_height]));
+    // Their strokes look like a 1.
+    out.extend(page.accidentals.iter().map(|a| {
+        let s = page.staves[a.staff].spacing_at(a.x);
+        [
+            a.x,
+            a.y + (a.below - a.above) / 2.0,
+            0.65 * s,
+            (a.above + a.below) / 2.0 + 0.4 * s,
+        ]
+    }));
+    // The same for thick barlines and the dots of repeats
+    let thick = page.barlines.iter().filter(|b| b.kind != BarlineKind::Single);
+    out.extend(thick.map(|b| {
+        let s = page.staves[b.staff].spacing_at(b.x);
+        [b.x, b.y, s, 2.5 * s]
+    }));
     // Their numbers stand at the beginning of the line.
     let lines = page.endings.iter().map(|e| (e.staff, e.from));
     for (staff, from) in lines.chain(page.octaves.iter().map(|o| (o.staff, o.from))) {
@@ -368,8 +387,8 @@ fn distance(d: &Digit, c: &Column, heads: &[NoteHead], staves: &[Staff]) -> Opti
     } else if d.y > last + 0.8 * s {
         (Side::Below, (d.y - c.bottom) / s)
     } else if dx < -0.8 {
-        // Usually a head's width in front of the notes
-        return Some(((dx + 1.4).abs(), Side::Before));
+        // Usually a head's width in front of the notes, unless another note is right below or above it
+        return Some((2.5 + (dx + 1.4).abs(), Side::Before));
     } else {
         return None;
     };
@@ -420,7 +439,7 @@ impl Paper {
             taken: Vec::new(),
         };
         paper.hide_symbols(views, page);
-        paper.taken = text(page)
+        paper.taken = others(page)
             .into_iter()
             .filter_map(|[x, y, w, h]| {
                 let (u, v) = place((x, y));
@@ -466,7 +485,14 @@ impl Paper {
         }
         for b in page.barlines.iter().filter(|b| near.contains(&b.staff)) {
             let (x, y) = g.from_page(b.x, b.y);
-            self.hide((x - 0.2 * s, x + 0.2 * s), (y - 2.2 * s, y + 2.2 * s));
+            // It can go on to the next staff.
+            let ends = page
+                .barlines
+                .iter()
+                .filter(|o| o.staff.abs_diff(b.staff) == 1 && (o.x - b.x).abs() < s);
+            let ends = ends.map(|o| g.from_page(o.x, o.y).1);
+            let (top, bottom) = ends.fold((y, y), |(top, bottom), v| (v.min(top), v.max(bottom)));
+            self.hide((x - 0.2 * s, x + 0.2 * s), (top - 2.2 * s, bottom + 2.2 * s));
         }
         let points = page
             .curves
@@ -665,6 +691,11 @@ impl Style {
     fn of(papers: &[Paper], fonts: &[Vec<Letter>]) -> Option<Style> {
         /// So similar are ink and digits at first sight, whatever their thickness is.
         const FIRST: f32 = 0.6;
+        /// From sharp to blurred, see [`Template::new`]
+        const SOFT: [usize; 5] = [1, 4, 8, 14, BLURRED];
+        const BLURRED: usize = 24;
+        /// So many pieces of ink are tried for that.
+        const TRIED: usize = 10;
         /// So similar are clear digits to those of a font.
         const LIKE: f32 = 0.82;
         /// So similar are digits to one of the fonts at least if they show how the digits look.
@@ -674,39 +705,63 @@ impl Style {
         /// Largest difference in size
         const EVEN: f32 = 0.1;
         let pictures: Vec<Picture> = fonts.iter().flat_map(|f| letters(f)).map(Picture::of_letter).collect();
-        // All fonts in all sizes, made when they are needed first
-        let mut sizes: Vec<Option<Vec<Vec<Template>>>> = Vec::new();
-        let mut votes: Vec<Vote> = Vec::new();
+        // Ink that could be a digit, the most similar first
+        let mut blobs: Vec<(usize, Blob, f32)> = Vec::new();
         for (i, p) in papers.iter().enumerate() {
             for b in p.free() {
                 let own = p.picture(&b);
-                let alike = |o: &Picture| (0.7..1.4).contains(&(own.ratio / o.ratio)) && own.likeness(o) > FIRST;
-                if !pictures.iter().any(alike) {
-                    continue;
+                let alike = pictures.iter().filter(|o| (0.7..1.4).contains(&(own.ratio / o.ratio)));
+                let like = alike.map(|o| own.likeness(o)).fold(0.0, f32::max);
+                if like > FIRST {
+                    blobs.push((i, b, like));
                 }
-                let height = b.y1 - b.y0;
-                sizes.resize_with(sizes.len().max(height + 1), || None);
-                let all = sizes[height].get_or_insert_with(|| {
-                    let scaled = |l: &Letter| Template::new(l, height as f32 / l.height as f32);
-                    fonts.iter().map(|f| letters(f).map(scaled).collect()).collect()
+            }
+        }
+        blobs.sort_by(|a, b| b.2.total_cmp(&a.2));
+        // Some of them tell how sharp the page is.
+        let most_alike = |soft: usize| -> f32 {
+            let best = |&(i, b, _): &(usize, Blob, f32)| {
+                let all = fonts.iter().flat_map(|f| letters(f));
+                let all = all.map(|l| Template::new(l, (b.y1 - b.y0) as f32 / l.height as f32, soft));
+                all.map(|t| t.around(&papers[i], &b)).fold(0.0, f32::max)
+            };
+            blobs.iter().take(TRIED).map(best).sum()
+        };
+        // The sharpest one that is about as good as the best
+        let alike = SOFT.map(most_alike);
+        let enough = 0.997 * alike.iter().copied().fold(0.0, f32::max);
+        let soft = SOFT[alike.iter().position(|&a| a >= enough)?];
+        // In blurred images a 2 looks like a 3. Better none than wrong ones.
+        if soft == BLURRED {
+            return None;
+        }
+        // All fonts in all sizes, made when they are needed first
+        let mut sizes: Vec<Option<Vec<Vec<Template>>>> = Vec::new();
+        let mut votes: Vec<Vote> = Vec::new();
+        for &(i, b, _) in &blobs {
+            let p = &papers[i];
+            let height = b.y1 - b.y0;
+            sizes.resize_with(sizes.len().max(height + 1), || None);
+            let all = sizes[height].get_or_insert_with(|| {
+                let scaled = |l: &Letter| Template::new(l, height as f32 / l.height as f32, soft);
+                fonts.iter().map(|f| letters(f).map(scaled).collect()).collect()
+            });
+            let best = |f: &Vec<Template>| {
+                let all = f.iter().map(|t| (t.digit, t.around(p, &b)));
+                all.max_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or((0, 0.0))
+            };
+            let likes: Vec<(u8, f32)> = all.iter().map(best).collect();
+            let most = |slanted: bool| {
+                let own = likes.iter().enumerate();
+                let own = own.filter(|(i, _)| SLANTED.contains(i) == slanted);
+                own.map(|v| v.1.1).fold(0.0, f32::max)
+            };
+            if most(false) >= SAMPLE && most(false) > most(true) {
+                votes.push(Vote {
+                    paper: i,
+                    blob: b,
+                    likes,
                 });
-                let best = |f: &Vec<Template>| {
-                    let all = f.iter().map(|t| (t.digit, t.around(p, &b)));
-                    all.max_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or((0, 0.0))
-                };
-                let likes: Vec<(u8, f32)> = all.iter().map(best).collect();
-                let most = |slanted: bool| {
-                    let own = likes.iter().enumerate();
-                    let own = own.filter(|(i, _)| SLANTED.contains(i) == slanted);
-                    own.map(|v| v.1.1).fold(0.0, f32::max)
-                };
-                if most(false) >= SAMPLE && most(false) > most(true) {
-                    votes.push(Vote {
-                        paper: i,
-                        blob: b,
-                        likes,
-                    });
-                }
             }
         }
         // Most of the same size
@@ -719,7 +774,7 @@ impl Style {
             let own = v.likes.iter().enumerate().filter(|(i, _)| !SLANTED.contains(i));
             own.map(|l| *l.1).max_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or((0, 0.0))
         };
-        let clear: Vec<(usize, u8, Blob)> = votes.iter().map(|v| (v.paper, best(v).0, v.blob)).collect();
+        let clear = votes.iter().map(|v| (v.paper, best(v).0, v.blob)).collect();
         votes.retain(|v| best(v).1 >= LIKE);
         // Each digit counts the same. Otherwise the many 1s decide, which are similar in all fonts.
         let sum = |f: usize| -> f32 {
@@ -740,6 +795,7 @@ impl Style {
         (votes.len() >= COUNT && different).then(|| Style {
             font,
             scale: scales[scales.len() / 2],
+            soft,
             clear,
         })
     }
@@ -775,7 +831,8 @@ struct Template {
 }
 
 impl Template {
-    fn new(l: &Letter, scale: f32) -> Template {
+    /// `soft`: how often it is softened
+    fn new(l: &Letter, scale: f32, soft: usize) -> Template {
         let size = |n: usize| (n as f32 * scale).round().max(1.0) as usize;
         let (w, h) = (size(l.width), size(l.height));
         let (width, height) = (w + 2 * BORDER, h + 2 * BORDER);
@@ -783,10 +840,7 @@ impl Template {
         for (y, x) in (0..h).flat_map(|y| (0..w).map(move |x| (y, x))) {
             ink[(y + BORDER) * width + x + BORDER] = mean(l, (x, w), (y, h));
         }
-        // As soft as an image
-        let soft = |i: usize| {
-            let (x, y) = ((i % width) as i32, (i / width) as i32);
-            let around = [(0, 0, 4.0), (1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0)];
+        for _ in 0..soft {
             let at = |x: i32, y: i32| {
                 let inside = (0..width as i32).contains(&x) && (0..height as i32).contains(&y);
                 if inside {
@@ -795,9 +849,13 @@ impl Template {
                     0.0
                 }
             };
-            around.iter().map(|&(dx, dy, k)| k * at(x + dx, y + dy)).sum::<f32>() / 8.0
-        };
-        let ink: Vec<f32> = (0..width * height).map(soft).collect();
+            let around = [(0, 0, 4.0), (1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0)];
+            let softer = |i: usize| {
+                let (x, y) = ((i % width) as i32, (i / width) as i32);
+                around.iter().map(|&(dx, dy, k)| k * at(x + dx, y + dy)).sum::<f32>() / 8.0
+            };
+            ink = (0..width * height).map(softer).collect();
+        }
         Template {
             digit: l.char as u8 - b'0',
             width,
@@ -964,6 +1022,33 @@ mod tests {
     }
 
     #[test]
+    fn soft_and_blurred_pages() {
+        let read = |sigma: f32| {
+            let image = image::imageops::blur(page().image(), sigma);
+            found(&Recognizer::new(&image).run(&Corrections::default()))
+        };
+        assert_eq!(read(1.3), ALL);
+        assert_eq!(read(3.0), []);
+    }
+
+    #[test]
+    fn strokes_of_accidentals_are_no_digits() {
+        let mut page = page();
+        page.head(1000.0, 0, 1.0);
+        page.stem(1000.0, 0, 1.0, page.y(-7));
+        page.sign(crate::AccidentalKind::Sharp, 970.0, 0, 1.0);
+        let read = Recognizer::new(page.image()).run(&Corrections::default());
+        assert_eq!(read.accidentals.len(), 1);
+        let inside = |x: f32, y: f32| {
+            let all = others(&read);
+            all.iter().any(|o| (o[0] - x).abs() < o[2] && (o[1] - y).abs() < o[3])
+        };
+        assert!(inside(967.0, page.y(2)) && inside(973.0, page.y(-2)));
+        assert!(!inside(1000.0, page.y(4) - 25.0));
+        assert_eq!(found(&read), ALL);
+    }
+
+    #[test]
     fn fingerings_by_hand() {
         let mut recognizer = Recognizer::new(page().image());
         let first = recognizer.run(&Corrections::default());
@@ -1054,34 +1139,62 @@ mod tests {
         assert_eq!(own(&[digit(2, 472.0, page.y(-3))]), [(2, -3, false)]);
         let beside = [digit(4, 472.0, page.y(1) + 4.0), digit(1, 472.0, page.y(-3))];
         assert_eq!(own(&beside), [(4, 1, false), (1, -3, false)]);
+        // Right above a note, but at the height of the next one
+        let mut page = Drawing::staff();
+        for (x, step) in [(300.0, 5), (330.0, 9)] {
+            page.head(x, step, 1.0);
+            page.stem(x, step, 1.0, page.y(-3));
+        }
+        let views = page.views();
+        let heads = detect_heads(&views, &Known::default());
+        let all = assign_digits(&[digit(2, 300.0, page.y(8))], &heads, &staves);
+        assert_eq!(all.iter().map(|f| heads[f.head].step).collect::<Vec<_>>(), [5]);
+    }
+
+    /// Paper with nothing on it but these digits, and the templates for them
+    fn paper(digits: &[(char, usize)]) -> (Paper, Vec<Template>) {
+        let font = &fonts()[UPRIGHT];
+        let template = |digit: char| {
+            let letter = font.iter().find(|l| l.char == digit).unwrap();
+            Template::new(letter, SIZE / letter.height as f32, 1)
+        };
+        let all: Vec<Template> = digits.iter().map(|d| template(d.0)).collect();
+        let (width, height) = (200, all[0].height);
+        let mut paper = Paper {
+            staff: 0,
+            top: 0.0,
+            width,
+            height,
+            spacing: 20.0,
+            ink: vec![0.0; width * height],
+            hidden: vec![false; width * height],
+            places: Vec::new(),
+            taken: Vec::new(),
+        };
+        for (t, &(_, x)) in all.iter().zip(digits) {
+            for (row, u) in (0..height.min(t.height)).flat_map(|row| (0..t.width).map(move |u| (row, u))) {
+                paper.ink[row * width + x + u] += t.ink[row * t.width + u];
+            }
+        }
+        (paper, all)
+    }
+
+    fn found_at(x: usize) -> Match {
+        Match {
+            template: 0,
+            x,
+            y: 0,
+            score: 0.95,
+            next: 0.7,
+        }
     }
 
     #[test]
     fn a_hidden_stroke_is_no_1() {
-        let font = &fonts()[UPRIGHT];
         let clear = |digit: char, share: f32| {
-            let letter = font.iter().find(|l| l.char == digit).unwrap();
-            let t = Template::new(letter, SIZE / letter.height as f32);
-            let mut paper = Paper {
-                staff: 0,
-                top: 0.0,
-                width: t.width,
-                height: t.height,
-                spacing: 20.0,
-                ink: t.ink.clone(),
-                hidden: vec![false; t.ink.len()],
-                places: Vec::new(),
-                taken: Vec::new(),
-            };
-            paper.hide((0.0, t.width as f32), (0.0, share * t.height as f32));
-            let m = Match {
-                template: 0,
-                x: 0,
-                y: 0,
-                score: 0.95,
-                next: 0.7,
-            };
-            is_clear(&m, &t, &paper)
+            let (mut paper, all) = paper(&[(digit, 100)]);
+            paper.hide((0.0, paper.width as f32), (0.0, share * paper.height as f32));
+            is_clear(&found_at(100), &all[0], &paper)
         };
         assert_eq!((clear('1', 0.2), clear('1', 0.5)), (true, false));
         assert_eq!((clear('4', 0.2), clear('4', 0.5)), (true, true));

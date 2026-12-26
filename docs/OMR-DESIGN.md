@@ -115,6 +115,7 @@ Goal: recognize printed sheet music directly in the browser and in an app, **wit
 ### 13. Fingerings
 - All digits for the fingers on a page have the same font and size. So clear ones that touch nothing tell the style first: at
   least two different digits, upright, because the numbers of tuplets are usually slanted. Without that, there are none
+- The font is softened until it looks like the page. Where even that is not enough, a 2 looks like a 3, so there are none
 - These samples and the font together show how each digit looks on this page, and only this is searched around the notes
 - Stems, heads, staff lines, ledger lines, barlines and slurs hide a part of some digits. Hidden pixels count neither for nor
   against a digit, but enough of it has to be visible, most of all for a 1, which is hardly more than a stroke
