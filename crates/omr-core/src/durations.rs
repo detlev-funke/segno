@@ -177,15 +177,20 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                 .iter()
                 .find(|s| s.sign == stem.sign && s.x - stem.x > 0.6 * staff.spacing);
             let Some(next) = next else { continue };
+            let direction = heads[stem.heads[0]].stem;
             let within = |h: &NoteHead| {
                 let inside = h.view.0 > stem.x && h.view.0 < next.x - 0.3 * staff.spacing;
                 h.staff == i && !h.manual && h.value == 4 && h.stem.is_some() && inside
             };
-            let within = (0..heads.len()).filter(|&h| within(&heads[h]));
-            within.for_each(|h| others[h] = vec![(4 << beams[k].count, 1)]);
+            let within: Vec<usize> = (0..heads.len()).filter(|&h| within(&heads[h])).collect();
+            for h in within {
+                let other_voice = heads[h].stem != direction;
+                others[h] = among_beamed(&others[h], other_voice, 4 << beams[k].count);
+            }
         }
         // Dots that are larger than usual count only if the measure needs them.
         // Place of the head, number of dots and what they cost
+        let mut tiny: Vec<usize> = Vec::new();
         let mut blurred: Vec<((f32, f32), u32, u32)> = Vec::new();
         let usual = if old { DotShape::Large } else { DotShape::Usual };
         let right_edges: Vec<((f32, f32), f32)> = stems
@@ -229,6 +234,7 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                 // Without a line next to them, dots of old prints are higher at times.
                 _ if old && outside => &[0.0, -0.25],
                 // Outside the staff, there are no lines to guide the engraver.
+                _ if h.step.abs() >= 7 && !old && !staff.written && h.size < 1.0 => &[0.0, -0.15, -0.3],
                 _ if h.step.abs() >= 5 && !old && !staff.written => &[0.0, -0.15],
                 _ => &[0.0],
             };
@@ -262,6 +268,9 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                 let mut others = others.into_iter().map(|(shape, cost)| (find(shape), cost));
                 let (dots, cost) = others.find(|o| o.0 > 0).unwrap_or((0, 1));
                 blurred.push((h.view, dots, cost));
+                if s >= COARSE && find(DotShape::Tiny) == 1 {
+                    tiny.push(k);
+                }
             }
         }
         // All notes of a chord are dotted or none is.
@@ -282,6 +291,11 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                 blurred.retain(|b| !stem.heads.iter().any(|&h| heads[h].view == b.0));
                 blurred.extend(stem.heads.iter().map(|&h| (heads[h].view, most, 1)));
             }
+            let dots = if stem.heads.iter().all(|h| tiny.contains(h)) {
+                1
+            } else {
+                dots
+            };
             for &h in &stem.heads {
                 if !heads[h].manual {
                     heads[h].dots = dots;
@@ -463,6 +477,16 @@ fn shared_flags(heads: &[NoteHead], staff: usize, s: f32) -> Vec<(usize, u32)> {
     quarters.filter_map(|(k, h)| Some((k, flagged(h)?))).collect()
 }
 
+/// Other values for a quarter in the middle of a beamed group whose notes have this value, with their cost
+fn among_beamed(others: &[(u32, u32)], other_voice: bool, value: u32) -> Vec<(u32, u32)> {
+    // What looks a little like its own flag is more likely than the beam of the other voice.
+    if other_voice && value != 8 && others.contains(&(8, 1)) {
+        vec![(8, 1), (value, 2)]
+    } else {
+        vec![(value, 1)]
+    }
+}
+
 /// Stems at the end of a beamed group that has one more beam everywhere else, where beams can merge with a staff line
 fn lacking_a_beam(stems: &[Stem], beams: &[Beams]) -> Vec<usize> {
     const MIN_NOTES: usize = 4;
@@ -521,6 +545,8 @@ enum DotShape {
     Large,
     /// Too pale, but with nothing around it. It only counts if the measure needs it.
     Pale,
+    /// As small as those of small notes, with nothing around it. It only counts if all heads of a chord have one.
+    Tiny,
 }
 
 /// Boxes (x0, y0, x1, y1) of the known symbols in the straightened staff. No dots are searched there.
@@ -1582,7 +1608,12 @@ impl Marks<'_> {
             &[0.0, -0.5, -1.0]
         };
         let (edge, y) = (r.view.0 + r.view_half_width, self.staff.step_y(r.step));
-        self.dots(occupied, edge, y, shifts, shape)
+        let dots = self.dots(occupied, edge, y, shifts, shape);
+        // Those of small rests are small as well.
+        if dots == 0 && r.cue && !self.old && !self.coarse {
+            return self.dots(occupied, edge, y, shifts, DotShape::Clear);
+        }
+        dots
     }
 
     /// Augmentation dots to the right of `edge`, at one of the heights `y + shift` (in staff spacings).
@@ -1594,6 +1625,7 @@ impl Marks<'_> {
             DotShape::Clear => (0.3, (0.25, 1.25)),
             DotShape::BehindFlag => (0.3, (0.25, 1.6)),
             DotShape::Pale => (0.15, (0.25, 1.25)),
+            DotShape::Tiny => (0.08, (0.25, 1.25)),
             // Old prints leave more space, at the end of a measure most of all.
             _ if self.old => (0.35, (0.25, 1.9)),
             _ => (0.35, (0.25, 1.6)),
@@ -1602,7 +1634,8 @@ impl Marks<'_> {
         // Small dots are paler, but have nothing around them.
         const MIN_CONTRAST: f32 = 0.5;
         let s = self.staff.spacing;
-        let inside: Vec<Span> = spans(s as i32, |x, y| x.hypot(y) <= 0.15 * s);
+        let radius = if shape == DotShape::Tiny { 0.1 } else { 0.15 };
+        let inside: Vec<Span> = spans(s as i32, |x, y| x.hypot(y) <= radius * s);
         // Dots written by hand are larger than specks on the paper.
         let core: Vec<Span> = spans(s as i32, |x, y| x.hypot(y) <= 0.18 * s);
         // White on each of the four sides: a stem is as narrow as a dot, but goes on above and below.
@@ -1656,7 +1689,7 @@ impl Marks<'_> {
                 large_enough
                     && dark
                         >= match shape {
-                            DotShape::Pale => 0.55,
+                            DotShape::Pale | DotShape::Tiny => 0.55,
                             _ if clear => 0.65,
                             _ => 0.7,
                         }
@@ -1830,7 +1863,7 @@ impl Marks<'_> {
 mod tests {
     use super::*;
     use crate::drawing::{Drawing, SPACING};
-    use crate::heads::detect_heads;
+    use crate::heads::{CUE_SIZE, detect_heads};
     use crate::{detect_rests, glyphs};
 
     #[test]
@@ -1864,6 +1897,57 @@ mod tests {
         };
         assert_eq!(dots(2, 3), 1);
         assert_eq!(dots(1, 1), 1);
+    }
+
+    #[test]
+    fn dot_of_a_small_rest() {
+        let mut page = Drawing::staff();
+        let shape = (glyphs::REST_QUARTER.0, &glyphs::REST_QUARTER.1[..]);
+        page.symbol(shape, 700.0, 0, 1.0);
+        let own = detect_rests(&page.views_with(11.0), &[], false)[0];
+        let place = (700.0 + 0.95 * SPACING, page.y(1));
+        page.line(place, place, 0.2 * SPACING);
+        let views = page.views_with(11.0);
+        let dots = |cue: bool| {
+            let mut rests = [Rest { cue, ..own }];
+            dots_of_rests(&views, &Known::default(), &[], &mut rests);
+            rests[0].dots
+        };
+        assert_eq!((dots(false), dots(true)), (0, 1));
+    }
+
+    #[test]
+    fn tiny_dots_beside_all_heads_of_a_small_chord() {
+        let dots = |steps: &[i32]| {
+            let mut page = Drawing::staff();
+            for x in [200.0, 280.0, 360.0] {
+                page.head(x, -5, CUE_SIZE);
+                page.stem(x, -5, CUE_SIZE, page.y(-10));
+            }
+            for step in [-7, -9] {
+                page.head(700.0, step, CUE_SIZE);
+            }
+            page.stem(700.0, -7, CUE_SIZE, page.y(-14));
+            for &step in steps {
+                let place = (700.0 + 0.85 * SPACING, page.y(step));
+                page.line(place, place, 0.2 * SPACING);
+            }
+            let (views, mut known) = (page.views(), Known::default());
+            let mut heads = detect_heads(&views, &known);
+            detect_durations(&views, &mut known, &mut heads);
+            let own = heads.iter().filter(|h| h.x > 600.0);
+            own.map(|h| h.dots).collect::<Vec<_>>()
+        };
+        assert_eq!(dots(&[-7, -9]), [1, 1]);
+        assert_eq!(dots(&[-7]), [0, 0]);
+    }
+
+    #[test]
+    fn own_flag_among_the_beams_of_another_voice() {
+        assert_eq!(among_beamed(&[(8, 1)], true, 16), [(8, 1), (16, 2)]);
+        // Without a trace of a flag, or in the same voice
+        assert_eq!(among_beamed(&[(2, 3)], true, 16), [(16, 1)]);
+        assert_eq!(among_beamed(&[(8, 1)], false, 16), [(16, 1)]);
     }
 
     #[test]
