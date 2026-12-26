@@ -1779,8 +1779,8 @@ const SYLLABLES: [&str; 2] = [include_str!("syllables.txt"), include_str!("words
 /// Less common words. The frequencies of letters do not count them, because each one occurs only once.
 const VOCABULARY: &str = include_str!("vocabulary.txt");
 
-/// Words of texts that are not sung: those of credits, and the most frequent ones of old books
-const PROSE: [&str; 2] = [include_str!("credits.txt"), include_str!("prose.txt")];
+/// Words of credits and of notes for the performance
+const CREDITS: &str = include_str!("credits.txt");
 
 /// A syllable that is known, and where from
 pub struct KnownSyllable {
@@ -1816,15 +1816,7 @@ fn lines(list: &'static str) -> impl Iterator<Item = (u8, &'static str)> {
 pub fn known_words() -> impl Iterator<Item = (String, bool, u8)> {
     let lists = SYLLABLES.iter().map(|t| (*t, true)).chain([(VOCABULARY, false)]);
     let split = lists.flat_map(|(t, common)| lines(t).map(move |(languages, line)| (languages, line, common)));
-    // The first line of each language has the common ones.
-    let whole = PROSE.iter().enumerate().flat_map(|(list, t)| {
-        let mut seen = 0;
-        lines(t).map(move |(languages, line)| {
-            let common = list == 0 || seen & languages == 0;
-            seen |= languages;
-            (languages, line, common)
-        })
-    });
+    let whole = lines(CREDITS).map(|(languages, line)| (languages, line, true));
     split.chain(whole).flat_map(|(languages, line, common)| {
         let words = line.split(|c: char| !(c.is_alphabetic() || c == '\'' || c == '-'));
         let words = words.map(|w| w.replace('-', ""));
