@@ -1113,7 +1113,7 @@ impl<'a> StaffFinder<'a> {
                 found.extend(small);
             }
         }
-        if !known.old && self.coarse {
+        if !known.old && !self.staff.written && (self.coarse || self.staff.is_small()) {
             let near =
                 |a: &NoteHead, b: &NoteHead| (a.x - b.x).abs() < 1.5 * self.s && (a.y - b.y).abs() < 1.2 * self.s;
             for head in self.with_broken_stem() {
@@ -6910,5 +6910,28 @@ mod tests {
         page.line((x, y - 22.0), (x, y - 78.0), 3.0);
         let steps: Vec<i32> = old_heads(&page).iter().map(|h| h.step).collect();
         assert_eq!(steps, [-3]);
+    }
+
+    /// The stems of these heads are only seen next to them and at the beam.
+    #[test]
+    fn broken_stems_in_a_small_staff() {
+        let s = SPACING;
+        let mut page = Drawing::staff();
+        let beam = page.y(-7);
+        for (k, x) in [400.0, 460.0, 520.0, 580.0].into_iter().enumerate() {
+            page.head(x, 1, 1.0);
+            let stem = x - 0.55 * s;
+            if k % 3 == 0 {
+                page.stem(x, 1, 1.0, beam);
+            } else {
+                for from in [1.1, 2.0, 2.9] {
+                    page.line((stem, page.y(1) + from * s), (stem, page.y(1) + (from + 0.4) * s), 3.0);
+                }
+            }
+        }
+        page.line((400.0 - 0.55 * s, beam), (580.0 - 0.55 * s, beam), 0.5 * s);
+        let heads = detect_heads(&page.views_with(11.4), &Known::default());
+        let found: Vec<(i32, Option<StemDirection>)> = heads.iter().map(|h| (h.step, h.stem)).collect();
+        assert_eq!(found, [(1, Some(StemDirection::Down)); 4]);
     }
 }
