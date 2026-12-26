@@ -561,11 +561,11 @@ impl Recognizer {
         cross_staves(views, &mut systems, !by_hand.joints.is_empty(), &mut known, &mut heads);
         mark_brackets(views, &mut heads);
         mark_graces(views, &mut heads, &known.accidentals, old);
-        if old {
+        if !views.iter().any(|v| v.written) {
             cache.inside.resize_with(views.len(), Memo::default);
             let taken = areas_of_symbols(views, &heads, &known);
             let staves_with = cache.inside.iter_mut().zip(taken).enumerate();
-            let inside = staves_with.map(|(i, (memo, taken))| memo.get(taken, |t| detect_inside(&views[i], i, t)));
+            let inside = staves_with.map(|(i, (memo, taken))| memo.get(taken, |t| detect_inside(&views[i], i, t, old)));
             let mut inside: Vec<Dynamic> = inside.flatten().collect();
             inside.retain(|d| {
                 let reach = staves[d.staff].spacing_at(d.x);

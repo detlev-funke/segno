@@ -77,7 +77,7 @@ const MIN_PAIR: f32 = 0.64;
 /// An f of a book font is tall. Flags, words and heads are not.
 const MIN_TEXT_HEIGHT: f32 = 2.0;
 /// Width of the shortest mark with an s, in staff spacings
-const MIN_SFORZATO: f32 = 2.4;
+const MIN_SFORZATO: f32 = 2.2;
 /// Stands for something that only looks like a mark.
 const NO_MARK: &str = "";
 /// No heads look that much like letters.
@@ -254,10 +254,17 @@ pub(crate) fn settle_doubtful(dynamics: &mut Vec<Dynamic>, systems: &[System], v
 }
 
 /// Marks that lie in the staff, which old prints have where there is no room above it. Only what no other symbol explains
-/// can be one. `taken`: areas of the other symbols of the staff.
-pub(crate) fn detect_inside(staff: &CleanStaff, index: usize, taken: &[[f32; 4]]) -> Vec<Dynamic> {
+/// can be one. `taken`: areas of the other symbols of the staff. In newer prints, only the foot or the top of a mark reaches
+/// into the staff.
+pub(crate) fn detect_inside(staff: &CleanStaff, index: usize, taken: &[[f32; 4]], old: bool) -> Vec<Dynamic> {
     let rest = staff.without(taken);
-    on_staff(&rest, &rest.ink, &letters(), index, Search::Inside, true)
+    let mut found = on_staff(&rest, &rest.ink, &letters(), index, Search::Inside, true);
+    let beside = |d: &Dynamic| {
+        let y = staff.geometry.from_page(d.x, d.y).1;
+        !(staff.step_y(4)..staff.step_y(-4)).contains(&y)
+    };
+    found.retain(|d| old || beside(d) && d.mark.ends_with('f'));
+    found
 }
 
 /// In the staff, two flags at the end of a stem have the shape of an f.
@@ -1072,7 +1079,7 @@ mod tests {
         page.letter(&glyphs::P, (800.0, y));
         let views = page.views();
         let marks = |taken: Vec<[f32; 4]>| -> Vec<String> {
-            detect_inside(&views[0], 0, &taken)
+            detect_inside(&views[0], 0, &taken, true)
                 .into_iter()
                 .map(|d| d.mark)
                 .collect()
@@ -1080,6 +1087,38 @@ mod tests {
         assert_eq!(marks(Vec::new()), ["pp"]);
         // What belongs to other symbols is none.
         assert!(marks(vec![[0.0, 0.0, f32::MAX, f32::MAX]]).is_empty());
+    }
+
+    #[test]
+    fn foot_in_the_staff() {
+        let mut page = Drawing::staff();
+        // The top line runs through its lower third.
+        let y = page.y(4) - 0.6 * SPACING;
+        page.letter(&glyphs::F, (400.0, y));
+        // In the middle of the staff, it can be something else.
+        page.letter(&glyphs::F, (800.0, page.y(0)));
+        let views = page.views();
+        let places = |old: bool| -> Vec<(String, i32)> {
+            let found = detect_inside(&views[0], 0, &[], old);
+            found
+                .into_iter()
+                .map(|d| (d.mark, (d.x / 100.0).round() as i32))
+                .collect()
+        };
+        assert_eq!(places(false), [("f".to_string(), 4)]);
+        assert_eq!(places(true).len(), 2);
+    }
+
+    #[test]
+    fn narrow_sforzato() {
+        let mut page = Drawing::staff();
+        let y = page.y(-10);
+        page.letter(&glyphs::TEXT_S, (400.0, y + 0.15 * SPACING));
+        page.letter(&glyphs::TEXT_F, (400.0 + 1.15 * SPACING, y));
+        let views = page.views();
+        let found = detect_dynamics(views.iter().enumerate(), false);
+        let marks: Vec<&str> = found.iter().map(|d| &*d.mark).collect();
+        assert_eq!(marks, ["sf"]);
     }
 
     #[test]
