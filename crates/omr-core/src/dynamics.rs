@@ -599,6 +599,7 @@ fn on_staff(
             own[1..n].iter().for_each(|b| mark.add(b));
             let lone = own.len() == n + 1 && accent(own[n]);
             let apart = stands_higher(&own[n..], &mark);
+            let curve = own.len() == n + 1 && is_curve(own[n], s);
             let clear = |d: &Dynamic| {
                 let min = if (lone || apart) && d.mark.len() > 1 {
                     MIN_TOUCHING
@@ -608,7 +609,8 @@ fn on_staff(
                 d.score >= min || lone && is_slanted(&mark, s, false)
             };
             // Only a p alone looks like the first letter of a word.
-            let sure = |d: &Dynamic| d.mark.ends_with('f') && (d.mark.len() > 1 || lone) || d.mark == "mp" || apart;
+            let sure =
+                |d: &Dynamic| d.mark.ends_with('f') && (d.mark.len() > 1 || lone) || d.mark == "mp" || apart || curve;
             read(&mark).filter(|d| clear(d) && sure(d))
         })
     };
@@ -633,6 +635,27 @@ fn on_staff(
         }
     }
     found
+}
+
+/// Is it a slur that begins right behind a mark? Letters have several strokes above one another.
+fn is_curve(b: &Blob, s: f32) -> bool {
+    const MIN_WIDTH: f32 = 2.0;
+    const MAX_STROKE: f32 = 0.4;
+    const MIN_THIN: f32 = 0.95;
+    let width = (b.x1 - b.x0) as usize;
+    if (width as f32) < MIN_WIDTH * s {
+        return false;
+    }
+    // First and last row of each column
+    let mut rows = vec![(u32::MAX, 0); width];
+    for &(x, y) in &b.pixels {
+        let row = &mut rows[x as usize - b.x0 as usize];
+        *row = (row.0.min(y), row.1.max(y));
+    }
+    let thin = rows
+        .iter()
+        .filter(|r| r.0 <= r.1 && ((r.1 - r.0 + 1) as f32) <= MAX_STROKE * s);
+    thin.count() as f32 >= MIN_THIN * width as f32
 }
 
 /// Do these letters stand on a line above that of the mark before them, as in "p Tutti"? Those of the same word do not.
@@ -1127,6 +1150,29 @@ mod tests {
             "{found:?}"
         );
         assert!(detect_inside(&views[0], 0, &[], true).is_empty());
+    }
+
+    #[test]
+    fn slur_right_behind_a_letter() {
+        let marks = |word: bool| {
+            let mut page = Drawing::staff();
+            let (x, y) = (400.0, page.y(-10));
+            page.letter(&glyphs::P, (x, y));
+            let place = |k: i32| {
+                let t = k as f32 / 12.0;
+                (x + (1.1 + 2.8 * t) * SPACING, y - (0.3 + 2.0 * t * (1.0 - t)) * SPACING)
+            };
+            for k in 0..12 {
+                page.line(place(k), place(k + 1), 3.0);
+                if word && k % 3 == 0 {
+                    page.line(place(k), (place(k).0, y + 0.4 * SPACING), 3.0);
+                }
+            }
+            let found = detect_dynamics(page.views().iter().enumerate(), false);
+            found.into_iter().map(|d| d.mark).collect::<Vec<_>>()
+        };
+        assert_eq!(marks(false), ["p"]);
+        assert!(marks(true).is_empty());
     }
 
     #[test]
