@@ -1759,10 +1759,12 @@ pub fn explained(line: &Line, font: &Font, hits: &[Hit]) -> f32 {
         "acemnorsuvwxz".contains(char(&p[1])) && !arm && dots(line, &left, font, &p[1]) > MIN_DOT
     };
     price += DOT * hits.windows(2).filter(dotted).count() as f32;
-    // An exclamation mark without a gap above its dot is an "l" or a "t", and an "l" with one is an "i".
+    // An exclamation mark without a gap above its dot is an "l" or a "t", and an "l" with one is it at the end of a word. An
+    // "l" with a gap further up is an "i".
     // A "j" without a gap below its dot is a "J", and such an "i" an "I".
     let solid = |h: &&Hit| match char(h) {
         '!' => gap(line, font, h, 9..15, 3..9) > 0.6,
+        'l' if h.x > hits[0].x && h.x == hits[hits.len() - 1].x && gap(line, font, h, 9..15, 3..9) < 0.3 => true,
         'l' => gap(line, font, h, 3..10, 11..17) < 0.3,
         // Within words of heavy print, the dot of an i can touch it.
         'i' if h.x > hits[0].x => false,

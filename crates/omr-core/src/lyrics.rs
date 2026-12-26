@@ -3617,6 +3617,34 @@ mod tests {
     }
 
     #[test]
+    fn translations_in_italics_have_letters_of_their_own() {
+        let groups = |fonts: [usize; 4]| {
+            let texts = [
+                "wenn der Tag vergeht, ja, ja!",
+                "say, my day may stay, yea!",
+                "ja, da war der Garten klar",
+                "yea, any way may vary, yea!",
+            ];
+            let height = |i: usize| 40 + 48 * i;
+            let lines: Vec<_> = (0..4).map(|i| (texts[i], 20, height(i), fonts[i])).collect();
+            let page = typeset(&lines);
+            let row = |i: usize| Row {
+                strip: 0,
+                baseline: height(i) as f32,
+                own: None,
+                chunks: chunks(&page, (height(i) as f32, None), 18.0, 0.34, &[], 20.0),
+            };
+            let rows: Vec<Row> = (0..4).map(row).collect();
+            let print = (0, 0.95, 0.4, 1.25, 18.0);
+            crate::reading::two_styles(&[page], &rows, &crate::letters::fonts(), print)
+        };
+        assert_eq!(groups([0, 3, 0, 3]), Some([vec![0, 2], vec![1, 3]]));
+        // One line can be an instruction, and other fonts are no other style.
+        assert_eq!(groups([0, 0, 0, 3]), None);
+        assert_eq!(groups([0, 1, 0, 1]), None);
+    }
+
+    #[test]
     fn lines_beside_others_have_to_be_text() {
         let own = Some((20.0, 400.0));
         let page = |other: &str| typeset(&[(TEXT, 20, 60, 0), (other, 20, 120, 0)]);

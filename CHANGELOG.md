@@ -7,6 +7,8 @@
 - **Signs:** the small sharp or flat of a second voice is also found if the sign of the other voice stands between it and its note, and
   a small note with a flag is no longer taken for a sharp.
 - **Dynamics:** a p is also read if a slur begins right behind it.
+- **Lyrics:** where a translation in italics stands below the words, each of the two is read with letters of its own. An "!" at the
+  end of such a word is no longer taken for an l.
 - **Texts:** a name below "Music by" or beside "Arr." belongs to it and is no title, and neither are words at the right edge.
 
 ## 0.8.0

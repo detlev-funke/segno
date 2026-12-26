@@ -75,6 +75,24 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut Vec<Row>, x: f32, system: &
             (now, best) = (*other, found);
         }
     }
+    // The translation often stands below in italics.
+    if let Some(groups) = two_styles(strips, rows, &all, now) {
+        let mut changed = false;
+        for own in &groups {
+            let some: Vec<Row> = own.iter().map(|&i| rows[i].clone()).collect();
+            let mut read = some.clone();
+            let (print, _) = find_print(strips, &some, x, &all, true);
+            let (found, before) = (learned(&mut read, print), shares(&some));
+            // Those that the letters of the page fit anyway stay as they are.
+            if found.0 > CLEAR * before.0 {
+                own.iter().zip(read).for_each(|(&i, r)| rows[i] = r);
+                changed = true;
+            }
+        }
+        if changed {
+            return;
+        }
+    }
     // The other song on the page can be printed in another font, in another size.
     let apart = lines_apart(rows, x);
     if apart.len() >= MIN_LINES {
@@ -223,6 +241,58 @@ fn lines_apart(rows: &[Row], x: f32) -> Vec<usize> {
         words().count() >= MIN_WORDS && 3 * poor >= 2 * words().count()
     };
     (0..rows.len()).filter(|&i| apart(&rows[i])).collect()
+}
+
+/// The upright lines and those in italics if there are clearly several of both. They have to learn their letters for
+/// themselves. `print`: how the letters of the page are printed, about.
+pub(crate) fn two_styles(strips: &[Strip], rows: &[Row], all: &[Vec<Letter>], print: Print) -> Option<[Vec<usize>; 2]> {
+    const MIN_LINES: usize = 2;
+    const MIN_WORDS: usize = 3;
+    /// Words of each line that are compared
+    const SAMPLES: usize = 5;
+    const WIDTHS: [f32; 3] = [0.76, 0.86, 0.97];
+    let (main, _, edge, bold, x) = print;
+    if rows.len() < 2 * MIN_LINES {
+        return None;
+    }
+    let sample = |r: &Row| -> Vec<Line> {
+        let words: Vec<&Chunk> = r.chunks.iter().filter(|c| c.x1 - c.x0 > 1.2 * x).collect();
+        let some = words.iter().step_by(words.len().div_ceil(SAMPLES).max(1));
+        some.map(|c| cut(&strips[r.strip], r, c, x)).collect()
+    };
+    let lines: Vec<Vec<Line>> = rows.iter().map(sample).collect();
+    let mut levels: Vec<Vec<Option<i32>>> = lines.iter().map(|l| vec![None; l.len()]).collect();
+    // The best share of the ink of each line that upright letters and italics explain
+    let mut best = vec![[0.0f32; 2]; rows.len()];
+    for f in 0..all.len() {
+        for width in WIDTHS {
+            let mut letters = printed(&stretched(&all[f], width), edge, bold);
+            letters.retain(is_small);
+            let font = Font::new(letters);
+            for ((own, levels), best) in lines.iter().zip(&mut levels).zip(&mut best) {
+                let one = |(line, level): (&Line, &mut Option<i32>)| {
+                    let dy = *level.get_or_insert_with(|| read_level(line, &font).1);
+                    read(line, &font, &Fits::new(line, &font, dy)).0 / line.energy().max(1.0)
+                };
+                let sum: f32 = own.iter().zip(levels).map(one).sum();
+                let style = &mut best[usize::from(f == ITALIC)];
+                *style = style.max(sum / own.len().max(1) as f32);
+            }
+        }
+    }
+    let clear = |style: usize| {
+        let sure = |i: &usize| lines[*i].len() >= MIN_WORDS && best[*i][style] > CLEAR_SHARE * best[*i][1 - style];
+        (0..rows.len()).filter(sure).count() >= MIN_LINES
+    };
+    if !clear(0) || !clear(1) {
+        return None;
+    }
+    let italic = |i: &usize| match lines[*i].len() {
+        0 => main == ITALIC,
+        _ => best[*i][1] > best[*i][0],
+    };
+    let (italic, upright) = (0..rows.len()).partition(italic);
+    Some([upright, italic])
 }
 
 /// Does another font explain the page certainly better? Both after its letters were learned: the shares of the ink that is
