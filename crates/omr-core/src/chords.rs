@@ -1133,7 +1133,7 @@ fn settle_pairs(
     height: f32,
     learned: bool,
 ) {
-    const PAIRS: [[char; 2]; 3] = [['C', 'G'], ['E', 'F'], ['2', '4']];
+    const PAIRS: [[char; 2]; 4] = [['C', 'G'], ['E', 'B'], ['E', 'F'], ['2', '4']];
     /// Two letters are in the print if those of one kind have so much more in common than those of both.
     const MIN_CONTRAST: f32 = 0.07;
     const CLEAR: f32 = 0.13;
@@ -1277,11 +1277,17 @@ fn settle_pairs(
                     _ => false,
                 };
                 let letter = if own < -CLEAR && !sure { 1 - letter } else { letter };
+                let Some(r) = &mut read[item.reading] else { continue };
                 let letter = match pair {
                     ['C', 'G'] => closed_on_the_right(&item.glyph).map_or(letter, usize::from),
+                    // Here only this counts.
+                    ['E', 'B'] => {
+                        let own = usize::from(r.hits[item.hit].shape == item.shapes[1]);
+                        has_bowls(&item.glyph).map_or(own, usize::from)
+                    }
+                    ['E', 'F'] => has_foot(&item.glyph).map_or(letter, |foot| usize::from(!foot)),
                     _ => letter,
                 };
-                let Some(r) = &mut read[item.reading] else { continue };
                 r.hits[item.hit].shape = item.shapes[letter];
                 r.text = r.hits.iter().map(|h| alphabet.shapes[h.shape].char).collect();
             }
@@ -1291,12 +1297,60 @@ fn settle_pairs(
 
 /// A G has a stroke on its right side below the middle, where a C is open. None if that is not clear.
 fn closed_on_the_right(glyph: &Letter) -> Option<bool> {
-    const INK: f32 = 0.25;
     /// This part of the height, from the top
     const BAND: std::ops::Range<f32> = 0.5..0.7;
     /// The stroke compared to the one on the left side
     const MAX_OPEN: f32 = 0.35;
     const MIN_CLOSED: f32 = 0.6;
+    let sides = sides(glyph, BAND)?;
+    let sum = |side: usize| sides.iter().map(|s| s[side]).sum::<f32>();
+    let right = sum(1) / sum(0).max(0.01);
+    if right <= MAX_OPEN {
+        Some(false)
+    } else {
+        (right >= MIN_CLOSED).then_some(true)
+    }
+}
+
+/// The right side of a B has ink everywhere. That of an E is interrupted above or below its middle, even if it has large
+/// serifs. None if that is not clear.
+fn has_bowls(glyph: &Letter) -> Option<bool> {
+    /// Parts of the height, from the top
+    const BANDS: [std::ops::Range<f32>; 2] = [0.2..0.4, 0.6..0.8];
+    /// The faintest row compared to the stroke on the left side
+    const MAX_OPEN: f32 = 0.5;
+    const MIN_CLOSED: f32 = 0.6;
+    let mut faintest = f32::MAX;
+    for band in BANDS {
+        let sides = sides(glyph, band)?;
+        let left = sides.iter().map(|s| s[0]).sum::<f32>() / sides.len().max(1) as f32;
+        let right = sides.iter().map(|s| s[1]).fold(f32::MAX, f32::min);
+        faintest = faintest.min(right / left.max(0.01));
+    }
+    if faintest <= MAX_OPEN {
+        Some(false)
+    } else {
+        (faintest >= MIN_CLOSED).then_some(true)
+    }
+}
+
+/// The lowest bar of an E reaches to its right side, unlike the serif of an F. None if that is not clear.
+fn has_foot(glyph: &Letter) -> Option<bool> {
+    /// The darkest row there compared to that of the uppermost bar
+    const MAX_OPEN: f32 = 0.3;
+    const MIN_CLOSED: f32 = 0.6;
+    let darkest = |band| Some(sides(glyph, band)?.iter().map(|s| s[2]).fold(0.0, f32::max));
+    let share = darkest(0.85..1.0)? / darkest(0.0..0.15)?.max(0.01);
+    if share <= MAX_OPEN {
+        Some(false)
+    } else {
+        (share >= MIN_CLOSED).then_some(true)
+    }
+}
+
+/// The darkest places on the left, on the right side, and in the middle of the right side of a letter in each row of this part of its height
+fn sides(glyph: &Letter, band: std::ops::Range<f32>) -> Option<Vec<[f32; 3]>> {
+    const INK: f32 = 0.25;
     /// Anything wider has a slash or a sign at its side. In heights of the letter
     const MAX_WIDTH: f32 = 1.08;
     let at = |x: usize, y: usize| glyph.ink[y * glyph.width + x];
@@ -1308,18 +1362,15 @@ fn closed_on_the_right(glyph: &Letter) -> Option<bool> {
     if w > MAX_WIDTH * h {
         return None;
     }
-    let band = y0 + (BAND.start * h).round() as usize..y0 + (BAND.end * h).round() as usize;
-    let darkest = |from: f32, to: f32| {
+    let darkest = |y: usize, from: f32, to: f32| {
         let columns = x0 + (from * w) as usize..x0 + (to * w) as usize;
-        let row = |y: usize| columns.clone().map(|x| at(x, y)).fold(0.0, f32::max);
-        band.clone().map(row).sum::<f32>()
+        columns.map(|x| at(x, y)).fold(0.0, f32::max)
     };
-    let right = darkest(0.55, 1.0) / darkest(0.0, 0.5).max(0.01);
-    if right <= MAX_OPEN {
-        Some(false)
-    } else {
-        (right >= MIN_CLOSED).then_some(true)
-    }
+    let rows = y0 + (band.start * h).round() as usize..y0 + (band.end * h).round() as usize;
+    Some(
+        rows.map(|y| [darkest(y, 0.0, 0.5), darkest(y, 0.55, 1.0), darkest(y, 0.7, 0.85)])
+            .collect(),
+    )
 }
 
 /// Leaves only readings with a good score that do not stand in a line of other text.
@@ -1522,6 +1573,30 @@ mod tests {
         };
         let both = Letter::new(' ', c.top, w, (0..w * h).map(at).collect());
         assert_eq!(closed_on_the_right(&both), None);
+    }
+
+    #[test]
+    fn an_e_has_a_foot_and_a_b_has_bowls() {
+        type Check = fn(&Letter) -> Option<bool>;
+        let all: Vec<Letter> = fonts().into_iter().chain(chord_fonts()).flatten().collect();
+        let cases: [(char, Check, bool); 4] = [
+            ('E', has_bowls, false),
+            ('B', has_bowls, true),
+            ('E', has_foot, true),
+            ('F', has_foot, false),
+        ];
+        for (c, check, right) in cases {
+            let of = || all.iter().filter(|l| l.char == c && l.height > 14);
+            let sure = of().filter(|l| check(l) == Some(right)).count();
+            assert_eq!(of().filter(|l| check(l) == Some(!right)).count(), 0, "{c}");
+            assert!(
+                of().count() > 5 && sure * 4 >= of().count() * 3,
+                "{c}: {sure} of {}",
+                of().count()
+            );
+        }
+        let none = Letter::new(' ', 9, 9, vec![0.0; 81]);
+        assert_eq!((has_bowls(&none), has_foot(&none)), (None, None));
     }
 
     #[test]
