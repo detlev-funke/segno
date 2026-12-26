@@ -55,6 +55,11 @@ impl Drawing {
         self.tilted((x, y), 1.0, 0.0);
     }
 
+    /// Hollow head at any height
+    pub fn ring(&mut self, x: f32, y: f32) {
+        self.tilted((x, y), 1.0, 0.62);
+    }
+
     /// Black head with its ledger lines
     pub fn head(&mut self, x: f32, step: i32, size: f32) {
         self.oval(x, step, size, 0.0);

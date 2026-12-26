@@ -1535,6 +1535,25 @@ impl<'a> StaffFinder<'a> {
         }
     }
 
+    /// A head in the space beyond a ledger line ends there. One that stands on the line has its other half between the line and
+    /// the staff.
+    fn goes_on_beyond(&self, h: &NoteHead, line: f32) -> bool {
+        const MIN_HALF: f32 = 0.68;
+        const MAX_NEXT: f32 = 0.72;
+        const MIN_OFF: f32 = 0.1;
+        let (size, inward) = (h.size * self.s, h.step.signum() as f32);
+        if !(MIN_OFF * size..0.5 * size).contains(&((line - h.view.1) * inward)) {
+            return false;
+        }
+        let ink = |from: f32, to: f32| {
+            let (a, b) = (line + inward * from * size, line + inward * to * size);
+            let rows = a.min(b).round() as i32..a.max(b).round() as i32 + 1;
+            let columns = (h.view.0 - 0.2 * size) as i32..(h.view.0 + 0.2 * size) as i32 + 1;
+            self.staff.cover.mean_in(columns, rows)
+        };
+        ink(0.3, 0.5) >= MIN_HALF && ink(0.65, 0.7) <= MAX_NEXT
+    }
+
     /// Small notes stand so close that signs touch their heads. A stem below the beam of other small notes has one, too.
     fn small_on_beam(&self, chords: &mut [Chord], direction: StemDirection) {
         const MIN_SCORE: f32 = 0.68;
@@ -5088,10 +5107,16 @@ impl<'a> StaffFinder<'a> {
         };
         let end = |side: f32| ENDS.iter().find_map(|&from| end_at(side, from));
         let ends: Vec<f32> = [-1.0, 1.0].into_iter().filter_map(end).collect();
-        if ends.is_empty() || ends.iter().any(|e| e.abs() > OFF * s) {
+        if ends.is_empty() {
             return h.step;
         }
         let line = h.view.1 + ends.iter().sum::<f32>() / ends.len() as f32;
+        if self.goes_on_beyond(h, line) {
+            return h.step - h.step.signum();
+        }
+        if ends.iter().any(|e| e.abs() > OFF * s) {
+            return h.step;
+        }
         // A head right above or below the line touches it, too, but does not reach to its other side.
         let middle = (-0.25 * s) as i32..=(0.25 * s) as i32;
         let half = |direction: f32| {
@@ -5779,6 +5804,36 @@ mod tests {
         assert_eq!(steps(350.0..450.0), [-8]);
         // Below the line
         assert_eq!(steps(650.0..750.0), [-9]);
+    }
+
+    #[test]
+    fn head_on_a_ledger_line_that_seems_to_be_above_it() {
+        let step = |on_line: bool, hollow: bool| {
+            let mut page = Drawing::staff();
+            // The line is a little too far away from the staff.
+            let line = page.y(6) - 0.15 * SPACING;
+            page.line((700.0 - 0.9 * SPACING, line), (700.0 + 0.9 * SPACING, line), 2.0);
+            let y = if on_line {
+                line + 0.05 * SPACING
+            } else {
+                line - 0.5 * SPACING
+            };
+            if hollow {
+                page.ring(700.0, y);
+            } else {
+                page.blot(700.0, y);
+            }
+            let (views, known) = (page.views(), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let (x, y) = views[0].geometry.from_page(700.0, page.y(7));
+            let score = 0.8;
+            let hit = Hit { step: 7, x, y, score };
+            finder.step_on_line(&finder.note(&hit, &finder.normal, None))
+        };
+        for hollow in [false, true] {
+            assert_eq!(step(true, hollow), 6);
+            assert_eq!(step(false, hollow), 7);
+        }
     }
 
     #[test]
