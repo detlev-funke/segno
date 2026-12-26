@@ -489,6 +489,7 @@ pub(crate) fn heads_on_staff(staves: &[CleanStaff], i: usize, known: &Known) -> 
     found.retain(|_| keep.next() == Some(true));
     found
 }
+
 /// Small heads on a stem, or one with its flag, look a bit like a sharp, but fit much better.
 fn is_chord(sign: &Accidental, heads: &[NoteHead]) -> bool {
     const MIN_SCORE: f32 = 0.75;
@@ -938,11 +939,15 @@ impl<'a> StaffFinder<'a> {
             self.without_letters(&mut chords);
         }
         if !known.old {
-            self.small_on_beam(&mut chords);
+            self.small_on_beam(&mut chords, StemDirection::Up);
             if !self.coarse {
                 share_head_above_flag(&mut chords, self.s);
             }
             self.without_double_bars(&mut chords, &strokes);
+            if !self.coarse {
+                self.small_voice(&strokes, &mut chords);
+                self.small_on_beam(&mut chords, StemDirection::Down);
+            }
         }
         let empty = |c: &&Chord| c.1.iter().all(|h| h.cross);
         let unused: Vec<Stem> = chords.iter().filter(empty).map(|c| c.0).collect();
@@ -1413,17 +1418,21 @@ impl<'a> StaffFinder<'a> {
         }
     }
 
-    /// Are the upper ends of two stems connected? A thin beam can lie at the height of a ledger line for the most part: these
+    /// Are the free ends of two stems connected? A thin beam can lie at the height of a ledger line for the most part: these
     /// rows only count beside others.
-    fn is_beam_between(&self, a: &Stem, b: &Stem) -> bool {
+    fn is_beam_between(&self, a: &Stem, b: &Stem, direction: StemDirection) -> bool {
         const MIN_BEAM: f32 = 0.85;
         const MIN_INK: f32 = 0.7;
         let (s, cover) = (self.s, &self.staff.cover);
         let (from, to) = (a.x.min(b.x) + 0.2 * s, a.x.max(b.x) - 0.2 * s);
         let on_beam = |x: usize| {
-            let y = a.top + (b.top - a.top) * (x as f32 - a.x) / (b.x - a.x);
-            let end = ((y + 0.5 * s) as usize).min(cover.height());
-            let rows = ((y - 0.2 * s).max(0.0) as usize..end).filter(|&y| cover.at(x, y) >= MIN_INK);
+            let (y0, y1, above, below) = match direction {
+                StemDirection::Up => (a.top, b.top, 0.2, 0.5),
+                StemDirection::Down => (a.bottom, b.bottom, 0.5, 0.2),
+            };
+            let y = y0 + (y1 - y0) * (x as f32 - a.x) / (b.x - a.x);
+            let end = ((y + below * s) as usize).min(cover.height());
+            let rows = ((y - above * s).max(0.0) as usize..end).filter(|&y| cover.at(x, y) >= MIN_INK);
             let rows: Vec<usize> = rows.collect();
             let known = |rows: &[usize]| rows.iter().filter(|&&y| cover.known(y)).count();
             let whole = |run: &[usize]| known(run) >= 2 && run.len() >= 5;
@@ -1434,32 +1443,134 @@ impl<'a> StaffFinder<'a> {
         n > 0 && all.filter(|&x| on_beam(x)).count() as f32 >= MIN_BEAM * n as f32
     }
 
+    /// A second voice in small notes stands right above or below the large ones. Its stems can touch their heads, and where
+    /// other notes prove the voice, blurred heads will do.
+    fn small_voice(&self, strokes: &[Stem], chords: &mut Vec<Chord>) {
+        const MIN_NOTES: usize = 3;
+        const MIN_CERTAIN: f32 = 0.9;
+        const MIN_BEST: f32 = 0.82;
+        const MIN_OTHER: f32 = 0.75;
+        /// A ledger line through a blurred head leaves some white.
+        const MAX_WHITE: f32 = 0.15;
+        /// How much better the usual size may fit a small one that is blurred
+        const USUAL: f32 = 0.04;
+        const MIN_LENGTH: f32 = 1.6;
+        /// Between the last head and the free end of the stem
+        const MIN_FREE: f32 = 1.1;
+        let (s, t) = (self.s, &self.cue);
+        let offset = 0.55 * t.size * s * self.staff.head_size;
+        let filled = |h: &NoteHead| h.kind[0].value == HeadKind::Filled;
+        for direction in [StemDirection::Up, StemDirection::Down] {
+            let up = direction == StemDirection::Up;
+            let heads: Vec<&NoteHead> = chords.iter().flat_map(|c| &c.1).collect();
+            let main = heads
+                .iter()
+                .filter(|h| h.size == 1.0 && h.stem.is_some_and(|d| d != direction));
+            let main: Vec<(f32, f32)> = main.map(|h| (h.x, h.y)).collect();
+            let certain = |c: &&Chord| {
+                let own = |h: &NoteHead| h.size < 1.0 && h.stem == Some(direction) && h.score >= MIN_CERTAIN;
+                let beside = |h: &NoteHead| main.iter().any(|m| (m.0 - h.x).abs() < 0.7 * s);
+                c.1.iter().any(|h| own(h) && beside(h))
+            };
+            if chords.iter().filter(certain).count() < MIN_NOTES {
+                continue;
+            }
+            for stem in strokes.iter().filter(|m| m.bottom - m.top >= MIN_LENGTH * s) {
+                let x = stem.x + if up { -offset } else { offset };
+                let (end, free) = if up {
+                    (stem.bottom, stem.top)
+                } else {
+                    (stem.top, stem.bottom)
+                };
+                if x < self.first_x || self.on_barline(stem.x) {
+                    continue;
+                }
+                let taken = |x: f32, y: f32| {
+                    main.iter()
+                        .any(|m| (m.0 - x).abs() < 0.9 * s && (m.1 - y).abs() < 0.8 * s)
+                };
+                let fits = |step: i32, x: f32, far_left: bool| {
+                    let y = self.staff.step_y(step);
+                    let on_stem =
+                        y > stem.top - 0.7 * s && y < stem.bottom + 0.7 * s && (y - free).abs() >= MIN_FREE * s;
+                    if !on_stem || taken(x, y) {
+                        return None;
+                    }
+                    let h = self.match_step(t, step, x, far_left);
+                    let clear = h.score >= MIN_OTHER && self.white(&h, t) <= MAX_WHITE && self.has_ledgers(&h, t);
+                    let usual = || self.match_step(&self.normal, step, x, far_left).score;
+                    (clear && h.score > usual() - USUAL).then_some(h)
+                };
+                let hits: Vec<Option<Hit>> = self.steps.clone().map(|step| fits(step, x, up)).collect();
+                let hits = independent(&hits);
+                // The stroke begins at one of the heads, or at one of the other voice.
+                let begins = |y: f32| (y - end).abs() <= 0.85 * s;
+                let at_end =
+                    hits.iter().any(|h| begins(h.y)) || main.iter().any(|m| (m.0 - x).abs() < 0.9 * s && begins(m.1));
+                let best = hits.iter().map(|h| h.score).fold(0.0, f32::max);
+                let chord = chords.iter_mut().find(|c| c.0 == *stem);
+                let known = |h: &&NoteHead| h.size < 1.0 && h.stem == Some(direction);
+                let before = chord.as_ref().map_or(0, |c| c.1.iter().filter(known).count());
+                if best < MIN_BEST || !at_end || hits.len() <= before {
+                    continue;
+                }
+                let tip = Some((stem.x, free));
+                let notes = hits.iter().map(|h| NoteHead {
+                    tip,
+                    ..self.note(h, t, Some(direction))
+                });
+                let mut notes: Vec<NoteHead> = notes.collect();
+                match chord {
+                    Some(chord) => {
+                        let apart =
+                            |o: &NoteHead, h: &NoteHead| (o.x - h.x).abs() > 1.2 * s || (o.y - h.y).abs() > 0.9 * s;
+                        chord.1.retain(|o| {
+                            o.size == 1.0 && filled(o) && !taken(o.x, o.y) && notes.iter().all(|h| apart(o, h))
+                        });
+                        chord.1.append(&mut notes);
+                    }
+                    None => chords.push((*stem, notes)),
+                }
+            }
+        }
+    }
+
     /// Small notes stand so close that signs touch their heads. A stem below the beam of other small notes has one, too.
-    fn small_on_beam(&self, chords: &mut [Chord]) {
+    fn small_on_beam(&self, chords: &mut [Chord], direction: StemDirection) {
         const MIN_SCORE: f32 = 0.68;
         let s = self.s;
         let t = &self.cue;
-        let small =
-            |c: &Chord| !c.1.is_empty() && c.1.iter().all(|h| h.size < 0.9 && h.stem == Some(StemDirection::Up));
+        let small = |c: &Chord| !c.1.is_empty() && c.1.iter().all(|h| h.size < 0.9 && h.stem == Some(direction));
+        let up = direction == StemDirection::Up;
+        // Beside a voice of large notes they have more space.
+        let reach = if up { 3.0 } else { 4.0 };
+        let free = |m: &Stem| if up { m.top } else { m.bottom };
+        let end = |m: &Stem| if up { m.bottom } else { m.top };
         let tips: Vec<Stem> = chords.iter().filter(|c| small(c)).map(|c| c.0).collect();
         for (stem, heads) in chords.iter_mut().filter(|c| c.1.is_empty()) {
-            let near =
-                |m: &&Stem| (0.6 * s..3.0 * s).contains(&(m.x - stem.x).abs()) && (m.top - stem.top).abs() < 0.8 * s;
-            if !tips.iter().filter(near).any(|m| self.is_beam_between(stem, m)) {
+            let near = |m: &&Stem| {
+                (0.6 * s..reach * s).contains(&(m.x - stem.x).abs()) && (free(m) - free(stem)).abs() < 0.8 * s
+            };
+            if !tips
+                .iter()
+                .filter(near)
+                .any(|m| self.is_beam_between(stem, m, direction))
+            {
                 continue;
             }
-            let x = stem.x - 0.55 * t.width * t.size * s * self.staff.head_size;
-            let hits = self.steps.clone().map(|k| self.match_step(t, k, x, true));
+            let offset = 0.55 * t.width * t.size * s * self.staff.head_size;
+            let x = stem.x + if up { -offset } else { offset };
+            let hits = self.steps.clone().map(|k| self.match_step(t, k, x, up));
             let fits = |h: &Hit| {
                 h.score >= MIN_SCORE
-                    && (h.y - stem.bottom).abs() < 0.8 * s
+                    && (h.y - end(stem)).abs() < 0.8 * s
                     && self.white(h, t) <= 0.05
                     && self.has_ledgers(h, t)
             };
             if let Some(h) = hits.filter(fits).max_by(|a, b| a.score.total_cmp(&b.score)) {
                 heads.push(NoteHead {
-                    tip: Some((stem.x, stem.top)),
-                    ..self.note(&h, t, Some(StemDirection::Up))
+                    tip: Some((stem.x, free(stem))),
+                    ..self.note(&h, t, Some(direction))
                 });
             }
         }
@@ -5807,8 +5918,8 @@ mod tests {
                 bottom: top + 40.0,
             }
         };
-        assert!(finder.is_beam_between(&stem(300.0), &stem(340.0)));
-        assert!(!finder.is_beam_between(&stem(500.0), &stem(540.0)));
+        assert!(finder.is_beam_between(&stem(300.0), &stem(340.0), StemDirection::Up));
+        assert!(!finder.is_beam_between(&stem(500.0), &stem(540.0), StemDirection::Up));
     }
 
     /// The same as [`notes`] in a small photo, with places of the large drawing
@@ -5939,6 +6050,35 @@ mod tests {
             page.stem(x, -4, CUE_SIZE, page.y(-9));
         }
         page
+    }
+
+    #[test]
+    fn stem_of_a_small_voice_that_touches_the_other_head() {
+        for step in [-4, 0] {
+            let mut page = two_voices();
+            page.head(700.0, 2, 1.0);
+            page.stem(700.0, 2, 1.0, page.y(9));
+            // A little pale
+            let size = 0.62;
+            page.head(700.0, step, size);
+            let x = page.stem(700.0, step, size, page.y(-9));
+            page.line((x, page.y(2)), (x, page.y(step)), 3.0);
+            let (up, down) = (StemDirection::Up, StemDirection::Down);
+            assert_eq!(notes(&page, 650.0..750.0), [(2, 4, up), (step, 4, down)]);
+        }
+    }
+
+    #[test]
+    fn small_notes_with_a_beam_below() {
+        let mut page = two_voices();
+        // The second one is pale
+        for (x, size) in [(600.0, CUE_SIZE), (672.0, 0.522), (744.0, CUE_SIZE)] {
+            page.head(x, -4, size);
+            page.stem(x, -4, size, page.y(-10));
+        }
+        page.line((590.0, page.y(-10)), (736.0, page.y(-10)), 7.0);
+        let note = (-4, 8, StemDirection::Down);
+        assert_eq!(notes(&page, 550.0..790.0), [note; 3]);
     }
 
     fn sharp((x, y): (f32, f32), score: f32) -> Accidental {
