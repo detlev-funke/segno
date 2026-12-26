@@ -2631,7 +2631,7 @@ impl<'a> StaffFinder<'a> {
         const MIN_SCORE: f32 = 0.77;
         const MAX_WHITE: f32 = 0.1;
         /// Between the small head and the free end of the stem
-        const FREE: std::ops::Range<f32> = 1.4..2.6;
+        const FREE: std::ops::Range<f32> = 1.4..3.4;
         let (s, t) = (self.s, &self.cue);
         let black = |h: &NoteHead| h.kind[0].value == HeadKind::Filled && h.size == 1.0;
         let down: Vec<(i32, f32)> = chords
@@ -3752,12 +3752,17 @@ impl<'a> StaffFinder<'a> {
         const REACH: std::ops::Range<f32> = 0.9..3.2;
         const MIN_FLAG: f32 = 0.7;
         const MAX_BELOW: f32 = 0.3;
+        /// The slur to the main note can begin right below a clear head.
+        const CLEAR: f32 = 0.92;
+        const MAX_SLUR: f32 = 0.45;
         /// Between the stems of a pair
         const PAIR: std::ops::Range<f32> = 1.0..2.6;
         const PAIR_LENGTH: std::ops::Range<f32> = 1.6..3.5;
         let (s, cover) = (self.s, &self.staff.cover);
         let t = Template::new(HEAD, SIZE, 22.0, s * self.staff.head_size);
-        let used = |m: &&Stem| found.iter().any(|h| self.is_on(m, h));
+        // The barline on its left and its own rim look like a pale half note.
+        let pale = |h: &NoteHead| h.kind[0].value == HeadKind::Hollow && h.score < 0.8 && !self.known.old;
+        let used = |m: &&Stem| found.iter().any(|h| self.is_on(m, h) && !pale(h));
         let alone = |m: &&Stem| LENGTH.contains(&((m.bottom - m.top) / s)) && !self.on_barline(m.x);
         let has_flag = |m: &&Stem| {
             let rows = (m.top + 0.3 * s) as usize..(m.top + 1.3 * s) as usize;
@@ -3776,13 +3781,13 @@ impl<'a> StaffFinder<'a> {
                 let below = cover.mean_in(columns, (h.y + 1.35 * d) as i32..(h.y + 2.1 * d) as i32);
                 h.score >= MIN_SCORE
                     && self.white(h, &t) <= MAX_WHITE
-                    && below <= MAX_BELOW
+                    && below <= if h.score >= CLEAR { MAX_SLUR } else { MAX_BELOW }
                     && h.x >= self.first_x
                     && self.has_ledgers(h, &t)
             };
             let free = |h: &Hit| {
                 let beside = |o: &NoteHead| {
-                    let better = !paired || o.score >= h.score;
+                    let better = if paired { o.score >= h.score } else { !pale(o) };
                     better && (o.view.0 - h.x).abs() < 0.8 * s && (o.view.1 - h.y).abs() < 0.8 * s
                 };
                 let main = |o: &NoteHead| {
@@ -5045,6 +5050,9 @@ impl<'a> StaffFinder<'a> {
     fn ragged_third(&self, stem: &Stem) -> Vec<NoteHead> {
         const MIN_SCORE: f32 = 0.8;
         const MAX_WHITE: f32 = 0.15;
+        /// One of them can be paler if it fits better.
+        const MIN_PALE: f32 = 0.84;
+        const MAX_PALE: f32 = 0.24;
         /// The stem ends in the outer head, and is this long beyond the inner one.
         const MAX_END: f32 = 0.6;
         const MIN_FREE: f32 = 2.0;
@@ -5066,7 +5074,8 @@ impl<'a> StaffFinder<'a> {
                     (self.match_step(t, step, x, up), t)
                 });
                 let fits = |(h, t): &(Hit, &Template)| {
-                    h.score >= MIN_SCORE && self.white(h, t) <= MAX_WHITE && self.has_ledgers(h, t)
+                    let max = if h.score >= MIN_PALE { MAX_PALE } else { MAX_WHITE };
+                    h.score >= MIN_SCORE && self.white(h, t) <= max && self.has_ledgers(h, t)
                 };
                 let hits = hits.into_iter().filter(fits);
                 hits.max_by(|a, b| a.0.score.total_cmp(&b.0.score))
@@ -5077,6 +5086,9 @@ impl<'a> StaffFinder<'a> {
                 return None;
             }
             let pair = [best(step)?, best(inner)?];
+            if pair.iter().all(|(h, t)| self.white(h, t) > MAX_WHITE) {
+                return None;
+            }
             let note = |(h, t): &(Hit, &Template)| NoteHead {
                 tip: Some((stem.x, tip)),
                 kind: vec![Candidate {
@@ -5494,7 +5506,24 @@ impl<'a> StaffFinder<'a> {
             };
             (h.y - end).abs() <= (tolerance + 2.0 * self.play()) * s
         };
-        if !main.iter().any(at_end) {
+        // Of a small chord, a sign can touch the last head on its outer side.
+        let mut complete = false;
+        if t.size < 1.0 && !self.known.old && !self.coarse && !main.iter().any(at_end) {
+            const MIN_OTHER: f32 = 0.9;
+            const MIN_INSIDE: f32 = 0.92;
+            let clear = |h: &Hit| h.score >= MIN_OTHER && white(h) <= 0.05;
+            let last = self.steps.clone().map(at_stem).filter(|h| {
+                let full = self.staff.cover_solid.mean(h.x, h.y, &t.inside) >= MIN_INSIDE && white(h) <= 0.03;
+                (h.y - end).abs() <= 1.2 * s && h.score >= 0.5 && full && !normal(h) && self.has_ledgers(h, t)
+            });
+            let last = last.min_by(|a, b| (a.y - end).abs().total_cmp(&(b.y - end).abs()));
+            if let (true, Some(last)) = (!main.is_empty() && main.iter().all(clear), last) {
+                // A slur that begins below it makes the stem longer.
+                complete = true;
+                main.push(last);
+            }
+        }
+        if !complete && !main.iter().any(at_end) {
             return Vec::new();
         }
         // The sides of hollow heads on top of each other form a stroke as well, but it ends at the last head. In old
@@ -5541,6 +5570,17 @@ impl<'a> StaffFinder<'a> {
             if main.iter().any(|m| (m.step - h.step).abs() == 1 && alike(m)) && !main.iter().any(|m| m.step == h.step) {
                 hits.push(h);
             }
+        }
+        // Two small heads that touch each other are a little less clear.
+        if t.size < 1.0 && !self.known.old && !self.coarse && hits.len() == main.len() {
+            const MIN_FIRST: f32 = 0.9;
+            const MIN_SECOND: f32 = 0.8;
+            let next = main.iter().filter(|m| m.score >= MIN_FIRST);
+            let next = next.flat_map(|m| [m.step - 1, m.step + 1]);
+            let next = next.filter(|k| !main.iter().any(|m| m.step == *k));
+            let second = next.map(|k| self.match_step(t, k, other_x, !up));
+            let second = second.filter(|h| h.score >= MIN_SECOND && white(h) <= 0.03 && self.has_ledgers(h, t));
+            hits.extend(second.max_by(|a, b| a.score.total_cmp(&b.score)));
         }
         // The other head of a second between half notes can be printed wider.
         if !self.known.old
@@ -6783,6 +6823,49 @@ mod tests {
     }
 
     #[test]
+    fn grace_note_above_its_slur_or_beside_a_barline() {
+        let known = Known::default();
+        let mut page = Drawing::staff();
+        page.head(730.0, 1, 1.0);
+        page.stem(730.0, 1, 1.0, page.y(-6));
+        page.head(700.0, -1, 0.55);
+        let top = page.y(-1) - 2.3 * SPACING;
+        let x = page.stem(700.0, -1, 0.55, top);
+        let flag = [(0.0, 0.0), (0.5, 0.8), (0.4, 1.6)].map(|(dx, dy)| (x + dx * SPACING, top + dy * SPACING));
+        page.line(flag[0], flag[1], 4.0);
+        page.line(flag[1], flag[2], 3.0);
+        let below = page.y(-1) + 0.4 * SPACING;
+        page.line((700.0 - 0.3 * SPACING, below), (735.0, below + 6.0), 2.0);
+        let views = page.views();
+        let heads = detect_heads(&views, &known);
+        let tiny = |h: &&NoteHead| h.x < 715.0 && h.size < 1.0;
+        let grace: Vec<&NoteHead> = heads.iter().filter(tiny).collect();
+        assert!(grace.len() == 1 && grace[0].step == -1, "{grace:?}");
+        // With the barline, its rim can look like a half note.
+        let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+        let stem = finder.staff.geometry.from_page(x, 300.0).0;
+        let strokes = [Stem {
+            x: stem,
+            top: grace[0].tip.unwrap().1,
+            bottom: finder.staff.step_y(-1),
+        }];
+        let found = |score: f32| {
+            let mut found: Vec<NoteHead> = heads.iter().filter(|h| !tiny(h)).cloned().collect();
+            found.push(NoteHead {
+                score,
+                size: 1.0,
+                kind: vec![Candidate {
+                    value: HeadKind::Hollow,
+                    p: 1.0,
+                }],
+                ..grace[0].clone()
+            });
+            finder.tiny_graces(&strokes, &found).len()
+        };
+        assert_eq!([0.7, 0.9].map(found), [1, 0]);
+    }
+
+    #[test]
     fn pair_of_tiny_grace_notes() {
         let found = |beam: bool| {
             let mut page = Drawing::staff();
@@ -7128,6 +7211,20 @@ mod tests {
         // Only one head, and a stem that goes on beyond them
         assert!(found(&[-3], -3).is_empty());
         assert!(found(&[-3, -1], -8).is_empty());
+        // One of them has a pore.
+        let mut page = Drawing::staff();
+        page.head(700.0, -3, 1.0);
+        page.worn_head(700.0, -1);
+        page.stem(700.0, -3, 1.0, page.y(6));
+        let views = page.views();
+        let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+        let stem = Stem {
+            x: finder.staff.geometry.from_page(700.0 + 0.55 * SPACING, 300.0).0,
+            top: finder.staff.step_y(6),
+            bottom: finder.staff.step_y(-3),
+        };
+        let steps: Vec<i32> = finder.ragged_third(&stem).iter().map(|h| h.step).collect();
+        assert_eq!(steps, [-3, -1]);
     }
 
     #[test]
@@ -7381,6 +7478,45 @@ mod tests {
         let mut found = notes(&page, 650.0..750.0);
         found.sort_by_key(|n| -n.0);
         assert_eq!(found, [(2, 4, StemDirection::Up), (-1, 4, StemDirection::Down)]);
+    }
+
+    #[test]
+    fn small_note_with_a_long_stem_above_the_head_of_the_main_voice() {
+        let mut page = two_voices();
+        page.head(700.0, -1, 1.0);
+        page.stem(700.0, -1, 1.0, page.y(-8));
+        let (x, size) = (700.0 + 0.1 * SPACING, 0.62);
+        page.head(x, 2, size);
+        let stem = page.stem(x, 2, size, page.y(8));
+        page.line((stem, page.y(2)), (stem, page.y(-1)), 3.0);
+        let mut steps: Vec<i32> = notes(&page, 650.0..750.0).iter().map(|n| n.0).collect();
+        steps.sort();
+        assert_eq!(steps, [-1, 2]);
+    }
+
+    #[test]
+    fn sign_that_touches_the_last_head_of_a_small_chord() {
+        let mut page = two_voices();
+        for step in [3, -2] {
+            page.head(700.0, step, CUE_SIZE);
+        }
+        let (x, y) = (page.stem(700.0, -2, CUE_SIZE, page.y(9)), page.y(-2));
+        // A slur begins below it.
+        page.line((x, y), (x, y + 0.8 * SPACING), 3.0);
+        let left = 700.0 - 0.55 * SPACING;
+        page.line((left, y - 0.6 * SPACING), (left, y + 0.6 * SPACING), 3.0);
+        let steps: Vec<i32> = notes(&page, 680.0..750.0).iter().map(|n| n.0).collect();
+        assert_eq!(steps, [3, -2]);
+    }
+
+    #[test]
+    fn small_second_whose_heads_touch() {
+        let mut page = two_voices();
+        page.head(700.0, -7, CUE_SIZE);
+        let x = page.stem(700.0, -7, CUE_SIZE, page.y(-13));
+        page.head(x - 0.7 * CUE_SIZE * SPACING, -6, 0.65);
+        let steps: Vec<i32> = notes(&page, 650.0..750.0).iter().map(|n| n.0).collect();
+        assert_eq!(steps, [-6, -7]);
     }
 
     #[test]

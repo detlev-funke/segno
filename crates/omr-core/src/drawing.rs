@@ -74,6 +74,22 @@ impl Drawing {
         self.oval(x, step, 1.0, 0.62);
     }
 
+    /// Black head with a white pore, as in a copy of a copy
+    pub fn worn_head(&mut self, x: f32, step: i32) {
+        self.oval(x, step, 1.0, 0.15);
+    }
+
+    /// Shape like `symbol` in gray
+    pub fn pale_symbol(&mut self, shape: (f32, &[&str]), x: f32, step: i32, size: f32, gray: u8) {
+        let before = self.0.clone();
+        self.symbol(shape, x, step, size);
+        for (new, old) in self.0.pixels_mut().zip(before.pixels()) {
+            if new != old {
+                *new = Luma([gray]);
+            }
+        }
+    }
+
     fn oval(&mut self, x: f32, step: i32, size: f32, hole: f32) {
         self.tilted((x, self.y(step)), size, hole);
         let beyond = (6..=step.abs()).filter(|k| k % 2 == 0);

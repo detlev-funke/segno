@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.5
+
+- **Notes:** in copies of copies, a chord of which one head is pale. Small chords whose last head touches a sign, small seconds whose
+  heads touch, and small notes with a long stem right above the head of the main voice.
+- **Grace notes:** also right above their slur, and beside a barline that made them look like a half note.
+- **Rests:** pale places above or below the staff are no longer taken for small rests.
+
 ## 0.8.4
 
 - **Notes:** small notes that stand between the stems of two voices, or right above the head of the main voice, and a head on a pale

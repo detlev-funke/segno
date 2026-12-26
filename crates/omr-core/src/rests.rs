@@ -109,6 +109,8 @@ fn find_alike(
     const MIN_EXACT_SMALL: f32 = 0.8;
     /// Share of ink in its box compared with that of the usual one: 1.05 at least, pale false ones reach 0.82.
     const MIN_INK_SMALL: f32 = 0.9;
+    /// Everything resembles a rest a little where there is only paper.
+    const MIN_INK: f32 = 0.4;
     /// The same up to a quarter of a spacing above or below them
     const MIN_NEAR_SMALL: f32 = 0.5;
     const SMALL: [f32; 6] = [0.55, 0.6, 0.65, 0.7, 0.75, 0.8];
@@ -177,7 +179,7 @@ fn find_alike(
             };
             let outside = outside.flat_map(|step| reduced.find(staff, step, from, MIN_NEAR_SMALL, &bars(i)));
             let outside = outside.filter_map(|m| match m.score {
-                MIN_DOUBTFUL_SMALL.. => Some(m),
+                MIN_DOUBTFUL_SMALL.. => Some(m).filter(|m| ink(staff, m) >= MIN_INK * usual_ink),
                 _ if symbol == 3 => {
                     exact(&m).filter(|m| ink(staff, m) >= MIN_INK_SMALL * usual_ink && has_margin(staff, m))
                 }
@@ -910,6 +912,21 @@ mod tests {
         for low in [0.0, 0.1, 0.2, 0.25, 0.3, 0.4] {
             assert_eq!(found(low), [(8, true)], "{low}");
         }
+    }
+
+    #[test]
+    fn pale_places_are_no_small_rests() {
+        let (origin, rows) = glyphs::REST_EIGHTH;
+        let found = |gray: u8| {
+            let mut page = Drawing::staff();
+            // As thick as in most prints
+            for dx in [0.0, 1.0, 2.0] {
+                page.symbol((origin, &rows), 300.0 + dx, 0, 1.0);
+                page.pale_symbol((origin, &rows), 700.0 + dx, -7, 0.7, gray);
+            }
+            detect_rests(&page.views(), &[], false).len()
+        };
+        assert_eq!([0, 200].map(found), [2, 1]);
     }
 
     #[test]
