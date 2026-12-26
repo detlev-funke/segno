@@ -14,7 +14,7 @@ use crate::chords::{ChordSymbol, detect_chords};
 use crate::corrections::{self, Change, Corrections, StaffFrame, Titles};
 use crate::cross_staff::cross_staves;
 use crate::curves::{Curve, CurveKind, OpenCurve, detect_curves};
-use crate::directions::{Direction, detect_directions, without_terms};
+use crate::directions::{Direction, detect_directions, without_marks, without_terms};
 use crate::durations::{detect_durations, dots_of_rests, join_beams};
 use crate::dynamics::{Dynamic, detect_dynamics, detect_inside, is_flag, settle_doubtful};
 use crate::endings::Ending;
@@ -682,6 +682,7 @@ impl Recognizer {
             .get_or_insert_with(|| detect_directions(&self.level, views, &page, cache.paper.take()));
         page.directions = directions.clone();
         without_terms(&mut page.lyrics, directions, &page.staves);
+        without_marks(&mut page.chords, directions);
         let digits = cache
             .digits
             .get_or_insert_with(|| detect_digits(&self.level, printed_views, &page));
@@ -869,7 +870,6 @@ mod tests {
         assert_eq!(read(page.image()), (false, printed.clone()));
         assert_eq!(read(&page.worn()), (true, printed));
     }
-}
 
     /// Spoken notes, whose x has serifs that nearly close the gaps between its arms
     #[test]
@@ -904,3 +904,4 @@ mod tests {
         assert_eq!(read(page.image()), (false, vec![5; xs.len()]));
         assert_eq!(read(&page.worn()), (true, vec![5; xs.len()]));
     }
+}

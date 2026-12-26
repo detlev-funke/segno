@@ -2,6 +2,7 @@
 //! is compared with the usual terms. Other words are left out, because a wrong one is worse than a missing one.
 
 use crate::barlines::{Barline, measure_index};
+use crate::chords::ChordSymbol;
 use crate::letters::{Fits, Font, Hit, Letter, Texts, fonts, printed, read, read_as};
 use crate::lyrics::Syllable;
 use crate::margin::{Blob, INK, Margin, Margins};
@@ -814,6 +815,12 @@ pub(crate) fn without_terms(lyrics: &mut Vec<Syllable>, directions: &[Direction]
     lyrics.retain(|l| !stray.next().unwrap_or(false) || !directions.iter().any(|d| d.contains(l.x, l.y)));
 }
 
+/// Removes chord symbols that are the letter of a rehearsal mark.
+pub(crate) fn without_marks(chords: &mut Vec<ChordSymbol>, directions: &[Direction]) {
+    let mark = |c: &ChordSymbol| directions.iter().any(|d| d.framed && d.contains(c.x, c.y));
+    chords.retain(|c| c.added || c.on.is_some() || !mark(c));
+}
+
 /// Does the ink at this place belong to something else? `lyrics`: those that are certain
 fn is_known(page: &Page, lyrics: &[&Syllable], x: f32, y: f32) -> bool {
     let within = |u: f32, v: f32, w: f32, h: f32| (x - u).abs() < w && (y - v).abs() < h;
@@ -1444,6 +1451,39 @@ mod tests {
             all.len()
         };
         assert_eq!((left(6), left(1)), (6, 3));
+    }
+
+    #[test]
+    fn letters_of_rehearsal_marks_are_no_chords() {
+        let mark = |framed: bool| Direction {
+            staff: 0,
+            text: "A".to_string(),
+            framed,
+            x: 100.0,
+            y: 50.0,
+            half_width: 20.0,
+            half_height: 20.0,
+            score: 1.0,
+            manual: false,
+        };
+        let chord = |x: f32, added: bool| ChordSymbol {
+            staff: 0,
+            text: "A".to_string(),
+            left: x - 5.0,
+            x,
+            y: 52.0,
+            half_width: 5.0,
+            half_height: 8.0,
+            score: 1.0,
+            on: None,
+            added,
+        };
+        let left = |framed: bool, added: bool| {
+            let mut chords = vec![chord(101.0, added), chord(160.0, false)];
+            without_marks(&mut chords, &[mark(framed)]);
+            chords.len()
+        };
+        assert_eq!((left(true, false), left(false, false), left(true, true)), (1, 2, 2));
     }
 
     #[test]

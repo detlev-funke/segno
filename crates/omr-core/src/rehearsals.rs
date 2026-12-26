@@ -1,4 +1,4 @@
-//! Rehearsal marks: a number or a single letter in a frame, above the beginning of a measure.
+//! Rehearsal marks: a number or a single letter in a frame or a circle, above the beginning of a measure.
 
 use crate::letters::{chord_fonts, fonts};
 use crate::margin::{Blob, INK, Margin};
@@ -27,7 +27,7 @@ pub(crate) fn signs() -> Signs {
 
 /// All marks on this paper. `signs` are made when they are needed first.
 pub(crate) fn rehearsals<'a>(m: &Margin, blobs: &[Blob], signs: impl Fn() -> &'a Signs) -> Vec<Rehearsal> {
-    let frames = blobs.iter().filter(|b| is_frame(m, b));
+    let frames = blobs.iter().filter(|b| is_frame(m, b) || is_circle(m, b));
     frames.filter_map(|f| rehearsal(m, blobs, f, signs())).collect()
 }
 
@@ -63,9 +63,36 @@ fn is_frame(m: &Margin, b: &Blob) -> bool {
         && [(0, 0), (1, 0), (0, 1), (1, 1)].iter().all(|&(x, y)| corner(x, y))
 }
 
+/// One round line around white paper
+fn is_circle(m: &Margin, b: &Blob) -> bool {
+    /// Diameter in staff spacings: larger than whole notes and letters
+    const SIZE: std::ops::Range<f32> = 2.4..5.0;
+    const RAYS: usize = 72;
+    const MIN_LINE: f32 = 0.95;
+    /// Where the line is, and the white ring between it and the letter, compared with the radius
+    const RIM: std::ops::Range<usize> = 84..101;
+    const WHITE: std::ops::Range<usize> = 76..82;
+    let s = m.spacing;
+    let round = (0.85..1.18).contains(&(b.width() / b.height()));
+    if !round || !SIZE.contains(&(b.width() / s)) || !SIZE.contains(&(b.height() / s)) {
+        return false;
+    }
+    let (x, y) = ((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0);
+    let on = |k: usize, r: usize| {
+        let (sin, cos) = (k as f32 / RAYS as f32 * std::f32::consts::TAU).sin_cos();
+        let r = r as f32 / 200.0;
+        m.at((x + r * b.width() * cos) as i32, (y + r * b.height() * sin) as i32) >= INK
+    };
+    let dark = (0..RAYS).filter(|&k| RIM.clone().any(|r| on(k, r))).count();
+    let white = (0..RAYS).filter(|&k| !WHITE.clone().any(|r| on(k, r))).count();
+    dark.min(white) as f32 >= MIN_LINE * RAYS as f32
+}
+
 fn rehearsal(m: &Margin, blobs: &[Blob], frame: &Blob, signs: &Signs) -> Option<Rehearsal> {
     /// So similar are the signs to those of a font.
     const SIMILAR: f32 = 0.7;
+    /// The same for the digits of a number, which are no letters
+    const SIMILAR_DIGIT: f32 = 0.6;
     const MAX_DIGITS: usize = 3;
     /// Smaller specks are dirt.
     const DIRT: f32 = 0.15;
@@ -77,22 +104,26 @@ fn rehearsal(m: &Margin, blobs: &[Blob], frame: &Blob, signs: &Signs) -> Option<
         let within = b.x0 > frame.x0 && b.x1 < frame.x1 && b.y0 > frame.y0 && b.y1 < frame.y1 && size > DIRT * s;
         within && !of_line(frame.x0, frame.x1, b.x0, b.x1) && !of_line(frame.y0, frame.y1, b.y0, b.y1)
     };
-    let mut inside: Vec<&Blob> = blobs.iter().filter(is_inside).collect();
+    let of_all = format!("{DIGITS}{LETTERS}");
+    // A wide letter is one sign.
+    let whole = |b: &Blob| signs.read(m, b, &of_all, SIMILAR).is_some();
+    let parts = |b: &Blob| if whole(b) { vec![*b] } else { digits(m, b) };
+    let mut inside: Vec<Blob> = blobs.iter().filter(is_inside).flat_map(parts).collect();
     inside.sort_by_key(|b| b.x0);
     let first = inside.first()?;
-    let level = |b: &&Blob| {
+    let level = |b: &Blob| {
         let (top, bottom) = (b.y0 as f32 - first.y0 as f32, b.y1 as f32 - first.y1 as f32);
         top.abs().max(bottom.abs()) < 0.2 * first.height()
     };
     if inside.len() > MAX_DIGITS || !inside.iter().all(level) || first.height() < 0.35 * frame.height() {
         return None;
     }
-    let of = if inside.len() == 1 {
-        format!("{DIGITS}{LETTERS}")
+    let (of, similar) = if inside.len() == 1 {
+        (of_all.as_str(), SIMILAR)
     } else {
-        DIGITS.into()
+        (DIGITS, SIMILAR_DIGIT)
     };
-    let read: Option<Vec<(char, f32)>> = inside.iter().map(|b| signs.read(m, b, &of, SIMILAR)).collect();
+    let read: Option<Vec<(char, f32)>> = inside.iter().map(|b| signs.read(m, b, of, similar)).collect();
     let mut read = read?;
     // A bold B without serifs differs from an 8 mainly in its straight left edge.
     if let [(sign @ '8', _)] = &mut read[..] {
@@ -104,6 +135,25 @@ fn rehearsal(m: &Margin, blobs: &[Blob], frame: &Blob, signs: &Signs) -> Option<
         all: *frame,
         score: read.iter().map(|r| r.1).fold(1.0, f32::min),
     })
+}
+
+/// Bold digits can touch each other. Two of them are wider than any single one and part where there is the least ink.
+fn digits(m: &Margin, b: &Blob) -> Vec<Blob> {
+    /// Width of two digits compared with their height
+    const WIDE: std::ops::Range<f32> = 1.05..1.9;
+    if !WIDE.contains(&(b.width() / b.height())) {
+        return vec![*b];
+    }
+    let ink = |x: usize| (b.y0..b.y1).map(|y| m.at(x as i32, y as i32)).sum::<f32>();
+    let third = (b.x1 - b.x0) / 3;
+    let gap = (b.x0 + third..b.x1 - third).min_by(|&a, &c| ink(a).total_cmp(&ink(c)));
+    let Some(gap) = gap else { return vec![*b] };
+    let part = |x0: usize, x1: usize| {
+        let dark = |y: &usize| (x0..x1).any(|x| m.at(x as i32, *y as i32) >= INK);
+        let (y0, y1) = ((b.y0..b.y1).find(dark)?, (b.y0..b.y1).rev().find(dark)? + 1);
+        Some(Blob { x0, x1, y0, y1 })
+    };
+    [part(b.x0, gap), part(gap, b.x1)].into_iter().flatten().collect()
 }
 
 /// Is the left edge of a sign straight from top to bottom?
@@ -185,6 +235,47 @@ mod tests {
             let found = all.iter().flat_map(|f| read(&print_with(f, sign, [true; 4])));
             let found: Vec<String> = found.collect();
             assert!(found.len() > 4 && found.iter().all(|t| t == sign), "{sign}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn reads_letters_in_a_circle() {
+        let circle = |letter: &str, part: f32| {
+            let mut m = print(0, letter, [false; 4]);
+            let b = m.blobs()[0];
+            let (x, y) = ((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0);
+            for k in 0..(720.0 * part) as usize {
+                let (sin, cos) = (k as f32 / 720.0 * std::f32::consts::TAU).sin_cos();
+                for r in [19.0, 20.0] {
+                    m.ink[(y + r * sin) as usize * m.width + (x + r * cos) as usize] = 1.0;
+                }
+            }
+            read(&m)
+        };
+        assert_eq!(circle("A", 1.0), ["A"]);
+        assert_eq!(circle("K", 1.0), ["K"]);
+        assert!(circle("A", 0.8).is_empty());
+    }
+
+    #[test]
+    fn digits_in_a_frame_can_touch_each_other() {
+        for text in ["28", "42"] {
+            let mut m = print(0, text, [true; 4]);
+            let mut inside = m.blobs();
+            inside.sort_by_key(|b| b.x0);
+            let (a, b) = (inside[1], inside[2]);
+            // A bridge in the middle of their height
+            for y in (a.y0 + a.y1) / 2..(a.y0 + a.y1) / 2 + 2 {
+                let row = |x: &usize| m.ink[y * m.width + x] >= INK;
+                let (x0, x1) = ((a.x0..a.x1).rev().find(row).unwrap(), (b.x0..b.x1).find(row).unwrap());
+                (x0..x1).for_each(|x| m.ink[y * m.width + x] = 1.0);
+            }
+            assert_eq!(m.blobs().len(), 2);
+            assert_eq!(read(&m), [text]);
+        }
+        // A wide letter is still one.
+        for letter in ["W", "M"] {
+            assert_eq!(read(&print(0, letter, [true; 4])), [letter]);
         }
     }
 
