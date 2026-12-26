@@ -24,7 +24,8 @@ use crate::graces::mark_graces;
 use crate::hairpins::{Hairpin, assign_hairpins, detect_hairpins};
 use crate::heads::{
     HeadKind, Known, NoteHead, StemDirection, add_written_signs, heads_on_staff, is_open, merge_heads, move_to_heads,
-    without_sign_stems, without_written_heads, without_written_lyrics, without_written_meter, without_written_stems,
+    without_chords, without_sign_stems, without_written_heads, without_written_lyrics, without_written_meter,
+    without_written_stems,
 };
 use crate::jumps::Jump;
 use crate::key_changes::{KeyChange, detect_key_changes, key_at, take_signs};
@@ -482,6 +483,7 @@ impl Recognizer {
         let far = |r: &Rest| views[r.staff].written && r.step.abs() >= 8 && !r.manual;
         known.rests.retain(|r| !far(r));
         without_written_heads(views, &mut signs, &heads);
+        without_chords(&mut signs, &heads);
         move_to_heads(views, &mut signs, &heads);
         if !old {
             complete_at_graces(views, &mut signs, &heads);

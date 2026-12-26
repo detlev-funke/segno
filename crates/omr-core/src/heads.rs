@@ -481,10 +481,40 @@ pub(crate) fn heads_on_staff(staves: &[CleanStaff], i: usize, known: &Known) -> 
         let mut letters = known.dynamics.iter().filter(|d| d.contains(h.x, h.y));
         letters.any(|d| !beats(h, d))
     };
-    let keep: Vec<bool> = found.iter().map(|h| !on_sign(h) && !on_letter(h)).collect();
+    let chords: Vec<&Accidental> = known.accidentals.iter().filter(|a| is_chord(a, &found)).collect();
+    let in_chord = |h: &NoteHead| chords.iter().any(|a| a.contains(h.x, h.y));
+    let free = |h: &NoteHead| in_chord(h) || !on_sign(h);
+    let keep: Vec<bool> = found.iter().map(|h| free(h) && !on_letter(h)).collect();
     let mut keep = keep.into_iter();
     found.retain(|_| keep.next() == Some(true));
     found
+}
+/// Small heads on a stem, or one with its flag, look a bit like a sharp, but fit much better.
+fn is_chord(sign: &Accidental, heads: &[NoteHead]) -> bool {
+    const MIN_SCORE: f32 = 0.75;
+    const CLEARER: f32 = 0.3;
+    /// The same for a single head
+    const MIN_SINGLE: f32 = 0.9;
+    const MAX_DOUBTFUL: f32 = 0.45;
+    let min = MIN_SCORE.max(sign.score + CLEARER);
+    let inside = |h: &&NoteHead| {
+        let own = h.staff == sign.staff && sign.contains(h.x, h.y);
+        own && h.kind[0].value == HeadKind::Filled && h.score >= min
+    };
+    // The strokes of a sharp end inside it.
+    let beyond = |h: &&NoteHead| {
+        let end = h.stem_end.map_or(sign.y, |e| e.1);
+        end < sign.y - 1.2 * sign.above || end > sign.y + 1.2 * sign.below
+    };
+    let inside: Vec<&NoteHead> = heads.iter().filter(inside).filter(beyond).collect();
+    let chord = |a: &NoteHead, b: &NoteHead| a.tip == b.tip && a.stem == b.stem && a.step > b.step + 1;
+    let single = sign.score < MAX_DOUBTFUL && inside.iter().any(|h| h.score >= MIN_SINGLE);
+    !sign.manual && (single || inside.iter().any(|a| inside.iter().any(|b| chord(a, b))))
+}
+
+/// Removes the signs that are small notes, see [`is_chord`].
+pub(crate) fn without_chords(signs: &mut Vec<Accidental>, heads: &[NoteHead]) {
+    signs.retain(|a| !is_chord(a, heads));
 }
 
 /// Notes with a clear x as head that a page has to have.
@@ -5896,6 +5926,60 @@ mod tests {
         page.stem(706.0, 4, 1.0, page.y(-3));
         let (up, down) = (StemDirection::Up, StemDirection::Down);
         assert_eq!(notes(&page, 650.0..750.0), [(11, 4, up), (6, 4, up), (4, 2, down)]);
+    }
+
+    /// Three large quarter notes above a voice in small ones
+    fn two_voices() -> Drawing {
+        let mut page = Drawing::staff();
+        for (k, step) in [2, 3, 1].into_iter().enumerate() {
+            let x = 200.0 + 80.0 * k as f32;
+            page.head(x, step, 1.0);
+            page.stem(x, step, 1.0, page.y(step + 7));
+            page.head(x, -4, CUE_SIZE);
+            page.stem(x, -4, CUE_SIZE, page.y(-9));
+        }
+        page
+    }
+
+    fn sharp((x, y): (f32, f32), score: f32) -> Accidental {
+        Accidental {
+            staff: 0,
+            step: -4,
+            kind: AccidentalKind::Sharp,
+            x,
+            y,
+            half_width: 0.5 * SPACING,
+            above: 1.4 * SPACING,
+            below: 1.4 * SPACING,
+            view: [0.0; 4],
+            score,
+            manual: false,
+        }
+    }
+
+    #[test]
+    fn small_chord_that_resembles_a_sharp() {
+        let mut page = two_voices();
+        for step in [-3, -5] {
+            page.head(700.0, step, CUE_SIZE);
+        }
+        page.stem(700.0, -3, CUE_SIZE, page.y(-11));
+        let steps = |score: f32| {
+            let (x, y) = (700.0, page.y(-4));
+            let known = Known {
+                accidentals: vec![sharp((x, y), score)],
+                ..Known::default()
+            };
+            let mut signs = known.accidentals.clone();
+            let heads = detect_heads(&page.views(), &known);
+            without_chords(&mut signs, &heads);
+            let mut steps: Vec<i32> = heads.iter().filter(|h| h.x > 650.0).map(|h| h.step).collect();
+            steps.sort();
+            (steps, signs.len())
+        };
+        assert_eq!(steps(0.4), (vec![-5, -3], 0));
+        // A clear sign
+        assert_eq!(steps(0.8), (vec![], 1));
     }
 
     /// The heads of an old print
