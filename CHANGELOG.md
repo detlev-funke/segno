@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.1
+
+- **Notes:** repeated chords are no longer taken for rests, and chords right behind several accidentals, half notes with a short stem
+  beside a black note, whole notes with torn rims, heads with broken stems and pairs of tiny grace notes are found.
+- **Signs:** double sharps and double flats, stairs of accidentals before a chord, the low sharps of tiny notes, "fp", rehearsal
+  letters in circles, and more dots and rests in small staves. A clef or barline that is hard to read is compared with the other staves.
+- **Triplets:** the beat on which the beams begin decides between possible triplets.
+- **Slurs:** more thin ties between ledger lines.
+- **Lyrics:** the text of a second song on the page is read in its own font.
+
 ## 0.7.0
 
 - **Photos:** the pages are found, cut out of the full photo and straightened, and a photo of a double page becomes two pages.

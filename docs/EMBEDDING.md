@@ -11,7 +11,7 @@ Each [release](https://github.com/detlev-funke/segno/releases) has the library i
 - **For npm:** install the package from the address of the release.
 
 ```bash
-npm install https://github.com/detlev-funke/segno/releases/download/v0.7.0/segno-0.7.0.tgz
+npm install https://github.com/detlev-funke/segno/releases/download/v0.7.1/segno-0.7.1.tgz
 ```
 
 `https://detlev-funke.github.io/segno/segno.js` works from other websites, too, and is good for a first try. It always is the

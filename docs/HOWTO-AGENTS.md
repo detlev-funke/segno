@@ -23,12 +23,12 @@ With npm, from the address of a [release](https://github.com/detlev-funke/segno/
 **not** run `npm install segno`. If a package of that name ever appears there, it is somebody else's.
 
 ```bash
-npm install https://github.com/detlev-funke/segno/releases/download/v0.7.0/segno-0.7.0.tgz
+npm install https://github.com/detlev-funke/segno/releases/download/v0.7.1/segno-0.7.1.tgz
 ```
 
 `https://api.github.com/repos/detlev-funke/segno/releases/latest` names the newest version in `tag_name`.
 
-Without npm, unpack `segno-web-v0.7.0.zip` of the same release into a folder of the website, such as `/segno/`, and import
+Without npm, unpack `segno-web-v0.7.1.zip` of the same release into a folder of the website, such as `/segno/`, and import
 `/segno/segno.js` instead of `segno`. Keep all files together, because `segno.js` loads the others when it needs them.
 
 ## 1. A dialog that gives back checked notes
@@ -116,7 +116,7 @@ one of these instead.
 **Command line program**, with a current stable [Rust](https://rustup.rs):
 
 ```bash
-cargo install --locked --git https://github.com/detlev-funke/segno --tag v0.7.0 omr-cli
+cargo install --locked --git https://github.com/detlev-funke/segno --tag v0.7.1 omr-cli
 ```
 
 ```bash
