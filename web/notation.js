@@ -261,14 +261,11 @@ export function notation(page, { inPlace = false, tint } = {}) {
     const content = d.text.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
     text('directions', d.x - d.w, d.y + d.h - below * size, size, content, `textLength="${(2 * d.w).toFixed(1)}" lengthAdjust="spacingAndGlyphs" font-style="italic"`);
   }
-  // Lines around the staves lie on the printed ones, whose box reaches from the capitals to the letters below the line.
+  // Lines around the staves lie on the printed ones, whose box reaches from the baseline to the top of the capitals.
   for (const t of page.texts) {
     own = t;
-    const up = /[A-ZÄÖÜbdfhklßt0-9(©]/.test(t.text) ? 0.68 : 0.46;
-    const down = /[gjpqyQ,;()]/.test(t.text) ? 0.21 : 0.01;
-    const size = (2 * t.h) / (up + down);
     const content = t.text.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
-    text('texts', t.x - t.w, t.y + t.h - down * size, size, content, `textLength="${(2 * t.w).toFixed(1)}" lengthAdjust="spacingAndGlyphs"`);
+    text('texts', t.x - t.w, t.y + t.h, (2 * t.h) / 0.66, content, `textLength="${(2 * t.w).toFixed(1)}" lengthAdjust="spacingAndGlyphs"`);
   }
   for (const a of page.articulations) {
     own = a;

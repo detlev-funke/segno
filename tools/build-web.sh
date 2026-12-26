@@ -19,7 +19,7 @@ cp target/wasm32-unknown-unknown/web/omr_{wasm,pdf}.wasm dist/
 mkdir dist/verovio
 cp tools/testdata/node_modules/verovio/dist/verovio{,-module}.mjs dist/verovio/
 # Listed one by one: only these generated pages may be published.
-for page in melody rhythm lyrics chords piano ledger trio slurs graces marks fingers ornaments sonata duet-1 duet-2; do
+for page in melody rhythm lyrics songsheet chords piano ledger trio slurs graces marks fingers ornaments sonata duet-1 duet-2; do
   cp "testdata/fixtures/$page.png" dist/examples/
 done
 cargo run --release -q -p omr-testkit --example distort -- rhythm photo dist/examples/rhythm-photo.jpg

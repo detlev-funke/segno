@@ -6,6 +6,7 @@ const EXAMPLES = [
   ['melody.png', 'Melody'],
   ['rhythm.png', 'Rhythms with rests'],
   ['lyrics.png', 'Song with lyrics'],
+  ['songsheet.png', 'Song sheet with title and verses'],
   ['chords.png', 'Song with chord symbols'],
   ['piano.png', 'Piano with chords'],
   ['ledger.png', 'Many ledger lines'],
