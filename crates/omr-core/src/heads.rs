@@ -1163,6 +1163,7 @@ impl<'a> StaffFinder<'a> {
             found.retain(|h| !self.is_letter_o(h, &all));
         }
         if !known.old && !self.coarse {
+            self.complete_stacks(&mut found);
             let measure = |x: f32| self.bars.iter().filter(|b| b.u0 < x).count();
             let mut lost: Vec<NoteHead> = stems.iter().filter_map(|m| self.palest_half(m)).collect();
             lost.retain(|h| {
@@ -3096,6 +3097,37 @@ impl<'a> StaffFinder<'a> {
                 });
                 let best = rated.max_by(|a, b| a.score.total_cmp(&b.score));
                 if let Some(hit) = best.filter(|hit| self.has_ledgers(hit, &self.wide)) {
+                    let head = self.note(&hit, &self.whole, None);
+                    next.push(head.clone());
+                    found.push(head);
+                }
+            }
+        }
+    }
+
+    /// Adds the whole notes a third or a fourth above or below others, whose sides look like the stem of one another. Heads
+    /// of the usual size in good print are compared with their shape as well, so that no text is taken for a note.
+    fn complete_stacks(&self, found: &mut Vec<NoteHead>) {
+        const MIN_CLOSED: f32 = 0.95;
+        const MIN_SCORE: f32 = 0.7;
+        const MIN_WHITE: f32 = 0.6;
+        let whole = |h: &&NoteHead| h.kind[0].value != HeadKind::Filled && h.stem.is_none() && h.size == 1.0;
+        let mut next: Vec<NoteHead> = found.iter().filter(whole).cloned().collect();
+        while let Some(h) = next.pop() {
+            for step in [-3, -2, 2, 3].map(|d| h.step + d) {
+                let taken = |o: &NoteHead| (o.view.0 - h.view.0).abs() < self.s && (o.step - step).abs() < 2;
+                if !self.steps.contains(&step) || found.iter().any(taken) {
+                    continue;
+                }
+                let y = self.staff.step_y(step);
+                let rated = (-6..=6).filter_map(|d| {
+                    let x = h.view.0 + 0.05 * d as f32 * self.s;
+                    let hit = self.match_step(&self.normal, step, x, true);
+                    let clear = hit.score >= MIN_SCORE && self.white(&hit, &self.normal) >= MIN_WHITE;
+                    (clear && self.ring(x, y).0 >= MIN_CLOSED).then_some(hit)
+                });
+                let best = rated.max_by(|a, b| a.score.total_cmp(&b.score));
+                if let Some(hit) = best.filter(|hit| self.has_ledgers(hit, &self.whole)) {
                     let head = self.note(&hit, &self.whole, None);
                     next.push(head.clone());
                     found.push(head);
@@ -5983,6 +6015,20 @@ mod tests {
             let x = 250.0 + 80.0 * k as f32;
             page.head(x, step, CUE_SIZE);
             page.stem(x, step, CUE_SIZE, 140.0);
+        }
+    }
+
+    #[test]
+    fn whole_notes_on_top_of_each_other() {
+        // Those between two lines are too open to be found alone.
+        for steps in [&[1][..], &[-3, 0], &[-2, 1, 3]] {
+            let mut page = Drawing::staff();
+            steps.iter().for_each(|&step| page.open_whole(800.0, step));
+            let found = detect_heads(&page.views(), &Known::default());
+            let mut found: Vec<_> = found.iter().map(|h| (h.step, h.kind[0].value)).collect();
+            found.sort_by_key(|h| h.0);
+            let printed: Vec<_> = steps.iter().map(|&step| (step, HeadKind::Whole)).collect();
+            assert_eq!(found, if steps.len() > 1 { printed } else { Vec::new() });
         }
     }
 
