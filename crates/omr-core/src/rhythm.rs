@@ -554,7 +554,7 @@ pub fn check_rhythm(
             Some(n) if brief_voice(&m.events, n, &staves[m.check.staff]).is_some() => Fit::Partial,
             Some(n)
                 if let Some(chosen) =
-                    choose_triplets_by(&m.events, |e| brief_voice(e, n, &staves[m.check.staff]).is_some()) =>
+                    choose_triplets_by(&m.events, |e| brief_voice(e, n, &staves[m.check.staff]).is_some(), None) =>
             {
                 mark_triplets(&m.events, &chosen, heads, rests);
                 Fit::Partial
@@ -1159,11 +1159,15 @@ fn with_triplets(events: &[Event], chosen: &[(usize, u32)]) -> Vec<Event> {
 
 /// Events that become triplets, and the normal duration of each, if the measure adds up only then.
 fn choose_triplets(events: &[Event], length: u32) -> Option<Vec<(usize, u32)>> {
-    choose_triplets_by(events, |e| fits(e, length))
+    choose_triplets_by(events, |e| fits(e, length), Some(length))
 }
 
-/// `explained`: does the measure add up with these events?
-fn choose_triplets_by(events: &[Event], explained: impl Fn(&[Event]) -> bool) -> Option<Vec<(usize, u32)>> {
+/// `explained`: does the measure add up with these events? `length`: of a measure that can be a single voice
+fn choose_triplets_by(
+    events: &[Event],
+    explained: impl Fn(&[Event]) -> bool,
+    length: Option<u32>,
+) -> Option<Vec<(usize, u32)>> {
     const MAX_GROUPS: usize = 6;
     let groups = triplet_groups(events);
     if groups.is_empty() || groups.len() > MAX_GROUPS {
@@ -1186,9 +1190,36 @@ fn choose_triplets_by(events: &[Event], explained: impl Fn(&[Event]) -> bool) ->
     let set = match found.as_slice() {
         &[set] => set,
         found if printed > 0 => *found.iter().find(|&&set| set == printed)?,
-        _ => return None,
+        found => {
+            let on_beat = |set: &&u32| {
+                let events = with_triplets(events, &chosen(**set).collect::<Vec<_>>());
+                length == Some(events.iter().map(|e| e.duration).sum()) && beams_are_on_beat(&events)
+            };
+            let mut regular = found.iter().filter(on_beat);
+            match (regular.next(), regular.next()) {
+                (Some(&set), None) => set,
+                _ => return None,
+            }
+        }
     };
     Some(chosen(set).collect())
+}
+
+/// Does every beam of a single voice begin on an eighth, or after a short rest that does?
+fn beams_are_on_beat(events: &[Event]) -> bool {
+    const BEAT: u32 = WHOLE / 8;
+    let mut start: u32 = 0;
+    let mut before: Option<(u32, &Event)> = None;
+    for e in events {
+        let begins = e.joined && before.is_none_or(|(_, b)| !b.joined);
+        let after_rest = before.is_some_and(|(at, b)| b.rest.is_some() && at.is_multiple_of(BEAT));
+        if begins && !start.is_multiple_of(BEAT) && !after_rest {
+            return false;
+        }
+        before = Some((start, e));
+        start += e.duration;
+    }
+    true
 }
 
 /// Makes groups of notes triplets if the measure adds up only then.
@@ -2123,6 +2154,39 @@ mod tests {
             ..event(Some(StemDirection::Down), value, 0)
         };
         values.iter().enumerate().map(note).collect()
+    }
+
+    #[test]
+    fn triplets_begin_on_the_beat() {
+        // Four of the five groups of three are triplets, the last one comes after a rest.
+        let up = Some(StemDirection::Up);
+        let beam = |values: &[u32]| -> Vec<Event> {
+            let last = values.len() - 1;
+            let note = |(i, &value): (usize, &u32)| Event {
+                joined: i < last,
+                heads: vec![0],
+                ..event(up, value, 0)
+            };
+            values.iter().enumerate().map(note).collect()
+        };
+        let rest = Event {
+            rest: Some(0),
+            ..event(None, 16, 0)
+        };
+        let mut events: Vec<Event> = (0..4).flat_map(|_| beam(&[16, 16, 16])).collect();
+        events.extend(beam(&[16, 16, 8]));
+        events.push(rest);
+        events.extend(beam(&[16, 16, 16]));
+        let chosen = choose_triplets(&events, WHOLE).unwrap();
+        assert_eq!(
+            chosen.iter().map(|c| c.0).collect::<Vec<_>>(),
+            (0..12).collect::<Vec<_>>()
+        );
+        // Either of two groups could be the triplet.
+        let mut events = beam(&[16, 16, 16]);
+        events.extend(beam(&[16, 16, 16]));
+        events.extend(beam(&[8, 8]));
+        assert!(choose_triplets(&events, 9 * WHOLE / 16).is_none());
     }
 
     #[test]
