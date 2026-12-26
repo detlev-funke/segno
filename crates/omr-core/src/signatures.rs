@@ -165,16 +165,7 @@ pub fn detect_clef_changes(
         let best = own.max_by(|a, b| a.score.total_cmp(&b.score))?;
         // Clef changes are smaller.
         const SIZES: [f32; 6] = [0.66, 0.71, 0.76, 0.81, 0.86, 0.92];
-        let staff = &staves[best.staff];
-        let view = |y: f32| staff.geometry.from_page(best.x, y).1;
-        let y = staff.step_y(step);
-        let start = staff.geometry.from_page(best.x - best.half_width, best.y).0;
-        let (above, below) = (y - view(best.rows[0]), view(best.rows[1]) - y);
-        let center = ((start + best.end) / 2.0, step);
-        Some((
-            (kind, step),
-            Sample::new(staff, center, (best.end - start) / 2.0, above, below, &SIZES),
-        ))
+        Some(((kind, step), sample_of(best, staves, &SIZES)))
     });
     let samples: Vec<((ClefKind, i32), Sample)> = samples.collect();
     let mut out = Vec::new();
@@ -232,6 +223,42 @@ pub fn detect_clef_changes(
     out
 }
 
+fn sample_of(clef: &Clef, staves: &[CleanStaff], sizes: &[f32]) -> Sample {
+    let staff = &staves[clef.staff];
+    let view = |y: f32| staff.geometry.from_page(clef.x, y).1;
+    let y = staff.step_y(clef.step);
+    let start = staff.geometry.from_page(clef.x - clef.half_width, clef.y).0;
+    let (above, below) = (y - view(clef.rows[0]), view(clef.rows[1]) - y);
+    let center = ((start + clef.end) / 2.0, clef.step);
+    Sample::new(staff, center, (clef.end - start) / 2.0, above, below, sizes)
+}
+
+/// The clef in these columns that looks like one of the others, for a print whose clefs differ from our shapes.
+fn clef_like_others(staves: &[CleanStaff], i: usize, columns: Range<i32>, found: &[Option<Clef>]) -> Option<Clef> {
+    /// The same clefs of a print reach 0.64, others 0.42.
+    const MIN_LIKENESS: f32 = 0.55;
+    const REACH: i32 = 3;
+    let staff = &staves[i];
+    if staff.written || staff.is_coarse() {
+        return None;
+    }
+    let others = found.iter().flatten().filter(|c| !c.old);
+    let likeness = |c: &Clef| {
+        let sample = sample_of(c, staves, &[0.95, 1.0, 1.05]);
+        let m = sample.best(staff, c.step, columns.clone(), REACH, MIN_LIKENESS)?;
+        Some((*c, m))
+    };
+    let (model, m) = others
+        .filter_map(likeness)
+        .max_by(|a, b| a.1.score.total_cmp(&b.1.score))?;
+    // It is as readable as the other one.
+    let m = Match {
+        score: model.score,
+        ..m
+    };
+    Some(clef(staff, i, model.kind, &m))
+}
+
 /// The staff with the same place in the next system, if that has as many staves.
 fn next_line(staff: usize, systems: &[System]) -> Option<usize> {
     let own = systems.iter().position(|s| s.staves.contains(&staff))?;
@@ -272,10 +299,10 @@ pub fn detect_clefs(staves: &[CleanStaff], systems: &[System]) -> Vec<Clef> {
         symbol((glyphs::CLEF_C.0, &glyphs::CLEF_C.1)),
         symbol((glyphs::OLD_CLEF_F.0, &glyphs::OLD_CLEF_F.1)),
     ]);
+    let columns = |i: usize| (1.2 * staves[i].spacing) as i32..(5.0 * staves[i].spacing) as i32;
     let find = |i: usize| -> Option<Clef> {
         let staff = &staves[i];
-        let s = staff.spacing;
-        let columns = (1.2 * s) as i32..(5.0 * s) as i32;
+        let columns = columns(i);
         let best = |&(kind, step, shape): &(ClefKind, i32, usize)| {
             Some((kind, shapes.best(staff, shape, step, columns.clone())?))
         };
@@ -304,6 +331,8 @@ pub fn detect_clefs(staves: &[CleanStaff], systems: &[System]) -> Vec<Clef> {
         })
     };
     let found: Vec<Option<Clef>> = (0..staves.len()).map(find).collect();
+    let alike = |i: usize| found[i].or_else(|| clef_like_others(staves, i, columns(i), &found));
+    let found: Vec<Option<Clef>> = (0..staves.len()).map(alike).collect();
     (0..staves.len())
         .map(|i| {
             found[i].unwrap_or_else(|| {
@@ -1240,5 +1269,30 @@ mod tests {
             (letters(4), letters(-3), letters(0)),
             ("FCGD".into(), "BEA".into(), String::new())
         );
+    }
+
+    /// Too smeared for the shapes, but still like the clef of the other line
+    #[test]
+    fn smeared_clef_like_the_one_of_the_next_line() {
+        use crate::corrections::Joint;
+        use crate::drawing::Drawing;
+        let staff = |clef: bool, smeared: bool| {
+            let mut page = Drawing::staff();
+            if clef {
+                page.symbol((glyphs::CLEF_C.0, &glyphs::CLEF_C.1), 100.0, 2, 0.9);
+            }
+            if smeared {
+                page.line((112.0, page.y(6)), (112.0, page.y(2)), 23.0);
+            }
+            page.views().remove(0)
+        };
+        let score = |staves: &[CleanStaff]| {
+            let joints = vec![Joint::Separate; staves.len() - 1];
+            let clef = detect_clefs(staves, &System::from_joints(&joints)).remove(0);
+            (clef.score > 0.0).then_some((clef.kind, clef.step))
+        };
+        assert_eq!(score(&[staff(true, true)]), None);
+        assert_eq!(score(&[staff(true, true), staff(true, false)]), Some((ClefKind::C, 2)));
+        assert_eq!(score(&[staff(false, true), staff(true, false)]), None);
     }
 }
