@@ -146,6 +146,7 @@ pub(crate) fn add_expected(
         (AccidentalKind::Natural, 0.24, 0.55),
         (AccidentalKind::Sharp, 0.24, 0.55),
     ];
+    const MIN_SHARP: (AccidentalKind, f32, f32) = (AccidentalKind::Sharp, 0.33, 0.4);
     /// The same without a look at the ends of the strokes, for signs that touch something above or below.
     const MIN_TOUCHED: [(AccidentalKind, f32); 2] = [(AccidentalKind::Sharp, 0.4), (AccidentalKind::Natural, 0.55)];
     let mut whole = shapes();
@@ -166,8 +167,10 @@ pub(crate) fn add_expected(
             let best = whole.best_above(min, staff, symbol, h.step, columns.clone());
             best.filter(|m| old || m.score >= relative * m.ink)
         };
+        let blurred = (!old && h.stem.is_some()).then_some(MIN_SHARP);
         let own = MIN
             .into_iter()
+            .chain(blurred)
             .filter_map(find)
             .map(|m| Accidental::new(m, staff, h.staff));
         let touching = MIN_TOUCHED
@@ -202,6 +205,67 @@ pub(crate) fn add_expected(
             signs.push(Accidental { staff: h.staff, ..sign });
         }
     }
+}
+
+/// The signs of a chord are placed like stairs. One of them can be fainter than the others or touch a barline.
+pub(crate) fn add_in_chords(heads: &mut Vec<NoteHead>, staves: &[CleanStaff], signs: &mut Vec<Accidental>) {
+    const MIN: f32 = 0.3;
+    const MIN_RELATIVE: f32 = 0.45;
+    /// From one sign to the next, in staff spaces
+    const STEP: Range<f32> = 0.6..1.7;
+    /// From the heads to the nearest one
+    const NEAREST: Range<f32> = 1.0..2.2;
+    let mut whole = shapes();
+    whole.slurs = true;
+    let mut parts = Vec::new();
+    for h in heads.iter().filter(|h| !h.manual && h.stem.is_some()) {
+        let (staff, s) = (&staves[h.staff], staves[h.staff].spacing);
+        // Two voices can share the place.
+        let above = |o: &NoteHead| (o.view.0 - h.view.0).abs() < 0.4 * s && (o.step - h.step).abs() <= 9;
+        let mate = |o: &&NoteHead| o.staff == h.staff && o.step != h.step && (o.tip == h.tip || above(o));
+        let mates: Vec<i32> = heads.iter().filter(mate).map(|o| o.step).collect();
+        let place = |a: &Accidental| (a.view[0] + a.view[2]) / 2.0;
+        let own = |a: &&Accidental| a.staff == h.staff && (0.7 * s..5.0 * s).contains(&(h.view.0 - place(a)));
+        if signs.iter().filter(own).any(|a| a.step == h.step) {
+            continue;
+        }
+        let of_mates = signs.iter().filter(own).filter(|a| mates.contains(&a.step));
+        let Some(next) = of_mates.min_by(|a, b| place(a).total_cmp(&place(b))).copied() else {
+            continue;
+        };
+        if next.score < MIN_SCORE || (next.step - h.step).abs() > 7 {
+            continue;
+        }
+        let Some(symbol) = KINDS.iter().position(|&k| k == next.kind) else {
+            continue;
+        };
+        let places = [(place(&next), STEP), (h.view.0, NEAREST)];
+        let find = |(x, distance): (f32, Range<f32>)| {
+            let columns = (x - distance.end * s) as i32..(x - distance.start * s) as i32;
+            let best = whole.best_above(MIN, staff, symbol, h.step, columns)?;
+            let clear = best.score >= MIN_RELATIVE * best.ink;
+            let sign = Accidental::new(best, staff, h.staff);
+            let covered = signs.iter().any(|a| a.staff == h.staff && a.covers(&sign));
+            (clear && !covered).then_some(sign)
+        };
+        let found = places.into_iter().filter_map(find);
+        let Some(sign) = found.max_by(|a, b| a.score.total_cmp(&b.score)) else {
+            continue;
+        };
+        let on_stroke = |o: &NoteHead| {
+            let at = |t: (f32, f32)| (sign.view[0] - 0.2 * s..sign.view[2] + 0.2 * s).contains(&t.0);
+            o.staff == h.staff && o.tip.is_some_and(at)
+        };
+        let taken =
+            |o: &NoteHead| o.staff == h.staff && (o.view.0 - place(&sign)).abs() < s && (o.step - sign.step).abs() <= 3;
+        // Its bars look like small heads on its strokes.
+        let part = |o: &NoteHead| o.size < 0.9 && !o.manual && on_stroke(o) && (o.view.0 - place(&sign)).abs() < s;
+        if !heads.iter().any(|o| !part(o) && (taken(o) || on_stroke(o))) {
+            parts.extend(heads.iter().filter(|o| part(o)).map(|o| (o.staff, o.view)));
+            signs.push(sign);
+        }
+    }
+    heads.retain(|h| !parts.contains(&(h.staff, h.view)));
 }
 
 /// Two flats side by side at the same height are a single sign.
@@ -555,7 +619,7 @@ pub(crate) fn complete_at_graces(staves: &[CleanStaff], signs: &mut Vec<Accident
     if !heads.iter().any(is_small) {
         return;
     }
-    let small = small_signs();
+    let small = Shapes::with_sizes(&symbols(true, MIN_SCORE), 0.75, &[0.6, 0.68, 0.75, 0.82]);
     let usual = Shapes::new(&symbols(false, MIN_SCORE));
     for (i, staff) in staves.iter().enumerate() {
         let s = staff.spacing;
@@ -599,12 +663,91 @@ pub(crate) fn complete_at_graces(staves: &[CleanStaff], signs: &mut Vec<Accident
                 };
                 a.score >= min
             });
+            let found = found.or_else(|| is_small(h).then(|| tiny_sharp(staff, h.view, h.step)).flatten());
             if let Some(best) = found.filter(|b| !signs.iter().any(|a| near(a) && a.score >= b.score)) {
                 signs.retain(|a| !near(a));
                 signs.push(Accidental { staff: i, ..best });
             }
         }
     }
+}
+
+/// The sharps of the smallest notes are printed much lower than the usual ones, but hardly narrower: two short strokes with
+/// two bars across them, right before the head.
+fn tiny_sharp(staff: &CleanStaff, (head, middle): (f32, f32), step: i32) -> Option<Accidental> {
+    const MIN_STROKE: f32 = 0.85;
+    const MIN_BAR: f32 = 0.55;
+    const MAX_PAPER: f32 = 0.35;
+    const SCORE: f32 = 0.4;
+    let (s, cover) = (staff.spacing, &staff.cover);
+    let (width, height) = (cover.width() as i32, cover.height() as i32);
+    let rows = |from: f32, to: f32| {
+        let rows = ((middle + from * s) as i32).max(0)..((middle + to * s) as i32 + 1).min(height);
+        rows.filter(|&y| cover.known(y as usize))
+    };
+    let row = |x0: f32, x1: f32, y: i32| {
+        cover.mean_in(
+            x0.round() as i32..(x1.round() as i32).max(x0.round() as i32 + 1),
+            y..y + 1,
+        )
+    };
+    let stroke = |x: f32| {
+        let dark = |y: &i32| (-1..=1).any(|d| cover.at((x as i32 + d) as usize, *y as usize) >= 0.4);
+        let all = rows(-0.7, 0.7).count();
+        all > 0 && rows(-0.7, 0.7).filter(dark).count() as f32 >= MIN_STROKE * all as f32
+    };
+    let fits = |x: f32, gap: f32| -> Option<f32> {
+        let (left, right) = (x - gap * s / 2.0, x + gap * s / 2.0);
+        if left < 0.4 * s || right + 0.4 * s >= width as f32 || !stroke(left) || !stroke(right) {
+            return None;
+        }
+        let inside = |y: i32| row(left + 2.0, right - 1.0, y);
+        // The bars reach beyond the strokes.
+        let bar = |y: i32| {
+            let ends = [(left - 0.2 * s, left - 1.0), (right + 2.0, right + 0.2 * s)];
+            inside(y).min(ends.map(|(a, b)| row(a, b, y)).into_iter().fold(0.0, f32::max))
+        };
+        let best = |from: f32, to: f32| rows(from, to).map(bar).fold(0.0, f32::max);
+        let bars = best(-0.6, -0.1).min(best(0.1, 0.6));
+        let hole = rows(-0.25, 0.25).map(inside).fold(1.0, f32::min);
+        // The strokes do not go on above and below, unlike stems. A beam there is dark between them as well.
+        let goes_on = |x: f32, from: f32, to: f32| {
+            let dark = |y: i32| (-1..=1).any(|d| cover.at((x as i32 + d) as usize, y as usize) >= 0.4);
+            let all = rows(from, to).count().max(1) as f32;
+            rows(from, to).filter(|&y| dark(y) && inside(y) < 0.4).count() as f32 / all
+        };
+        let ends = [
+            (left, -1.7, -1.3),
+            (right, -1.7, -1.3),
+            (left, 1.3, 1.7),
+            (right, 1.3, 1.7),
+        ];
+        let free = ends
+            .map(|(x, from, to)| goes_on(x, from, to))
+            .into_iter()
+            .fold(0.0, f32::max);
+        (bars >= MIN_BAR && hole <= MAX_PAPER && free <= MAX_PAPER).then_some(bars - hole)
+    };
+    let places = (0..)
+        .map(|k| head - (0.65 + 0.05 * k as f32) * s)
+        .take_while(|x| *x > head - 1.4 * s);
+    let all = places.flat_map(|x| [0.32, 0.36, 0.4, 0.44, 0.48].map(|gap| (x, gap)));
+    let found = all.filter_map(|(x, gap)| Some((x, fits(x, gap)?)));
+    let (x, _) = found.max_by(|a, b| a.1.total_cmp(&b.1))?;
+    let symbol = KINDS.iter().position(|&k| k == AccidentalKind::Sharp)?;
+    let sign = Match {
+        symbol,
+        step,
+        x,
+        y: middle,
+        half_width: 0.35 * s,
+        above: s,
+        below: s,
+        score: SCORE,
+        ink: 1.0,
+        small: true,
+    };
+    Some(Accidental::new(sign, staff, 0))
 }
 
 /// Best place of a sign that is expected at this step and in these columns.
@@ -661,6 +804,60 @@ mod tests {
     use crate::drawing::Drawing;
 
     #[test]
+    fn low_sharp_before_a_tiny_note() {
+        use crate::drawing::SPACING;
+        let found = |bars: &[f32], length: f32| {
+            let mut page = Drawing::staff();
+            page.head(700.0, 1, 0.55);
+            let (x, y) = (700.0 - 0.95 * SPACING, page.y(1));
+            for d in [-0.2, 0.2] {
+                let x = x + d * SPACING;
+                page.line((x, y - length * SPACING), (x, y + length * SPACING), 1.6);
+            }
+            for d in bars {
+                let (a, b) = (x - 0.42 * SPACING, x + 0.42 * SPACING);
+                page.line((a, y + (d + 0.05) * SPACING), (b, y + (d - 0.05) * SPACING), 3.0);
+            }
+            let view = page.views().remove(0);
+            let head = view.geometry.from_page(700.0, y);
+            tiny_sharp(&view, head, 1).map(|a| (a.step, a.kind))
+        };
+        assert_eq!(found(&[-0.32, 0.32], 0.95), Some((1, AccidentalKind::Sharp)));
+        // A stroke, two stems and an H
+        assert_eq!(found(&[], 0.95), None);
+        assert_eq!(found(&[-0.32, 0.32], 3.0), None);
+        assert_eq!(found(&[0.0], 0.95), None);
+    }
+
+    #[test]
+    fn stairs_of_signs_before_a_chord() {
+        use crate::drawing::SPACING;
+        let found = |faint: bool| {
+            let mut page = Drawing::staff();
+            for step in [-3, -1, 1] {
+                page.head(600.0, step, 1.0);
+            }
+            page.stem(600.0, -3, 1.0, page.y(8));
+            page.sign(AccidentalKind::Sharp, 600.0 - 1.5 * SPACING, 1, 1.0);
+            let x = 600.0 - 2.6 * SPACING;
+            if faint {
+                // A barline right before it
+                page.sign(AccidentalKind::Sharp, x, -3, 1.0);
+                page.line((x - 14.0, page.y(6)), (x - 14.0, page.y(-6)), 3.0);
+            }
+            let views = page.views();
+            let mut signs = detect_accidentals(&views, &[], false);
+            signs.retain(|a| a.step == 1);
+            let mut heads = crate::heads::detect_heads(&views, &Default::default());
+            add_in_chords(&mut heads, &views, &mut signs);
+            signs.iter().map(|a| (a.step, a.kind)).collect::<Vec<_>>()
+        };
+        let sharp = AccidentalKind::Sharp;
+        assert_eq!(found(true), [(1, sharp), (-3, sharp)]);
+        assert_eq!(found(false), [(1, sharp)]);
+    }
+
+    #[test]
     fn stem_right_behind_a_natural() {
         use crate::drawing::SPACING;
         let mut page = Drawing::staff();
@@ -674,7 +871,7 @@ mod tests {
         assert!(!is_stroke_before_stem(&sign, view));
         let above = Accidental {
             view: [100.0, -20.0, 113.0, 30.0],
-            ..sign.clone()
+            ..sign
         };
         assert!(is_beyond(&above, view) && !is_beyond(&sign, view));
         // The right stroke of a sign and a half note
@@ -690,7 +887,7 @@ mod tests {
             Accidental {
                 score,
                 view: [x, y - 1.45 * s, x + 0.65 * s, y + 1.45 * s],
-                ..sign.clone()
+                ..sign
             }
         };
         assert!(is_stroke_before_stem(&natural(0.38), view));

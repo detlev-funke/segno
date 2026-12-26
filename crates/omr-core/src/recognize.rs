@@ -1,8 +1,8 @@
 //! The whole recognition of a page.
 
 use crate::accidentals::{
-    Accidental, add_double_sharps, add_expected, assign_accidentals, complete_at_graces, detect_accidentals,
-    is_dotted_note, is_head_on_ledgers, join_flats,
+    Accidental, add_double_sharps, add_expected, add_in_chords, assign_accidentals, complete_at_graces,
+    detect_accidentals, is_dotted_note, is_head_on_ledgers, join_flats,
 };
 use crate::arpeggios::detect_arpeggios;
 use crate::articulations::{Articulation, ArticulationKind, detect_articulations};
@@ -507,6 +507,9 @@ impl Recognizer {
             without_sign_stems(&mut heads, &signs, views);
         }
         add_expected(&heads, views, &known.barlines, &mut signs, old);
+        if !old {
+            add_in_chords(&mut heads, views, &mut signs);
+        }
         join_flats(&mut signs, views);
         add_double_sharps(&heads, views, &mut signs);
         let reach = |a: &Accidental| 0.45 * staves[a.staff].spacing_at(a.x);
