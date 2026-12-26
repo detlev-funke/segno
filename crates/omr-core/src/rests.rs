@@ -65,7 +65,7 @@ const MIN_SHAPE: f32 = 0.5;
 const MIN_DOUBTFUL: f32 = 0.3;
 const MIN_COARSE_SHAPE: f32 = 0.4;
 
-/// Adds quarter and eighth rests that look like the best ones in staves of the same size. Every print has its own shapes.
+/// Adds quarter, eighth and sixteenth rests that look like the best ones in staves of the same size. Every print has its own shapes.
 fn find_alike(
     staves: &[CleanStaff],
     group: &[usize],
@@ -91,7 +91,7 @@ fn find_alike(
     const MIN_OUTSIDE: i32 = 5;
     let usual = if old { MIN_OLD } else { MIN_LIKENESS };
     // An eighth rest of an old print is part of its sixteenth rest.
-    for symbol in if old { [2, 4] } else { [2, 3] } {
+    for &symbol in if old { &[2, 4][..] } else { &[2, 3, 4] } {
         let all = group.iter().flat_map(|&i| found[i].iter().map(move |m| (i, *m)));
         let own = all.filter(|(_, m)| m.symbol == symbol && m.step.abs() <= 4 && m.score >= MIN_SHAPE);
         let mut own: Vec<(usize, Match)> = own.collect();

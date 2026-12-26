@@ -3,6 +3,7 @@
 use crate::barlines::{Barline, BarlineKind};
 use crate::components::{Component, components};
 use crate::heads::{Alternative, COARSE, HeadKind, Known, NoteHead, StemDirection, unison};
+use crate::rests::Rest;
 use crate::symbols::{CleanStaff, Span, floor, spans};
 use std::ops::Range;
 
@@ -251,6 +252,10 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                 false => DotShape::Clear,
             };
             h.dots = find(shape);
+            // Beside a note on a ledger line, there is no staff line that would keep the dot low.
+            if h.dots == 0 && !old && outside && h.step % 2 == 0 && s >= COARSE {
+                h.dots = marks.dots(&occupied, edge, y, &[-0.75], DotShape::Clear);
+            }
             if h.dots == 0 && !old {
                 // A pale spot must not push out a clear dot elsewhere in the measure.
                 let others = [(DotShape::Usual, 1), (DotShape::Large, 1), (DotShape::Pale, 3)];
@@ -422,18 +427,27 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             .enumerate()
             .filter(|(_, r)| r.staff == i && !r.manual)
         {
-            let y = staff.step_y(r.step);
-            // Dots stand between the lines, but those of small rests beside the staff anywhere.
-            let shifts: &[f32] = if r.step % 2 == 0 {
-                &[-0.5, 0.5]
-            } else {
-                &[0.0, -0.5, -1.0]
-            };
-            rest_dots.push((k, marks.dots(&occupied, r.view.0 + r.view_half_width, y, shifts, usual)));
+            rest_dots.push((k, marks.dots_of_rest(&occupied, r, usual)));
         }
     }
     for (k, dots) in rest_dots {
         known.rests[k].dots = dots;
+    }
+}
+
+/// Sets the dots of rests that are not among the `known` ones.
+pub(crate) fn dots_of_rests(staves: &[CleanStaff], known: &Known, heads: &[NoteHead], rests: &mut [Rest]) {
+    let usual = if known.old { DotShape::Large } else { DotShape::Usual };
+    for r in rests.iter_mut().filter(|r| r.value > 2 && !r.manual) {
+        let staff = &staves[r.staff];
+        let bars: Vec<&Barline> = known.barlines.iter().filter(|b| b.staff == r.staff).collect();
+        let marks = Marks {
+            staff,
+            bars: &bars,
+            old: known.old,
+            coarse: staff.staff.spacing_at(r.x) < COARSE,
+        };
+        r.dots = marks.dots_of_rest(&occupied(staff, r.staff, heads, known), r, usual);
     }
 }
 
@@ -1309,7 +1323,12 @@ impl Marks<'_> {
         let counts = counts(1.0, length);
         let count = if counts[3] == 0 { 0 } else { counts[1] };
         let other = counts.iter().copied().find(|&n| n > 0 && n != count);
-        if count == 0 && !self.old && self.follows_flag(stem) {
+        let followed = if count == 0 && !self.old {
+            self.follows_flag(stem)
+        } else {
+            None
+        };
+        if followed == Some(true) {
             return (1, Some(0));
         }
         if count == 0 && self.old && self.has_merged_flags(stem) {
@@ -1318,7 +1337,7 @@ impl Marks<'_> {
         if count == 0 {
             // In small photos, only a part of a flag may be left.
             let part = self.coarse && counts[1] > 0;
-            return (0, (part || self.is_thin_flag(stem)).then_some(1));
+            return (0, (part || followed.is_some() || self.is_thin_flag(stem)).then_some(1));
         }
         // The stems of low bass notes in old prints get thicker towards the end.
         let wide = |i: i32| runs((stem.x + (0.65 + 0.05 * i as f32) * s) as usize, length) > 0;
@@ -1423,12 +1442,14 @@ impl Marks<'_> {
     }
 
     /// Does a line start at the stem, leave it and move away from it on the way to the head? In many prints flags are
-    /// too thin to be seen in a single column.
-    fn follows_flag(&self, stem: &Stem) -> bool {
+    /// too thin to be seen in a single column. `Some(false)`: it does, but ends early, for example at a head beside the stem.
+    fn follows_flag(&self, stem: &Stem) -> Option<bool> {
         const DARK_LINE: f32 = 0.4;
         /// Rows with the line, and its distance from the stem at the end.
         const MIN_ROWS: f32 = 1.1;
         const MIN_AWAY: f32 = 0.65;
+        const MIN_ROWS_EARLY: f32 = 0.6;
+        const MIN_AWAY_EARLY: f32 = 0.8;
         let cover = &self.staff.cover;
         let s = self.staff.spacing * stem.size;
         let reach = (1.9 * s) as i32;
@@ -1508,7 +1529,12 @@ impl Marks<'_> {
         let long = |last: i32, n: u32| {
             n as f32 >= MIN_ROWS * s || n as f32 >= 0.9 * s && (last - start) as f32 >= 1.2 * MIN_ROWS * s
         };
-        line.is_some_and(|(x, last, n)| long(last, n) && x as f32 >= MIN_AWAY * s)
+        let (x, last, n) = line?;
+        match x as f32 / s {
+            away if away >= MIN_AWAY && long(last, n) => Some(true),
+            away if away >= MIN_AWAY_EARLY && n as f32 >= MIN_ROWS_EARLY * s => Some(false),
+            _ => None,
+        }
     }
 
     /// Is there a thin line that leaves the stem below its free end and goes on beside it?
@@ -1546,6 +1572,17 @@ impl Marks<'_> {
             attached = found.is_none_or(|(from, _)| from >= 0.4 * s);
         }
         line.is_some_and(|l| l.2 as f32 >= 0.7 * s)
+    }
+
+    fn dots_of_rest(&self, occupied: &[[f32; 4]], r: &Rest, shape: DotShape) -> u32 {
+        // Dots stand between the lines, but those of small rests beside the staff anywhere.
+        let shifts: &[f32] = if r.step % 2 == 0 {
+            &[-0.5, 0.5]
+        } else {
+            &[0.0, -0.5, -1.0]
+        };
+        let (edge, y) = (r.view.0 + r.view_half_width, self.staff.step_y(r.step));
+        self.dots(occupied, edge, y, shifts, shape)
     }
 
     /// Augmentation dots to the right of `edge`, at one of the heights `y + shift` (in staff spacings).
@@ -1789,7 +1826,6 @@ mod tests {
     use super::*;
     use crate::drawing::{Drawing, SPACING};
     use crate::heads::detect_heads;
-    use crate::rests::Rest;
     use crate::{detect_rests, glyphs};
 
     #[test]
@@ -1815,7 +1851,10 @@ mod tests {
                 }],
                 ..Known::default()
             };
+            let mut doubtful = known.rests.clone();
+            dots_of_rests(&views, &Known::default(), &[], &mut doubtful);
             detect_durations(&views, &mut known, &mut []);
+            assert_eq!(doubtful[0].dots, known.rests[0].dots);
             known.rests[0].dots
         };
         assert_eq!(dots(2, 3), 1);
