@@ -3036,7 +3036,6 @@ impl<'a> StaffFinder<'a> {
             && reaches
     }
 
-    /// Is the head really the gap between two flags of the note? The curve of the flag passes for its stem.
     /// A black head with a pale spot, unlike the space between flags.
     fn is_dull(&self, h: &Hit, white: f32) -> bool {
         const DULL: (f32, f32) = (0.82, 0.2);
@@ -3045,6 +3044,7 @@ impl<'a> StaffFinder<'a> {
         !self.known.old && !self.coarse && h.score >= min_score && white <= max_white
     }
 
+    /// Is the head really the gap between two flags of the note? The curve of the flag passes for its stem.
     fn between_flags(&self, head: &NoteHead, note: &NoteHead) -> bool {
         let (Some((_, own)), Some((x, tip))) = (head.tip, note.tip) else {
             return false;
@@ -3857,6 +3857,9 @@ impl<'a> StaffFinder<'a> {
             }
         }
         if self.known.worn {
+            if best.1.is_empty() {
+                best.1 = self.ragged_third(stem);
+            }
             self.add_ragged(stem, &mut best.1);
         }
         if self.known.old {
@@ -4086,6 +4089,61 @@ impl<'a> StaffFinder<'a> {
         if heads.iter().any(clear) && heads.iter().all(|h| white(h) >= MIN_WHITE) {
             *heads = heads.drain(..).map(half).collect();
         }
+    }
+
+    /// In worn copies, two ragged heads right at the end of a stem prove each other.
+    fn ragged_third(&self, stem: &Stem) -> Vec<NoteHead> {
+        const MIN_SCORE: f32 = 0.8;
+        const MAX_WHITE: f32 = 0.15;
+        /// The stem ends in the outer head, and is this long beyond the inner one.
+        const MAX_END: f32 = 0.6;
+        const MIN_FREE: f32 = 2.0;
+        let s = self.s;
+        if self.coarse {
+            return Vec::new();
+        }
+        let ways = [(StemDirection::Up, -1.0), (StemDirection::Down, 1.0)];
+        let pair = |(direction, side): (StemDirection, f32), step: i32| {
+            let up = direction == StemDirection::Up;
+            let (tip, end) = if up {
+                (stem.top, stem.bottom)
+            } else {
+                (stem.bottom, stem.top)
+            };
+            let best = |step: i32| {
+                let hits = [&self.normal, &self.steep, &self.wide].map(|t| {
+                    let x = stem.x + side * 0.55 * t.width * s * self.staff.head_size;
+                    (self.match_step(t, step, x, up), t)
+                });
+                let fits = |(h, t): &(Hit, &Template)| {
+                    h.score >= MIN_SCORE && self.white(h, t) <= MAX_WHITE && self.has_ledgers(h, t)
+                };
+                let hits = hits.into_iter().filter(fits);
+                hits.max_by(|a, b| a.0.score.total_cmp(&b.0.score))
+            };
+            let inner = step + if up { 2 } else { -2 };
+            let (outer_y, inner_y) = (self.staff.step_y(step), self.staff.step_y(inner));
+            if (outer_y - end).abs() > MAX_END * s || (inner_y - tip).abs() < MIN_FREE * s {
+                return None;
+            }
+            let pair = [best(step)?, best(inner)?];
+            let note = |(h, t): &(Hit, &Template)| NoteHead {
+                tip: Some((stem.x, tip)),
+                kind: vec![Candidate {
+                    value: HeadKind::Filled,
+                    p: 1.0,
+                }],
+                ..self.note(h, t, Some(direction))
+            };
+            Some((pair[0].0.score + pair[1].0.score, pair.iter().map(note).collect()))
+        };
+        let pairs = ways
+            .into_iter()
+            .flat_map(|way| self.steps.clone().map(move |step| (way, step)))
+            .filter_map(|(way, step)| pair(way, step));
+        pairs
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map_or_else(Vec::new, |(_, heads)| heads)
     }
 
     /// In worn copies, the heads of a chord differ more. Next to a clear one, a ragged one will do.
@@ -5623,6 +5681,30 @@ mod tests {
         };
         assert_eq!(completed(&[-5, -1]), [-5, -3, -1]);
         assert_eq!(completed(&[-1]), [-5, -1]);
+    }
+
+    #[test]
+    fn two_ragged_heads_prove_each_other() {
+        let known = Known::default();
+        let found = |steps: &[i32], stem_from: i32| -> Vec<i32> {
+            let mut page = Drawing::staff();
+            for &step in steps {
+                page.head(700.0, step, 0.8);
+            }
+            page.stem(700.0, stem_from, 1.0, page.y(6));
+            let views = page.views();
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let stem = Stem {
+                x: finder.staff.geometry.from_page(700.0 + 0.55 * 20.0, 300.0).0,
+                top: finder.staff.step_y(6),
+                bottom: finder.staff.step_y(stem_from),
+            };
+            finder.ragged_third(&stem).iter().map(|h| h.step).collect()
+        };
+        assert_eq!(found(&[-3, -1], -3), [-3, -1]);
+        // Only one head, and a stem that goes on beyond them
+        assert!(found(&[-3], -3).is_empty());
+        assert!(found(&[-3, -1], -8).is_empty());
     }
 
     #[test]
