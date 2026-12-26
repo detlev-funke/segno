@@ -49,6 +49,9 @@ const MIN_REGULAR: f32 = 0.55;
 const DISTANCE: std::ops::Range<f32> = 0.7..4.0;
 /// Stems are closer to the middle of their head than this. A wave does not fit in between.
 const BESIDE_HEAD: f32 = 0.9;
+/// The same for a flag and the stem that it hangs from, and how far below the tip it can begin.
+const BESIDE_STEM: f32 = 0.45;
+const BELOW_TIP: f32 = 1.2;
 /// An accidental at the same place and as high, up to this distance in staff spacings, and how good its match has to be
 const SAME: f32 = 0.2;
 const CLEAR_SIGN: f32 = 0.55;
@@ -93,12 +96,19 @@ pub(crate) fn detect_arpeggios(
             let chord: Vec<_> = own.iter().filter(|h| h.1.view.0 < first + 1.3 * s).collect();
             // Flags and stems hang from a head. Noise can make a stem look wavy.
             let hangs = |h: &NoteHead| h.staff == i && (h.view.0 - wave.x).abs() < BESIDE_HEAD * s;
+            let is_flag = |h: &NoteHead| {
+                let at_tip = |t: (f32, f32)| {
+                    (0.0..BESIDE_STEM).contains(&((wave.x - t.0).abs() / s))
+                        && (-BELOW_TIP..BELOW_TIP).contains(&((wave.top - t.1) / s))
+                };
+                h.staff == i && h.tip.is_some_and(at_tip)
+            };
             let near = |h: &NoteHead| (wave.top - 1.5 * s..wave.bottom + 1.5 * s).contains(&h.view.1);
             let wide = 2.0 * wave.half_width > SHORT_WIDTH * s;
             // A doubtful one begins and ends with the outer heads of a chord.
             let (top, bottom) = (wave.top + 0.5 * s, wave.bottom - 0.5 * s);
             let at_head = |y: f32| chord.iter().any(|h| (h.1.view.1 - y).abs() < OUTER_HEAD * s);
-            if heads.iter().any(|h| hangs(h) && near(h))
+            if heads.iter().any(|h| hangs(h) && near(h) || is_flag(h))
                 || !clear && wide
                 || (!clear || wave.doubtful) && chord.len() < 2
                 || wave.doubtful && !(at_head(top) && at_head(bottom))
@@ -329,6 +339,7 @@ fn level(points: &[(f32, f32)]) -> Vec<(f32, f32)> {
 mod tests {
     use super::*;
     use crate::drawing::{Drawing, SPACING};
+    use crate::heads::{Known, detect_heads};
 
     #[test]
     fn straight_line_that_swells() {
@@ -351,6 +362,34 @@ mod tests {
         assert_eq!(found.len(), 1);
         let x = view.geometry.to_page(found[0].x, found[0].top).0;
         assert!((x - 400.0).abs() < 0.3 * SPACING);
+    }
+
+    /// A narrow flag swings to both sides as well.
+    #[test]
+    fn flag_in_front_of_a_chord() {
+        let mut page = Drawing::staff();
+        let top = page.y(5);
+        for k in 0..(4.0 * SPACING) as usize {
+            let y = top + k as f32;
+            let x = 400.0 + 4.0 * (k as f32 / SPACING * TAU).sin();
+            page.line((x, y), (x, y), 2.5);
+        }
+        for step in [2, -2] {
+            page.head(436.0, step, 1.0);
+        }
+        page.stem(436.0, -2, 1.0, page.y(10));
+        let views = page.views();
+        let mut heads = detect_heads(&views, &Known::default());
+        let (mark, area) = detect_arpeggios(&views, &heads, &[]).remove(0);
+        assert_eq!((mark.kind, heads.len()), (ArticulationKind::Arpeggio, 2));
+        // The same with the stem of a head further to the left right beside it
+        let x = (area[0] + area[2]) / 2.0;
+        heads.push(NoteHead {
+            view: (x - 1.2 * SPACING, area[3] + SPACING),
+            tip: Some((x - 0.3 * SPACING, area[1] - 0.5 * SPACING)),
+            ..heads[0].clone()
+        });
+        assert!(detect_arpeggios(&views, &heads, &[]).is_empty());
     }
 
     #[test]

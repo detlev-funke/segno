@@ -4628,8 +4628,14 @@ impl<'a> StaffFinder<'a> {
         let [head] = &heads[..] else {
             return;
         };
+        if head.score < SURE || head.size != 1.0 || !inside(head.view.1) {
+            return;
+        }
         let up = head.stem == Some(StemDirection::Up) && head.kind[0].value == HeadKind::Filled;
-        if !up || head.score < SURE || head.size != 1.0 || !inside(head.y) {
+        if !up {
+            if head.stem == Some(StemDirection::Down) && head.kind[0].value == HeadKind::Hollow {
+                heads.extend(self.black_beside_half(stem, head.step));
+            }
             return;
         }
         let x = stem.x + 0.55 * self.normal.width * self.s * self.staff.head_size;
@@ -4640,6 +4646,21 @@ impl<'a> StaffFinder<'a> {
             tip: Some((stem.x, stem.bottom)),
             ..self.note(&h, &self.normal, Some(StemDirection::Down))
         }));
+    }
+
+    /// The black head left of a stroke that goes on beyond the half note on its right. The two stems can be a little apart.
+    fn black_beside_half(&self, stem: &Stem, step: i32) -> Option<NoteHead> {
+        const MIN_SCORE: f32 = 0.86;
+        const MAX_APART: f32 = 0.35;
+        let x = stem.x - 0.55 * self.normal.width * self.s * self.staff.head_size;
+        let places = (0..=(MAX_APART * self.s) as i32).flat_map(|d| (step - 1..=step + 1).map(move |k| (k, d as f32)));
+        let hits = places.map(|(k, d)| self.match_step(&self.normal, k, x - d, true));
+        let fits = |h: &Hit| h.score >= MIN_SCORE && self.white(h, &self.normal) <= MIN_HOLE;
+        let best = hits.filter(fits).max_by(|a, b| a.score.total_cmp(&b.score))?;
+        Some(NoteHead {
+            tip: Some((stem.x, stem.top)),
+            ..self.note(&best, &self.normal, Some(StemDirection::Up))
+        })
     }
 
     /// Two black heads that touch each other look like a single one between them.
@@ -6829,6 +6850,17 @@ mod tests {
             found.iter().map(|n| n.0).collect::<Vec<i32>>()
         };
         assert_eq!((found(false), found(true)), (vec![-1, 0], vec![0]));
+    }
+
+    /// Two voices side by side, whose stems form one stroke, and the half note is the clearer one.
+    #[test]
+    fn black_head_left_of_a_half_note() {
+        let mut page = Drawing::staff();
+        page.small_blot(700.0 - 0.85 * SPACING, page.y(2), 0.87);
+        page.hollow_head(700.0 + 0.55 * SPACING, 2);
+        page.line((700.0, page.y(7)), (700.0, page.y(-7)), 3.0);
+        let (up, down) = (StemDirection::Up, StemDirection::Down);
+        assert_eq!(notes(&page, 650.0..750.0), [(2, 4, up), (2, 2, down)]);
     }
 
     /// The stem of the upper voice goes on to a head that belongs to the second of the lower one.
