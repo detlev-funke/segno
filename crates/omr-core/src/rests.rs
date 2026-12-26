@@ -112,7 +112,7 @@ fn find_alike(
         let clear =
             |(i, m): &&(usize, Match)| m.score >= MIN_SAMPLE || !old && !staves[*i].written && has_twin(&(*i, *m));
         let mut first = own.iter().find(clear).copied();
-        if first.is_none() && !old {
+        if first.is_none() && !old && VALUES[symbol] == 4 {
             first = most_alike(staves, group, found, symbol);
         }
         let Some((i, best)) = first else {
@@ -205,7 +205,7 @@ fn most_alike(staves: &[CleanStaff], group: &[usize], found: &[Vec<Match>], symb
     let all = group.iter().filter(clean);
     let all = all.flat_map(|&i| found[i].iter().map(move |m| (i, *m)));
     let own: Vec<(usize, Match)> = all
-        .filter(|(_, m)| m.symbol == symbol && m.step == 0 && !m.small)
+        .filter(|(i, m)| m.symbol == symbol && m.step == 0 && !m.small && !has_head(&staves[*i], m))
         .collect();
     let count = |k: usize| {
         let (i, m) = own[k];
@@ -218,6 +218,23 @@ fn most_alike(staves: &[CleanStaff], group: &[usize], found: &[Vec<Match>], symb
     let counts = (0..own.len()).map(|k| (count(k), k));
     let best = counts.max_by(|a, b| a.0.cmp(&b.0).then(own[a.1].1.score.total_cmp(&own[b.1].1.score)));
     best.filter(|b| b.0 >= MIN_OTHERS).map(|b| own[b.1])
+}
+
+/// Is there an area as thick as a black head? The same chord several times in a row looks alike, too.
+fn has_head(staff: &CleanStaff, m: &Match) -> bool {
+    const MIN_INK: f32 = 0.9;
+    let s = staff.spacing;
+    let steps = |from: f32, to: f32| {
+        (0..)
+            .map(move |k| from + 0.1 * k as f32 * s)
+            .take_while(move |v| *v < to)
+    };
+    steps(m.x - 0.9 * s, m.x + 0.05 * s).any(|x| {
+        steps(m.y - m.above, m.y + m.below).any(|y| {
+            let (columns, rows) = (x as i32..(x + s) as i32, y as i32..(y + 0.5 * s) as i32);
+            staff.cover.mean_in(columns, rows) >= MIN_INK
+        })
+    })
 }
 
 /// Outside the staff, a block has a short line of its own, from which a whole rest hangs and on which a half rest lies.
@@ -907,9 +924,40 @@ mod tests {
 
     #[test]
     fn several_unusual_quarter_rests_prove_each_other() {
-        let unusual = (-9.0, 9.0);
+        let unusual = (-11.0, 6.0);
         assert_eq!(smeared(&[unusual; 2], SPACING), [(4, true); 2]);
         assert_eq!(smeared(&[unusual; 3], SPACING), [(4, false); 3]);
+    }
+
+    #[test]
+    fn chords_that_look_alike_are_no_rests() {
+        let mut page = Drawing::staff();
+        for k in 0..5 {
+            let x = 300.0 + 100.0 * k as f32;
+            for step in [-3, -1, 1] {
+                page.head(x, step, 1.0);
+            }
+            page.stem(x, -3, 1.0, page.y(8));
+        }
+        let rests = detect_rests(&page.views(), &[], false);
+        assert!(rests.iter().all(|r| r.doubtful));
+        let view = &page.views()[0];
+        let at = |x: f32, half: f32| Match {
+            symbol: 2,
+            step: 0,
+            x: view.geometry.from_page(x, page.y(0)).0,
+            y: view.step_y(0),
+            half_width: half,
+            above: 28.0,
+            below: 28.0,
+            score: 0.4,
+            ink: 0.5,
+            small: false,
+        };
+        assert!(has_head(view, &at(300.0, 8.0)));
+        let mut page = Drawing::staff();
+        page.symbol(quarter(), 300.0, 0, 1.0);
+        assert!(!has_head(&page.views()[0], &at(300.0, 8.0)));
     }
 
     #[test]
