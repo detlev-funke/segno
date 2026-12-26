@@ -99,7 +99,12 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut Vec<Row>, x: f32, system: &
     read_italics(strips, rows, size, system, &all, (f, width), &known);
     // The translation often stands below in italics.
     if let Some(groups) = two_styles(strips, rows, &all, now) {
-        for own in &groups {
+        for mut own in groups {
+            // Lines like "a tempo" are no translation, and other letters do not help them.
+            own.retain(|&i| !rows[i].is_direction());
+            if own.is_empty() {
+                continue;
+            }
             let some: Vec<Row> = own.iter().map(|&i| rows[i].clone()).collect();
             let mut read = some.clone();
             let (print, _) = find_print(strips, &some, x, &all, true);

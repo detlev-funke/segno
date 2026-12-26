@@ -1637,7 +1637,7 @@ impl Row {
     }
 
     /// Is it a direction for the musicians like "poco rit."? They stand alone and are not divided into syllables.
-    fn is_direction(&self) -> bool {
+    pub(crate) fn is_direction(&self) -> bool {
         const MAX_WORDS: usize = 7;
         const TERMS: &str = " accel adagio allargando allegretto allegro andante andantino cres cresc decresc dim diminuendo crescendo div espr espress legato marc marcato maestoso \
             meno moderato molto mosso piu più poco rall rit ritard ritardando sempre senza sim simile sost sotto stacc staccato subito tenuto tempo tutti \
