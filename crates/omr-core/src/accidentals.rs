@@ -83,6 +83,8 @@ pub fn detect_accidentals(staves: &[CleanStaff], barlines: &[Barline], old: bool
 /// signature. The others are letters of the lyrics, dots and the like, unless they were set by hand.
 pub fn assign_accidentals(heads: &mut [NoteHead], signs: Vec<Accidental>, staves: &[CleanStaff]) -> Vec<Accidental> {
     const MIN_SURE: f32 = 0.45;
+    /// The first ledger line is step 6.
+    const FAR: i32 = 7;
     // The stem of a note with its dot looks like a flat.
     let stems: Vec<(usize, f32, [f32; 2])> = heads
         .iter()
@@ -109,7 +111,18 @@ pub fn assign_accidentals(heads: &mut [NoteHead], signs: Vec<Accidental>, staves
                 |h: &&mut NoteHead| h.staff == a.staff && h.step == a.step && (0.7 * s..6.0 * s).contains(&(h.x - a.x));
             let note = heads.iter_mut().filter(near).map(|h| h.x).min_by(f32::total_cmp);
             // Two voices can share a head.
-            let Some(x) = note else { return a.manual };
+            let Some(x) = note else {
+                // Far from the staff, a sign can be a little higher or lower than its head.
+                let beside = |h: &&mut NoteHead| {
+                    let step = (h.step - a.step).abs() == 1 && h.step.abs().min(a.step.abs()) >= FAR;
+                    h.staff == a.staff && step && (0.7 * s..2.0 * s).contains(&(h.x - a.x))
+                };
+                let fits = a.score >= MIN_SURE && !staves[a.staff].written;
+                let own = heads.iter_mut().filter(|h| fits && beside(h));
+                let next = own.min_by(|h, k| h.x.total_cmp(&k.x));
+                let found = next.map(|h| h.accidental = Some(a.kind)).is_some();
+                return found || a.manual;
+            };
             let own = heads.iter_mut().filter(|h| near(h) && h.x < x + 0.3 * s);
             own.for_each(|h| h.accidental = Some(a.kind));
             true
@@ -330,7 +343,14 @@ fn tell_natural(sign: &mut Accidental, view: &CleanStaff) -> bool {
     const BOTH_OTHERS: f32 = 0.45;
     const PALE: f32 = 0.12;
     const NOTHING: f32 = 0.12;
+    const CLEAR: f32 = 0.5;
+    const CLEAN: f32 = 0.06;
     let (s, cover) = (view.spacing, &view.cover);
+    if is_open_natural(sign, view) {
+        sign.kind = AccidentalKind::Natural;
+        sign.score = sign.score.max(CERTAIN);
+        return true;
+    }
     let [left, top, right, bottom] = sign.view;
     let x = ((left + right) / 2.0) as i32;
     let known = |y: &i32| (0..cover.height() as i32).contains(y) && cover.known(*y as usize);
@@ -356,12 +376,45 @@ fn tell_natural(sign: &mut Accidental, view: &CleanStaff) -> bool {
     }
     // Thin strokes are pale in small photos, but there is nothing at all at the other ends.
     let least = if b.max(c) <= NOTHING { PALE } else { GOES_ON };
-    let natural = a.min(d) >= least && b.max(c) <= ENDS && a >= MIN_RATIO * b && d >= MIN_RATIO * c;
+    // One end is enough if it is clear, since both strokes of a sharp go on there.
+    let lower = if a >= CLEAR && b.max(c) <= CLEAN { CLEAN } else { least };
+    let natural = a >= least && d >= lower && b.max(c) <= ENDS && a >= MIN_RATIO * b && d >= MIN_RATIO * c;
     if natural && sign.kind != AccidentalKind::Flat {
         sign.kind = AccidentalKind::Natural;
         sign.score = sign.score.max(CERTAIN);
     }
     natural && sign.kind == AccidentalKind::Natural
+}
+
+/// Is this flat a natural with pale bars? The stroke at its right side goes on below the left one, while nothing of a
+/// flat is there.
+fn is_open_natural(sign: &Accidental, view: &CleanStaff) -> bool {
+    /// Naturals reach 0.8, flats 0.25.
+    const MIN_STROKE: f32 = 0.6;
+    const MAX_LEFT: f32 = 0.2;
+    const WHITE: f32 = 0.35;
+    const MAX_GAP: f32 = 0.12;
+    let (s, cover) = (view.spacing, &view.cover);
+    let [left, _, right, bottom] = sign.view;
+    let row = |k: f32| (bottom + k * s) as i32;
+    let ink = |x: i32, rows: Range<i32>| cover.mean_in(x..x + 1, rows);
+    // The two dots of a note are above each other as well, but with a gap in between.
+    let goes_on = |x: i32| {
+        let mut gap = 0;
+        (row(-0.95)..row(0.5)).all(|y| {
+            // Nobody knows about the rows of staff lines.
+            if (0..cover.height() as i32).contains(&y) && cover.known(y as usize) {
+                gap = if ink(x, y..y + 1) < WHITE { gap + 1 } else { 0 };
+            }
+            gap as f32 <= MAX_GAP * s
+        })
+    };
+    let stroke = |x: i32| ink(x, row(-0.8)..row(0.0)).min(ink(x, row(0.1)..row(0.5)));
+    let mut beside = (left + 0.4 * s) as i32..=(right + 0.15 * s) as i32;
+    let mut own = (left - 0.15 * s) as i32..=(left + 0.25 * s) as i32;
+    sign.kind == AccidentalKind::Flat
+        && beside.any(|x| stroke(x) >= MIN_STROKE && goes_on(x))
+        && own.all(|x| ink(x, row(0.15)..row(0.5)) <= MAX_LEFT)
 }
 
 /// Is this flat the stem of a note with a flag below it? Then a head touches the upper end of the stroke from the right.
@@ -732,5 +785,83 @@ mod tests {
             let found: Vec<_> = found.iter().map(|a| (a.kind, a.step)).collect();
             assert_eq!(found, signs, "size {size}");
         }
+    }
+
+    /// This kind of sign at step 1 of the page, as well as it fits.
+    fn fitted(view: &CleanStaff, kind: AccidentalKind) -> Accidental {
+        let size = view.staff.spacing_at(400.0) / crate::drawing::SPACING;
+        let column = |x: f32| view.geometry.from_page(x * size, 300.0 * size).0 as i32;
+        let columns = column(480.0)..column(520.0);
+        let m = shapes().best_above(0.0, view, kind as usize, 1, columns);
+        Accidental::new(m.unwrap(), view, 0)
+    }
+
+    #[test]
+    fn natural_that_looks_like_a_flat() {
+        for kind in [AccidentalKind::Natural, AccidentalKind::Flat] {
+            let mut page = Drawing::staff();
+            page.sign(kind, 500.0, 1, 1.0);
+            let view = &page.views()[0];
+            let mut sign = fitted(view, AccidentalKind::Flat);
+            tell_natural(&mut sign, view);
+            assert_eq!(sign.kind, kind);
+        }
+        // The stem of a note with the dots of two voices
+        let mut page = Drawing::staff();
+        page.line((490.0, page.y(6)), (490.0, page.y(0)), 3.0);
+        for step in [-1, 1] {
+            page.line((504.0, page.y(step)), (504.0, page.y(step)), 8.0);
+        }
+        let view = &page.views()[0];
+        let mut sign = fitted(view, AccidentalKind::Flat);
+        assert!(!tell_natural(&mut sign, view));
+    }
+
+    #[test]
+    fn natural_with_a_worn_lower_end() {
+        use crate::drawing::SPACING;
+        // How far each stroke goes on above and below the middle
+        let kind = |left: [f32; 2], right: [f32; 2]| {
+            let mut page = Drawing::staff();
+            let (x, y, side) = (500.0, page.y(1), 0.3 * SPACING);
+            for (x, [above, below]) in [(x - side, left), (x + side, right)] {
+                page.line((x, y - above * SPACING), (x, y + below * SPACING), 3.0);
+            }
+            for y in [y - 0.5 * SPACING, y + 0.5 * SPACING] {
+                page.line((x - side, y), (x + side, y), 0.35 * SPACING);
+            }
+            let view = &page.views_with(11.4)[0];
+            let mut sign = fitted(view, AccidentalKind::Sharp);
+            tell_natural(&mut sign, view);
+            sign.kind
+        };
+        assert_eq!(kind([1.4, 0.5], [0.4, 0.9]), AccidentalKind::Natural);
+        assert_eq!(kind([1.4, 0.5], [0.4, 0.5]), AccidentalKind::Sharp);
+        assert_eq!(kind([1.4, 0.9], [1.4, 0.9]), AccidentalKind::Sharp);
+    }
+
+    #[test]
+    fn sign_one_step_beside_its_head_far_from_the_staff() {
+        use crate::Known;
+        let read = |head: i32, sign: i32| {
+            let mut page = Drawing::staff();
+            page.head(540.0, head, 1.0);
+            for step in (6..=head.abs()).step_by(2).map(|k| k * head.signum()) {
+                page.line((525.0, page.y(step)), (555.0, page.y(step)), 2.0);
+            }
+            page.stem(540.0, head, 1.0, page.y(head - 7 * head.signum()));
+            let views = page.views();
+            let mut heads = crate::heads::detect_heads(&views, &Known::default());
+            assert_eq!(heads.len(), 1);
+            let mut page = Drawing::staff();
+            page.sign(AccidentalKind::Sharp, 505.0, sign, 1.0);
+            let signs = detect_accidentals(&page.views(), &[], false);
+            assert_eq!(signs.len(), 1);
+            let kept = assign_accidentals(&mut heads, signs, &views).len();
+            (heads[0].accidental, kept)
+        };
+        let sharp = (Some(AccidentalKind::Sharp), 1);
+        assert_eq!((read(-9, -9), read(-9, -10), read(9, 8)), (sharp, sharp, sharp));
+        assert_eq!((read(-9, -11), read(-3, -4)), ((None, 0), (None, 0)));
     }
 }
