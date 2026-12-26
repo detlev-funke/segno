@@ -4,7 +4,7 @@ use crate::accidentals::Accidental;
 use crate::components::{Component, all_components};
 use crate::heads::{Known, NoteHead, StemDirection};
 use crate::rests::Rest;
-use crate::symbols::CleanStaff;
+use crate::symbols::{CleanStaff, TALLER};
 use image::GrayImage;
 use serde::{Deserialize, Serialize};
 
@@ -126,7 +126,7 @@ pub(crate) fn detect_articulations(
     for (i, view) in views.iter().enumerate().filter(|(_, v)| !v.written) {
         out.extend(marks_of_staff(view, i, heads, known));
         if reaches_edge(view, i, heads) {
-            out.extend(marks_beyond_edge(view, &view.taller(level), i, heads, known));
+            out.extend(marks_beyond_edge(view, &view.taller(level, TALLER), i, heads, known));
         }
     }
     // Between two staves, the nearer note wins: on ledger lines it can be far from its staff.

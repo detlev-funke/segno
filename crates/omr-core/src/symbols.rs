@@ -296,6 +296,9 @@ pub(crate) fn of_same_size(views: &[CleanStaff]) -> Vec<Vec<usize>> {
     sorted.collect()
 }
 
+/// Space above and below a staff with notes on many ledger lines, in staff spacings
+pub(crate) const TALLER: f32 = 8.0;
+
 impl CleanStaff {
     /// Photo in which everything is blurred.
     pub(crate) fn is_small(&self) -> bool {
@@ -313,10 +316,10 @@ impl CleanStaff {
         Self::with_options(level, staff, verticals, &DewarpOptions::default())
     }
 
-    /// The same staff with more space above and below, for notes on many ledger lines.
-    pub(crate) fn taller(&self, level: &GrayImage) -> Self {
+    /// The same staff with more space above and below, in staff spacings.
+    pub(crate) fn taller(&self, level: &GrayImage, margin_y: f32) -> Self {
         let options = DewarpOptions {
-            margin_y: 8.0,
+            margin_y,
             ..DewarpOptions::default()
         };
         let mut out = Self {

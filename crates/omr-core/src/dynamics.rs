@@ -8,7 +8,7 @@ use crate::components::{Component, components};
 use crate::dewarp::DewarpOptions;
 use crate::glyphs;
 use crate::heads::NoteHead;
-use crate::symbols::{CleanStaff, Cover, Span, floor};
+use crate::symbols::{CleanStaff, Cover, Span, TALLER, floor};
 use crate::systems::System;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -214,6 +214,12 @@ pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>
                     let clear = d.mark.ends_with('f') && d.score >= MIN_TOUCHING;
                     clear && (!staff.is_coarse() || completes(d))
                 }));
+            }
+            // The views that reach furthest are only there for what the others cut off.
+            let usual = TALLER * staff.spacing;
+            if staff.geometry.line_y(0) > usual + 1.0 {
+                let edge = staff.geometry.line_y(4) + usual;
+                found.retain(|d| staff.geometry.from_page(d.x, d.y + d.half_height).1 >= edge);
             }
             found
         }
@@ -636,6 +642,19 @@ fn on_staff(
             let find = |word: &Blob| read(word).or_else(|| first_part(word, &more));
             found.extend(words.iter().filter(has_tail).filter_map(find).filter(sure));
         }
+        // The point of a hairpin can touch the last letter. Notes with a thin beam also fall into pieces that look like
+        // letters, but not like several ones.
+        let cut = letters_at_lines(staff, ink);
+        if !cut.is_empty() {
+            let is_cut = |b: &&Blob| {
+                cut.iter()
+                    .any(|c| b.x0 <= c.x0 && c.x1 <= b.x1 && b.y0 <= c.y0 && c.y1 <= b.y1)
+            };
+            let mut more = parts.clone();
+            more.extend(cut.iter().cloned());
+            let sure = |d: &Dynamic| d.mark.len() > 1 && d.mark.contains('f') && d.score >= MIN_SINGLE;
+            found.extend(clusters(more, s).iter().filter(is_cut).filter_map(read).filter(sure));
+        }
     }
     found
 }
@@ -705,6 +724,32 @@ fn tails_on_other_ink(staff: &CleanStaff, img: &BinaryImage) -> Vec<Blob> {
         ((part.y0 + part.y1) / 2.0 < edge).then_some(part)
     };
     pieces(img).into_iter().filter_map(upper).collect()
+}
+
+/// What is left of long symbols as high as a mark without their thin lines, if it is as large as a letter
+fn letters_at_lines(staff: &CleanStaff, img: &BinaryImage) -> Vec<Blob> {
+    const MIN_WIDTH: f32 = 4.0;
+    const HEIGHT: std::ops::Range<f32> = 1.2..4.2;
+    const LETTER: std::ops::Range<f32> = 0.8..3.0;
+    let s = staff.spacing;
+    let margin = 0.8 * s;
+    let (top, bottom) = (staff.step_y(4) - margin, staff.step_y(-4) + margin);
+    let long = |b: &Blob| {
+        let outside = !(top..=bottom).contains(&((b.y0 + b.y1) / 2.0));
+        outside && b.x1 - b.x0 >= MIN_WIDTH * s && HEIGHT.contains(&((b.y1 - b.y0) / s))
+    };
+    let mut rest = BinaryImage::from_fn(img.width(), img.height(), |_, _| false);
+    let mut is_empty = true;
+    for blob in pieces(img).iter().filter(|b| long(b)) {
+        let others = without_curves(blob, s);
+        is_empty &= others.is_empty();
+        others.iter().for_each(|&(x, y)| rest.set(x as usize, y as usize, true));
+    }
+    if is_empty {
+        return Vec::new();
+    }
+    let is_letter = |b: &Blob| LETTER.contains(&((b.x1 - b.x0) / s)) && LETTER.contains(&((b.y1 - b.y0) / s));
+    pieces(&rest).into_iter().filter(is_letter).collect()
 }
 
 /// Connected ink with its bounding box, `x1` and `y1` exclusive.
@@ -1176,6 +1221,42 @@ mod tests {
         };
         assert_eq!(marks(false), ["p"]);
         assert!(marks(true).is_empty());
+    }
+
+    #[test]
+    fn hairpin_at_the_last_letter() {
+        let marks = |forte: bool| {
+            let mut page = Drawing::staff();
+            let (x, y) = (400.0, page.y(-11));
+            if forte {
+                page.letter(&glyphs::F, (x, y));
+            }
+            page.letter(&glyphs::P, (x + 1.45 * SPACING, y + 0.3 * SPACING));
+            for side in [-1.0, 1.0] {
+                let end = (x + 10.0 * SPACING, y + 0.6 * side * SPACING);
+                page.line((x + 2.0 * SPACING, y), end, 3.0);
+            }
+            let found = detect_dynamics(page.views().iter().enumerate(), false);
+            found.into_iter().map(|d| d.mark).collect::<Vec<_>>()
+        };
+        assert_eq!(marks(true), ["fp"]);
+        // Alone, it could be a note at a thin beam.
+        assert!(marks(false).is_empty());
+    }
+
+    /// The view that reaches furthest shows only what the others cut off.
+    #[test]
+    fn marks_far_below_the_staff() {
+        let mut page = Drawing::staff();
+        page.letter(&glyphs::F, (400.0, page.y(-12)));
+        page.letter(&glyphs::F, (700.0, page.y(-20)));
+        let view = page.views().remove(0);
+        let found = |margin: f32| {
+            let view = view.taller(&page.level(), margin);
+            let found = detect_dynamics([(0, &view)].into_iter(), false);
+            found.iter().map(|d| d.x.round() as i32 / 100).collect::<Vec<_>>()
+        };
+        assert_eq!((found(TALLER), found(TALLER + 3.0)), (vec![4], vec![7]));
     }
 
     #[test]

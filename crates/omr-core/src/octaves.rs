@@ -3,7 +3,7 @@
 use crate::components::{Component, all_components, pale_components};
 use crate::heads::NoteHead;
 use crate::signatures::Clef;
-use crate::symbols::CleanStaff;
+use crate::symbols::{CleanStaff, TALLER};
 use crate::systems::System;
 use image::GrayImage;
 use serde::{Deserialize, Serialize};
@@ -87,7 +87,7 @@ pub(crate) fn detect_octaves(
         for staff in system.staves.clone() {
             // Lines that go on have the same height everywhere, even if the notes are lower now.
             let taller = before.iter().any(|b| b.0 == staff - system.staves.start);
-            let taller = taller.then(|| views[staff].taller(level));
+            let taller = taller.then(|| views[staff].taller(level, TALLER));
             let view = taller.as_ref().unwrap_or(&views[staff]);
             if view.written || view.is_coarse() {
                 continue;

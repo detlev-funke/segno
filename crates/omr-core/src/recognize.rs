@@ -14,6 +14,7 @@ use crate::chords::{ChordSymbol, detect_chords};
 use crate::corrections::{self, Change, Corrections, StaffFrame, Titles};
 use crate::cross_staff::cross_staves;
 use crate::curves::{Curve, CurveKind, OpenCurve, detect_curves};
+use crate::dewarp::DewarpOptions;
 use crate::directions::{Direction, detect_directions, without_marks, without_terms};
 use crate::durations::{detect_durations, dots_of_rests, join_beams};
 use crate::dynamics::{Dynamic, detect_dynamics, detect_inside, is_flag, settle_doubtful};
@@ -45,7 +46,7 @@ use crate::signatures::{
 };
 use crate::small_rests::rests_of_small_voices;
 use crate::staff::Staff;
-use crate::symbols::{CleanStaff, clean_staves};
+use crate::symbols::{CleanStaff, TALLER, clean_staves};
 use crate::systems::{System, complete_barlines, detect_systems, staff_of_mark, unify_barlines};
 use image::GrayImage;
 use serde::{Deserialize, Serialize};
@@ -274,13 +275,20 @@ fn has_many_ledger_lines(view: &CleanStaff) -> bool {
 /// Taller views of the staves that are so far from the next one that both views end in the middle of the gap.
 fn views_of_gaps(views: &[CleanStaff], level: &GrayImage) -> Vec<(usize, CleanStaff)> {
     const GAPS: std::ops::Range<f32> = 10.0..14.0;
+    /// Largest height of a mark
+    const MARK: f32 = 3.5;
     let gap = |i: usize| {
         let (a, b) = (&views[i].staff, &views[i + 1].staff);
         let x = (a.x0 + a.x1) / 2.0;
         (b.center_y(x) - a.center_y(x)) / a.spacing_at(x) - 4.0
     };
     let wide = (1..views.len()).map(|i| i - 1).filter(|&i| GAPS.contains(&gap(i)));
-    wide.map(|i| (i, views[i].taller(level))).collect()
+    // Marks can still be cut off at the end of these views, up to the next staff.
+    let margin = |i: usize| gap(i) - DewarpOptions::default().margin_y + MARK;
+    let margins = |i: usize| [TALLER, margin(i)].into_iter().filter(|m| *m >= TALLER);
+    wide.flat_map(|i| margins(i).map(move |m| (i, m)))
+        .map(|(i, margin)| (i, views[i].taller(level, margin)))
+        .collect()
 }
 
 impl Recognizer {
@@ -485,7 +493,7 @@ impl Recognizer {
                 ..Cache::default()
             };
             for i in cut_off {
-                self.views[i] = self.views[i].taller(self.solid.as_ref().unwrap_or(&self.level));
+                self.views[i] = self.views[i].taller(self.solid.as_ref().unwrap_or(&self.level), TALLER);
             }
             return self.run(by_hand);
         }
@@ -919,6 +927,21 @@ mod tests {
     use super::*;
     use crate::accidentals::AccidentalKind;
     use crate::drawing::{Drawing, SPACING};
+
+    /// So far from both staves that the views of both of them end in the middle of it
+    #[test]
+    fn mark_between_distant_staves() {
+        let (mut upper, lower) = (Drawing::staff(), Drawing::staff());
+        let y = upper.y(-4) + 7.6 * SPACING;
+        upper.letter(&crate::glyphs::F, (700.0, y));
+        let below = 17 * SPACING as u32;
+        let image = GrayImage::from_fn(1400, 600 + below, |x, y| {
+            let at = |page: &Drawing, y: u32| page.image().get_pixel_checked(x, y).map_or(255, |p| p.0[0]);
+            image::Luma([at(&upper, y).min(at(&lower, y.wrapping_sub(below)))])
+        });
+        let found = Recognizer::new(&image).run(&Corrections::default()).dynamics;
+        assert_eq!(found.iter().map(|d| d.mark.as_str()).collect::<Vec<_>>(), ["f"]);
+    }
 
     /// Chords with one stem each, whose heads have white pores in the second reading
     #[test]
