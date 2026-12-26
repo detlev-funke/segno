@@ -6,6 +6,9 @@
 
 #[path = "handwriting.rs"]
 mod handwriting;
+#[path = "torn_wholes.rs"]
+mod torn_wholes;
+pub(crate) use torn_wholes::wholes_in_empty_measures;
 
 use crate::accidentals::{Accidental, AccidentalKind, CERTAIN, KINDS, best_sign, small_signs};
 use crate::articulations::Articulation;

@@ -24,8 +24,8 @@ use crate::graces::mark_graces;
 use crate::hairpins::{Hairpin, assign_hairpins, detect_hairpins};
 use crate::heads::{
     HeadKind, Known, NoteHead, StemDirection, add_written_signs, has_crosses, heads_on_staff, is_open, merge_heads,
-    move_to_heads, without_chords, without_sign_stems, without_written_heads, without_written_lyrics,
-    without_written_meter, without_written_stems,
+    move_to_heads, wholes_in_empty_measures, without_chords, without_sign_stems, without_written_heads,
+    without_written_lyrics, without_written_meter, without_written_stems,
 };
 use crate::jumps::Jump;
 use crate::key_changes::{KeyChange, detect_key_changes, key_at, take_signs};
@@ -452,6 +452,21 @@ impl Recognizer {
         // What is left of the heads on a pale mark is better than it, see `heads_on_staff`.
         let mark_on = |d: &Dynamic| heads.iter().any(|h| d.contains(h.x, h.y));
         known.dynamics.retain(|d| !d.can_be_notes() || !mark_on(d));
+        // Where the music of each staff begins
+        let mut starts: Vec<f32> = clefs.iter().map(|c| c.end).collect();
+        for sign in &key_signs {
+            starts[sign.staff] = starts[sign.staff].max(sign.view[2]);
+        }
+        if !old {
+            let empty = rests_in_empty_measures(views, &known.barlines, &starts, &heads, &known.rests);
+            let is_empty = |i: usize, m: usize| {
+                let mut rests = known.rests.iter().chain(&empty);
+                !rests.any(|r| r.staff == i && r.measure == m)
+            };
+            let mut torn = wholes_in_empty_measures(views, &heads, &known, &starts, is_empty);
+            torn.retain(|h| !on_chord(h.x, h.y) && !known.dynamics.iter().any(|d| d.contains(h.x, h.y)));
+            heads.extend(torn);
+        }
         corrections::notes(&mut heads, &by_hand.notes, views, &known.barlines);
         let arpeggios = if old {
             Vec::new()
@@ -548,15 +563,6 @@ impl Recognizer {
         dots_of_rests(views, &known, &heads, &mut doubtful);
         let mut late = doubtful;
         if !old {
-            // Where the music of each staff begins
-            let signs = known
-                .accidentals
-                .iter()
-                .filter(|a| key_signs.iter().any(|k| k.staff == a.staff && k.x == a.x));
-            let mut starts: Vec<f32> = clefs.iter().map(|c| c.end).collect();
-            for sign in signs {
-                starts[sign.staff] = starts[sign.staff].max(sign.view[2]);
-            }
             // Doubtful small ones are mostly letters.
             let own = late.iter().filter(|r| !r.cue);
             let rests: Vec<Rest> = known.rests.iter().chain(own).cloned().collect();
