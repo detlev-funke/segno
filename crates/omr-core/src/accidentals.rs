@@ -660,15 +660,6 @@ mod tests {
     use super::*;
     use crate::drawing::Drawing;
 
-    /// This kind of sign at step 1 of the page, as well as it fits.
-    fn fitted(view: &CleanStaff, kind: AccidentalKind) -> Accidental {
-        let size = view.staff.spacing_at(400.0) / crate::drawing::SPACING;
-        let column = |x: f32| view.geometry.from_page(x * size, 300.0 * size).0 as i32;
-        let columns = column(480.0)..column(520.0);
-        let m = shapes().best_above(0.0, view, kind as usize, 1, columns);
-        Accidental::new(m.unwrap(), view, 0)
-    }
-
     #[test]
     fn stem_right_behind_a_natural() {
         use crate::drawing::SPACING;

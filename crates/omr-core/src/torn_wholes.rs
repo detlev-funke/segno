@@ -1,7 +1,7 @@
 //! Whole notes with gaps in their rim, in measures where nothing else would be. There even a torn ring with thick sides is
 //! certain, while elsewhere it could be a part of another symbol.
 
-use super::{Barline, HeadKind, Hit, Known, NoteHead, StaffFinder};
+use super::{HeadKind, Hit, Known, NoteHead, StaffFinder};
 use crate::symbols::CleanStaff;
 
 /// Whole notes in the measures without any note or rest, and those that belong to the same chord as other whole notes.
@@ -132,6 +132,7 @@ impl StaffFinder<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::barlines::Barline;
     use crate::drawing::{Drawing, SPACING};
 
     /// Whole note without its lower edge
