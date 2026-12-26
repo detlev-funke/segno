@@ -1667,7 +1667,7 @@ impl Marks<'_> {
                     None => 0,
                     Some(x) if self.old && d > &0.0 && joins_line(x, y) => 0,
                     Some(x) => {
-                        let apart = if self.old { 1.1 } else { 0.95 };
+                        let apart = if self.old { 1.1 } else { 1.35 };
                         let next = |x: f32| find(x + 0.45 * s, x + apart * s, y);
                         let second = next(x);
                         1 + second.is_some() as u32 + second.and_then(next).is_some() as u32
@@ -1840,6 +1840,27 @@ mod tests {
         assert_eq!(values(1), [Some((8, 0)), Some((4, 1))]);
         // A sixteenth completes the dotted eighth.
         assert_eq!(values(2), [Some((8, 1)), Some((4, 1))]);
+    }
+
+    #[test]
+    fn second_dot_far_from_the_first() {
+        let s = SPACING;
+        let dots = |apart: f32| {
+            let mut page = Drawing::staff();
+            page.hollow_head(400.0, -1);
+            page.stem(400.0, -1, 1.0, page.y(6));
+            let y = page.y(-1);
+            for x in [400.0 + 1.3 * s, 400.0 + (1.3 + apart) * s] {
+                page.line((x, y), (x, y), 0.35 * s);
+            }
+            let (views, mut known) = (page.views(), Known::default());
+            let mut heads = detect_heads(&views, &known);
+            detect_durations(&views, &mut known, &mut heads);
+            heads.iter().map(|h| (h.value, h.dots)).collect::<Vec<_>>()
+        };
+        assert_eq!(dots(0.8), [(2, 2)]);
+        assert_eq!(dots(1.25), [(2, 2)]);
+        assert_eq!(dots(2.0), [(2, 1)]);
     }
 
     #[test]
