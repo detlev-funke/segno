@@ -74,6 +74,19 @@ impl Letter {
         }
     }
 
+    /// How much ink of the line it explains at the column `x` if it can be a bit lighter or darker, `raised` above its
+    /// place. `energy`: its own, see [`Letter::energy`]
+    pub(crate) fn explains(&self, energy: f32, line: &Line, x: usize, raised: i32) -> f32 {
+        let first = line.baseline + line.dy - self.top - raised;
+        let n = self.width.min(line.width - x);
+        let rows = self.ink.chunks(self.width).zip(first..);
+        let inside = rows.filter(|r| (0..line.height as i32).contains(&r.1));
+        let one = |(own, y): (&[f32], i32)| dot(&own[..n], &line.ink[y as usize * line.width + x..][..n]);
+        let shared: f32 = inside.map(one).sum();
+        let dark = (shared / energy.max(0.01)).clamp(DARK.0, DARK.1);
+        dark * (2.0 * shared - dark * energy)
+    }
+
     /// Share of the ink above the small letters.
     fn upper(&self) -> f32 {
         let above = (self.top - X_HEIGHT as i32 - 2).max(0) as usize * self.width;
@@ -95,6 +108,20 @@ impl Letter {
             ..self.clone()
         }
     }
+}
+
+/// Sum of the products, in lanes that a processor computes together
+pub(crate) fn dot(a: &[f32], b: &[f32]) -> f32 {
+    const LANES: usize = 8;
+    let mut sums = [0.0f32; LANES];
+    let ((p, p_rest), (q, q_rest)) = (a.as_chunks::<LANES>(), b.as_chunks::<LANES>());
+    let rest: f32 = p_rest.iter().zip(q_rest).map(|r| r.0 * r.1).sum();
+    for (p, q) in p.iter().zip(q) {
+        for (sum, (p, q)) in sums.iter_mut().zip(p.iter().zip(q)) {
+            *sum += p * q;
+        }
+    }
+    sums.iter().sum::<f32>() + rest
 }
 
 /// Mean of the values between two positions.
@@ -167,7 +194,7 @@ pub struct Line {
 }
 
 /// Compares ink with its surroundings, so that white gaps count as much as strokes and bold print does not matter.
-fn sharpened(ink: &[f32], width: usize) -> Vec<f32> {
+pub(crate) fn sharpened(ink: &[f32], width: usize) -> Vec<f32> {
     const RADIUS: i32 = HALO as i32;
     const SHARE: f32 = 0.8;
     let (w, h) = (width as i32, (ink.len() / width) as i32);
@@ -336,6 +363,12 @@ fn price_in_prose(before: Option<char>, c: char) -> Option<f32> {
     }
 }
 
+/// The price of a letter after another one in texts that are not sung, see [`Language::price`]
+pub(crate) fn pair_price(before: Option<char>, c: Option<char>) -> f32 {
+    let known = |c: char| (c, class(c));
+    Language::known().price(before.map(known), c.map(known), true)
+}
+
 /// The pixels of a letter that count, prepared for [`gains`].
 struct Pixels {
     /// Row and column in the letter, and twice the ink
@@ -395,7 +428,7 @@ fn gains(line: &Line, letter: &Letter, pixels: &Pixels, dy: i32) -> Vec<f32> {
 }
 
 /// Letters can overlap by so many columns.
-const OVERLAP: usize = 7;
+pub(crate) const OVERLAP: usize = 7;
 
 /// Letters of one font, prepared for reading.
 pub struct Font {
@@ -461,11 +494,16 @@ impl Font {
     }
 
     pub fn new(letters: Vec<Letter>) -> Font {
+        // Only the letters for such texts have them.
+        let prose = letters.iter().any(|l| l.char == '©');
+        Font::with_prices(letters, prose)
+    }
+
+    /// `prose`: for texts that are not sung
+    pub(crate) fn with_prices(letters: Vec<Letter>, prose: bool) -> Font {
         let shared = Font::shared(&letters);
         let language = Language::known();
         let known: Vec<(char, usize)> = letters.iter().map(|l| (l.char, class(l.char))).collect();
-        // Only the letters for such texts have them.
-        let prose = letters.iter().any(|l| l.char == '©');
         let price =
             |a: Option<usize>, b: Option<usize>| language.price(a.map(|a| known[a]), b.map(|b| known[b]), prose);
         let all = 0..letters.len();
@@ -1049,35 +1087,37 @@ pub fn read_far(line: &Line, font: &Font) -> Option<(f32, i32, Vec<Hit>)> {
 
 /// Letters as a soft image shows them, printed with more or less ink; `edge` is the weight of the neighbors of a pixel.
 pub fn printed(letters: &[Letter], edge: f32, bold: f32) -> Vec<Letter> {
-    let blur = |l: &Letter| {
-        let (w, h) = (l.width as i32, l.height as i32);
-        let at = |x: i32, y: i32| {
-            if (0..w).contains(&x) && (0..h).contains(&y) {
-                l.ink[(y * w + x) as usize]
-            } else {
-                0.0
-            }
-        };
-        let row = |x: i32, y: i32| (at(x, y) + edge * (at(x - 1, y) + at(x + 1, y))) / (1.0 + 2.0 * edge);
-        let pixel = |i: i32| {
-            let (x, y) = (i % w, i / w);
-            (row(x, y) + edge * (row(x, y - 1) + row(x, y + 1))) / (1.0 + 2.0 * edge)
-        };
-        let (width, height) = (l.width + 2 * HALO, l.height + 2 * HALO);
-        let mut ink = vec![0.0; width * height];
-        for i in 0..w * h {
-            let (x, y) = ((i % w) as usize + HALO, (i / w) as usize + HALO);
-            ink[y * width + x] = (bold * pixel(i)).min(1.0);
-        }
-        Letter {
-            ink: sharpened(&ink, width),
-            width,
-            height,
-            top: l.top + HALO as i32,
-            ..l.clone()
+    letters.iter().map(|l| print_one(l, edge, bold)).collect()
+}
+
+/// See [`printed`]
+pub(crate) fn print_one(l: &Letter, edge: f32, bold: f32) -> Letter {
+    let (w, h) = (l.width as i32, l.height as i32);
+    let at = |x: i32, y: i32| {
+        if (0..w).contains(&x) && (0..h).contains(&y) {
+            l.ink[(y * w + x) as usize]
+        } else {
+            0.0
         }
     };
-    letters.iter().map(blur).collect()
+    let row = |x: i32, y: i32| (at(x, y) + edge * (at(x - 1, y) + at(x + 1, y))) / (1.0 + 2.0 * edge);
+    let pixel = |i: i32| {
+        let (x, y) = (i % w, i / w);
+        (row(x, y) + edge * (row(x, y - 1) + row(x, y + 1))) / (1.0 + 2.0 * edge)
+    };
+    let (width, height) = (l.width + 2 * HALO, l.height + 2 * HALO);
+    let mut ink = vec![0.0; width * height];
+    for i in 0..w * h {
+        let (x, y) = ((i % w) as usize + HALO, (i / w) as usize + HALO);
+        ink[y * width + x] = (bold * pixel(i)).min(1.0);
+    }
+    Letter {
+        ink: sharpened(&ink, width),
+        width,
+        height,
+        top: l.top + HALO as i32,
+        ..l.clone()
+    }
 }
 
 /// How well each letter fits at each column of a text line.
@@ -1104,6 +1144,11 @@ impl Fits {
         }
         let first = (0..gains.len()).collect();
         Fits { gains, right, first }
+    }
+
+    /// How much a letter of the font gains at each column
+    pub(crate) fn of(&self, letter: usize) -> &[f32] {
+        &self.gains[letter]
     }
 
     /// No row of letters gains more.
@@ -1621,11 +1666,12 @@ pub fn mark_behind(line: &Line, font: &Font, word: &[Hit], mark: Option<&Hit>) -
     }
 }
 
+/// How dark a letter may be.
+const DARK: (f32, f32) = (0.7, 1.15);
+
 /// How much ink a row of letters explains together, minus the prices. In contrast to [`read`], letters can stand between
 /// two columns and be printed a bit lighter or darker, so that thin ones are not at a disadvantage.
 pub fn explained(line: &Line, font: &Font, hits: &[Hit]) -> f32 {
-    /// How dark a letter may be.
-    const DARK: (f32, f32) = (0.7, 1.15);
     /// Price of each letter, so that few letters are better than many.
     const LETTER: f32 = 0.8;
     const STEPS: usize = 4;

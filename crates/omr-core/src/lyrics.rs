@@ -10,7 +10,7 @@ use crate::dynamics::Dynamic;
 use crate::heads::{Known, NoteHead, StemDirection};
 use crate::letters::{Font, Hit, Line, X_HEIGHT};
 use crate::reading::{
-    Again, Print, is_known, is_word, name_strokes, read_prose_rows, read_rows, split_words, typical, whole_w,
+    Again, Print, Typeset, is_known, is_word, name_strokes, read_prose_rows, read_rows, split_words, typical, whole_w,
 };
 use crate::staff::LINES;
 use crate::symbols::{CleanStaff, coverage};
@@ -1234,7 +1234,7 @@ pub(crate) fn read_lines(
     which: &[usize],
     (baseline, x): (f32, f32),
     print: &mut Option<Print>,
-) -> Vec<Row> {
+) -> Option<(Vec<Row>, Typeset)> {
     let row = |&strip: &usize| {
         let s = &strips[strip];
         let gap = prose_gap(&on_line(s, baseline, x, None), x);
@@ -1247,23 +1247,24 @@ pub(crate) fn read_lines(
     };
     let mut rows: Vec<Row> = which.iter().map(row).collect();
     rows.retain(|r| !r.chunks.is_empty());
-    if rows.is_empty() {
-        return rows;
+    let typeset = read_prose_rows(strips, &mut rows, x, print)?;
+    Some((rows, typeset))
+}
+
+/// The text of a line with the signs that belong to no letter, see [`read_lines`]
+pub(crate) fn with_signs(strip: &Strip, row: &Row, x: f32) -> Row {
+    let mut out = row.clone();
+    for c in &mut out.chunks {
+        c.add_apostrophe(strip, row.baseline, x, |t| {
+            is_known(&t.replace('’', "'").to_lowercase())
+        });
     }
-    read_prose_rows(strips, &mut rows, x, print);
-    for r in &mut rows {
-        for c in &mut r.chunks {
-            c.add_apostrophe(&strips[r.strip], r.baseline, x, |t| {
-                is_known(&t.replace('’', "'").to_lowercase())
-            });
-        }
-    }
-    let first: Vec<char> = rows.iter().flat_map(|r| &r.chunks).filter_map(|c| c.around.0).collect();
-    for c in rows.iter_mut().flat_map(|r| &mut r.chunks) {
+    let first: Vec<char> = out.chunks.iter().filter_map(|c| c.around.0).collect();
+    for c in &mut out.chunks {
         c.add_mark();
         c.add_around(&first);
     }
-    rows
+    out
 }
 
 /// The smallest gap between the words of a single line, in x-heights. Narrow type has narrow gaps as well, but then the

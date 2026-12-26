@@ -3,8 +3,8 @@
 
 use crate::dewarp::sample;
 use crate::letters::is_prose_word;
-use crate::lyrics::{Chunk, Row, Strip, darken, read_lines};
-use crate::reading::Print;
+use crate::lyrics::{Chunk, Row, Strip, darken, read_lines, with_signs};
+use crate::reading::{Print, Typeset, fit_letters};
 use crate::recognize::Page;
 use crate::staff::Staff;
 use image::{GrayImage, Luma};
@@ -104,6 +104,17 @@ struct Found {
 }
 
 impl Found {
+    fn new(blobs: Vec<Blob>, level: &GrayImage) -> Found {
+        let x = x_height(&blobs);
+        let line = baseline(&blobs, x);
+        let mut found = Found { blobs, x, line };
+        // The first one makes the other rows of the capitals visible.
+        for _ in 0..2 {
+            found.x *= measured(&straight(level, &found)).clamp(0.5, 1.5);
+        }
+        found
+    }
+
     fn y_at(&self, x: f32) -> f32 {
         let d = x - self.blobs[0].x0;
         self.line[0] + d * (self.line[1] + d * self.line[2])
@@ -411,17 +422,8 @@ pub fn read_prose(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]]) -> Ve
         all.sort_by(f32::total_cmp);
         all[all.len() / 2]
     };
-    let found = rows_of(blobs(level, staves, known, s)).into_iter().map(|blobs| {
-        let x = x_height(&blobs);
-        let line = baseline(&blobs, x);
-        let mut found = Found { blobs, x, line };
-        // The first one makes the other rows of the capitals visible.
-        for _ in 0..2 {
-            found.x *= measured(&straight(level, &found)).clamp(0.5, 1.5);
-        }
-        found
-    });
-    let mut found: Vec<Found> = found.collect();
+    let rows = rows_of(blobs(level, staves, known, s)).into_iter();
+    let mut found: Vec<Found> = rows.map(|blobs| Found::new(blobs, level)).collect();
     found.sort_by(|a, b| a.x.total_cmp(&b.x));
     let strip = |f: &Found| Strip::of_image(&straight(level, f), 0, (0.0, X), &[], 3.0);
     let mut strips: Vec<Strip> = found.iter().map(strip).collect();
@@ -445,6 +447,11 @@ pub fn read_prose(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]]) -> Ve
         reader.read(g, SIZES[0], &mut print);
         for k in &SIZES[1..] {
             reader.read(&reader.poor(g), *k, &mut print);
+        }
+        // Some of them can be printed in another type.
+        let rest = reader.hard(g);
+        if !rest.is_empty() && rest.len() < g.len() {
+            reader.read(&rest, 1.0, &mut None);
         }
         prints.push(print);
     }
@@ -471,7 +478,7 @@ pub fn read_prose(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]]) -> Ve
         let head = g.iter().copied().filter(|&i| found[i].line[0] < first);
         reader.read_smaller(&head.collect::<Vec<usize>>(), print);
     }
-    let lines = reader.best.into_iter().flatten().map(|b| b.0);
+    let lines = reader.best.into_iter().flatten().map(|b| b.line);
     let mut out: Vec<TextLine> = lines.filter(TextLine::is_text).collect();
     out.iter_mut().for_each(|l| l.score = l.worth().min(1.0));
     out.sort_by(|a, b| a.y.total_cmp(&b.y));
@@ -745,21 +752,41 @@ fn share(c: &Chunk) -> f32 {
 struct Reader<'a> {
     found: &'a [Found],
     strips: &'a [Strip],
-    best: Vec<Option<(TextLine, Row)>>,
+    best: Vec<Option<Reading>>,
+}
+
+struct Reading {
+    line: TextLine,
+    /// Without the signs that belong to no letter
+    row: Row,
+    /// Height of the small letters in the strip
+    x: f32,
 }
 
 impl Reader<'_> {
     fn is_good(&self, i: usize) -> bool {
-        self.best[i].as_ref().is_some_and(|l| l.0.known() > GOOD)
+        self.best[i].as_ref().is_some_and(|l| l.line.known() > GOOD)
+    }
+
+    fn line(&self, row: &Row, x: f32) -> TextLine {
+        let i = row.strip;
+        line(&self.found[i], &with_signs(&self.strips[i], row, x))
     }
 
     /// `k`: height of the small letters compared with the measured one
     fn read(&mut self, which: &[usize], k: f32, print: &mut Option<Print>) {
-        for r in read_lines(self.strips, which, (ABOVE * X, k * X), print) {
-            let new = line(&self.found[r.strip], &r);
-            let best = &mut self.best[r.strip];
-            if best.as_ref().is_none_or(|b| new.worth() > b.0.worth()) {
-                *best = Some((new, r));
+        let x = k * X;
+        let Some((rows, typeset)) = read_lines(self.strips, which, (ABOVE * X, x), print) else {
+            return;
+        };
+        for mut row in rows {
+            if !self.is_good(row.strip) {
+                self.fit(&mut row, &typeset);
+            }
+            let line = self.line(&row, x);
+            let best = &mut self.best[row.strip];
+            if best.as_ref().is_none_or(|b| line.worth() > b.line.worth()) {
+                *best = Some(Reading { line, row, x });
             }
         }
     }
@@ -770,22 +797,24 @@ impl Reader<'_> {
         const POOR: f32 = 0.55;
         const BETTER: f32 = 0.08;
         let mixed = |i: &usize| {
-            self.best[*i].as_ref().is_some_and(|(_, r)| {
-                let poor = r.chunks.iter().filter(|c| share(c) < POOR).count();
-                poor > 0 && poor < r.chunks.len()
+            self.best[*i].as_ref().is_some_and(|b| {
+                let poor = b.row.chunks.iter().filter(|c| share(c) < POOR).count();
+                poor > 0 && poor < b.row.chunks.len()
             })
         };
         let which: Vec<usize> = which.iter().copied().filter(mixed).collect();
-        if which.is_empty() {
+        let x = SMALLER * X;
+        let Some((rows, typeset)) = read_lines(self.strips, &which, (ABOVE * X, x), print) else {
             return;
-        }
-        for small in read_lines(self.strips, &which, (ABOVE * X, SMALLER * X), print) {
-            let Some((best, row)) = &mut self.best[small.strip] else {
+        };
+        for mut small in rows {
+            self.fit(&mut small, &typeset);
+            let Some(best) = &mut self.best[small.strip] else {
                 continue;
             };
             // Runs of poor words are replaced as a whole, because the gaps differ.
             let mut chunks: Vec<Chunk> = Vec::new();
-            let mut rest = std::mem::take(&mut row.chunks).into_iter().peekable();
+            let mut rest = std::mem::take(&mut best.row.chunks).into_iter().peekable();
             while let Some(c) = rest.next() {
                 let mut run = vec![c];
                 while share(&run[0]) < POOR && rest.peek().is_some_and(|c| share(c) < POOR) {
@@ -798,14 +827,34 @@ impl Reader<'_> {
                 let better = mean(&run) < POOR && mean(&other) > mean(&run) + BETTER;
                 chunks.extend(if better { other } else { run });
             }
-            row.chunks = chunks;
-            *best = line(&self.found[small.strip], row);
+            best.row.chunks = chunks;
+            let (row, x) = (best.row.clone(), best.x);
+            let line = self.line(&row, x);
+            if let Some(best) = &mut self.best[small.strip] {
+                best.line = line;
+            }
         }
+    }
+
+    /// Reads the words again whose letters have other proportions than those of the font.
+    fn fit(&self, row: &mut Row, typeset: &Typeset) {
+        for c in &mut row.chunks {
+            fit_letters(&self.strips[row.strip], row.baseline, c, typeset);
+        }
+    }
+
+    /// The lines that are not clear yet. Pictures stay unreadable.
+    fn hard(&self, which: &[usize]) -> Vec<usize> {
+        let hard = |i: &usize| {
+            let line = self.best[*i].as_ref().map(|l| &l.line);
+            line.is_some_and(|l| l.score > NOISE && l.worth() < 0.9)
+        };
+        which.iter().copied().filter(hard).collect()
     }
 
     /// The lines that are not clear yet, with a few others that show the shapes of the letters. Pictures stay unreadable.
     fn poor(&self, which: &[usize]) -> Vec<usize> {
-        let text = |i: &usize| self.best[*i].as_ref().is_some_and(|l| l.0.score > NOISE);
+        let text = |i: &usize| self.best[*i].as_ref().is_some_and(|l| l.line.score > NOISE);
         let (good, mut poor): (Vec<usize>, Vec<usize>) =
             which.iter().copied().filter(text).partition(|&i| self.is_good(i));
         if !poor.is_empty() {

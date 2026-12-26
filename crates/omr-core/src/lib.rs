@@ -29,6 +29,7 @@ pub mod dynamics;
 mod endings;
 pub mod faint;
 mod fingerings;
+mod fitted;
 mod glyphs;
 pub mod graces;
 pub mod hairpins;

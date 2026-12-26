@@ -2,6 +2,7 @@
 //! possible texts of each syllable. The same text usually stands below several staves and returns later, so that equal
 //! prints decide together.
 
+use crate::fitted::{Fitted, Look, Printer, Templates, atoms, read_fitted};
 use crate::letters::{
     Fits, Font, HALO, Hit, LANGUAGES, Letter, Line, Shapes, Texts, X_HEIGHT, choose_capitals, explained, fonts,
     known_syllables, known_words, mark_behind, printed, prose_fonts, read, read_as, read_far, read_level, rise,
@@ -100,7 +101,12 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut Vec<Row>, x: f32, system: &
 
 /// Reads text that is not sung, in lines that are printed alike. `print`: how, if it is known from another size `x` of the
 /// small letters
-pub(crate) fn read_prose_rows(strips: &[Strip], rows: &mut Vec<Row>, x: f32, print: &mut Option<Print>) {
+pub(crate) fn read_prose_rows(
+    strips: &[Strip],
+    rows: &mut Vec<Row>,
+    x: f32,
+    print: &mut Option<Print>,
+) -> Option<Typeset> {
     /// Less of the ink is explained in pictures.
     const PICTURE: f32 = 0.3;
     static FONTS: LazyLock<Vec<Vec<Letter>>> = LazyLock::new(prose_fonts);
@@ -111,7 +117,7 @@ pub(crate) fn read_prose_rows(strips: &[Strip], rows: &mut Vec<Row>, x: f32, pri
         Some((f, width, edge, bold, _)) => ((f, width, edge, bold, x), None),
         None => find_print(strips, rows, x, all, false),
     };
-    let mut best: Option<(f32, Print, Vec<Row>)> = None;
+    let mut best: Option<(f32, Print, Vec<Row>, Font)> = None;
     for now in [Some(first), other].into_iter().flatten() {
         let (f, width, edge, bold, x) = now;
         let mut read = rows.clone();
@@ -123,23 +129,64 @@ pub(crate) fn read_prose_rows(strips: &[Strip], rows: &mut Vec<Row>, x: f32, pri
             let lines: Vec<Line> = r.chunks.iter().map(|c| cut(&strips[r.strip], r, c, x)).collect();
             r.chunks.iter_mut().zip(lines).for_each(|(c, line)| c.line = line);
         }
-        learn(strips, &mut read, x, &system, (shapes, &level), &known, None);
+        let font = learn(strips, &mut read, x, &system, (shapes, &level), &known, None);
         let words = || read.iter().flat_map(|r| &r.chunks);
         let letters = |c: &Chunk| c.text.chars().count() as f32;
         let explained = words().map(|c| c.gain).sum::<f32>() / words().map(|c| c.line.energy()).sum::<f32>().max(1.0);
         let sure = words().filter(|c| known.contains(&c.text)).map(letters).sum::<f32>();
         let worth = explained + 0.25 * sure / words().map(letters).sum::<f32>().max(1.0);
         if best.as_ref().is_none_or(|b| worth > b.0) {
-            best = Some((worth, now, read));
+            best = Some((worth, now, read, font));
         }
         if explained < PICTURE {
             break;
         }
     }
-    if let Some((_, now, read)) = best {
-        *rows = read;
-        *print = Some(now);
-        read_italics(strips, rows, x, &system, all, (now.0, now.1), &known);
+    let (_, now, read, font) = best?;
+    *rows = read;
+    *print = Some(now);
+    static TEMPLATES: LazyLock<Templates> = LazyLock::new(|| Templates::new(&prose_fonts()));
+    let (_, width, edge, bold, _) = now;
+    Some(Typeset {
+        print: now,
+        font,
+        printer: Printer::new(&TEMPLATES, Look { edge, bold, width }),
+    })
+}
+
+/// The letters of some lines as they look on the page
+pub(crate) struct Typeset {
+    print: Print,
+    font: Font,
+    printer: Printer,
+}
+
+/// Reads a word again with letters whose size is independent of the others, see [`crate::fitted`].
+pub(crate) fn fit_letters(strip: &Strip, baseline: f32, c: &mut Chunk, typeset: &Typeset) {
+    /// Price of each letter, because each one has its own size
+    const LETTER: f32 = 0.7;
+    /// Share of the ink that a known word explains if it is certainly right
+    const GOOD: f32 = 0.7;
+    let known = Known::prose();
+    let x = typeset.print.4;
+    let figures = c.text.contains(|c: char| c.is_ascii_digit());
+    if c.score > GOOD && !figures && known.contains(&c.text) {
+        return;
+    }
+    let (x0, x1) = (c.x0 - MARGIN * x, c.x1 + MARGIN * x);
+    let ink = |i: &u32| strip.line(&[*i], x0, x1, baseline, x).ink;
+    let atoms = atoms(c.pieces.iter().map(ink).collect(), c.line.width);
+    let own = c.gain + known.bonus(&c.text, (false, false));
+    let one = |f: Fitted| {
+        let font = Font::with_prices(f.letters, true);
+        let gain = explained(&c.line, &font, &f.hits) - LETTER * f.stretched as f32;
+        (gain + known.bonus(&f.text, (false, false)), gain, f.text, f.hits, font)
+    };
+    let all = read_fitted(&c.line, &atoms, &typeset.printer, &typeset.font);
+    let all: Vec<_> = all.into_iter().map(one).collect();
+    let best = all.into_iter().max_by(|a, b| a.0.total_cmp(&b.0));
+    if let Some((_, gain, _, hits, font)) = best.filter(|b| b.0 > own) {
+        c.set(gain, hits, &font);
     }
 }
 
@@ -545,14 +592,15 @@ fn learn(
     (mut shapes, level): (Shapes, &Font),
     known: &Known,
     sung: Option<(&[Vec<Sung>], f32)>,
-) {
-    const ROUNDS: usize = 3;
+) -> Font {
+    // Words of other texts are read again by `fit_letters`.
+    let rounds = if known.is_prose() { 2 } else { 3 };
     /// Share of the ink that a word at a wrong height explains at most
     const POOR: f32 = 0.2;
     let mut known = known.clone();
     let mut font = Font::new(shapes.letters.clone());
     let mut equal = None;
-    for round in 0..ROUNDS {
+    for round in 0..rounds {
         // Words that run together are read again, each for itself.
         // At first only if all of them are known, because the letters of the page are not learned yet.
         let again = if round == 1 { Again::Known } else { Again::All };
@@ -598,13 +646,13 @@ fn learn(
         }
         let typical = typical(rows);
         let equal = equal.get_or_insert_with(|| equal_prints(strips, rows, system, x));
-        decide(rows, &font, &fits, &known, equal, round + 1 == ROUNDS);
+        decide(rows, &font, &fits, &known, equal, round + 1 == rounds);
         let words = rows
             .iter()
             .flat_map(|r| &r.chunks)
             .filter(|c| !c.part && c.score > 0.75 * typical);
         known.find_languages(words.map(|c| c.text.as_str()));
-        if round + 1 < ROUNDS {
+        if round + 1 < rounds {
             let good = rows.iter().flat_map(|r| &r.chunks).filter(|c| c.score > 0.75 * typical);
             // Letters of known words were hardly misread.
             let (sure, others): (Vec<&Chunk>, Vec<&Chunk>) = good.partition(|c| known.contains(&c.text));
@@ -615,11 +663,12 @@ fn learn(
             let hits: Vec<&[Hit]> = good.iter().map(|g| g.1).collect();
             shapes.choose(&mut letters, &hits, round > 0);
             font = Font::new(letters);
-            if round + 2 == ROUNDS {
+            if round + 2 == rounds {
                 font = narrow_capitals(rows, &font, 0.75 * typical).unwrap_or(font);
             }
         }
     }
+    font
 }
 
 /// The paper of a chunk with the size of the letters.
