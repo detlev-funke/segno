@@ -388,6 +388,11 @@ impl Line {
             label = Some(label.map_or(b, |l| l.with(b)));
         }
         let all = text.iter().copied().reduce(Blob::with)?;
+        // In the next line, "(1)" says which bracket goes on.
+        let closed = |l: Blob| text.iter().any(|b| b.x0 >= l.x1 && is_parenthesis(&l, b, s));
+        if !complete && label.is_some_and(closed) {
+            return None;
+        }
         if !complete {
             // A stroke between the digits often touches them, so the text is read as a whole.
             let words = Words::new(&text)?;
@@ -402,6 +407,16 @@ impl Line {
         let score = if complete { score } else { 0.5 * score };
         label.map(|label| (out, score, label))
     }
+}
+
+/// Is it the closing one behind this digit? It is narrow and reaches further up or down.
+fn is_parenthesis(digit: &Blob, b: &Blob, s: f32) -> bool {
+    const MAX_WIDTH: f32 = 0.8;
+    const MAX_GAP: f32 = 0.3;
+    const HIGHER: f32 = 1.2;
+    let near = b.x0 as f32 - (digit.x1 as f32) < MAX_GAP * s;
+    let around = b.y0 <= digit.y0 && b.y1 > digit.y1 + (0.2 * digit.height()) as usize;
+    near && around && b.width() < MAX_WIDTH * s && b.height() >= HIGHER * digit.height()
 }
 
 /// The thin strokes of old digits are often broken: joins pieces that lie on top of each other, up to a height.
@@ -512,6 +527,22 @@ mod tests {
         assert_eq!(found.len(), 2, "{found:?}");
         let width = ends[1].1 - ends[0].0;
         assert!(ends[1].0 - ends[0].1 > 0.01 * width, "{ends:?}");
+    }
+
+    #[test]
+    fn number_in_parentheses_goes_on() {
+        let one = Blob {
+            x0: 172,
+            x1: 194,
+            y0: 71,
+            y1: 103,
+        };
+        let behind = |x0, x1, y0, y1| is_parenthesis(&one, &Blob { x0, x1, y0, y1 }, 20.0);
+        assert!(behind(195, 208, 70, 112));
+        // A period, a slash and another digit
+        assert!(!behind(196, 201, 98, 103));
+        assert!(!behind(195, 213, 66, 106));
+        assert!(!behind(198, 220, 71, 103));
     }
 
     #[test]
