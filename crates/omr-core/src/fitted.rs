@@ -4,7 +4,7 @@
 
 use crate::letters::{Fits, Font, HALO, Hit, Letter, Line, OVERLAP, dot, pair_price, print_one, shared};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 /// Columns and rows of the small images that are compared first
@@ -435,11 +435,91 @@ fn arcs_of_font(line: &Line, font: &Font) -> Vec<Arc> {
     out
 }
 
-/// The most likely texts of a word. `font`: the letters of the page
-pub(crate) fn read_fitted(line: &Line, atoms: &[Atom], printer: &Printer, font: &Font) -> Vec<Fitted> {
+/// The most likely texts of a word, and the most likely ones that consist of known `words`. `font`: the letters of the page
+pub(crate) fn read_fitted(line: &Line, atoms: &[Atom], printer: &Printer, font: &Font, words: &Lexicon) -> Vec<Fitted> {
+    let mut arcs = arcs(line, atoms, printer);
+    arcs.extend(arcs_of_font(line, font));
+    arcs.sort_by_key(|a| a.x + a.letter.width);
+    let mut out = search(line.width, &arcs, None);
+    for f in search(line.width, &arcs, Some(words)) {
+        if out.iter().all(|o| o.text != f.text) {
+            out.push(f);
+        }
+    }
+    out
+}
+
+/// Known words as a tree, in small letters
+pub(crate) struct Lexicon(Vec<(BTreeMap<char, u32>, bool)>);
+
+/// Which letters can follow in a word
+#[derive(Clone, Copy, PartialEq)]
+enum Case {
+    /// None yet, or signs before the word
+    Start,
+    /// A capital, which can be followed by any letter
+    Capital,
+    Small,
+    Capitals,
+    /// Signs behind the word
+    End,
+}
+
+type State = (u32, Case);
+
+impl Lexicon {
+    pub(crate) fn new<'a>(words: impl Iterator<Item = &'a str>) -> Lexicon {
+        let mut nodes = vec![(BTreeMap::new(), false)];
+        for word in words {
+            let mut at = 0;
+            for c in word.chars().flat_map(char::to_lowercase) {
+                let new = nodes.len() as u32;
+                at = *nodes[at].0.entry(c).or_insert(new) as usize;
+                if at == new as usize {
+                    nodes.push((BTreeMap::new(), false));
+                }
+            }
+            nodes[at].1 = true;
+        }
+        Lexicon(nodes)
+    }
+
+    fn can_end(&self, (node, case): State) -> bool {
+        case == Case::End || self.0[node as usize].1
+    }
+
+    /// The word goes on with this letter.
+    fn next(&self, state: State, c: char) -> Option<State> {
+        let (node, case) = state;
+        if !c.is_alphabetic() && c != '’' {
+            let before = case == Case::Start && "(„“\"".contains(c);
+            let behind = case != Case::Start && self.can_end(state) && ".,;:!?)”“\"".contains(c);
+            let another = case != Case::End && case != Case::Start && self.can_end(state) && "-–/".contains(c);
+            return match () {
+                () if before || another => Some((0, Case::Start)),
+                () if behind => Some((0, Case::End)),
+                () => None,
+            };
+        }
+        let new = match (case, c.is_uppercase()) {
+            (Case::Start, true) => Case::Capital,
+            (Case::Capital | Case::Capitals, true) => Case::Capitals,
+            (Case::Start | Case::Capital | Case::Small, false) => Case::Small,
+            _ if c == '’' => case,
+            _ => return None,
+        };
+        let small = c.to_lowercase().next()?;
+        Some((*self.0[node as usize].0.get(&small)?, new))
+    }
+}
+
+/// The best rows of letters. `words`: if only these are allowed
+fn search(width: usize, arcs: &[Arc], words: Option<&Lexicon>) -> Vec<Fitted> {
     /// So many texts are kept for each letter and each column, and returned.
     const PER_LETTER: usize = 3;
     const PER_COLUMN: usize = 10;
+    /// The best beginnings of known words are not always the most likely ones.
+    const KNOWN_PER_COLUMN: usize = 30;
     const TEXTS: usize = 8;
     /// Price of a letter that is stretched, because many small ones can explain anything
     const STRETCHED: f32 = 1.0;
@@ -448,15 +528,16 @@ pub(crate) fn read_fitted(line: &Line, atoms: &[Atom], printer: &Printer, font: 
         text: String,
         arc: usize,
         before: Option<usize>,
+        state: State,
     }
-    let mut arcs = arcs(line, atoms, printer);
-    arcs.extend(arcs_of_font(line, font));
-    arcs.sort_by_key(|a| a.x + a.letter.width);
+    let start = (0, Case::Start);
+    let after = |state: State, c: char| words.map_or(Some(start), |w| w.next(state, c));
+    let per_column = if words.is_some() { KNOWN_PER_COLUMN } else { PER_COLUMN };
     let price = pair_price;
     let mut nodes: Vec<Node> = Vec::new();
     // The nodes that end exactly at a column, and the best ones that end there or before
-    let mut ending: Vec<Vec<usize>> = vec![Vec::new(); line.width + 1];
-    let mut open: Vec<Vec<usize>> = vec![Vec::new(); line.width + 1];
+    let mut ending: Vec<Vec<usize>> = vec![Vec::new(); width + 1];
+    let mut open: Vec<Vec<usize>> = vec![Vec::new(); width + 1];
     let mut next = 0;
     let best_of = |nodes: &[Node], mut all: Vec<usize>, count: usize| {
         all.sort_by(|&a, &b| nodes[b].total.total_cmp(&nodes[a].total));
@@ -468,11 +549,12 @@ pub(crate) fn read_fitted(line: &Line, atoms: &[Atom], printer: &Printer, font: 
         }
         kept
     };
-    for end in 1..=line.width {
+    for end in 1..=width {
         while let Some(arc) = arcs.get(next).filter(|a| a.x + a.letter.width == end) {
             let own = arc.gain - if arc.stretched { STRETCHED } else { 0.0 };
             let c = arc.letter.char;
-            let mut new: Vec<(f32, Option<usize>)> = vec![(own - price(None, Some(c)), None)];
+            let mut new: Vec<(f32, Option<usize>, State)> = Vec::new();
+            new.extend(after(start, c).map(|state| (own - price(None, Some(c)), None, state)));
             if !arc.letter.initial {
                 let far = open[arc.x].iter().map(|&k| (k, 0.0));
                 let near = (1..=OVERLAP.min(arc.letter.width - 1)).flat_map(|o| {
@@ -482,14 +564,17 @@ pub(crate) fn read_fitted(line: &Line, atoms: &[Atom], printer: &Printer, font: 
                 let near = near.map(|(k, o)| (k, shared(&arcs[nodes[k].arc].letter, &arc.letter, o)));
                 for (k, twice) in far.chain(near) {
                     let before = &nodes[k];
+                    let Some(state) = after(before.state, c) else {
+                        continue;
+                    };
                     let last = arcs[before.arc].letter.char;
-                    new.push((before.total + own - twice - price(Some(last), Some(c)), Some(k)));
+                    new.push((before.total + own - twice - price(Some(last), Some(c)), Some(k), state));
                 }
             }
             new.retain(|n| n.0 > 0.0);
             new.sort_by(|a, b| b.0.total_cmp(&a.0));
-            new.truncate(PER_LETTER);
-            for (total, before) in new {
+            new.truncate(if words.is_some() { per_column } else { PER_LETTER });
+            for (total, before, state) in new {
                 let text = before.map_or("", |k| &nodes[k].text);
                 let text = format!("{text}{c}");
                 ending[end].push(nodes.len());
@@ -498,16 +583,18 @@ pub(crate) fn read_fitted(line: &Line, atoms: &[Atom], printer: &Printer, font: 
                     text,
                     arc: next,
                     before,
+                    state,
                 });
             }
             next += 1;
         }
-        ending[end] = best_of(&nodes, std::mem::take(&mut ending[end]), PER_COLUMN);
+        ending[end] = best_of(&nodes, std::mem::take(&mut ending[end]), per_column);
         let all = open[end - 1].iter().chain(&ending[end]).copied().collect();
-        open[end] = best_of(&nodes, all, PER_COLUMN);
+        open[end] = best_of(&nodes, all, per_column);
     }
     let total = |k: usize| nodes[k].total - price(Some(arcs[nodes[k].arc].letter.char), None);
     let mut last = open.pop().unwrap_or_default();
+    last.retain(|&k| words.is_none_or(|w| w.can_end(nodes[k].state)));
     last.sort_by(|&a, &b| total(b).total_cmp(&total(a)));
     let one = |&k: &usize| {
         let mut path: Vec<&Arc> = Vec::new();
@@ -588,6 +675,7 @@ mod tests {
             atoms,
             &Printer::new(&TEMPLATES, look),
             &Font::without_prices(Vec::new()),
+            &Lexicon::new([].into_iter()),
         );
         fitted.into_iter().map(|f| f.text).collect()
     }
@@ -599,6 +687,21 @@ mod tests {
             let (line, pieces) = word(&[('1', 6, h), ('8', 9, h), ('7', 9, h), ('5', 9, h)]);
             let atoms = atoms(pieces, line.width);
             assert_eq!(texts(&line, &atoms).first().map(String::as_str), Some("1875"), "{h}");
+        }
+    }
+
+    #[test]
+    fn known_words_go_on_as_they_begin() {
+        let words = Lexicon::new(["river", "rive", "Hill", "it’s"].into_iter());
+        let is_word = |text: &str| {
+            let state = text.chars().try_fold((0, Case::Start), |state, c| words.next(state, c));
+            state.is_some_and(|s| words.can_end(s))
+        };
+        for text in ["river", "River,", "RIVER", "(hill)", "Hill-River.", "rive", "It’s"] {
+            assert!(is_word(text), "{text}");
+        }
+        for text in ["rivet", "riv", "RIver", "riVer", "riv.er", "river)a", "hill–", ""] {
+            assert!(!is_word(text), "{text}");
         }
     }
 

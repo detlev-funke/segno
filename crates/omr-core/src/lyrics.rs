@@ -1136,6 +1136,11 @@ pub(crate) fn read_text(
     // Those above the upper voice of a staff
     let mut upper: Vec<TextLine> = Vec::new();
     let pitch = line_pitch(&rows, x);
+    // Songs with close notes can look like running text, but they have words in other systems, too.
+    let last_one = |r: &Row| strips[r.strip].staff + 1 == views.len();
+    // Stems are no words.
+    let few = |r: &Row| r.words().filter(|c| !c.is_stroke()).count() < Row::TEXT;
+    let footnotes = systems.len() > 1 && rows.iter().all(|r| last_one(r) || few(r));
     let mut last: Option<(usize, f32)> = None;
     for r in &rows {
         let staff = strips[r.strip].staff;
@@ -1190,7 +1195,7 @@ pub(crate) fn read_text(
                 continue;
             }
         }
-        let running = r.is_running(&sung.below[staff], x, s);
+        let running = footnotes && r.is_running(&sung.below[staff], x, s);
         if !split && (running || !r.is_sung(&places, &sung.below[staff], typical)) {
             if words.len() >= Row::TEXT && r.is_text(typical) {
                 ended.insert(staff);

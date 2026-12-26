@@ -2,7 +2,7 @@
 //! possible texts of each syllable. The same text usually stands below several staves and returns later, so that equal
 //! prints decide together.
 
-use crate::fitted::{Fitted, Look, Printer, Templates, atoms, read_fitted};
+use crate::fitted::{Fitted, Lexicon, Look, Printer, Templates, atoms, read_fitted};
 use crate::letters::{
     Fits, Font, HALO, Hit, LANGUAGES, Letter, Line, Shapes, Texts, X_HEIGHT, choose_capitals, explained, fonts,
     known_syllables, known_words, mark_behind, printed, prose_fonts, read, read_as, read_far, read_level, rise,
@@ -167,6 +167,14 @@ pub(crate) fn fit_letters(strip: &Strip, baseline: f32, c: &mut Chunk, typeset: 
     const LETTER: f32 = 0.7;
     /// Share of the ink that a known word explains if it is certainly right
     const GOOD: f32 = 0.7;
+    /// More for each letter of known words that are longer. The paler the print, the more they count.
+    const LONGER: f32 = 2.4;
+    const SHORT: usize = 3;
+    static WORDS: LazyLock<Lexicon> = LazyLock::new(|| {
+        let known = Known::prose();
+        let words = known.all.iter().filter(|w| w.1.word && w.0.chars().count() > 1);
+        Lexicon::new(words.map(|w| w.0.as_str()))
+    });
     let known = Known::prose();
     let x = typeset.print.4;
     let figures = c.text.contains(|c: char| c.is_ascii_digit());
@@ -176,13 +184,21 @@ pub(crate) fn fit_letters(strip: &Strip, baseline: f32, c: &mut Chunk, typeset: 
     let (x0, x1) = (c.x0 - MARGIN * x, c.x1 + MARGIN * x);
     let ink = |i: &u32| strip.line(&[*i], x0, x1, baseline, x).ink;
     let atoms = atoms(c.pieces.iter().map(ink).collect(), c.line.width);
-    let own = c.gain + known.bonus(&c.text, (false, false));
+    let unclear = (0.75 - c.score).clamp(0.0, 0.25);
+    // The longer a word, the less likely it is a known one by chance.
+    let bonus = |text: &str| {
+        let word = |t: &&str| t.chars().count() > SHORT && known.all.get(*t).is_some_and(|k| k.word);
+        let words = text.split(|c: char| !(c.is_alphabetic() || c == '’')).filter(word);
+        let more: usize = words.map(|t| t.chars().count() - SHORT).sum();
+        known.bonus(text, (false, false)) + LONGER * unclear * more as f32
+    };
+    let own = c.gain + bonus(&c.text);
     let one = |f: Fitted| {
         let font = Font::with_prices(f.letters, true);
         let gain = explained(&c.line, &font, &f.hits) - LETTER * f.stretched as f32;
-        (gain + known.bonus(&f.text, (false, false)), gain, f.text, f.hits, font)
+        (gain + bonus(&f.text), gain, f.text, f.hits, font)
     };
-    let all = read_fitted(&c.line, &atoms, &typeset.printer, &typeset.font);
+    let all = read_fitted(&c.line, &atoms, &typeset.printer, &typeset.font, &WORDS);
     let all: Vec<_> = all.into_iter().map(one).collect();
     let best = all.into_iter().max_by(|a, b| a.0.total_cmp(&b.0));
     if let Some((_, gain, text, hits, font)) = best.filter(|b| b.0 > own) {
