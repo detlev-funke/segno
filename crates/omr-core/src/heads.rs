@@ -961,6 +961,9 @@ impl<'a> StaffFinder<'a> {
                 self.small_on_beam(&mut chords, StemDirection::Down);
             }
         }
+        if !known.old && !self.coarse {
+            self.heads_at_ledgers(&mut chords, &wholes);
+        }
         let empty = |c: &&Chord| c.1.iter().all(|h| h.cross);
         let unused: Vec<Stem> = chords.iter().filter(empty).map(|c| c.0).collect();
         for head in chords.into_iter().flat_map(|(_, heads)| heads) {
@@ -3530,7 +3533,7 @@ impl<'a> StaffFinder<'a> {
             .collect()
     }
 
-    /// Grace notes with a flag whose head is only half as large as that of the main note after it.
+    /// Grace notes with a flag or in pairs on a beam, whose head is only half as large as that of the main note.
     fn tiny_graces(&self, strokes: &[Stem], found: &[NoteHead]) -> Vec<NoteHead> {
         const SIZE: f32 = 0.55;
         const LENGTH: std::ops::Range<f32> = 1.7..3.2;
@@ -3539,6 +3542,9 @@ impl<'a> StaffFinder<'a> {
         const REACH: std::ops::Range<f32> = 0.9..3.2;
         const MIN_FLAG: f32 = 0.7;
         const MAX_BELOW: f32 = 0.3;
+        /// Between the stems of a pair
+        const PAIR: std::ops::Range<f32> = 1.0..2.6;
+        const PAIR_LENGTH: std::ops::Range<f32> = 1.6..3.5;
         let (s, cover) = (self.s, &self.staff.cover);
         let t = Template::new(HEAD, SIZE, 22.0, s * self.staff.head_size);
         let used = |m: &&Stem| found.iter().any(|h| self.is_on(m, h));
@@ -3550,7 +3556,7 @@ impl<'a> StaffFinder<'a> {
             let dark = |y: &&usize| columns.clone().any(|x| cover.at(x, **y) >= 0.5);
             rows.iter().filter(dark).count() as f32 >= MIN_FLAG * rows.len().max(1) as f32
         };
-        let head = |m: &Stem| {
+        let head = |m: &Stem, paired: bool| {
             let x = m.x - 0.55 * SIZE * s * self.staff.head_size;
             let near = |k: &i32| (self.staff.step_y(*k) - m.bottom).abs() <= 0.6 * s;
             let hits = self.steps.clone().filter(near).map(|k| self.match_step(&t, k, x, true));
@@ -3565,13 +3571,16 @@ impl<'a> StaffFinder<'a> {
                     && self.has_ledgers(h, &t)
             };
             let free = |h: &Hit| {
-                let beside = |o: &NoteHead| (o.view.0 - h.x).abs() < 0.8 * s && (o.view.1 - h.y).abs() < 0.8 * s;
+                let beside = |o: &NoteHead| {
+                    let better = !paired || o.score >= h.score;
+                    better && (o.view.0 - h.x).abs() < 0.8 * s && (o.view.1 - h.y).abs() < 0.8 * s
+                };
                 let main = |o: &NoteHead| {
                     let after = REACH.contains(&((o.view.0 - h.x) / s));
                     after && (o.view.1 - h.y).abs() < 3.0 * s && o.size == 1.0
                 };
                 let page = self.staff.geometry.to_page(h.x, h.y);
-                !found.iter().any(beside) && found.iter().any(main) && !self.known.on_sign(page)
+                !found.iter().any(beside) && (paired || found.iter().any(main)) && !self.known.on_sign(page)
             };
             let hits = hits.filter(clear).filter(free);
             let hit = hits.max_by(|a, b| a.score.total_cmp(&b.score))?;
@@ -3581,8 +3590,29 @@ impl<'a> StaffFinder<'a> {
                 ..self.note(&hit, &t, Some(StemDirection::Up))
             })
         };
-        let strokes = strokes.iter().filter(alone).filter(|m| !used(m));
-        strokes.filter(has_flag).filter_map(head).collect()
+        let single = strokes.iter().filter(alone).filter(|m| !used(m));
+        let mut out: Vec<NoteHead> = single.filter(has_flag).filter_map(|m| head(m, false)).collect();
+        // Pairs can also follow a trill, right before the next measure.
+        let has_beam = |a: &Stem, b: &Stem| {
+            let columns = a.x as usize + 3..(b.x as usize).saturating_sub(2).min(cover.width());
+            let thick = |x: &usize| {
+                let y = a.top + (b.top - a.top) * (*x as f32 - a.x) / (b.x - a.x);
+                let rows = (y - 0.3 * s).max(0.0) as usize..((y + 0.5 * s) as usize).min(cover.height());
+                rows.into_iter().filter(|&y| cover.at(*x, y) >= 0.5).count() as f32 >= 0.12 * s
+            };
+            columns.clone().filter(thick).count() as f32 >= 0.9 * columns.len() as f32
+        };
+        let short = |m: &&Stem| PAIR_LENGTH.contains(&((m.bottom - m.top) / s)) && !self.on_barline(m.x) && !used(m);
+        let short: Vec<&Stem> = strokes.iter().filter(short).collect();
+        for (a, b) in short.iter().flat_map(|a| short.iter().map(move |b| (a, b))) {
+            if PAIR.contains(&((b.x - a.x) / s)) && (a.top - b.top).abs() <= 1.1 * s && has_beam(a, b) {
+                let pair = [head(a, true), head(b, true)];
+                if pair.iter().all(Option::is_some) {
+                    out.extend(pair.into_iter().flatten());
+                }
+            }
+        }
+        out
     }
 
     /// Hollow heads keep more distance to an accidental. The stem of a small note and the rim of the head after it look
@@ -4007,16 +4037,21 @@ impl<'a> StaffFinder<'a> {
     }
 
     fn match_step(&self, t: &Template, step: i32, x: f32, far_left: bool) -> Hit {
+        self.match_shifted(t, step, x, far_left, 0.0)
+    }
+
+    /// The same around a place that much below the step
+    fn match_shifted(&self, t: &Template, step: i32, x: f32, far_left: bool, shift: f32) -> Hit {
         if self.coarse {
-            self.match_columns::<16>(t, step, x, far_left)
+            self.match_columns::<16>(t, step, x, far_left, shift)
         } else {
-            self.match_columns::<8>(t, step, x, far_left)
+            self.match_columns::<8>(t, step, x, far_left, shift)
         }
     }
 
     /// `REACH`: enough columns for all positions that are tried.
-    fn match_columns<const REACH: usize>(&self, t: &Template, step: i32, x: f32, far_left: bool) -> Hit {
-        let y0 = self.staff.step_y(step);
+    fn match_columns<const REACH: usize>(&self, t: &Template, step: i32, x: f32, far_left: bool, shift: f32) -> Hit {
+        let y0 = self.staff.step_y(step) + shift;
         let mut best = Hit {
             step,
             x,
@@ -4221,10 +4256,139 @@ impl<'a> StaffFinder<'a> {
             self.wide_instead(stem, &mut best.1);
             self.add_wide(stem, &mut best.1);
         } else if !self.coarse {
+            self.add_shifted(stem, &mut best.1);
             self.agree_on_kind(stem, &mut best.1);
             self.add_other_voice(stem, &mut best.1);
         }
         best.1
+    }
+
+    /// Further black heads of a chord whose clear heads are all a little above or below their steps, as the lines are not
+    /// followed exactly there.
+    fn add_shifted(&self, stem: &Stem, heads: &mut Vec<NoteHead>) {
+        const CLEAR: f32 = 0.88;
+        const MIN_FREE: f32 = 2.0;
+        let (s, t) = (self.s, &self.normal);
+        let Some(first) = heads.first() else { return };
+        let (direction, tip) = (first.stem, first.tip);
+        let shift = |h: &NoteHead| h.view.1 - self.staff.step_y(h.step);
+        let own = shift(first);
+        let clear = |h: &NoteHead| h.kind[0].value == HeadKind::Filled && h.size == 1.0 && h.score >= CLEAR;
+        let shifted = |h: &NoteHead| (shift(h) - own).abs() <= 1.0;
+        if own.abs() < 0.08 * s || !heads.iter().all(|h| clear(h) && shifted(h)) {
+            return;
+        }
+        let (Some(direction), Some(tip)) = (direction, tip) else {
+            return;
+        };
+        let up = direction == StemDirection::Up;
+        let x = stem.x + if up { -0.55 } else { 0.55 } * s * self.staff.head_size;
+        let free = |step: &i32| {
+            let y = self.staff.step_y(*step);
+            let inside = y > stem.top - 0.5 * s && y < stem.bottom + 0.5 * s;
+            inside && (y - tip.1).abs() >= MIN_FREE * s && !heads.iter().any(|h| (h.step - step).abs() < 2)
+        };
+        let shifts = [own, own * 1.6];
+        let hits = self.steps.clone().filter(free).filter_map(|step| {
+            let all = shifts.map(|d| self.match_shifted(t, step, x, up, d));
+            let best = all.into_iter().max_by(|a, b| a.score.total_cmp(&b.score))?;
+            let black = best.score >= CLEAR && self.white(&best, t) <= 0.08;
+            (black && self.has_ledgers(&best, t)).then_some(best)
+        });
+        let more: Vec<NoteHead> = hits
+            .map(|h| NoteHead {
+                tip: Some(tip),
+                ..self.note(&h, t, Some(direction))
+            })
+            .collect();
+        for h in more {
+            if heads.iter().all(|o| (o.step - h.step).abs() >= 2) {
+                heads.push(h);
+            }
+        }
+    }
+
+    /// Ledger lines are only drawn for a head on or beyond them. If the chord has none there, one is damaged, or it does
+    /// not stand exactly in its place.
+    fn heads_at_ledgers(&self, chords: &mut [Chord], wholes: &[NoteHead]) {
+        const MIN_SCORE: f32 = 0.6;
+        const MIN_KNOWN: f32 = 0.8;
+        const MIN_FREE: f32 = 2.0;
+        let (s, t) = (self.s, &self.normal);
+        let all: Vec<(f32, i32)> = chords
+            .iter()
+            .flat_map(|c| &c.1)
+            .chain(wholes)
+            .map(|h| (h.view.0, h.step))
+            .collect();
+        for (stem, heads) in chords.iter_mut() {
+            let Some(first) = heads.first() else { continue };
+            let (Some(direction), Some(tip)) = (first.stem, first.tip) else {
+                continue;
+            };
+            let known = |h: &NoteHead| h.size == 1.0 && !h.cross && h.score >= MIN_KNOWN;
+            if !heads.iter().all(known) {
+                continue;
+            }
+            let up = direction == StemDirection::Up;
+            let x = stem.x + if up { -0.55 } else { 0.55 } * s * self.staff.head_size;
+            let hollow = heads.iter().all(|h| h.kind[0].value == HeadKind::Hollow);
+            for sign in [-1, 1] {
+                let last = (6..=12).step_by(2).take_while(|k| self.is_ledger(x, k * sign)).last();
+                let Some(last) = last else { continue };
+                let beyond = |&(at, step): &(f32, i32)| (at - x).abs() < 1.6 * s && step * sign >= last;
+                if all.iter().any(beyond) {
+                    continue;
+                }
+                // The head beyond the line can stand a little farther away from it.
+                let tried = [(last, 0.0), (last + 1, 0.0), (last + 1, 0.2), (last + 1, 0.4)];
+                let hits = tried.into_iter().filter_map(|(step, farther)| {
+                    let hit = self.match_shifted(t, step * sign, x, up, -farther * s * sign as f32);
+                    let on_stem = hit.y > stem.top - 0.7 * s
+                        && hit.y < stem.bottom + 0.7 * s
+                        && (hit.y - tip.1).abs() >= MIN_FREE * s;
+                    let alike = if hollow {
+                        self.white(&hit, t) >= 0.5
+                    } else {
+                        self.white(&hit, t) <= MIN_HOLE
+                    };
+                    let apart = heads.iter().all(|h| (h.view.1 - hit.y).abs() >= 0.8 * s);
+                    (hit.score >= MIN_SCORE && on_stem && alike && apart).then_some(hit)
+                });
+                if let Some(hit) = hits.max_by(|a, b| a.score.total_cmp(&b.score)) {
+                    heads.push(NoteHead {
+                        tip: Some(tip),
+                        ..self.note(&hit, t, Some(direction))
+                    });
+                }
+            }
+        }
+    }
+
+    /// Is there a ledger line at this step that ends right beside a head at `x`?
+    fn is_ledger(&self, x: f32, step: i32) -> bool {
+        const DARK: f32 = 0.4;
+        const PALE: f32 = 0.25;
+        let (s, cover) = (self.s, &self.staff.cover);
+        let y = self.staff.step_y(step);
+        let at = |dx: f32, dy: f32| {
+            let (x, y) = (x + dx * s, y + dy * s);
+            let inside = x >= 0.0 && y >= 0.0 && (x as usize) < cover.width() && (y as usize) < cover.height();
+            if inside { cover.at(x as usize, y as usize) } else { 0.0 }
+        };
+        let darkest =
+            |dx: f32, rows: std::ops::RangeInclusive<i32>| rows.map(|k| at(dx, 0.05 * k as f32)).fold(0.0, f32::max);
+        let end = |side: f32| {
+            let line = [0.66, 0.72, 0.78]
+                .into_iter()
+                .all(|d| darkest(side * d, -4..=4) >= DARK);
+            let thin = [0.72, 0.78]
+                .into_iter()
+                .any(|d| darkest(side * d, 6..=9).max(darkest(side * d, -9..=-6)) <= PALE);
+            let ends = (0..6).any(|k| darkest(side * (1.0 + 0.08 * k as f32), -4..=4) <= PALE);
+            line && thin && ends
+        };
+        end(-1.0) && end(1.0)
     }
 
     /// Two voices with heads side by side can share one straight stroke: up from the left head, down from the right one,
@@ -5653,7 +5817,9 @@ impl<'a> StaffFinder<'a> {
                     continue;
                 }
                 // The space between other symbols and a barline is less clear.
-                if open && !self.known.old && (white < 0.82 || corners[0].max(corners[1]) > 0.1) {
+                let free_ring = crowded < 0.03 && corners[0].max(corners[1]) < 0.03 && mean(&t.rim) >= 0.84;
+                let min_white = if free_ring { 0.68 } else { 0.82 };
+                if open && !self.known.old && (white < min_white || corners[0].max(corners[1]) > 0.1) {
                     continue;
                 }
                 let score = alone - 0.4 * corners[0].max(corners[1]);
@@ -5857,16 +6023,23 @@ impl<'a> StaffFinder<'a> {
             let (r, s) = ((0.8 * half) as i32, self.s);
             let line = self.staff.step_y(h.step / 2 * 2 - 2 * h.step.signum());
             let columns = h.x as i32 - r..h.x as i32 + r;
-            let dark = columns.clone().filter(|&x| {
+            let darkest = |x: i32| {
                 let rows = (line as i32 - 4).max(0) as usize..((line as i32 + 5).max(0) as usize).min(cover.height());
                 let x = (x.max(0) as usize).min(cover.width() - 1);
-                rows.map(|y| cover.at(x, y)).fold(0.0, f32::max) >= 0.5
-            });
+                rows.map(|y| cover.at(x, y)).fold(0.0, f32::max)
+            };
+            let dark = columns.clone().filter(|&x| darkest(x) >= 0.5);
+            // The frame of a rehearsal mark goes on.
+            let ends = |side: f32| {
+                let mut beyond = (6..=16).map(|k| h.x + side * (half + 0.05 * s * k as f32));
+                beyond.any(|x| darkest(x as i32) <= 0.2)
+            };
             let paper = |side: f32| {
                 let (a, b) = (line + side * 0.32 * s, line + side * 0.6 * s);
                 cover.mean_in(columns.clone(), a.min(b) as i32..a.max(b) as i32 + 1) <= 0.1
             };
-            h.step.abs() >= 8 && dark.count() as f32 >= 0.9 * columns.len() as f32 && paper(-1.0) && paper(1.0)
+            let line = dark.count() as f32 >= 0.9 * columns.len() as f32 && ends(-1.0) && ends(1.0);
+            h.step.abs() >= 8 && line && paper(-1.0) && paper(1.0)
         };
         end(-1.0) >= MIN_COVER && end(1.0) >= MIN_COVER || another()
     }
@@ -6176,6 +6349,26 @@ mod tests {
     }
 
     #[test]
+    fn pair_of_tiny_grace_notes() {
+        let found = |beam: bool| {
+            let mut page = Drawing::staff();
+            let mut top = Vec::new();
+            for (x, step) in [(700.0, -1), (738.0, 1)] {
+                page.head(x, step, 0.55);
+                let end = page.y(step) - 2.4 * SPACING;
+                top.push((page.stem(x, step, 0.55, end), end));
+            }
+            if beam {
+                page.line(top[0], top[1], 5.0);
+            }
+            let heads = detect_heads(&page.views(), &Known::default());
+            heads.iter().map(|h| (h.step, h.size < 1.0)).collect::<Vec<_>>()
+        };
+        assert_eq!(found(true), [(-1, true), (1, true)]);
+        assert_eq!(found(false), []);
+    }
+
+    #[test]
     fn whole_notes_beside_the_stem_of_another_voice() {
         let mut page = Drawing::staff();
         page.head(700.0, 1, 1.0);
@@ -6192,9 +6385,47 @@ mod tests {
         for step in [-6, -8] {
             page.line((681.0, page.y(step)), (719.0, page.y(step)), 2.0);
         }
-        let heads = detect_heads(&page.views(), &Known::default());
-        let wholes: Vec<i32> = heads.iter().filter(|h| h.stem.is_none()).map(|h| h.step).collect();
-        assert_eq!(wholes, [-9, -2]);
+        let wholes = |page: &Drawing| -> Vec<i32> {
+            let heads = detect_heads(&page.views(), &Known::default());
+            heads.iter().filter(|h| h.stem.is_none()).map(|h| h.step).collect()
+        };
+        assert_eq!(wholes(&page), [-9, -2]);
+        // The lower side of a frame
+        page.line((660.0, page.y(-6)), (740.0, page.y(-6)), 2.0);
+        assert_eq!(wholes(&page), [-2]);
+    }
+
+    #[test]
+    fn chord_a_little_below_its_steps() {
+        let mut page = Drawing::staff();
+        for (step, shift) in [(-8, 0.1), (-4, 0.19)] {
+            page.blot(700.0, page.y(step) + shift * SPACING);
+        }
+        for step in [-6, -8] {
+            page.line((683.0, page.y(step)), (717.0, page.y(step)), 2.0);
+        }
+        page.stem(700.0, -4, 1.0, page.y(-14));
+        let down = StemDirection::Down;
+        assert_eq!(notes(&page, 650.0..750.0), [(-8, 4, down), (-4, 4, down)]);
+    }
+
+    #[test]
+    fn ledger_line_without_a_clear_head() {
+        let found = |top: f32| {
+            let mut page = Drawing::staff();
+            for step in [3, 5] {
+                page.hollow_head(700.0, step);
+            }
+            page.ring(700.0, page.y(6) - top * SPACING);
+            page.line((683.0, page.y(6)), (717.0, page.y(6)), 2.0);
+            page.stem(700.0, 3, 1.0, page.y(14));
+            let mut steps: Vec<i32> = notes(&page, 650.0..750.0).iter().map(|n| n.0).collect();
+            steps.sort();
+            steps
+        };
+        // The head above the line is a little too high.
+        assert_eq!(found(0.75), [3, 5, 7]);
+        assert_eq!(found(0.5), [3, 5, 7]);
     }
 
     #[test]
