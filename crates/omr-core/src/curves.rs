@@ -1422,6 +1422,8 @@ fn distance(chord: &Chord, (x, y): (f32, f32), above: bool, side: f32, s: f32) -
 
 /// Least share of ink along a tie, and of columns in which it is not hidden by a staff line.
 const TIE: (f32, f32) = (0.8, 0.3);
+/// Ledger lines end so far from the middle of their head, in staff spacings.
+const LEDGER: f32 = 0.95;
 
 /// Searches a tie between two heads of the same height. Its place is known well, so that it can be found even
 /// if most of it lies on a staff line.
@@ -1437,7 +1439,16 @@ fn tie_between(view: &CleanStaff, taken: &Taken, a: (f32, f32), b: (f32, f32)) -
             0.0
         }
     };
-    let visible = |y: f32| y >= 0.0 && (y as usize) < view.cover.height() && view.cover.known(y as usize);
+    // Ledger lines only cross the heads and end right beside them.
+    let (highest, lowest) = (
+        view.geometry.line_y(0) - 0.5 * s,
+        view.geometry.line_y(LINES - 1) + 0.5 * s,
+    );
+    let between = a.0 + LEDGER * s..b.0 - LEDGER * s;
+    let visible = |x: f32, y: f32| {
+        let free = (y < highest || y > lowest) && between.contains(&x);
+        y >= 0.0 && (y as usize) < view.cover.height() && (free || view.cover.known(y as usize))
+    };
     let (heads, boxes) = taken.between(a, b);
     let in_box = |x: f32, y: f32| {
         boxes
@@ -1452,15 +1463,19 @@ fn tie_between(view: &CleanStaff, taken: &Taken, a: (f32, f32), b: (f32, f32)) -
     // Between close heads, the ends alone can be the edges of these heads.
     const CLOSE: f32 = 1.5;
     const MIN_MIDDLE: f32 = 0.5;
+    /// Heights of its ends beside the heads that are tried
+    const STARTS: usize = 8;
+    /// A thin stroke hardly covers a whole pixel; so much ink counts as a complete one.
+    const FULL: f32 = 0.8;
     let mut best: Option<(f32, bool, Stroke)> = None;
     // Height of the arc at each point, for the lengths that occur.
     let mut arcs: Vec<(usize, Vec<f32>)> = Vec::new();
     for side in [-1.0f32, 1.0] {
-        for i in 0..5 * 5 * 6 * 7 {
+        for i in 0..5 * 5 * STARTS * 7 {
             let from = a.0 + (0.4 + 0.22 * (i % 5) as f32) * s;
             let to = b.0 - (0.4 + 0.22 * (i / 5 % 5) as f32) * s;
-            let start = 0.15 * (i / 25 % 6) as f32 * s;
-            let belly = (0.22 + 0.11 * (i / 150) as f32) * s;
+            let start = 0.15 * (i / 25 % STARTS) as f32 * s;
+            let belly = (0.22 + 0.11 * (i / 25 / STARTS) as f32) * s;
             if to - from < 0.7 * s || start < 0.4 * s && from < a.0 + 0.6 * s {
                 continue;
             }
@@ -1475,7 +1490,7 @@ fn tie_between(view: &CleanStaff, taken: &Taken, a: (f32, f32), b: (f32, f32)) -
             let point = |k: usize| (from + place(k) * (to - from), y + side * (start + belly * high[k]));
             let middle = n / 3..n - n / 3;
             if to - from < CLOSE * s {
-                let shown = middle.clone().filter(|&k| visible(point(k).1)).count();
+                let shown = middle.clone().filter(|&k| visible(point(k).0, point(k).1)).count();
                 if (shown as f32) < MIN_MIDDLE * middle.len() as f32 {
                     continue;
                 }
@@ -1487,7 +1502,7 @@ fn tie_between(view: &CleanStaff, taken: &Taken, a: (f32, f32), b: (f32, f32)) -
                 if seen - dark > max_white {
                     break;
                 }
-                if !visible(y) || in_box(x, y) {
+                if !visible(x, y) || in_box(x, y) {
                     continue;
                 }
                 seen += 1.0;
@@ -1495,9 +1510,10 @@ fn tie_between(view: &CleanStaff, taken: &Taken, a: (f32, f32), b: (f32, f32)) -
                 if on_head(x, y) {
                     continue;
                 }
-                dark += ink(x, y).max(ink(x, y - 1.0).min(ink(x, y + 1.0)));
+                let own = ink(x, y).max(ink(x, y - 1.0).min(ink(x, y + 1.0)));
+                dark += (own / FULL).min(1.0);
                 // Paper on both sides tells a tie from a blob.
-                let clear = |d: f32| if visible(y + d) { ink(x, y + d) } else { 0.0 };
+                let clear = |d: f32| if visible(x, y + d) { ink(x, y + d) } else { 0.0 };
                 beside += clear(-0.32 * s).max(clear(0.32 * s));
             }
             if seen - dark > max_white || seen < TIE.1 * n as f32 || seen < 0.3 * s {
@@ -3554,6 +3570,39 @@ mod tests {
         let found = open_ties(&views[0], &taken, 0, &chords, &heads);
         assert_eq!(found.len(), 1);
         assert!(!found[0].0.above && found[0].0.to == End::Open);
+    }
+
+    /// Draws a flat arc
+    fn thin_arc(page: &mut Drawing, (x0, x1): (f32, f32), end: f32, bend: f32, width: f32) {
+        let point = |t: f32| (x0 + t * (x1 - x0), end + bend * 4.0 * t * (1.0 - t));
+        for k in 0..20 {
+            page.line(point(k as f32 / 20.0), point((k + 1) as f32 / 20.0), width);
+        }
+    }
+
+    #[test]
+    fn thin_ties_beside_chords() {
+        let s = SPACING;
+        // `gap`: distance of the heads; `start`: that of the ends from them; `width`: of the stroke in pixels
+        let tie = |step: i32, gap: f32, start: f32, width: f32| {
+            let mut page = Drawing::staff();
+            let xs = [400.0, 400.0 + gap * s];
+            for x in xs {
+                page.head(x, step, 1.0);
+                page.stem(x, step, 1.0, page.y(step) - 3.5 * s);
+            }
+            let end = page.y(step) + start * s;
+            thin_arc(&mut page, (xs[0] + 0.8 * s, xs[1] - 0.8 * s), end, 0.3 * s, width);
+            let (views, chords, taken) = chords_of(&page);
+            let a: Vec<(f32, f32)> = chords.iter().map(|c| (c.x, c.top)).collect();
+            tie_between(&views[0], &taken, a[0], a[1]).map(|t| t.1)
+        };
+        // Its middle lies where the next ledger line would be.
+        assert_eq!(tie(-6, 2.9, 0.75, 2.0), Some(false));
+        // Farther from the heads, as those of a chord with a stem to the other side
+        assert_eq!(tie(-3, 4.5, 1.05, 2.0), Some(false));
+        assert_eq!(tie(-3, 4.5, 1.8, 2.0), None);
+        assert_eq!(tie(-3, 4.5, 0.85, 1.4), Some(false));
     }
 
     #[test]
