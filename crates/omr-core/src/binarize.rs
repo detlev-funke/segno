@@ -221,9 +221,94 @@ pub(crate) fn fill_dots(level: &GrayImage) -> GrayImage {
     GrayImage::from_raw(level.width(), level.height(), out).expect("same size")
 }
 
+/// Blackens what lies within porous areas of ink, like the heads and beams of worn copies. The hole of a half note stays,
+/// because there is more paper around its middle. `spacing`: of the staves.
+pub(crate) fn fill_pores(level: &GrayImage, spacing: f32) -> GrayImage {
+    /// Half the size of the area around a pixel, in staff spacings, and how much of it has to be ink
+    const REACH: f32 = 0.3;
+    const MIN_INK: f32 = 0.6;
+    let (w, h) = (level.width() as usize, level.height() as usize);
+    let raw = level.as_raw();
+    // Number of dark pixels above and to the left
+    let stride = w + 1;
+    let mut sum = vec![0u32; stride * (h + 1)];
+    for (y, row) in raw.chunks_exact(w.max(1)).enumerate() {
+        let (above, own) = sum[y * stride..(y + 2) * stride].split_at_mut(stride);
+        let mut dark = 0;
+        for (x, &v) in row.iter().enumerate() {
+            dark += u32::from(v < 128);
+            own[x + 1] = above[x + 1] + dark;
+        }
+    }
+    let long = (REACH * spacing).round() as usize;
+    let short = (0.6 * long as f32).round() as usize;
+    let ink = |x: usize, y: usize, rx: usize, ry: usize| {
+        let (x0, x1) = (x.saturating_sub(rx), (x + rx + 1).min(w));
+        let (y0, y1) = (y.saturating_sub(ry), (y + ry + 1).min(h));
+        let dark = sum[y1 * stride + x1] + sum[y0 * stride + x0] - sum[y0 * stride + x1] - sum[y1 * stride + x0];
+        dark as f32 / ((x1 - x0) * (y1 - y0)) as f32
+    };
+    GrayImage::from_fn(level.width(), level.height(), |x, y| {
+        let v = level.get_pixel(x, y)[0];
+        let (x, y) = (x as usize, y as usize);
+        // A wide and a tall rectangle together are nearly round.
+        let within = v >= 128 && (ink(x, y, long, short) + ink(x, y, short, long)) / 2.0 >= MIN_INK;
+        Luma([if within { 0 } else { v }])
+    })
+}
+
+/// How much more ink [`fill_pores`] has made of these black heads, given as `(x, y, staff spacing)`.
+pub(crate) fn pores(level: &GrayImage, filled: &GrayImage, heads: impl Iterator<Item = (f32, f32, f32)>) -> f32 {
+    let (mut ink, mut new) = (0u32, 0u32);
+    for (x, y, s) in heads {
+        let range = |c: f32, r: f32, end: u32| (c - r).max(0.0) as u32..((c + r) as u32 + 1).min(end);
+        for y in range(y, 0.35 * s, level.height()) {
+            for x in range(x, 0.55 * s, level.width()) {
+                let was = level.get_pixel(x, y)[0] < 128;
+                ink += u32::from(was);
+                new += u32::from(!was && filled.get_pixel(x, y)[0] < 128);
+            }
+        }
+    }
+    new as f32 / ink.max(1) as f32
+}
+
+/// Takes the filling back around a hollow head.
+pub(crate) fn keep_hole(level: &GrayImage, filled: &mut GrayImage, (x, y): (f32, f32), s: f32) {
+    let range = |c: f32, r: f32, end: u32| (c - r).max(0.0) as u32..((c + r) as u32 + 1).min(end);
+    for y in range(y, 0.55 * s, level.height()) {
+        for x in range(x, 0.7 * s, level.width()) {
+            filled.put_pixel(x, y, *level.get_pixel(x, y));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pores_of_a_black_head_are_filled_and_the_hole_of_a_half_note_is_not() {
+        const S: f32 = 16.0;
+        // A porous head on the left, a hollow one on the right, both wide ovals
+        let inside = |x: f32, y: f32, a: f32, b: f32| (x / a).powi(2) + (y / b).powi(2) < 1.0;
+        let img = GrayImage::from_fn(60, 30, |x, y| {
+            let (u, v) = (x as f32 - 15.0, y as f32 - 15.0);
+            let black = inside(u, v, 10.0, 7.0) && !(x % 5 < 2 && y % 4 < 2);
+            let hollow = inside(u - 30.0, v, 10.0, 7.0) && !inside(u - 30.0, v, 6.5, 3.5);
+            Luma([if black || hollow { 30 } else { 220 }])
+        });
+        let filled = fill_pores(&img, S);
+        assert!((10..=20).all(|x| (12..=18).all(|y| filled.get_pixel(x, y)[0] < 128)));
+        assert_eq!(filled.get_pixel(45, 15)[0], 220);
+        let share = |x: f32| pores(&img, &filled, [(x, 15.0, S)].into_iter());
+        assert!(
+            share(15.0) > 0.1 && share(45.0) < 0.02,
+            "{} {}",
+            share(15.0),
+            share(45.0)
+        );
+    }
 
     #[test]
     fn otsu_separates_two_levels() {

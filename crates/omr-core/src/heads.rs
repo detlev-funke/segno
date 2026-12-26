@@ -227,6 +227,8 @@ pub struct Known {
     pub articulations: Vec<Articulation>,
     /// Old print, with other clefs and rests and often with broken stems.
     pub(crate) old: bool,
+    /// Copy of a copy, whose black heads had pores before they were filled, and have ragged edges.
+    pub(crate) worn: bool,
 }
 
 impl Known {
@@ -244,6 +246,7 @@ impl Known {
             clef_changes: self.clef_changes.iter().filter(|c| near(c.staff)).copied().collect(),
             articulations: Vec::new(),
             old: self.old,
+            worn: self.worn,
         }
     }
 
@@ -640,6 +643,13 @@ pub(crate) struct Template {
     /// Corners of the bounding box that an oval leaves empty.
     left_corners: Vec<Span>,
     right_corners: Vec<Span>,
+}
+
+/// Is the head hollow, and not a black one with many pores?
+pub(crate) fn is_open(head: &NoteHead, view: &CleanStaff) -> bool {
+    const MIN_WHITE: f32 = 0.55;
+    let core = Template::normal(view.spacing * view.head_size).core;
+    head.kind[0].value != HeadKind::Filled && 1.0 - view.cover.mean(head.view.0, head.view.1, &core) >= MIN_WHITE
 }
 
 impl Template {
@@ -3015,9 +3025,10 @@ impl<'a> StaffFinder<'a> {
     /// Is the head really the gap between two flags of the note? The curve of the flag passes for its stem.
     /// A black head with a pale spot, unlike the space between flags.
     fn is_dull(&self, h: &Hit, white: f32) -> bool {
-        const MIN_DULL: f32 = 0.82;
-        const MAX_WHITE: f32 = 0.2;
-        !self.known.old && !self.coarse && h.score >= MIN_DULL && white <= MAX_WHITE
+        const DULL: (f32, f32) = (0.82, 0.2);
+        const WORN: (f32, f32) = (0.74, 0.25);
+        let (min_score, max_white) = if self.known.worn { WORN } else { DULL };
+        !self.known.old && !self.coarse && h.score >= min_score && white <= max_white
     }
 
     fn between_flags(&self, head: &NoteHead, note: &NoteHead) -> bool {
@@ -3831,6 +3842,9 @@ impl<'a> StaffFinder<'a> {
                 self.small_instead(stem, &mut best.1);
             }
         }
+        if self.known.worn {
+            self.add_ragged(stem, &mut best.1);
+        }
         if self.known.old {
             self.wide_instead(stem, &mut best.1);
             self.add_wide(stem, &mut best.1);
@@ -4057,6 +4071,79 @@ impl<'a> StaffFinder<'a> {
         let clear = |h: &NoteHead| hollow(h) && h.score >= MIN_STEEP && white(h) >= MIN_CLEAR;
         if heads.iter().any(clear) && heads.iter().all(|h| white(h) >= MIN_WHITE) {
             *heads = heads.drain(..).map(half).collect();
+        }
+    }
+
+    /// In worn copies, the heads of a chord differ more. Next to a clear one, a ragged one will do.
+    fn add_ragged(&self, stem: &Stem, heads: &mut Vec<NoteHead>) {
+        const MIN_SCORE: f32 = 0.74;
+        const MAX_WHITE: f32 = 0.22;
+        /// Heads that fit better can have larger pores. Those of half notes are still whiter.
+        const MIN_CLEAR: f32 = 0.79;
+        const MAX_PORES: f32 = 0.34;
+        /// A head in the middle of a third covers parts of both.
+        const MIN_THIRD: [f32; 2] = [0.8, 0.68];
+        /// Flags are closer to the free end of the stem.
+        const MIN_FREE: f32 = 2.0;
+        let s = self.s;
+        let filled = |h: &NoteHead| h.kind[0].value == HeadKind::Filled && h.size == 1.0;
+        let Some((direction, tip)) = heads.first().and_then(|h| Some((h.stem?, h.tip?))) else {
+            return;
+        };
+        if self.coarse || !heads.iter().all(filled) {
+            return;
+        }
+        let up = direction == StemDirection::Up;
+        let side = if up { -1.0 } else { 1.0 };
+        let best = |step: i32| {
+            let hits = [&self.normal, &self.steep, &self.wide].map(|t| {
+                let x = stem.x + side * 0.55 * t.width * s * self.staff.head_size;
+                (self.match_step(t, step, x, up), t)
+            });
+            let fits = |(h, t): &(Hit, &Template)| {
+                let max = if h.score >= MIN_CLEAR { MAX_PORES } else { MAX_WHITE };
+                self.white(h, t) <= max && self.has_ledgers(h, t)
+            };
+            let hits = hits.into_iter().filter(fits);
+            hits.max_by(|a, b| a.0.score.total_cmp(&b.0.score))
+        };
+        let note = |(h, t): &(Hit, &Template)| NoteHead {
+            tip: Some(tip),
+            kind: vec![Candidate {
+                value: HeadKind::Filled,
+                p: 1.0,
+            }],
+            ..self.note(h, t, Some(direction))
+        };
+        if let [only] = heads.as_slice() {
+            let (x, y) = only.view;
+            let hit = Hit {
+                step: only.step,
+                x,
+                y,
+                score: only.score,
+            };
+            if self.white(&hit, &self.normal) > MIN_HOLE
+                && let (Some(a), Some(b)) = (best(only.step - 1), best(only.step + 1))
+                && a.0.score.max(b.0.score) >= MIN_THIRD[0]
+                && a.0.score.min(b.0.score) >= MIN_THIRD[1]
+            {
+                *heads = vec![note(&a), note(&b)];
+            }
+        }
+        for step in self.steps.clone() {
+            let y = self.staff.step_y(step);
+            let on_stem = y > stem.top - 0.7 * s && y < stem.bottom + 0.7 * s && (y - tip.1).abs() >= MIN_FREE * s;
+            if on_stem
+                && heads.iter().all(|h| (h.step - step).abs() >= 2)
+                && let Some(more) = best(step).filter(|m| m.0.score >= MIN_SCORE)
+            {
+                // The better one of two neighbors
+                let next = best(step + 1).is_some_and(|n| n.0.score > more.0.score);
+                if !next || heads.iter().any(|h| (h.step - step - 1).abs() < 2) {
+                    heads.push(note(&more));
+                }
+            }
         }
     }
 

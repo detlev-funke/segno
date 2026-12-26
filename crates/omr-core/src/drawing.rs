@@ -117,6 +117,25 @@ impl Drawing {
         level(&self.0, Binarization::Auto)
     }
 
+    pub fn image(&self) -> GrayImage {
+        self.0.clone()
+    }
+
+    /// The page after it was copied several times: everything thick has white pores.
+    pub fn worn(&self) -> GrayImage {
+        GrayImage::from_fn(self.0.width(), self.0.height(), |x, y| {
+            let near =
+                |x: u32, y: u32| (-3..=3).all(|d| [(d, 0), (0, d)].iter().all(|&(dx, dy)| self.is_ink(x, y, dx, dy)));
+            let pore = x % 5 < 2 && y % 5 < 2 && near(x, y);
+            Luma([if pore { 255 } else { self.0.get_pixel(x, y)[0] }])
+        })
+    }
+
+    fn is_ink(&self, x: u32, y: u32, dx: i32, dy: i32) -> bool {
+        let (x, y) = (x.saturating_add_signed(dx), y.saturating_add_signed(dy));
+        self.0.get_pixel_checked(x, y).is_some_and(|p| p[0] < 128)
+    }
+
     pub fn views(&self) -> Vec<CleanStaff> {
         Self::views_of(&self.0)
     }

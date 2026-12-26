@@ -7,7 +7,7 @@ use crate::accidentals::{
 use crate::arpeggios::detect_arpeggios;
 use crate::articulations::{Articulation, ArticulationKind, detect_articulations};
 use crate::barlines::{Barline, detect_barlines};
-use crate::binarize::{Binarization, BinaryImage, fill_dots, level};
+use crate::binarize::{Binarization, BinaryImage, fill_dots, fill_pores, keep_hole, level, pores};
 use crate::brackets::mark_brackets;
 use crate::breaths::{BREATH, detect_breaths};
 use crate::chords::{ChordSymbol, detect_chords};
@@ -22,8 +22,8 @@ use crate::faint::find_staves;
 use crate::graces::mark_graces;
 use crate::hairpins::{Hairpin, assign_hairpins, detect_hairpins};
 use crate::heads::{
-    Known, NoteHead, StemDirection, add_written_signs, heads_on_staff, merge_heads, move_to_heads, without_sign_stems,
-    without_written_heads, without_written_lyrics, without_written_meter, without_written_stems,
+    HeadKind, Known, NoteHead, StemDirection, add_written_signs, heads_on_staff, is_open, merge_heads, move_to_heads,
+    without_sign_stems, without_written_heads, without_written_lyrics, without_written_meter, without_written_stems,
 };
 use crate::jumps::Jump;
 use crate::key_changes::{KeyChange, detect_key_changes, key_at, take_signs};
@@ -98,6 +98,39 @@ impl Page {
     }
 }
 
+/// Copies of copies have black heads with many white pores. If the heads found so far are like that, the page without them.
+fn without_pores(
+    level: &GrayImage,
+    staves: &[Staff],
+    views: &[CleanStaff],
+    found: &[Vec<NoteHead>],
+) -> Option<GrayImage> {
+    /// Share of the pores in the ink of the heads. Good prints have up to 2 %, worn copies more than 4 %.
+    const MIN_PORES: f32 = 0.03;
+    const MIN_HEADS: usize = 10;
+    let mut spacings: Vec<f32> = staves.iter().map(|s| s.spacing_at((s.x0 + s.x1) / 2.0)).collect();
+    spacings.sort_by(f32::total_cmp);
+    let black = || {
+        found
+            .iter()
+            .flatten()
+            .filter(|h| h.kind[0].value == HeadKind::Filled && h.size == 1.0)
+    };
+    if black().count() < MIN_HEADS {
+        return None;
+    }
+    let mut solid = fill_pores(level, spacings[spacings.len() / 2]);
+    let heads = black().map(|h| (h.x, h.y, staves[h.staff].spacing_at(h.x)));
+    if pores(level, &solid, heads) < MIN_PORES {
+        return None;
+    }
+    // A ledger line divides the hole of a half note into two that are hardly larger than pores.
+    for h in found.iter().flatten().filter(|h| is_open(h, &views[h.staff])) {
+        keep_hole(level, &mut solid, (h.x, h.y), staves[h.staff].spacing_at(h.x));
+    }
+    Some(solid)
+}
+
 pub fn recognize(image: &GrayImage) -> Page {
     Recognizer::new(image).run(&Corrections::default())
 }
@@ -107,6 +140,10 @@ pub fn recognize(image: &GrayImage) -> Page {
 #[derive(Clone)]
 pub struct Recognizer {
     level: GrayImage,
+    /// The same without the pores in the heads of worn copies, for everything but text, if it was needed.
+    solid: Option<GrayImage>,
+    /// It is known whether it is needed.
+    checked: bool,
     detected: Vec<Staff>,
     staves: Vec<Staff>,
     /// Corrections that `staves` contain.
@@ -233,6 +270,8 @@ impl Recognizer {
             staves: detected.clone(),
             detected,
             level: leveled,
+            solid: None,
+            checked: false,
             changes: Vec::new(),
             filled: false,
             taller: false,
@@ -244,7 +283,7 @@ impl Recognizer {
         if self.changes != by_hand.staves {
             self.staves = self.detected.clone();
             corrections::staves(&mut self.staves, &by_hand.staves, &BinaryImage::from_level(&self.level));
-            self.views = clean_staves(&self.level, &self.staves);
+            self.views = clean_staves(self.solid.as_ref().unwrap_or(&self.level), &self.staves);
             self.changes = by_hand.staves.clone();
             self.taller = false;
             self.cache = Cache::default();
@@ -358,12 +397,26 @@ impl Recognizer {
             clefs: clefs.clone(),
             clef_changes,
             old,
+            worn: self.solid.is_some(),
             articulations: Vec::new(),
         };
         cache.heads.resize_with(views.len(), Memo::default);
         let found = cache.heads.iter_mut().enumerate();
         let found = found.map(|(i, memo)| memo.get(known.around(i), |known| heads_on_staff(views, i, known)));
         let found: Vec<Vec<NoteHead>> = found.collect();
+        if !self.checked && !old {
+            self.checked = true;
+            // Handwriting and small photos have their own rules for ragged heads.
+            if !views.iter().any(|v| v.written || v.is_coarse()) {
+                self.solid = without_pores(&self.level, staves, views, &found);
+            }
+            if let Some(solid) = &self.solid {
+                self.views = clean_staves(solid, &self.staves);
+                self.taller = false;
+                self.cache = Cache::default();
+                return self.run(by_hand);
+            }
+        }
         let cut_off: Vec<usize> = (0..views.len()).filter(|&i| is_cut_off(&views[i], &found[i])).collect();
         if !self.taller && !old && !cut_off.is_empty() {
             self.taller = true;
@@ -373,7 +426,7 @@ impl Recognizer {
                 ..Cache::default()
             };
             for i in cut_off {
-                self.views[i] = self.views[i].taller(&self.level);
+                self.views[i] = self.views[i].taller(self.solid.as_ref().unwrap_or(&self.level));
             }
             return self.run(by_hand);
         }
@@ -741,5 +794,41 @@ fn without_text_lines(heads: &mut Vec<NoteHead>, barlines: &[Barline], clefs: &[
     // A page or a cut-out without any barline is left as it is.
     if !barlines.is_empty() {
         heads.retain(|h| !empty[h.staff]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drawing::{Drawing, SPACING};
+
+    /// Chords with one stem each, whose heads have white pores in the second reading
+    #[test]
+    fn heads_of_a_worn_copy() {
+        let mut page = Drawing::staff();
+        let chords = [[2, -1], [1, -2], [3, -1], [0, -3], [2, -2], [4, 0], [1, -1], [3, 1]];
+        for (i, steps) in chords.iter().enumerate() {
+            let x = 200.0 + 130.0 * i as f32;
+            for &step in steps {
+                page.head(x, step, 1.0);
+            }
+            page.stem(x, steps[1], 1.0, page.y(steps[0]) - 3.0 * SPACING);
+        }
+        // Ledger lines through the holes of half notes
+        for step in [-6, -8] {
+            page.hollow_head(1240.0, step);
+        }
+        page.stem(1240.0, -6, 1.0, page.y(-14));
+        let printed = chords.concat().into_iter().map(|step| (step, 4));
+        let printed: Vec<(i32, u32)> = printed.chain([(-6, 2), (-8, 2)]).collect();
+        let read = |image: &GrayImage| {
+            let mut reader = Recognizer::new(image);
+            let mut heads = reader.run(&Corrections::default()).heads;
+            heads.sort_by_key(|h| (((h.x - 200.0) / 130.0).round() as i32, -h.step));
+            let steps: Vec<(i32, u32)> = heads.iter().map(|h| (h.step, h.value)).collect();
+            (reader.solid.is_some(), steps)
+        };
+        assert_eq!(read(&page.image()), (false, printed.clone()));
+        assert_eq!(read(&page.worn()), (true, printed));
     }
 }

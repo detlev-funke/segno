@@ -42,6 +42,9 @@ Goal: recognize printed sheet music directly in the browser and in an app, **wit
 
 ### 6. Classification → candidates with probabilities
 - Notehead: height ≈ 1 staff spacing, oval aspect ratio. Filled/hollow by fill ratio.
+- Copies of copies have black heads full of white pores, which look neither filled nor hollow. If the pores make up more
+  than 3 % of the heads found at first, everything but the text is read again from a page without them, and other heads on
+  the stem of a clear one may be more ragged. Clean prints must not be filled: it closes the holes of half notes and flats.
 - Beams: thick, slanted components. Their number = eighths/sixteenths/…
 - Flags, dots, accidentals, clefs, rests: template matching
 - **Templates:** glyphs from the SMuFL font **Bravura** (SIL OFL), scaled to the measured staff spacing

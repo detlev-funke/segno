@@ -264,12 +264,41 @@ impl<'a> Finder<'a> {
         (free_left && share(u0 - 0.2 * self.s) > MAX_SHARE) || (free_right && share(u1 + 0.2 * self.s) > MAX_SHARE)
     }
 
+    /// Does a beam in the first or last space of the staff begin or end at the stroke?
+    fn carries_beam(&self, stroke: &Stroke) -> bool {
+        const LENGTH: f32 = 1.2;
+        const MIN_SHARE: f32 = 0.9;
+        let s = self.s;
+        // Half the thickness of a beam, and as long as the space next to a head
+        let band: Vec<Span> = (-(0.17 * s) as i32..=(0.17 * s) as i32)
+            .map(|dy| Span {
+                dy,
+                x0: 0,
+                x1: (LENGTH * s) as i32,
+            })
+            .collect();
+        let cover = &self.staff.cover;
+        let left = |y: f32| cover.mean(stroke.u0 - (0.15 + LENGTH) * s, y, &band);
+        let right = |y: f32| cover.mean(stroke.u1 + 0.15 * s, y, &band);
+        [(4, 1.0), (-4, -1.0)].into_iter().any(|(line, inwards)| {
+            (0..=8).any(|k| {
+                let y = self.staff.step_y(line) + inwards * 0.1 * s * k as f32;
+                let (a, b) = (left(y), right(y));
+                a.max(b) >= MIN_SHARE && a.min(b) < 0.5
+            })
+        })
+    }
+
     /// Is there a notehead anywhere along the stroke, including above or below the staff?
     fn carries_head(&self, strokes: &[Stroke], i: usize) -> bool {
         let stroke = &strokes[i];
         const MIN_INK: f32 = 0.3;
         // Stems are much more frequent than pale barlines.
-        let min_inside = if stroke.pale { 0.7 } else { 0.85 };
+        let min_inside = if stroke.pale || self.carries_beam(stroke) {
+            0.7
+        } else {
+            0.85
+        };
         let Stroke { u0, u1, .. } = *stroke;
         let reach = 0.55 * self.s;
         let (cover, solid) = (&self.staff.cover, &self.staff.cover_solid);
@@ -531,6 +560,7 @@ impl<'a> Finder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drawing::Drawing;
 
     #[test]
     fn thick_lines_are_compared_with_the_others() {
@@ -551,5 +581,29 @@ mod tests {
         assert_eq!(kind(0.3, 0.15), BarlineKind::Final);
         // With its thin line, or as thick as it should be
         assert_eq!(kind(0.6, 0.45), BarlineKind::Final);
+    }
+
+    /// Stems exactly as long as the staff is high, with heads that are too small for the usual test
+    #[test]
+    fn stems_with_a_beam_are_no_barlines() {
+        let bars = |beam: bool| {
+            let mut page = Drawing::staff();
+            let mut stems = Vec::new();
+            for x in [500.0, 620.0] {
+                page.head(x, -3, 0.7);
+                stems.push(page.stem(x, -3, 1.0, page.y(4)));
+                page.line(
+                    (stems[stems.len() - 1], page.y(-3)),
+                    (stems[stems.len() - 1], page.y(-4)),
+                    3.0,
+                );
+            }
+            if beam {
+                page.line((stems[0], page.y(4) + 6.0), (stems[1], page.y(4) + 6.0), 10.0);
+            }
+            page.line((900.0, page.y(4)), (900.0, page.y(-4)), 3.0);
+            detect_barlines(&page.views()).len()
+        };
+        assert_eq!((bars(false), bars(true)), (3, 1));
     }
 }
