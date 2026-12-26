@@ -7,7 +7,7 @@ use crate::barlines::Barline;
 use crate::glyphs;
 use crate::heads::{NoteHead, StemDirection};
 use crate::shapes::{self, Match, Shapes, Symbol};
-use crate::symbols::CleanStaff;
+use crate::symbols::{CleanStaff, spans};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
@@ -63,7 +63,7 @@ pub fn detect_accidentals(staves: &[CleanStaff], barlines: &[Barline], old: bool
         if !old {
             found.retain_mut(|a| tell_natural(a, staff) || a.score >= MIN_SCORE);
         }
-        found.retain(|a| !is_flag(a, staff));
+        found.retain(|a| !is_flag(a, staff) && !(is_beyond(a, staff) || !old && is_stroke_before_stem(a, staff)));
         all.extend(found);
     }
     // Signs between two staves show up in both views; the closer staff wins.
@@ -377,6 +377,30 @@ fn is_flag(sign: &Accidental, view: &CleanStaff) -> bool {
     sign.kind == AccidentalKind::Flat && head
 }
 
+/// Does this sign reach out of the view, so that nobody knows whether it fits there? Then it belongs to another staff.
+fn is_beyond(sign: &Accidental, view: &CleanStaff) -> bool {
+    const MAX_BEYOND: f32 = 0.5;
+    let beyond = (-sign.view[1]).max(sign.view[3] - view.cover.height() as f32);
+    sign.score < CERTAIN && beyond > MAX_BEYOND * view.spacing
+}
+
+/// Are the two strokes of this poor natural the right one of a sign and the stem of the note behind it? Then there are
+/// no bars between them, and a head at the right side.
+fn is_stroke_before_stem(sign: &Accidental, view: &CleanStaff) -> bool {
+    const MAX_BARS: f32 = 0.12;
+    const MIN_HEAD: f32 = 0.85;
+    let s = view.spacing;
+    let [left, top, right, bottom] = sign.view;
+    let between = (left + 0.3 * s) as i32..(right - 0.2 * s) as i32;
+    let empty = || view.cover.mean_in(between, top as i32..bottom as i32) <= MAX_BARS;
+    let area = spans((0.3 * s) as i32, |dx, dy| dx.abs() <= 0.3 * s && dy.abs() <= 0.2 * s);
+    let head = || {
+        let mut middles = (0..).map(|k| top + 0.1 * k as f32 * s).take_while(|y| *y < bottom);
+        middles.any(|y| view.cover_solid.mean(right + 0.6 * s, y, &area) >= MIN_HEAD)
+    };
+    sign.kind == AccidentalKind::Natural && sign.score < CERTAIN && empty() && head()
+}
+
 /// Is this poor sharp a head on its stem, whose ledger lines look like the bars of the sign? Nothing in a sharp is as
 /// thick as a head.
 pub(crate) fn is_head_on_ledgers(sign: &Accidental, view: &CleanStaff) -> bool {
@@ -582,6 +606,52 @@ pub(crate) fn drawing(kind: AccidentalKind) -> (f32, &'static [&'static str]) {
 mod tests {
     use super::*;
     use crate::drawing::Drawing;
+
+    /// This kind of sign at step 1 of the page, as well as it fits.
+    fn fitted(view: &CleanStaff, kind: AccidentalKind) -> Accidental {
+        let size = view.staff.spacing_at(400.0) / crate::drawing::SPACING;
+        let column = |x: f32| view.geometry.from_page(x * size, 300.0 * size).0 as i32;
+        let columns = column(480.0)..column(520.0);
+        let m = shapes().best_above(0.0, view, kind as usize, 1, columns);
+        Accidental::new(m.unwrap(), view, 0)
+    }
+
+    #[test]
+    fn stem_right_behind_a_natural() {
+        use crate::drawing::SPACING;
+        let mut page = Drawing::staff();
+        page.sign(AccidentalKind::Natural, 500.0, 1, 1.0);
+        page.head(500.0 + 1.3 * SPACING, 1, 1.0);
+        let view = &page.views()[0];
+        let sign = Accidental {
+            score: 0.38,
+            ..fitted(view, AccidentalKind::Natural)
+        };
+        assert!(!is_stroke_before_stem(&sign, view));
+        let above = Accidental {
+            view: [100.0, -20.0, 113.0, 30.0],
+            ..sign.clone()
+        };
+        assert!(is_beyond(&above, view) && !is_beyond(&sign, view));
+        // The right stroke of a sign and a half note
+        let mut page = Drawing::staff();
+        let x = 500.0;
+        page.line((x, page.y(-4)), (x, page.y(-4) + 2.4 * SPACING), 3.0);
+        page.hollow_head(x + 1.2 * SPACING, -5);
+        page.stem(x + 1.2 * SPACING, -5, 1.0, page.y(-11));
+        let view = &page.views()[0];
+        let natural = |score: f32| {
+            let (x, _) = view.geometry.from_page(x, page.y(-5));
+            let (y, s) = (view.step_y(-7), view.spacing);
+            Accidental {
+                score,
+                view: [x, y - 1.45 * s, x + 0.65 * s, y + 1.45 * s],
+                ..sign.clone()
+            }
+        };
+        assert!(is_stroke_before_stem(&natural(0.38), view));
+        assert!(!is_stroke_before_stem(&natural(0.6), view));
+    }
 
     #[test]
     fn double_accidentals() {
