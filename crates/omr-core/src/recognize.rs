@@ -49,6 +49,7 @@ use crate::symbols::{CleanStaff, clean_staves};
 use crate::systems::{System, complete_barlines, detect_systems, staff_of_mark, unify_barlines};
 use image::GrayImage;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// Everything found on a page. Positions are in pixels of the image.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -495,6 +496,19 @@ impl Recognizer {
             };
             let mut torn = wholes_in_empty_measures(views, &heads, &known, &starts, is_empty);
             torn.retain(|h| !on_chord(h.x, h.y) && !known.dynamics.iter().any(|d| d.contains(h.x, h.y)));
+            // The loops of a "pp" in an otherwise empty measure look like one, too.
+            if !torn.is_empty() {
+                let taken = areas_of_symbols(views, &heads, &known);
+                let own: BTreeSet<usize> = torn.iter().map(|h| h.staff).collect();
+                let inside = own.iter().flat_map(|&i| detect_inside(&views[i], i, &taken[i], true));
+                for d in inside.filter(|d| d.mark.len() > 1) {
+                    let count = torn.len();
+                    torn.retain(|h| h.staff != d.staff || !d.contains(h.x, h.y));
+                    if torn.len() < count && !known.dynamics.iter().any(|o| o.contains(d.x, d.y)) {
+                        known.dynamics.push(d);
+                    }
+                }
+            }
             heads.extend(torn);
         }
         corrections::notes(&mut heads, &by_hand.notes, views, &known.barlines);
@@ -840,7 +854,8 @@ fn areas_of_symbols(views: &[CleanStaff], heads: &[NoteHead], known: &Known) -> 
     out
 }
 
-/// Drops whole and half rests outside the staff that are the middle of a tie or slur.
+/// Drops whole and half rests that are the middle of a tie or slur outside the staff, or the place where a long slur
+/// crosses a line.
 fn without_arcs(known: &mut Known, curves: &[Curve], staves: &[Staff]) {
     let on_curve = |r: &Rest| {
         let s = staves[r.staff].spacing_at(r.x);
@@ -851,7 +866,12 @@ fn without_arcs(known: &mut Known, curves: &[Curve], staves: &[Staff]) {
             let near = |w: &[(f32, f32)]| ((w[0].1 + w[1].1) / 2.0 - r.y).abs() < 0.35 * s;
             longer && part.windows(2).find(around).is_some_and(near)
         };
-        r.value <= 2 && r.step.abs() > 4 && !r.manual && curves.iter().flat_map(|c| &c.parts).any(passes)
+        let long = |part: &&Vec<(f32, f32)>| {
+            let ends = part.first().zip(part.last());
+            r.step.abs() > 4 || ends.is_some_and(|(a, b)| b.0 - a.0 > 15.0 * s)
+        };
+        let mut parts = curves.iter().flat_map(|c| &c.parts).filter(long);
+        r.value <= 2 && !r.manual && parts.any(passes)
     };
     while let Some(k) = known.rests.iter().position(on_curve) {
         known.rests.remove(k);

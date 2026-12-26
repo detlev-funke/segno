@@ -101,6 +101,8 @@ const WHOLE_ARCH: (f32, f32) = (0.1, 0.025);
 const GRACE_ARCH: (f32, f32) = (0.07, 0.025);
 /// Least share of the points that bend to the same side.
 const MIN_ONE_SIDED: f32 = 0.9;
+/// How far a curve can be from a parabola, as a share of its height
+const ROUGH_ARCH: f32 = 0.07;
 /// Largest total distance of both ends from their notes.
 const MAX_COST: f32 = 2.2;
 /// The same for a short curve in old prints of which only one end is visible.
@@ -1274,12 +1276,14 @@ fn arcs(view: &CleanStaff, taken: &Taken) -> Vec<Stroke> {
                 >= (if cut(a) { HALF_ARCH.min(min_arch.0) } else { min_arch.0 } * s)
                     .max((min_arch.1 * length).min(flat * s))
             && a.one_sided() > MIN_ONE_SIDED
-            && smooth(a) < 0.2 * s
+            // Very long ones are bent more at one end, so that no parabola fits them well.
+            && smooth(a) < (0.2 * s).max(ROUGH_ARCH * arch)
     });
     all
 }
 
 /// Chord with its place in the straightened staff.
+#[derive(Clone)]
 struct Chord {
     /// From the lowest to the highest note.
     heads: Vec<usize>,
@@ -1980,6 +1984,7 @@ pub fn detect_curves(
     let (mut wide, mut lined) = (Vec::new(), Vec::new());
     let mut dashed = Vec::new();
     let (mut halves, mut far) = (Vec::new(), Vec::new());
+    let mut crossing = Vec::new();
     for (staff, view) in views.iter().enumerate() {
         let mut taken = Taken::new(views, staff, heads, known, hairpins);
         taken.beams = groups(&all[staff])
@@ -2016,6 +2021,23 @@ pub fn detect_curves(
             );
             far.extend(lost.clone().filter_map(|a| far_slur(view, staff, &all[staff], a)));
             lined.extend(ties_on_line(view, staff, &all[staff], heads));
+        }
+        if !known.old
+            && !view.written
+            && (systems.iter()).any(|y| y.staves.contains(&staff) && y.staves.contains(&(staff + 1)))
+        {
+            for arc in &all_arcs {
+                let Some((from, to)) = into_staff_below(views, &all, staff, arc) else {
+                    continue;
+                };
+                match from {
+                    End::Open => crossing.push((staff, arc.clone(), to)),
+                    End::Chord(i) => {
+                        let from = *all[staff][i].heads.last().unwrap_or(&to);
+                        wide.push(crossing_slur(staff, from, to, vec![on_page(view, arc)]));
+                    }
+                }
+            }
         }
         // How bent an uncertain one has to be: long ones are flat, but without the gaps of a line
         // through letters.
@@ -2207,7 +2229,7 @@ pub fn detect_curves(
         let same = |k: &Found| k.staff == t.staff && overlap(&k.arc, &t.arc, views[t.staff].spacing);
         !kept.iter().any(same)
     });
-    let (mut out, open) = finish(views, &lines, heads, &all, kept, known.old);
+    let (mut out, open) = finish(views, &lines, heads, &all, (kept, crossing), known.old);
     for tie in lined {
         // The outer notes come first, unless they are tied already.
         let used = |&(a, b): &(usize, usize)| out.iter().any(|c| c.from == a && c.to == b && c.kind == CurveKind::Tie);
@@ -2807,6 +2829,63 @@ fn over_two_staves(views: &[CleanStaff], chords: &[Vec<Chord>], staff: usize, ar
     (to.1 > staff).then(|| slur(from.2, to.2))
 }
 
+/// Slur from the line before that ends in the staff below its own: its staff, and the head where it ends
+type Crossing = (usize, Stroke, usize);
+
+fn crossing_slur(staff: usize, from: usize, to: usize, parts: Vec<Vec<(f32, f32)>>) -> Curve {
+    Curve {
+        staff,
+        kind: CurveKind::Slur,
+        above: true,
+        from,
+        to,
+        parts,
+        score: 0.5,
+        manual: false,
+        dashed: false,
+    }
+}
+
+/// Long slur above a staff that ends at a note of the staff below, because the music goes on there: where it begins in its
+/// own staff, and the head where it ends.
+fn into_staff_below(views: &[CleanStaff], chords: &[Vec<Chord>], staff: usize, arc: &Stroke) -> Option<(End, usize)> {
+    const MIN_LENGTH: f32 = 15.0;
+    let (view, below) = (&views[staff], &views[staff + 1]);
+    let s = view.spacing;
+    let (a, b) = (arc.first(), arc.last());
+    // It comes down through the lines.
+    if b.0 - a.0 < MIN_LENGTH * s || arc.arch() > -0.6 * s || a.1 > view.step_y(4) || b.1 < view.step_y(2) {
+        return None;
+    }
+    // Its own staff has no notes there.
+    let end = view.geometry.to_page(b.0, b.1);
+    let unit = view.staff.spacing_at(end.0);
+    if chords[staff]
+        .iter()
+        .any(|c| (b.0 - 5.0 * s..b.0 + 3.0 * s).contains(&c.x))
+    {
+        return None;
+    }
+    let distance = |c: &Chord| {
+        let tip = c.tip.filter(|_| c.stem == Some(StemDirection::Up));
+        let (x, y) = tip.unwrap_or((c.x, c.top));
+        let (x, y) = below.geometry.to_page(x, y);
+        let (dx, dy) = ((x - end.0).abs() / unit, (y - end.1) / unit);
+        (dx < 1.5 && (0.0..3.0).contains(&dy)).then_some(dx + 0.5 * dy)
+    };
+    let near = chords[staff + 1]
+        .iter()
+        .filter_map(|c| Some((distance(c)?, *c.heads.last()?)));
+    let to = near.min_by(|a, b| a.0.total_cmp(&b.0))?.1;
+    let first = chords[staff].iter().position(|c| !c.grace)?;
+    if a.0 < chords[staff][first].x - 0.5 * s && a.0 < view.geometry.left_edge() + FIRST * s {
+        return Some((End::Open, to));
+    }
+    let cost = |i: usize| self::distance(&chords[staff][i], a, true, 1.0, s);
+    let from = (0..chords[staff].len()).min_by(|&i, &j| cost(i).total_cmp(&cost(j)))?;
+    (cost(from) <= MAX_COST).then_some((End::Chord(from), to))
+}
+
 /// The first and the last note under a beam of the staff below, if the arc spans just this beam. High notes of that staff
 /// have their slurs in the view of the staff above.
 fn over_group_below(views: &[CleanStaff], chords: &[Vec<Chord>], staff: usize, arc: &Stroke) -> Option<(usize, usize)> {
@@ -2977,7 +3056,7 @@ fn finish(
     page: &Lines,
     heads: &[NoteHead],
     chords: &[Vec<Chord>],
-    found: Vec<Found>,
+    (found, mut crossing): (Vec<Found>, Vec<Crossing>),
     old: bool,
 ) -> (Vec<Curve>, Vec<OpenCurve>) {
     let &Lines {
@@ -3042,6 +3121,7 @@ fn finish(
         }
     }
     let mut halves = Vec::new();
+    let mut out = Vec::new();
     let prints: Vec<(usize, bool, bool)> = starts.iter().map(|f| (f.staff, f.above, f.dashed)).collect();
     for a in starts {
         let Some(i) = systems.iter().position(|y| y.staves.contains(&a.staff)) else {
@@ -3058,6 +3138,13 @@ fn finish(
         let fitting = (0..ends.len()).filter(|&k| same(&ends[k]));
         if let Some(k) = fitting.min_by(|&k, &l| far(&ends[k]).total_cmp(&far(&ends[l]))) {
             pairs.push((a, Some(ends.swap_remove(k))));
+        } else if let Some(k) = crossing.iter().position(|c| Some(c.0) == next && a.above)
+            && let End::Chord(i) = a.from
+            && let Some(&from) = chords[a.staff][i].heads.last()
+        {
+            let (staff, arc, to) = crossing.swap_remove(k);
+            let parts = vec![on_page(&views[a.staff], &a.arc), on_page(&views[staff], &arc)];
+            out.push(crossing_slur(a.staff, from, to, parts));
         } else if a.arc.last().0 - a.arc.first().0 > 4.0 * views[a.staff].spacing
             && a.arc.arch().abs() > 0.3 * views[a.staff].spacing
             && let Some(next) = next
@@ -3089,7 +3176,6 @@ fn finish(
     };
     halves.extend(ends.iter().filter(|f| can_begin(f)).filter_map(|f| half(f, false)));
     let page = |f: &Found| on_page(&views[f.staff], &f.arc);
-    let mut out = Vec::new();
     for (a, b) in pairs {
         let last = b.as_ref().unwrap_or(&a);
         let (End::Chord(i), End::Chord(j)) = (a.from, last.to) else {
@@ -3443,6 +3529,28 @@ mod tests {
     }
 
     #[test]
+    fn long_slur_that_falls_at_its_end() {
+        let mut page = Drawing::staff();
+        let (a, b) = (150.0, 1350.0);
+        let point = |t: f32| {
+            (
+                a + t * (b - a),
+                page.y(15) - 10.0 * (1.0 - (1.0 - 5.0 * t).max(0.0).powi(2)) + 150.0 * t.powi(4),
+            )
+        };
+        let points: Vec<(f32, f32)> = (0..=60).map(|k| point(k as f32 / 60.0)).collect();
+        points.windows(2).for_each(|p| page.line(p[0], p[1], 3.0));
+        let (views, _, taken) = chords_of(&page);
+        let found = arcs(&views[0], &taken);
+        assert_eq!(found.len(), 1);
+        let rough = smooth(&found[0]) / SPACING;
+        assert!(
+            found[0].last().0 - found[0].first().0 > 1100.0 && rough > 0.2,
+            "{rough}"
+        );
+    }
+
+    #[test]
     fn long_slurs_of_old_prints_are_flat() {
         let mut page = Drawing::staff();
         // Below the staff: straight for the most part, with bent ends
@@ -3750,6 +3858,39 @@ mod tests {
     }
 
     #[test]
+    fn slur_that_comes_down_into_the_staff_below() {
+        // Both staves are at the same place, which does not matter here.
+        let views = [Drawing::staff().views(), Drawing::staff().views()].concat();
+        let (high, low) = (views[0].step_y(9), views[0].step_y(0));
+        let chord = |k: usize, x: f32, tip: f32| Chord {
+            heads: vec![k],
+            x,
+            top: tip + 60.0,
+            bottom: tip + 60.0,
+            tip: Some((x + 12.0, tip)),
+            stem: Some(StemDirection::Up),
+            voice: 0,
+            time: 96,
+            beam: true,
+            grace: false,
+        };
+        let upper: Vec<Chord> = (0..3).map(|k| chord(k, 300.0 + 60.0 * k as f32, high + 20.0)).collect();
+        let lower = |x: f32| vec![chord(3, x - 60.0, low + 20.0), chord(4, x, low + 20.0)];
+        let slur = |from: f32, upper: &[Chord], x: f32| {
+            let points = vec![(from, high), (from + 300.0, high - 25.0), (900.0, low)];
+            into_staff_below(&views, &[upper.to_vec(), lower(x)], 0, &Stroke { points })
+        };
+        assert_eq!(slur(314.0, &upper, 890.0), Some((End::Chord(0), 4)));
+        assert_eq!(slur(250.0, &upper, 890.0), Some((End::Open, 4)));
+        // No note at its end, or one in its own staff
+        assert_eq!(slur(314.0, &upper, 1000.0), None);
+        let more = [upper.clone(), vec![chord(5, 880.0, low + 20.0)]].concat();
+        assert_eq!(slur(314.0, &more, 890.0), None);
+        let next = [upper.clone(), vec![chord(5, 1000.0, low + 20.0)]].concat();
+        assert!(slur(314.0, &next, 890.0).is_some());
+    }
+
+    #[test]
     fn dashed_halves_go_on_dashed() {
         use crate::corrections::Joint;
         let mut page = Drawing::staff();
@@ -3796,7 +3937,7 @@ mod tests {
             half(1, 27.0, false),
             half(1, 60.0, true),
         ];
-        let (out, _) = finish(&views, &page, &heads, &chords, found, false);
+        let (out, _) = finish(&views, &page, &heads, &chords, (found, Vec::new()), false);
         let mut prints: Vec<(bool, f32)> = out
             .iter()
             .map(|c| (c.dashed, c.parts[1][0].1 - c.parts[0][0].1))

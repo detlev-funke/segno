@@ -82,6 +82,8 @@ const MIN_SFORZATO: f32 = 2.2;
 const NO_MARK: &str = "";
 /// No heads look that much like letters.
 const CLEAR: f32 = 0.75;
+/// A p alone in the staff: heads with stems, and digits reach 0.65.
+const CLEAR_P: f32 = 0.72;
 
 /// Stands for an "ff" whose letters are one piece of type.
 const LIGATURE: char = '\u{fb00}';
@@ -263,7 +265,10 @@ pub(crate) fn detect_inside(staff: &CleanStaff, index: usize, taken: &[[f32; 4]]
         let y = staff.geometry.from_page(d.x, d.y).1;
         !(staff.step_y(4)..staff.step_y(-4)).contains(&y)
     };
-    found.retain(|d| old || beside(d) && d.mark.ends_with('f'));
+    found.retain(|d| match d.mark.as_str() {
+        "p" => !old && beside(d),
+        mark => old || beside(d) && mark.ends_with('f'),
+    });
     found
 }
 
@@ -554,7 +559,8 @@ fn on_staff(
         }
         let (mark, score) = best_mark(&hits, blob, s, search == Search::Inside)?;
         // In the staff, only two letters are certain: flags and rests can look like one.
-        if mark == "p" && (search == Search::Inside || is_abbreviation(blob, &all, s)) {
+        let unclear = search == Search::Inside && score < CLEAR_P;
+        if mark == "p" && (unclear || is_abbreviation(blob, &all, s)) {
             return None;
         }
         // The neighboring view may end right below the heads, so it has to know about them.
@@ -1107,6 +1113,20 @@ mod tests {
         };
         assert_eq!(places(false), [("f".to_string(), 4)]);
         assert_eq!(places(true).len(), 2);
+    }
+
+    #[test]
+    fn p_on_the_lowest_line() {
+        let mut page = Drawing::staff();
+        page.letter(&glyphs::P, (400.0, page.y(-4) + 0.1 * SPACING));
+        page.letter(&glyphs::P, (800.0, page.y(0)));
+        let views = page.views();
+        let found = detect_inside(&views[0], 0, &[], false);
+        assert!(
+            found.len() == 1 && found[0].mark == "p" && (found[0].x - 400.0).abs() < 10.0,
+            "{found:?}"
+        );
+        assert!(detect_inside(&views[0], 0, &[], true).is_empty());
     }
 
     #[test]

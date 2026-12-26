@@ -41,6 +41,8 @@ impl Ending {
 
 /// Length of a hook in staff spacings.
 const HOOK: (f32, f32) = (0.6, 3.2);
+/// So far do the numbers reach behind the hook.
+const REACH: f32 = 9.0;
 
 /// Everything above the staves that could be a bracket, from top to bottom: with numbers and a hook at the left, or a
 /// line that could go on from the one before. The measures are not known yet.
@@ -149,6 +151,8 @@ struct Line {
     x0: f32,
     x1: f32,
     y: f32,
+    /// Its lowest row above the numbers: in a photo, a line can be oblique.
+    low: f32,
     left: Option<f32>,
     right: Option<f32>,
 }
@@ -157,6 +161,8 @@ struct Line {
 fn lines(m: &Margin) -> Vec<Line> {
     const MIN_LENGTH: f32 = 4.0;
     const GAP: f32 = 0.4;
+    /// Largest distance of the hooks of two brackets beside each other
+    const BESIDE: f32 = 0.9;
     let s = m.spacing;
     let mut out: Vec<Line> = Vec::new();
     let mut used = vec![false; m.width * m.height];
@@ -173,10 +179,12 @@ fn lines(m: &Margin) -> Vec<Line> {
                 continue;
             }
             let (mut end, mut row, mut rows, mut thick, mut n) = (x, y, y as f32, 0, 1);
+            let mut path = vec![(x, y)];
             let mut u = x + 1;
             while u < m.width as i32 && u - end <= (GAP * s) as i32 {
                 if let Some(v) = [row, row - 1, row + 1].into_iter().find(|&v| dark(u, v)) {
                     (end, row) = (u, v);
+                    path.push((u, v));
                     rows += v as f32;
                     n += 1;
                     // Beams and letters are higher than a line.
@@ -205,11 +213,20 @@ fn lines(m: &Margin) -> Vec<Line> {
                 } else {
                     hook(m, u, y as i32, 0)
                 };
-                if (u - start.0) as f32 >= MIN_LENGTH * s || u == end {
+                let long = (u - start.0) as f32 >= MIN_LENGTH * s;
+                if !long && u != end && start.1.is_some() && (u - start.0) as f32 > BESIDE * s {
+                    // The stem of a "1" that touches the line looks like a hook.
+                    continue;
+                }
+                if long || u == end {
+                    let above = path
+                        .iter()
+                        .filter(|p| (start.0..=start.0 + (REACH * s) as i32).contains(&p.0));
                     out.push(Line {
                         x0: start.0 as f32,
                         x1: u as f32 + 1.0,
                         y,
+                        low: above.map(|p| p.1 as f32).fold(y, f32::max),
                         left: start.1,
                         right: found,
                     });
@@ -320,9 +337,11 @@ impl Line {
     /// The numbers behind the left hook, and how well they fit.
     fn numbers(&self, m: &Margin, shapes: &Shapes) -> Option<(Vec<u32>, f32, Blob)> {
         const MIN_LIKENESS: f32 = 0.6;
-        /// Sizes in staff spacings: height of a digit, and how far they reach
+        /// Digits in bold old fonts resemble the shapes less, but only one of them.
+        const MIN_CLEAR: (f32, f32) = (0.5, 0.1);
+        const MIN_CLEAR_HEIGHT: f32 = 1.3;
+        /// Height of a digit in staff spacings
         const HEIGHT: (f32, f32) = (0.7, 2.4);
-        const REACH: f32 = 9.0;
         const GAP: f32 = 1.6;
         let s = m.spacing;
         let depth = self.left.unwrap_or(HOOK.1);
@@ -336,10 +355,10 @@ impl Line {
         let window = Blob {
             x0: (self.x0 + 0.2 * s) as usize,
             x1: (self.x0 + REACH * s) as usize,
-            y0: (self.y + 0.2 * s) as usize,
-            y1: (self.y + (depth + 1.0) * s) as usize,
+            y0: (self.low + 0.2 * s) as usize,
+            y1: (self.low + (depth + 1.0) * s) as usize,
         };
-        for b in m.blobs_in(window) {
+        for b in whole_digits(m.blobs_in(window), HEIGHT.1 * s, s) {
             // Dots and commas are smaller than the number before them.
             let height = label.map_or(HEIGHT.0 * s, |l| 0.6 * l.height());
             let rest = b.x0 == window.x0 && b.width() < 0.35 * s || b.y0 == window.y0 && b.height() < 0.35 * s;
@@ -351,11 +370,13 @@ impl Line {
                 text.push(b);
                 continue;
             }
-            let digit =
-                read(m, &b, &shapes.digits).filter(|d| d.1 >= MIN_LIKENESS && out.last().is_none_or(|&l| l < d.0));
+            let digit = read(m, &b, &shapes.digits).filter(|d| {
+                let clear = d.1 >= MIN_CLEAR.0 && d.2 >= MIN_CLEAR.1 && b.height() >= MIN_CLEAR_HEIGHT * s;
+                (d.1 >= MIN_LIKENESS || clear) && out.last().is_none_or(|&l| l < d.0)
+            });
             end = b.x1 as f32;
             text.push(b);
-            let Some((digit, likeness)) = digit else {
+            let Some((digit, likeness, _)) = digit else {
                 complete = false;
                 continue;
             };
@@ -383,6 +404,30 @@ impl Line {
     }
 }
 
+/// The thin strokes of old digits are often broken: joins pieces that lie on top of each other, up to a height.
+fn whole_digits(mut blobs: Vec<Blob>, high: f32, s: f32) -> Vec<Blob> {
+    const GAP: f32 = 0.3;
+    const MIN_WIDTH: f32 = 0.35;
+    let belong = |a: &Blob, b: &Blob| {
+        let common = a.x1.min(b.x1) as f32 - a.x0.max(b.x0) as f32;
+        let gap = b.y0 as f32 - a.y1 as f32;
+        a.width().min(b.width()) >= MIN_WIDTH * s
+            && common >= 0.6 * a.width().max(b.width())
+            && gap <= GAP * s
+            && gap > -0.5 * a.height().min(b.height())
+            && a.with(*b).height() <= high
+    };
+    while let Some((i, j)) = (0..blobs.len())
+        .flat_map(|i| (0..blobs.len()).map(move |j| (i, j)))
+        .find(|&(i, j)| i != j && belong(&blobs[i], &blobs[j]))
+    {
+        blobs[i] = blobs[i].with(blobs[j]);
+        blobs.remove(j);
+    }
+    blobs.sort_by_key(|b| b.x0);
+    blobs
+}
+
 /// Numbers that follow each other, with exactly one sign that is no number between two of them: "3./4./5." where the
 /// period touches the stroke
 fn in_a_row(m: &Margin, letters: &[Blob], shapes: &Shapes, min: f32) -> Option<(Vec<u32>, f32)> {
@@ -391,18 +436,123 @@ fn in_a_row(m: &Margin, letters: &[Blob], shapes: &Shapes, min: f32) -> Option<(
     if large.len() < 3 || large.len().is_multiple_of(2) {
         return None;
     }
-    let numbers: Option<Vec<(u32, f32)>> = large.iter().step_by(2).map(|b| read(m, b, &shapes.digits)).collect();
+    let numbers: Option<Vec<(u32, f32, f32)>> = large.iter().step_by(2).map(|b| read(m, b, &shapes.digits)).collect();
     let numbers = numbers?;
     let follow = numbers.windows(2).all(|w| w[1].0 == w[0].0 + 1);
     let score = numbers.iter().map(|n| n.1).fold(1.0, f32::min);
     (follow && score >= min).then(|| (numbers.iter().map(|n| n.0).collect(), score))
 }
 
-fn read(m: &Margin, b: &Blob, digits: &[(u32, Picture)]) -> Option<(u32, f32)> {
+/// The digit that is most similar, how much, and how far it is ahead of all others.
+fn read(m: &Margin, b: &Blob, digits: &[(u32, Picture)]) -> Option<(u32, f32, f32)> {
     let own = m.picture(b);
-    let like = digits
+    let like: Vec<(u32, f32)> = digits
         .iter()
-        .filter(|(_, d)| (0.6..1.7).contains(&(own.ratio / d.ratio)));
-    let like = like.map(|(n, d)| (*n, own.likeness(d)));
-    like.max_by(|a, b| a.1.total_cmp(&b.1))
+        .filter(|(_, d)| (0.6..1.7).contains(&(own.ratio / d.ratio)))
+        .map(|(n, d)| (*n, own.likeness(d)))
+        .collect();
+    let best = like.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
+    let others = like.iter().filter(|o| o.0 != best.0).map(|o| o.1);
+    Some((best.0, best.1, best.1 - others.fold(0.0, f32::max)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drawing::{Drawing, SPACING};
+
+    /// Both ends and the width
+    type Pen = ((f32, f32), (f32, f32), f32);
+
+    /// Lines above the staff with their numbers. The digits are drawn from strokes, relative to the hook in staff spacings.
+    fn numbers(oblique: f32, strokes: &[Pen]) -> Vec<(Option<Vec<u32>>, f32, f32)> {
+        let mut page = Drawing::staff();
+        let (x, y) = (300.0, page.y(4) - 3.5 * SPACING);
+        page.line((x, y + oblique), (x + 700.0, y), 3.0);
+        page.line((x, y + oblique), (x, y + oblique + 2.0 * SPACING), 3.0);
+        for &(a, b, width) in strokes {
+            let place = |p: (f32, f32)| (x + p.0 * SPACING, y + oblique + p.1 * SPACING);
+            page.line(place(a), place(b), width);
+        }
+        let views = page.views();
+        let margin = Margin::above(&page.level(), &views, 0).unwrap();
+        let shapes = Shapes::new();
+        let all = lines(&margin).into_iter().filter(|l| l.left.is_some());
+        let mut all: Vec<_> = all
+            .map(|l| (l.numbers(&margin, &shapes).map(|n| n.0), l.x0, l.x1))
+            .collect();
+        all.sort_by(|a, b| a.1.total_cmp(&b.1));
+        all
+    }
+
+    #[test]
+    fn digit_that_touches_the_line() {
+        // Its stem looks like a hook.
+        let one = [
+            ((1.3, 0.0), (1.3, 1.75), 7.0),
+            ((1.2, 0.1), (0.85, 0.7), 3.0),
+            ((0.9, 1.75), (1.7, 1.75), 3.0),
+        ];
+        for oblique in [0.0, 6.0] {
+            let found = numbers(oblique, &one);
+            assert_eq!(found.len(), 1);
+            assert!(
+                found[0].0 == Some(vec![1]) && found[0].2 - found[0].1 > 650.0,
+                "{found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn two_brackets_that_touch() {
+        // The hooks of the first one's end and of the second one stand beside each other.
+        let hooks = [350.0, 350.0 + 0.6 * SPACING].map(|x| ((x / SPACING, 0.0), (x / SPACING, 2.0), 3.0));
+        let found = numbers(0.0, &hooks);
+        let ends: Vec<(f32, f32)> = found.iter().map(|f| (f.1, f.2)).collect();
+        assert_eq!(found.len(), 2, "{found:?}");
+        let width = ends[1].1 - ends[0].0;
+        assert!(ends[1].0 - ends[0].1 > 0.01 * width, "{ends:?}");
+    }
+
+    #[test]
+    fn broken_digit() {
+        let piece = |y0, y1, x0| Blob {
+            x0,
+            x1: x0 + 24,
+            y0,
+            y1,
+        };
+        // The bow and the foot of a "2", then a period and the hook beside them
+        let period = Blob {
+            x0: 40,
+            x1: 45,
+            y0: 30,
+            y1: 35,
+        };
+        let hook = Blob {
+            x0: 0,
+            x1: 3,
+            y0: 0,
+            y1: 36,
+        };
+        let found = whole_digits(vec![hook, piece(0, 23, 10), piece(26, 35, 12), period], 48.0, 20.0);
+        assert_eq!(
+            found,
+            [
+                hook,
+                Blob {
+                    x0: 10,
+                    x1: 36,
+                    y0: 0,
+                    y1: 35
+                },
+                period
+            ]
+        );
+        // A digit of the fingering further below stays alone.
+        assert_eq!(
+            whole_digits(vec![piece(0, 30, 10), piece(40, 70, 10)], 48.0, 20.0).len(),
+            2
+        );
+    }
 }
