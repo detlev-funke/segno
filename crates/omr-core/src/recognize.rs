@@ -328,7 +328,11 @@ impl Recognizer {
             self.views = clean_staves(self.solid.as_ref().unwrap_or(&self.level), &self.staves);
             self.changes = by_hand.staves.clone();
             self.taller = false;
-            self.cache = Cache::default();
+            // The other texts were read around the staves that were found.
+            self.cache = Cache {
+                texts: self.cache.texts.take(),
+                ..Cache::default()
+            };
         }
         // Reading the text takes long and needs the other symbols. It uses them as they were recognized, so that it
         // neither has to be repeated after a correction nor depends on the order of the corrections.

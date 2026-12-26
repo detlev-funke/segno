@@ -86,4 +86,15 @@ fn song_sheet() {
     assert!(xml.contains("<work-title>The Garden &amp; the Morning</work-title>"));
     assert!(xml.contains("<creator type=\"composer\">J. Miller</creator>"));
     assert!(!xml.contains("old song"));
+
+    // A staff that is changed by hand does not take them away.
+    let staff = &page.staves[1];
+    let x = (staff.x0 + staff.x1) / 2.0;
+    by_hand.staves.push(Change {
+        at: Some((x, staff.center_y(x))),
+        new: None,
+    });
+    let changed = recognizer.run(&by_hand);
+    assert_eq!(changed.staves.len(), page.staves.len() - 1);
+    assert_eq!(changed.texts.len(), next.texts.len());
 }
