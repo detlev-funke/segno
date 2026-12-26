@@ -75,14 +75,24 @@ fn thick_singles(bars: Vec<&mut Barline>, widths: &[f32]) {
     }
 }
 
+/// Distance of a stroke from where the other staves have a barline, in staff spacings
+const NEAR: f32 = 0.6;
+
 /// Stroke through the whole staff at about `x` on the page, whatever is printed beside it: ties across a barline
 /// enclose white fields that look like noteheads.
-pub(crate) fn stroke_at(staff: &CleanStaff, index: usize, x: f32) -> Option<Barline> {
+///
+/// `sure`: all the other staves of the system have a barline there. Then a stroke that is missing in one of the spaces is
+/// enough.
+pub(crate) fn stroke_at(staff: &CleanStaff, index: usize, x: f32, sure: bool) -> Option<Barline> {
     let finder = Finder::new(staff, index);
-    let found = finder.strokes().into_iter().map(|s| finder.classify(&[s]));
+    let mut strokes = finder.strokes();
+    if sure && !strokes.iter().any(|s| finder.is_near(s, x)) {
+        strokes = finder.torn_strokes();
+    }
+    let found = strokes.into_iter().map(|s| finder.classify(&[s]));
     let distance = |b: &Barline| (b.x - x).abs() / staff.staff.spacing_at(x);
     found
-        .filter(|b| distance(b) < 0.6)
+        .filter(|b| distance(b) < NEAR)
         .min_by(|a, b| distance(a).total_cmp(&distance(b)))
 }
 
@@ -200,9 +210,31 @@ impl<'a> Finder<'a> {
         strokes
     }
 
+    fn is_near(&self, stroke: &Stroke, x: f32) -> bool {
+        let middle = ((stroke.u0 + stroke.u1) / 2.0, self.staff.step_y(0));
+        let own = self.staff.geometry.to_page(middle.0, middle.1).0;
+        (own - x).abs() < NEAR * self.staff.staff.spacing_at(x)
+    }
+
+    /// Thin strokes with a gap of up to one space of the staff.
+    fn torn_strokes(&self) -> Vec<Stroke> {
+        const DARK: f32 = 0.45;
+        const MIN_SHARE: f32 = 0.7;
+        const MAX_GAP: f32 = 1.1;
+        const MAX_WIDTH: f32 = 0.4;
+        let mut strokes = self.columns_with(MIN_SHARE, MAX_GAP, |x, y| self.staff.cover.at(x, y) >= DARK);
+        strokes.retain(|s| s.u1 - s.u0 <= MAX_WIDTH * self.s);
+        strokes
+    }
+
     fn full_columns(&self, dark: impl Fn(usize, usize) -> bool) -> Vec<Stroke> {
         const MIN_SHARE: f32 = 0.93;
         const MAX_GAP: f32 = 0.3;
+        self.columns_with(MIN_SHARE, MAX_GAP, dark)
+    }
+
+    /// `max_gap`: in staff spacings
+    fn columns_with(&self, min_share: f32, max_gap: f32, dark: impl Fn(usize, usize) -> bool) -> Vec<Stroke> {
         let (top, bottom) = (self.staff.step_y(4) as usize, self.staff.step_y(-4) as usize);
         let width = self.staff.cover.width();
         let full = |x: usize| {
@@ -217,7 +249,7 @@ impl<'a> Finder<'a> {
                     longest = longest.max(gap);
                 }
             }
-            filled as f32 >= MIN_SHARE * (bottom + 1 - top) as f32 && longest as f32 <= MAX_GAP * self.s
+            filled as f32 >= min_share * (bottom + 1 - top) as f32 && longest as f32 <= max_gap * self.s
         };
         let mut out = Vec::new();
         let mut x = 1;
@@ -658,5 +690,19 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The stroke ends within the last space, as in worn prints.
+    #[test]
+    fn torn_barlines_need_the_other_staves() {
+        let found = |end: i32, sure: bool| {
+            let mut page = Drawing::staff();
+            page.line((700.0, page.y(4)), (700.0, page.y(end)), 3.0);
+            let bar = stroke_at(&page.views()[0], 0, 705.0, sure);
+            bar.map(|b| (b.x / 10.0).round() as i32)
+        };
+        assert_eq!(found(-4, false), Some(70));
+        assert_eq!((found(-2, false), found(-2, true)), (None, Some(70)));
+        assert_eq!(found(0, true), None);
     }
 }

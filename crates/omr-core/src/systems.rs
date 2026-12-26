@@ -160,7 +160,8 @@ pub(crate) fn complete_barlines(
                 if with.contains(&i) || 2 * with.len() < system.staves.len() {
                     continue;
                 }
-                added.extend(stroke_at(&views[i], i, x).map(|new| Barline { kind: b.kind, ..new }));
+                let sure = with.len() >= 2 && with.len() + 1 == system.staves.len();
+                added.extend(stroke_at(&views[i], i, x, sure).map(|new| Barline { kind: b.kind, ..new }));
             }
         }
     }
