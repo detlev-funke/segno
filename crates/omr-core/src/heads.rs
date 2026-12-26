@@ -789,10 +789,17 @@ pub(crate) struct Template {
 }
 
 /// Is the head hollow, and not a black one with many pores?
-pub(crate) fn is_open(head: &NoteHead, view: &CleanStaff) -> bool {
+pub(crate) fn is_open(head: &NoteHead, others: &[NoteHead], view: &CleanStaff) -> bool {
     const MIN_WHITE: f32 = 0.55;
+    /// Two half notes a third apart make the holes of each other smaller.
+    const MIN_TOUCHED: f32 = 0.4;
     let core = Template::normal(view.spacing * view.head_size).core;
-    head.kind[0].value != HeadKind::Filled && 1.0 - view.cover.mean(head.view.0, head.view.1, &core) >= MIN_WHITE
+    let open = |h: &NoteHead, min: f32| {
+        h.kind[0].value != HeadKind::Filled && 1.0 - view.cover.mean(h.view.0, h.view.1, &core) >= min
+    };
+    let touches =
+        |o: &&NoteHead| (o.step - head.step).abs() == 2 && (o.view.0 - head.view.0).abs() < 0.3 * view.spacing;
+    open(head, MIN_WHITE) || open(head, MIN_TOUCHED) && others.iter().filter(touches).any(|o| open(o, MIN_WHITE))
 }
 
 impl Template {
@@ -4640,6 +4647,45 @@ impl<'a> StaffFinder<'a> {
         Some([best(step - 1)?, best(step + 1)?])
     }
 
+    /// The touching rims of two half notes a third apart look like a black head between them that fits worse. Returns those on
+    /// this stem, as each of them can also belong to a voice of its own.
+    fn halves_around(&self, stem: &Stem, direction: StemDirection, black: &NoteHead) -> Option<Vec<NoteHead>> {
+        const MIN_SCORE: f32 = 0.83;
+        const MIN_WHITE: f32 = 0.5;
+        if self.known.old || self.coarse || black.size != 1.0 {
+            return None;
+        }
+        let up = direction == StemDirection::Up;
+        let (side, end) = if up { (-1.0, stem.bottom) } else { (1.0, stem.top) };
+        let best = |k: i32| {
+            let hits = [&self.steep, &self.normal, &self.wide].map(|t| {
+                let x = stem.x + side * 0.55 * t.width * self.s * self.staff.head_size;
+                (self.match_step(t, k, x, up), t)
+            });
+            let open = |(h, t): &(Hit, &Template)| {
+                h.score >= MIN_SCORE.max(black.score) && self.white(h, t) >= MIN_WHITE && self.has_ledgers(h, t)
+            };
+            hits.into_iter()
+                .filter(open)
+                .max_by(|a, b| a.0.score.total_cmp(&b.0.score))
+        };
+        let both = [best(black.step - 1)?, best(black.step + 1)?];
+        // The stem begins at the first one.
+        let own = |h: &Hit| {
+            if up {
+                h.y < end + 0.5 * self.s
+            } else {
+                h.y > end - 0.5 * self.s
+            }
+        };
+        let note = |(h, t): &(Hit, &Template)| NoteHead {
+            tip: black.tip,
+            ..self.note(h, t, Some(direction))
+        };
+        let found: Vec<NoteHead> = both.iter().filter(|b| own(&b.0)).map(note).collect();
+        (!found.is_empty()).then_some(found)
+    }
+
     /// Between the heads of a chord of steep half notes, the usual shape finds others that do not exist.
     fn steep_instead(&self, stem: &Stem, best: &mut (f32, Vec<NoteHead>)) {
         const MIN_MEAN: f32 = 0.86;
@@ -4665,6 +4711,10 @@ impl<'a> StaffFinder<'a> {
                     }];
                     return;
                 }
+            }
+            if let Some(halves) = self.halves_around(stem, direction, head) {
+                *heads = halves;
+                return;
             }
             self.third_for_single(stem, direction, head.step)
                 .into_iter()
@@ -6740,6 +6790,34 @@ mod tests {
         assert_eq!(found(true), [black, (3, HeadKind::Hollow, StemDirection::Down)]);
         assert_eq!(found(false).len(), 2);
         assert!(found(false).iter().all(|h| h.0 == 5 && h.1 == HeadKind::Filled));
+    }
+
+    /// Two voices whose rims merge look like a black head between them.
+    #[test]
+    fn touching_half_notes_of_two_voices() {
+        let mut page = Drawing::staff();
+        for step in [0, 2] {
+            page.hollow_head(700.0, step);
+        }
+        page.small_blot(700.0, page.y(1), 0.7);
+        page.stem(700.0, 2, 1.0, page.y(9));
+        page.stem(700.0, 0, 1.0, page.y(-7));
+        let views = page.views();
+        let mut found = detect_heads(&views, &Known::default());
+        found.sort_by_key(|h| h.step);
+        let print = |h: &NoteHead| (h.step, h.kind[0].value, h.stem);
+        let (up, down) = (Some(StemDirection::Up), Some(StemDirection::Down));
+        let halves = [(0, HeadKind::Hollow, down), (2, HeadKind::Hollow, up)];
+        assert_eq!(found.iter().map(print).collect::<Vec<_>>(), halves);
+        // Their holes are smaller, which is no sign of a black head as long as one of them is clear.
+        let mut page = Drawing::staff();
+        for step in [0, 2] {
+            page.hollow_head(700.0, step);
+        }
+        page.small_blot(700.0, page.y(0), 0.42);
+        let view = &page.views()[0];
+        assert!(is_open(&found[1], &[], view) && !is_open(&found[0], &[], view));
+        assert!(is_open(&found[0], &found, view));
     }
 
     #[test]

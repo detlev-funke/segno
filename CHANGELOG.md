@@ -6,6 +6,8 @@
   the staff.
 - **Signs:** the small sharp or flat of a second voice is also found if the sign of the other voice stands between it and its note, and
   a small note with a flag is no longer taken for a sharp.
+- **Worn copies:** sharps and naturals stay readable where the pores in the ink are filled, and with them the changes of the key at
+  the end of a line. Two half notes whose rims touch are no longer taken for a black one.
 - **Dynamics:** a p is also read if a slur begins right behind it.
 - **Chord symbols:** E, B and F are told apart by their bars and bowls, also in fonts with large serifs.
 - **Lyrics:** where a translation in italics stands below the words, each of the two is read with letters of its own. An "!" at the

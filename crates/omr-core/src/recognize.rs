@@ -113,6 +113,7 @@ fn without_pores(
     staves: &[Staff],
     views: &[CleanStaff],
     found: &[Vec<NoteHead>],
+    signs: &[Accidental],
 ) -> Option<GrayImage> {
     /// Share of the pores in the ink of the heads. Good prints have up to 2 %, worn copies more than 4 %.
     const MIN_PORES: f32 = 0.03;
@@ -134,9 +135,19 @@ fn without_pores(
     // A ledger line divides the hole of a half note into two that are hardly larger than pores.
     // The gaps between the arms of an x are as small.
     let crosses = has_crosses(found.iter().flatten());
-    let open = |h: &&NoteHead| is_open(h, &views[h.staff]) || crosses && h.cross;
+    let open = |h: &&NoteHead| is_open(h, &found[h.staff], &views[h.staff]) || crosses && h.cross;
     for h in found.iter().flatten().filter(open) {
         keep_hole(level, &mut solid, (h.x, h.y), staves[h.staff].spacing_at(h.x));
+    }
+    // Nor are the gaps between the strokes of a sharp or natural larger.
+    for a in signs {
+        let (x0, x1) = ((a.x - a.half_width) as u32, (a.x + a.half_width) as u32);
+        let (y0, y1) = ((a.y - a.above) as u32, (a.y + a.below) as u32);
+        for (x, y) in
+            (y0..=y1.min(level.height() - 1)).flat_map(|y| (x0..=x1.min(level.width() - 1)).map(move |x| (x, y)))
+        {
+            solid.put_pixel(x, y, *level.get_pixel(x, y));
+        }
     }
     Some(solid)
 }
@@ -456,7 +467,7 @@ impl Recognizer {
             self.checked = true;
             // Handwriting and small photos have their own rules for ragged heads.
             if !views.iter().any(|v| v.written || v.is_coarse()) {
-                self.solid = without_pores(&self.level, staves, views, &found);
+                self.solid = without_pores(&self.level, staves, views, &found, &known.accidentals);
             }
             if let Some(solid) = &self.solid {
                 self.views = clean_staves(solid, &self.staves);
@@ -906,6 +917,7 @@ fn without_text_lines(heads: &mut Vec<NoteHead>, barlines: &[Barline], clefs: &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::accidentals::AccidentalKind;
     use crate::drawing::{Drawing, SPACING};
 
     /// Chords with one stem each, whose heads have white pores in the second reading
@@ -936,6 +948,40 @@ mod tests {
         };
         assert_eq!(read(page.image()), (false, printed.clone()));
         assert_eq!(read(&page.worn()), (true, printed));
+    }
+
+    /// The gaps between the strokes of a sign are hardly larger than pores.
+    #[test]
+    fn signs_of_a_worn_copy_stay_as_they_are() {
+        let mut page = Drawing::staff();
+        let xs = (0..12).map(|i| 200.0 + 80.0 * i as f32);
+        for x in xs {
+            page.head(x, 1, 1.0);
+            page.stem(x, 1, 1.0, page.y(8));
+        }
+        let staves = find_staves(page.image(), &page.level());
+        let level = level(&page.worn(), Binarization::Auto);
+        let views = clean_staves(&level, &staves);
+        let found = [crate::heads::detect_heads(&views, &Known::default())];
+        let sign = Accidental {
+            staff: 0,
+            step: 1,
+            kind: AccidentalKind::Sharp,
+            x: 200.0,
+            y: page.y(1),
+            half_width: 0.5 * SPACING,
+            above: 0.5 * SPACING,
+            below: 0.5 * SPACING,
+            view: [0.0; 4],
+            score: 1.0,
+            manual: false,
+        };
+        let solid = without_pores(&level, &staves, &views, &found, &[sign]).unwrap();
+        let same = |x: f32| {
+            let near = |c: f32| (c - 0.3 * SPACING) as u32..(c + 0.3 * SPACING) as u32;
+            near(page.y(1)).all(|v| near(x).all(|u| level.get_pixel(u, v) == solid.get_pixel(u, v)))
+        };
+        assert!(same(200.0) && !same(280.0));
     }
 
     /// Spoken notes, whose x has serifs that nearly close the gaps between its arms
