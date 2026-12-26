@@ -86,7 +86,12 @@ pub fn detect_systems(level: &GrayImage, staves: &[Staff], barlines: &[Barline])
         .map(|i| barlines_run_through(level, staves, barlines, i))
         .collect();
     let connected: Vec<bool> = (0..gaps).map(|i| barred[i] || joined(i)).collect();
-    let connected = regular(&connected);
+    let mut usual = regular(&connected);
+    for i in 0..gaps {
+        // Fewer staves can play in some systems.
+        usual[i] &= connected[i] || !have_other_measures(staves, barlines, i);
+    }
+    let connected = usual;
     split(0..staves.len(), |i| connected[i])
         .into_iter()
         .map(|system| {
@@ -262,6 +267,25 @@ fn barlines_run_through(level: &GrayImage, staves: &[Staff], barlines: &[Barline
     pairs > 0 && 2 * through > pairs
 }
 
+/// Do the barlines within staff `i` and the next one stand at different places? Then both are not played together.
+fn have_other_measures(staves: &[Staff], barlines: &[Barline], i: usize) -> bool {
+    const NEAR: f32 = 0.7;
+    const MIN_COUNT: usize = 3;
+    let inner = |k: usize| {
+        let staff = &staves[k];
+        let edge = 3.0 * staff.spacing_at(staff.x0);
+        let own = barlines.iter().filter(move |b| b.staff == k);
+        own.filter(move |b| b.x > staff.x0 + edge && b.x < staff.x1 - edge)
+    };
+    let (a, b) = (&staves[i], &staves[i + 1]);
+    let slope = (a.center_y(a.x1) - a.center_y(a.x0)) / (a.x1 - a.x0);
+    // On a tilted page, barlines are not vertical.
+    let below = |x: f32| x - slope * (b.center_y(x) - a.center_y(x));
+    let shared = |p: &&Barline| inner(i + 1).any(|q| (q.x - below(p.x)).abs() < NEAR * a.spacing_at(p.x));
+    let (count, other) = (inner(i).count(), inner(i + 1).count());
+    count.min(other) >= MIN_COUNT && 4 * inner(i).filter(shared).count() <= count
+}
+
 /// Is there a continuous line in the gap between the staves? It connects the given points on their middle lines,
 /// up to `reach` staff spacings to the side.
 /// The dark margin of a copy looks like a line that joins the staves, but it is dotted all over. To the right of a real
@@ -350,6 +374,32 @@ mod tests {
         // Within the lower staff, and at a note that only the lower one has
         assert_eq!(place(Joint::Part, y - 10.0, 410.0), 1);
         assert_eq!(place(Joint::Part, y - 80.0, 480.0), 1);
+    }
+
+    #[test]
+    fn staves_with_other_measures_are_not_joined() {
+        let staff = crate::drawing::Drawing::staff().views()[0].staff.clone();
+        let mut lower = staff.clone();
+        for p in lower.lines.iter_mut().flat_map(|l| &mut l.points) {
+            p.1 += 200.0;
+        }
+        let bar = |staff: usize, x: f32| Barline {
+            staff,
+            x,
+            y: 0.0,
+            kind: crate::BarlineKind::Single,
+            u0: x,
+            u1: x + 3.0,
+        };
+        let differ = |xs: [f32; 3]| {
+            let bars = [400.0, 700.0, 1000.0].map(|x| bar(0, x)).into_iter();
+            let bars: Vec<Barline> = bars.chain(xs.map(|x| bar(1, x))).collect();
+            have_other_measures(&[staff.clone(), lower.clone()], &bars, 0)
+        };
+        assert!(differ([430.0, 740.0, 980.0]));
+        // One of them can be a stem.
+        assert!(!differ([400.0, 740.0, 1005.0]));
+        assert!(!differ([400.0, 700.0, 1000.0]));
     }
 
     #[test]

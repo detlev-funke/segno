@@ -6,7 +6,10 @@
   and other lines are read, shown in their places and written to the MusicXML. They follow a few seconds after the notes. Each line can
   be changed, moved, added or deleted, and it can be chosen what it is, for example the title or a verse.
 - **Drawing:** beams are straight, and two groups of notes above one another keep their own beams.
-- **Dynamics:** "sf" with narrow letters, and an "f" that reaches into the staff.
+- **Dynamics:** "sf" with narrow letters, and an "f" or "p" that reaches into the staff.
+- **Slurs** that end at a note of the staff below, also from the line before.
+- **Endings:** digits in old bold fonts, and those that touch their bracket.
+- **Systems** with fewer staves than the others on the page.
 - **For other websites:** each page has the lists `texts` and `titles`. `recognize(files, { texts: false })` leaves them out.
 
 ## 0.7.1
