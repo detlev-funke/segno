@@ -1190,7 +1190,8 @@ pub(crate) fn read_text(
                 continue;
             }
         }
-        if !split && !r.is_sung(&places, &sung.below[staff], typical) {
+        let running = r.is_running(&sung.below[staff], x, s);
+        if !split && (running || !r.is_sung(&places, &sung.below[staff], typical)) {
             if words.len() >= Row::TEXT && r.is_text(typical) {
                 ended.insert(staff);
             }
@@ -1716,6 +1717,32 @@ impl Row {
             && self.is_text(typical)
             && (4 * near >= 3 * count || few)
             && count <= most
+    }
+
+    /// Is it running text like a footnote? The gaps between its words are alike, it is not divided into syllables, and its
+    /// words stand anywhere below the notes. `x`: height of the small letters
+    fn is_running(&self, events: &[Sung], x: f32, s: f32) -> bool {
+        const MIN_WORDS: usize = 16;
+        /// Widest usual gap in x-heights, and the distance from the next note in staff spacings. In long lines of lyrics on
+        /// scans and photos, the third quartile of the gaps is at least 2, and the median distance is at most 0.3.
+        const GAP: f32 = 1.5;
+        const DISTANCE: f32 = 0.34;
+        let words: Vec<&Chunk> = self.words().collect();
+        if words.len() < MIN_WORDS || 10 * words.iter().filter(|c| c.hyphen).count() > words.len() {
+            return false;
+        }
+        let share = |mut all: Vec<f32>, k: f32| {
+            all.sort_by(f32::total_cmp);
+            all.get((k * all.len() as f32) as usize).copied().unwrap_or(0.0)
+        };
+        let gaps = words.windows(2).map(|p| (p[1].x0 - p[0].x1) / x).collect();
+        let nearest = |c: &&Chunk| {
+            events
+                .iter()
+                .map(|e| e.distance(c.x0, c.x1, s))
+                .fold(f32::MAX, f32::min)
+        };
+        share(gaps, 0.75) < GAP && share(words.iter().map(nearest).collect(), 0.5) > DISTANCE
     }
 
     /// Can it be read about as well as the other lines?
@@ -2607,6 +2634,31 @@ mod tests {
         // A few stray parts below the size of the small letters do not count.
         let torn = [[(21, 0)].repeat(20), [(14, 0)].repeat(4)].concat();
         assert!((x_height(&[strip(&torn)], 20.0) - 21.0).abs() < 1.5);
+    }
+
+    #[test]
+    fn running_text_does_not_follow_the_notes() {
+        let events: Vec<Sung> = (0..24)
+            .map(|i| Sung {
+                x: 50.0 * i as f32,
+                head: i,
+                held: false,
+            })
+            .collect();
+        let row = |place: &dyn Fn(usize) -> f32| Row {
+            strip: 0,
+            baseline: 0.0,
+            own: None,
+            chunks: (0..20)
+                .map(|i| chunk("word", place(i) - 15.0, place(i) + 15.0))
+                .collect(),
+        };
+        // Spaces of 8 pixels between the words of a footnote
+        assert!(row(&|i| 20.0 + 38.0 * i as f32).is_running(&events, 12.0, 12.0));
+        assert!(!row(&|i| 50.0 * i as f32).is_running(&events, 12.0, 12.0));
+        // Syllables at the notes, even if these stand close together
+        let events: Vec<Sung> = events.into_iter().map(|e| Sung { x: 0.76 * e.x, ..e }).collect();
+        assert!(!row(&|i| 38.0 * i as f32).is_running(&events, 12.0, 12.0));
     }
 
     #[test]
