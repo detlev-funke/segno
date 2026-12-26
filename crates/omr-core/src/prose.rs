@@ -529,11 +529,6 @@ pub fn read_prose(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]]) -> Ve
 
 /// The title, or who wrote the music or the words, without the word that says so. A name can stand in the next line.
 pub(crate) fn creators(lines: &[TextLine], kind: TextKind) -> String {
-    let below = |l: &TextLine| {
-        let next = lines.iter().filter(|n| n.y > l.y && n.y - l.y < 6.0 * l.half_height);
-        let near = next.filter(|n| (n.x - l.x).abs() < l.half_width.max(n.half_width));
-        near.min_by(|a, b| a.y.total_cmp(&b.y))
-    };
     let mut out: Vec<String> = Vec::new();
     for l in lines {
         if kind == TextKind::Title {
@@ -552,13 +547,35 @@ pub(crate) fn creators(lines: &[TextLine], kind: TextKind) -> String {
                 text = name.to_string();
             }
         }
-        if [" by", " von", ":"].iter().any(|w| text.ends_with(w)) {
-            text = below(l).map_or(String::new(), |n| n.text.clone());
+        if is_open(&text) {
+            text = name_of(lines, l).map_or(String::new(), |n| lines[n].text.clone());
         }
-        out.push(text);
+        if !out.contains(&text) {
+            out.push(text);
+        }
     }
     out.retain(|t| !t.is_empty());
     out.join(if kind == TextKind::Title { " " } else { ", " })
+}
+
+/// Does the name have to follow, as after "Music by"?
+fn is_open(text: &str) -> bool {
+    let small = text.to_lowercase();
+    [" by", " von", ":"].iter().any(|w| small.ends_with(w)) || ["arr.", "arr"].contains(&small.as_str())
+}
+
+/// The name that belongs to such a line: on the right of it, or else below it
+fn name_of(lines: &[TextLine], l: &TextLine) -> Option<usize> {
+    let all = || lines.iter().enumerate();
+    let gap = |n: &TextLine| (n.x - n.half_width) - (l.x + l.half_width);
+    let beside =
+        all().filter(|(_, n)| (n.y - l.y).abs() < l.half_height && (0.0..6.0 * l.half_height).contains(&gap(n)));
+    let below = all().filter(|(_, n)| n.y - l.y > l.half_height && n.y - l.y < 6.0 * l.half_height);
+    let below = below.filter(|(_, n)| (n.x - l.x).abs() < l.half_width.max(n.half_width));
+    beside
+        .min_by(|a, b| gap(a.1).total_cmp(&gap(b.1)))
+        .or_else(|| below.min_by(|a, b| a.1.y.total_cmp(&b.1.y)))
+        .map(|(i, _)| i)
 }
 
 /// As in "Text und Musik: ..."
@@ -580,6 +597,16 @@ fn classify(lines: &mut [TextLine], staves: &[Staff]) {
     for l in lines.iter_mut() {
         l.kind = credit(&l.text);
     }
+    let is_credit = |k: TextKind| matches!(k, TextKind::Composer | TextKind::Lyricist | TextKind::Arranger);
+    for i in 0..lines.len() {
+        if is_credit(lines[i].kind)
+            && is_open(&lines[i].text)
+            && let Some(name) = name_of(lines, &lines[i])
+            && lines[name].kind == TextKind::Other
+        {
+            lines[name].kind = lines[i].kind;
+        }
+    }
     let head = |l: &TextLine| l.y < first && l.kind == TextKind::Other;
     let largest = lines.iter().filter(|l| head(l) && l.letters() > 2);
     let largest = largest.map(|l| l.half_height).fold(0.0, f32::max);
@@ -593,7 +620,9 @@ fn classify(lines: &mut [TextLine], staves: &[Staff]) {
     let central = |l: &TextLine| (l.x - (left + right) / 2.0).abs() < 0.2 * (right - left);
     let mut title: Option<(f32, f32)> = None;
     for l in lines.iter_mut().filter(|l| has_title && head(l)) {
-        let large = l.half_height > 0.85 * largest && l.letters() > 2;
+        // Words of the song that belong to a staff above can stand anywhere.
+        let begins = title.is_some() || l.x - l.half_width < (left + right) / 2.0;
+        let large = begins && l.half_height > 0.85 * largest && l.letters() > 2;
         match title {
             None if large => {
                 l.kind = TextKind::Title;
@@ -1060,6 +1089,34 @@ mod tests {
         assert!(!is_within_number("53", "273", 0.4));
         assert!(!is_within_number("No. 1", "1993", 0.8));
         assert!(!is_within_number("Suite 1", "in", 0.4));
+    }
+
+    #[test]
+    fn names_stand_below_or_beside_what_they_did() {
+        // The staff begins at the left edge and has its middle at about 800.
+        let staff = crate::drawing::Drawing::staff().views()[0].staff.clone();
+        let mut lines = vec![
+            line("Words and melody by", 10.0),
+            line("ANN HILL (1822–93)", 40.0),
+            line("Otto Garden", 70.0),
+            line("Arr.", 71.0),
+        ];
+        lines[2].x += 60.0;
+        classify(&mut lines, std::slice::from_ref(&staff));
+        assert_eq!(creators(&lines, TextKind::Title), "");
+        assert_eq!(creators(&lines, TextKind::Composer), "ANN HILL (1822–93)");
+        assert_eq!(creators(&lines, TextKind::Lyricist), "ANN HILL (1822–93)");
+        assert_eq!(creators(&lines, TextKind::Arranger), "Otto Garden");
+
+        // What is left of a verse above
+        let title = |x: f32| {
+            let mut lines = vec![line("and all", 10.0)];
+            lines[0].x += x;
+            classify(&mut lines, std::slice::from_ref(&staff));
+            creators(&lines, TextKind::Title)
+        };
+        let right = staff.x1 - 200.0;
+        assert_eq!((title(0.0), title(right)), ("and all".to_string(), String::new()));
     }
 
     #[test]

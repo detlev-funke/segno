@@ -4,6 +4,8 @@
 
 - **Notes:** the small heads of a second voice are also found if they are smaller than usual, or a little beside their place below
   the staff.
+- **Dynamics:** a p is also read if a slur begins right behind it.
+- **Texts:** a name below "Music by" or beside "Arr." belongs to it and is no title, and neither are words at the right edge.
 
 ## 0.8.0
 
