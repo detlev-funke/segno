@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.3
+
+- **Notes:** where two voices meet side by side on one straight stroke, the black note is also found if the half note is the clearer one.
+- **Arpeggios:** a flag that hangs down beside its stem is no longer taken for one.
+- **Dynamics:** an "fp" whose p touches the point of a hairpin, and marks in the middle of a wide gap between two staves.
+- **Lyrics:** a capital that was taken for a similar one, such as the D of "Doo" for an O, is corrected in the whole text.
+
 ## 0.8.2
 
 - **Barlines:** the stem of a half note with a thin rim is no longer taken for one if it is as long as the staff is high.
