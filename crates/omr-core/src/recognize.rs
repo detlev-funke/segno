@@ -283,12 +283,16 @@ fn views_of_gaps(views: &[CleanStaff], level: &GrayImage) -> Vec<(usize, CleanSt
         (b.center_y(x) - a.center_y(x)) / a.spacing_at(x) - 4.0
     };
     let wide = (1..views.len()).map(|i| i - 1).filter(|&i| GAPS.contains(&gap(i)));
-    // Marks can still be cut off at the end of these views, up to the next staff.
-    let margin = |i: usize| gap(i) - DewarpOptions::default().margin_y + MARK;
-    let margins = |i: usize| [TALLER, margin(i)].into_iter().filter(|m| *m >= TALLER);
-    wide.flat_map(|i| margins(i).map(move |m| (i, m)))
-        .map(|(i, margin)| (i, views[i].taller(level, margin)))
-        .collect()
+    let mut out = Vec::new();
+    for i in wide {
+        out.push((i, views[i].taller(level, TALLER)));
+        // Marks can still be cut off at the end of this view. What is so far below its staff belongs to the next one.
+        let margin = gap(i) - DewarpOptions::default().margin_y + MARK;
+        if margin > TALLER + 0.1 {
+            out.push((i + 1, views[i].taller(level, margin)));
+        }
+    }
+    out
 }
 
 impl Recognizer {
@@ -940,7 +944,11 @@ mod tests {
             image::Luma([at(&upper, y).min(at(&lower, y.wrapping_sub(below)))])
         });
         let found = Recognizer::new(&image).run(&Corrections::default()).dynamics;
-        assert_eq!(found.iter().map(|d| d.mark.as_str()).collect::<Vec<_>>(), ["f"]);
+        // It is closer to the lower one.
+        assert_eq!(
+            found.iter().map(|d| (d.mark.as_str(), d.staff)).collect::<Vec<_>>(),
+            [("f", 1)]
+        );
     }
 
     /// Chords with one stem each, whose heads have white pores in the second reading
