@@ -15,7 +15,9 @@ fn main() {
                     let image = image::open(&path).expect("image").into_luma8();
                     let image = turned(&image, turns(&image));
                     let start = std::time::Instant::now();
-                    let page = Recognizer::new(&image).run(&Corrections::default());
+                    let mut open = Recognizer::new(&image);
+                    let mut page = open.run(&Corrections::default());
+                    open.read_texts(&mut page, &Corrections::default());
                     let off = page
                         .rhythm
                         .measures

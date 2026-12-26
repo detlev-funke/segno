@@ -21,6 +21,7 @@ use crate::jumps::{Jump, JumpKind};
 use crate::key_changes::KeyChange;
 use crate::lyrics::{Syllabic, Syllable};
 use crate::octaves::OctaveLine;
+use crate::prose::{TextKind, TextLine, creators};
 use crate::rests::Rest;
 use crate::signatures::{Clef, ClefKind, Meter, MeterSymbol};
 use crate::staff::{LINES, Polyline, Staff, snap_staff};
@@ -215,11 +216,22 @@ pub struct ClefAt {
     pub step: i32,
 }
 
-/// Texts that are not read from the image.
+/// Line of text that is not sung, with its center
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextAt {
+    pub on: Point,
+    pub text: String,
+    pub kind: TextKind,
+    pub verse: Option<u32>,
+}
+
+/// What belongs to the whole piece. By hand, only the texts that replace those of the page.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Titles {
     pub title: String,
     pub composer: String,
+    pub lyricist: String,
+    pub arranger: String,
     /// Names of the instruments.
     pub parts: Vec<String>,
 }
@@ -255,6 +267,7 @@ pub struct Corrections {
     pub lyrics: Vec<Change<SyllableAt>>,
     pub chords: Vec<Change<ChordAt>>,
     pub directions: Vec<Change<DirectionAt>>,
+    pub texts: Vec<Change<TextAt>>,
     pub fingerings: Vec<Change<FingeringAt>>,
     pub titles: Titles,
 }
@@ -683,6 +696,60 @@ pub(crate) fn directions(items: &mut Vec<Direction>, changes: &[Change<Direction
     let same = |a: &Direction, b: &Direction| a.contains(b.x, b.y);
     apply(items, changes, distance, make, same);
     items.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
+}
+
+pub(crate) fn texts(items: &mut Vec<TextLine>, changes: &[Change<TextAt>], staves: &[Staff]) {
+    let distance = |l: &TextLine, p: Point| {
+        let (h, w) = (l.half_height, l.half_width);
+        ((l.x - p.0).abs() / w.max(2.0 * h)).max((l.y - p.1).abs() / (1.6 * h))
+    };
+    let make = |old: Option<&TextLine>, new: &TextAt, others: &[TextLine]| {
+        let text = new.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.is_empty() {
+            return None;
+        }
+        // As large as the nearest line
+        let far = |l: &&TextLine| (l.x - new.on.0).hypot(l.y - new.on.1);
+        let near = others.iter().min_by(|a, b| far(a).total_cmp(&far(b)));
+        let staff = staves.first().map_or(10.0, |s| 0.7 * s.spacing_at(s.x0));
+        let half_height = old.or(near).map_or(staff, |l| l.half_height);
+        let usual = 0.7 * half_height * text.chars().count() as f32;
+        let same = old.filter(|o| o.text.chars().count() == text.chars().count());
+        Some(TextLine {
+            kind: new.kind,
+            verse: new.verse.filter(|_| new.kind == TextKind::Verse),
+            x: new.on.0,
+            y: new.on.1,
+            half_width: same.map_or(usual, |o| o.half_width),
+            half_height,
+            score: 1.0,
+            manual: true,
+            text,
+        })
+    };
+    let same = |a: &TextLine, b: &TextLine| (a.x - b.x).abs() < 0.2 * b.half_width && (a.y - b.y).abs() < b.half_height;
+    apply(items, changes, distance, make, same);
+    items.sort_by(|a, b| a.y.total_cmp(&b.y));
+}
+
+impl Titles {
+    /// Those by hand, and otherwise what the lines of text say
+    pub(crate) fn with_texts(by_hand: &Titles, lines: &[TextLine]) -> Titles {
+        let or = |own: &String, kind: TextKind| {
+            if own.is_empty() {
+                creators(lines, kind)
+            } else {
+                own.clone()
+            }
+        };
+        Titles {
+            title: or(&by_hand.title, TextKind::Title),
+            composer: or(&by_hand.composer, TextKind::Composer),
+            lyricist: or(&by_hand.lyricist, TextKind::Lyricist),
+            arranger: or(&by_hand.arranger, TextKind::Arranger),
+            parts: by_hand.parts.clone(),
+        }
+    }
 }
 
 pub(crate) fn fingerings(

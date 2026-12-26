@@ -322,6 +322,8 @@ fn price_in_prose(before: Option<char>, c: char) -> Option<f32> {
     };
     match (before, c) {
         ('0'..='9', '0'..='9') => Some(3.0),
+        // A slash is rare, and looks like half of a digit or letter.
+        ('/', _) | (_, '/') => Some(10.0),
         ('(' | '©' | '+', '0'..='9') => Some(4.0),
         (b, '0'..='9') if joins(b) => Some(4.0),
         (b, c) if b.is_uppercase() && c.is_uppercase() => Some(6.0),

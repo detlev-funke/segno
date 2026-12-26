@@ -6,7 +6,8 @@ use image::GrayImage;
 use omr_core::{
     AccidentalKind, ArticulationKind, BarlineKind, Clef, ClefKind, Corrections, CurveKind, Cut, Fit, Grace,
     HairpinKind, HeadKind, MeterSymbol, Page, Recognizer, Sheets, Staff, StemDirection, chord_places, confidence, cut,
-    document_to_musicxml, find_sheets, harmony, instruments, is_german, sounds, to_musicxml, turned, turns,
+    document_to_musicxml, find_sheets, harmony, instruments, is_german, known_places, read_prose, sounds, to_musicxml,
+    turned, turns,
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -157,6 +158,64 @@ fn keep(result: impl Into<Vec<u8>>) -> usize {
         *r = result.into();
         r.len()
     })
+}
+
+/// Reads the text of the open page that is not sung, after [`page_run`] with the same corrections, which are at
+/// [`page_input`] once more. Returns the length of the JSON of the whole page at [`page_result`].
+#[unsafe(no_mangle)]
+pub extern "C" fn page_texts() -> usize {
+    let by_hand = edits::corrections(serde_json::from_slice(&INPUT.take()).unwrap_or_default());
+    let index = PAGE.with_borrow(|p| p.0);
+    let page = PAGES.with_borrow_mut(|pages| pages.get_mut(index).and_then(Option::take));
+    let json = PAGE.with_borrow_mut(|(_, open)| {
+        let (mut page, open) = page.zip(open.as_mut())?;
+        open.read_texts(&mut page, &by_hand);
+        let json = to_json(&page);
+        set_page(index, Some(page));
+        Some(json)
+    });
+    keep(json.unwrap_or_else(|| json!({"error": "the page was not read"}).to_string()))
+}
+
+/// The text can be read by another worker, because it takes a while: writes what it needs of the open page, after
+/// [`page_run`], and returns its length, or 0 if the page was not read.
+#[unsafe(no_mangle)]
+pub extern "C" fn prose_save() -> usize {
+    let index = PAGE.with_borrow(|p| p.0);
+    let saved = PAGE.with_borrow(|(_, open)| {
+        PAGES.with_borrow(|pages| {
+            let (page, level) = (pages.get(index)?.as_ref()?, open.as_ref()?.level());
+            let source = (
+                level.width(),
+                level.height(),
+                level.as_raw(),
+                &page.staves,
+                known_places(page),
+            );
+            postcard::to_allocvec(&source).ok()
+        })
+    });
+    keep(saved.unwrap_or_default())
+}
+
+/// Reads the text of a page from what [`prose_save`] has written, at [`page_input`], and returns the length of the lines
+/// for [`prose_load`].
+#[unsafe(no_mangle)]
+pub extern "C" fn prose_read() -> usize {
+    type Source = (u32, u32, Vec<u8>, Vec<Staff>, Vec<[f32; 4]>);
+    let lines = postcard::from_bytes::<Source>(&INPUT.take()).ok();
+    let lines = lines.and_then(|(w, h, pixels, staves, known)| {
+        Some(read_prose(&GrayImage::from_raw(w, h, pixels)?, &staves, &known))
+    });
+    keep(lines.and_then(|l| postcard::to_allocvec(&l).ok()).unwrap_or_default())
+}
+
+/// Takes over the lines of text for the open page from [`page_input`]; the next [`page_run`] adds them.
+#[unsafe(no_mangle)]
+pub extern "C" fn prose_load() {
+    if let Ok(lines) = postcard::from_bytes(&INPUT.take()) {
+        PAGE.with_borrow_mut(|(_, open)| open.iter_mut().for_each(|p| p.set_texts(lines.clone())));
+    }
 }
 
 /// Recognizes the open image with the corrections written to [`page_input`], a JSON list of [`edits::Edit`], and returns
@@ -364,6 +423,16 @@ pub fn to_json(page: &Page) -> String {
             json!({"sure": percent(c), "manual": d.manual, "staff": d.staff, "measure": d.measure(&page.staves, &page.barlines), "x": round(d.x), "y": round(d.y), "w": round(d.half_width), "h": round(d.half_height), "text": d.text, "framed": d.framed})
         })
         .collect();
+    let texts: Vec<Value> = page
+        .texts
+        .iter()
+        .zip(&sure.texts)
+        .map(|(t, &c)| {
+            json!({"sure": percent(c), "manual": t.manual, "x": round(t.x), "y": round(t.y), "w": round(t.half_width), "h": round(t.half_height), "text": t.text, "kind": t.kind, "verse": t.verse})
+        })
+        .collect();
+    let titles = &page.titles;
+    let titles = json!({"title": titles.title, "composer": titles.composer, "lyricist": titles.lyricist, "arranger": titles.arranger});
     let fingerings: Vec<Value> = page
         .fingerings
         .iter()
@@ -463,7 +532,7 @@ pub fn to_json(page: &Page) -> String {
         json!({"staff": c.staff, "above": c.above, "leaves": c.leaves, "points": points})
     });
     let open_curves: Vec<Value> = open_curves.collect();
-    json!({"musicxml": to_musicxml(page), "hairpins": hairpins, "articulations": articulations, "octaves": octaves, "endings": endings, "jumps": jumps, "directions": directions, "fingerings": fingerings, "keychanges": key_changes, "signatures": signatures, "changes": changes, "keys": page.keys, "parts": parts, "lyrics": lyrics, "chords": chords, "meter": meter, "measures": measures, "length": page.rhythm.length, "staves": staves, "barlines": barlines, "dynamics": dynamics, "accidentals": accidentals, "rests": rests,
+    json!({"musicxml": to_musicxml(page), "hairpins": hairpins, "articulations": articulations, "octaves": octaves, "endings": endings, "jumps": jumps, "directions": directions, "texts": texts, "titles": titles, "fingerings": fingerings, "keychanges": key_changes, "signatures": signatures, "changes": changes, "keys": page.keys, "parts": parts, "lyrics": lyrics, "chords": chords, "meter": meter, "measures": measures, "length": page.rhythm.length, "staves": staves, "barlines": barlines, "dynamics": dynamics, "accidentals": accidentals, "rests": rests,
         "notes": notes, "curves": curves, "opencurves": open_curves})
     .to_string()
 }

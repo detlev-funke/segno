@@ -20,6 +20,8 @@ const JUMPS = { segno: 'Segno (sign)', coda: 'Coda (sign)', 'To Coda': 'To Coda'
 const METERS = ['C', 'C|', '2/2', '3/2', '4/2', '2/4', '3/4', '4/4', '5/4', '6/4', '7/4', '3/8', '6/8', '7/8', '9/8', '12/8'];
 const METER_NAMES = { C: 'C (common time)', 'C|': 'C with a stroke (cut time)' };
 
+const TEXTS = { title: 'Title', subtitle: 'Subtitle', composer: 'Composer', lyricist: 'Words by', arranger: 'Arranger', rights: 'Copyright', verse: 'Verse', other: 'Other text' };
+
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 export const keyName = (key) => (key === 0 ? 'No sharps or flats' : plural(Math.abs(key), key > 0 ? 'sharp' : 'flat'));
 const KEYS = Array.from({ length: 15 }, (_, i) => [7 - i, keyName(7 - i)]);
@@ -202,6 +204,16 @@ export function inspector(page, selection, act) {
           (framed) => change({ framed }),
         ),
         row(button(item.framed ? 'Delete mark' : 'Delete words', remove, 'delete')),
+      ];
+    },
+    texts: () => {
+      const about = item.kind === 'verse' && item.verse ? `Verse ${item.verse}` : TEXTS[item.kind];
+      return [
+        heading(about, item.manual ? 'Set by hand.' : `${item.sure} % sure.`),
+        textField(item.text, (text) => text.trim() && text !== item.text && change({ text }), 'This line of text'),
+        select('Kind', Object.entries(TEXTS), item.kind, (kind) => change({ kind, verse: kind === 'verse' ? (item.verse ?? 2) : null })),
+        ...(item.kind === 'verse' ? [input('Number of the verse', item.verse ?? '', (n) => change({ verse: Math.round(Number(n)) > 0 ? Math.round(Number(n)) : null }))] : []),
+        row(button('Delete line', remove, 'delete')),
       ];
     },
     articulations: () => {
@@ -390,8 +402,11 @@ export function piece(page, titles, act) {
   );
   return [
     heading('Correct the page', 'Select a symbol to change, move or delete it, or add one that is missing.'),
-    input('Title', titles.title, (title) => act.titles({ title })),
-    input('Composer', titles.composer, (composer) => act.titles({ composer })),
+    // Names that were read from the page, unless others were typed
+    input('Title', page.titles.title, (title) => act.titles({ title })),
+    input('Composer', page.titles.composer, (composer) => act.titles({ composer })),
+    input('Words by', page.titles.lyricist, (lyricist) => act.titles({ lyricist })),
+    input('Arranger', page.titles.arranger, (arranger) => act.titles({ arranger })),
     ...parts,
     select('Time signature', [['', 'None'], ...meters.map((m) => [m, METER_NAMES[m] ?? m])], meter, act.meter),
   ];

@@ -134,7 +134,7 @@ export function notation(page, { inPlace = false, tint } = {}) {
     const at = (line) => line.reduce((a, b) => (Math.abs(b[0] - x) < Math.abs(a[0] - x) ? b : a))[1];
     return (at(lines[4]) - at(lines[0])) / 4;
   };
-  const groups = { staves: [], barlines: [], signatures: [], rests: [], accidentals: [], notes: [], curves: [], dynamics: [], directions: [], articulations: [], fingerings: [], hairpins: [], octaves: [], repeats: [], chords: [], lyrics: [], measures: [] };
+  const groups = { staves: [], barlines: [], signatures: [], rests: [], accidentals: [], notes: [], curves: [], dynamics: [], directions: [], articulations: [], fingerings: [], hairpins: [], octaves: [], repeats: [], chords: [], lyrics: [], texts: [], measures: [] };
   const glyph = (layer, name, x, y, s, title) => {
     const k = s / UNITS;
     put(layer, `<path transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${k.toFixed(4)} ${(-k).toFixed(4)})" d="${OUTLINES[name]}"><title>${title}</title></path>`);
@@ -260,6 +260,15 @@ export function notation(page, { inPlace = false, tint } = {}) {
     const size = (2 * d.h) / (0.7 + below);
     const content = d.text.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
     text('directions', d.x - d.w, d.y + d.h - below * size, size, content, `textLength="${(2 * d.w).toFixed(1)}" lengthAdjust="spacingAndGlyphs" font-style="italic"`);
+  }
+  // Lines around the staves lie on the printed ones, whose box reaches from the capitals to the letters below the line.
+  for (const t of page.texts) {
+    own = t;
+    const up = /[A-ZÄÖÜbdfhklßt0-9(©]/.test(t.text) ? 0.68 : 0.46;
+    const down = /[gjpqyQ,;()]/.test(t.text) ? 0.21 : 0.01;
+    const size = (2 * t.h) / (up + down);
+    const content = t.text.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
+    text('texts', t.x - t.w, t.y + t.h - down * size, size, content, `textLength="${(2 * t.w).toFixed(1)}" lengthAdjust="spacingAndGlyphs"`);
   }
   for (const a of page.articulations) {
     own = a;

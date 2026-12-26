@@ -1,0 +1,89 @@
+//! Text around the staves: titles, names, further verses and notices.
+
+use image::GrayImage;
+use omr_core::corrections::{Change, TextAt, Titles};
+use omr_core::{Corrections, Page, Recognizer, TextKind, TextLine, document_to_musicxml, to_musicxml};
+
+fn sheet() -> GrayImage {
+    let path = format!("{}/../../testdata/fixtures/songsheet.png", env!("CARGO_MANIFEST_DIR"));
+    image::open(path).unwrap().into_luma8()
+}
+
+fn of(page: &Page, kind: TextKind) -> Vec<&str> {
+    let own = page.texts.iter().filter(|l| l.kind == kind);
+    own.map(|l| l.text.as_str()).collect()
+}
+
+#[test]
+fn song_sheet() {
+    let mut recognizer = Recognizer::new(&sheet());
+    let none = Corrections::default();
+    let mut page = recognizer.run(&none);
+    assert!(page.texts.is_empty());
+    let notes = page.heads.len();
+    recognizer.read_texts(&mut page, &none);
+    assert_eq!(page.heads.len(), notes);
+    assert_eq!(of(&page, TextKind::Title), ["The Garden in the Morning"]);
+    assert_eq!(of(&page, TextKind::Subtitle), ["An old song of the river"]);
+    assert_eq!(of(&page, TextKind::Composer), ["Music: John Miller (1812–1875)"]);
+    assert_eq!(of(&page, TextKind::Lyricist), ["Words: Anna Winter"]);
+    assert_eq!(
+        of(&page, TextKind::Rights),
+        ["© 2004 by Garden Music, London. All rights reserved."]
+    );
+    let verses = page.texts.iter().filter(|l| l.kind == TextKind::Verse);
+    let verses: Vec<(Option<u32>, &str)> = verses.map(|l| (l.verse, l.text.as_str())).collect();
+    let expected = [
+        (Some(2), "2. The morning light is on the hill,"),
+        (Some(2), "and all the birds are singing;"),
+        (Some(2), "the river and the wind are still,"),
+        (Some(2), "and far the bells are ringing."),
+        (Some(3), "3. The children come along the road"),
+        (Some(3), "with flowers from the meadow,"),
+        (Some(3), "and every man puts down his load"),
+        (Some(3), "to rest within the shadow."),
+    ];
+    assert_eq!(verses, expected);
+    let xml = to_musicxml(&page);
+    for part in [
+        "<work-title>The Garden in the Morning</work-title>",
+        "<creator type=\"composer\">John Miller (1812–1875)</creator>",
+        "<creator type=\"lyricist\">Anna Winter</creator>",
+        "<rights>© 2004 by Garden Music, London. All rights reserved.</rights>",
+        "<credit-type>subtitle</credit-type><credit-words>An old song of the river</credit-words>",
+        "<credit-words>3. The children come along the road\nwith flowers from the meadow,",
+    ] {
+        assert!(xml.contains(part), "{part}");
+    }
+
+    // They stay when the notes are read again, and can be corrected.
+    let title = page.texts.iter().find(|l| l.kind == TextKind::Title).unwrap();
+    let place = |l: &TextLine| (l.x, l.y);
+    let mut by_hand = Corrections::default();
+    by_hand.texts.push(Change {
+        at: Some(place(title)),
+        new: Some(TextAt {
+            on: place(title),
+            text: "The  Garden & the Morning".into(),
+            kind: TextKind::Title,
+            verse: None,
+        }),
+    });
+    let subtitle = page.texts.iter().find(|l| l.kind == TextKind::Subtitle).unwrap();
+    by_hand.texts.push(Change {
+        at: Some(place(subtitle)),
+        new: None,
+    });
+    by_hand.titles = Titles {
+        composer: "J. Miller".into(),
+        ..Titles::default()
+    };
+    let next = recognizer.run(&by_hand);
+    assert_eq!(next.texts.len(), page.texts.len() - 1);
+    assert_eq!(next.titles.title, "The Garden & the Morning");
+    assert_eq!(next.titles.lyricist, "Anna Winter");
+    let xml = document_to_musicxml(&[&next]);
+    assert!(xml.contains("<work-title>The Garden &amp; the Morning</work-title>"));
+    assert!(xml.contains("<creator type=\"composer\">J. Miller</creator>"));
+    assert!(!xml.contains("old song"));
+}

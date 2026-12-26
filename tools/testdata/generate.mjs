@@ -38,6 +38,17 @@ const SCORES = [
     parts: [{ name: 'Voice', lyrics: true, staves: [{ ...treble, curves: true }] }],
   },
   {
+    name: 'songsheet',
+    title: 'Song sheet',
+    seed: 21,
+    measures: 12,
+    words: true,
+    beats: 4,
+    beatType: 4,
+    fifths: 1,
+    parts: [{ name: 'Voice', lyrics: true, staves: [treble] }],
+  },
+  {
     name: 'chords',
     title: 'Song with chords',
     seed: 8,
@@ -178,6 +189,23 @@ const SCORES = [
     ],
   },
 ];
+
+/** Lines of text around the staves: [text, size, x, y, anchor, style], in tenths of a millimeter. The words are made up. */
+const WORDS = [
+  ['The Garden in the Morning', 74, 1050, 190, 'middle', 'bold'],
+  ['An old song of the river', 44, 1050, 262, 'middle', 'normal'],
+  ['Music: John Miller (1812–1875)', 38, 1960, 345, 'end', 'normal'],
+  ['Words: Anna Winter', 38, 140, 345, 'start', 'normal'],
+  ...[
+    ['2. The morning light is on the hill,', 'and all the birds are singing;', 'the river and the wind are still,', 'and far the bells are ringing.'],
+    ['3. The children come along the road', 'with flowers from the meadow,', 'and every man puts down his load', 'to rest within the shadow.'],
+  ].flatMap((verse, i) => verse.map((line, k) => [line, 46, 200, 1500 + 340 * i + 64 * k, 'start', 'normal'])),
+  ['© 2004 by Garden Music, London. All rights reserved.', 32, 1050, 2800, 'middle', 'normal'],
+];
+const written = () => {
+  const lines = WORDS.map(([text, size, x, y, anchor, style]) => `<text x="${x}" y="${y}" font-family="Liberation Serif" font-size="${size}" text-anchor="${anchor}" font-weight="${style}">${text}</text>`);
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${PAGE.width}" height="${PAGE.height}" viewBox="0 0 ${PAGE.width} ${PAGE.height}">${lines.join('')}</svg>`;
+};
 
 /** A piece on several pages, in which not every part has a staff in every line. */
 const DOCUMENTS = [
@@ -459,12 +487,12 @@ const names = process.argv.slice(2);
 const chosen = (scores) => scores.filter((s) => !names.length || names.includes(s.name));
 for (const score of chosen(SCORES)) {
   const xml = makeScore(score);
-  tk.setOptions({ ...OPTIONS, xmlIdSeed: score.seed });
+  tk.setOptions({ ...OPTIONS, pageMarginTop: score.words ? 450 : 50, xmlIdSeed: score.seed });
   // Verovio prints them although they are hidden.
   const shown = xml.replace(/<degree print-object="no">.*?<\/degree>/g, '');
   if (!tk.loadData(shown)) throw new Error(`Verovio could not load ${score.name}`);
   const svg = tk.renderToSVG(1);
-  const png = drawPng(svg);
+  const png = drawPng(score.words ? written().replace('</svg>', `${svg.replace(/<\?xml.*?\?>/, '')}</svg>`) : svg);
   const signature = { clefs: score.parts.flatMap((p) => p.staves.map((s) => s.clef)), fifths: score.fifths, beats: score.beats, beat_type: score.beatType };
   const truth = { signature, ...pageTruth(svg, png.width) };
   // Only one page has them.

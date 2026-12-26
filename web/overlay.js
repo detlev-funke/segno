@@ -21,6 +21,7 @@ export const LAYERS = [
   ['endings', 'Endings of repeats'],
   ['jumps', 'Segno, coda, D.C.'],
   ['lyrics', 'Lyrics'],
+  ['texts', 'Title, verses, other text'],
   ['barlines', 'Barlines'],
   ['measures', 'Measures that do not add up'],
   ['staves', 'Staves'],
@@ -76,6 +77,7 @@ export const SHAPES = {
   fingerings: centered,
   rests: centered,
   lyrics: centered,
+  texts: centered,
   chords: centered,
   accidentals: (a) => box(a.x - a.w, a.y - a.above, 2 * a.w, a.above + a.below),
   notes: (n) => el('ellipse', { cx: n.x, cy: n.y, rx: n.s * 0.72, ry: n.s * 0.52, transform: `rotate(-22 ${n.x} ${n.y})` }),
@@ -92,11 +94,11 @@ export function shade(sure) {
 export function draw(svg, page) {
   svg.replaceChildren();
   if (!page) return;
-  for (const name of ['measures', 'staves', 'barlines', 'curves', 'hairpins', 'octaves', 'endings', 'signatures', 'changes', 'keychanges', 'dynamics', 'directions', 'articulations', 'fingerings', 'jumps', 'chords', 'lyrics', 'rests', 'accidentals', 'notes']) {
+  for (const name of ['measures', 'staves', 'barlines', 'curves', 'hairpins', 'octaves', 'endings', 'signatures', 'changes', 'keychanges', 'dynamics', 'directions', 'articulations', 'fingerings', 'jumps', 'chords', 'lyrics', 'texts', 'rests', 'accidentals', 'notes']) {
     const line = ['staves', 'barlines', 'curves', 'hairpins', 'octaves', 'endings'].includes(name);
     const g = el('g', { id: `layer-${name}`, stroke: `var(--${name})`, fill: line ? 'none' : `var(--${name})`, 'stroke-width': 2 });
     for (const item of page[name]) {
-      const shape = { lyrics: syllable, chords: chord, endings: ending, jumps: labeled((j) => j.kind), directions: labeled((d) => d.text), fingerings: labeled((f) => f.digit), keychanges: labeled((k) => keySigns(k.key)) }[name]?.(item) ?? SHAPES[name](item);
+      const shape = { lyrics: syllable, chords: chord, endings: ending, jumps: labeled((j) => j.kind), directions: labeled((d) => d.text), texts: labeled((t) => t.text), fingerings: labeled((f) => f.digit), keychanges: labeled((k) => keySigns(k.key)) }[name]?.(item) ?? SHAPES[name](item);
       if (item.sure !== undefined) shape.style.setProperty('--sure', shade(item.sure));
       g.append(shape);
     }
@@ -166,6 +168,7 @@ const DISTANCE = {
   articulations: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   fingerings: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   directions: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
+  texts: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   dynamics: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   lyrics: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   chords: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
@@ -259,6 +262,11 @@ export function ghost(svg, page, layer, place) {
       const y = (e) => e[1] + ((e[2] - e[1]) * k) / 4;
       g.append(el('line', { x1: left[0], y1: y(left), x2: right[0], y2: y(right) }));
     }
+    return;
+  }
+  if (layer === 'texts') {
+    const { x, y, w = 60, h = 14 } = place;
+    g.append(centered({ x, y, w, h }), el('text', { x, y: y + 0.6 * h, 'font-size': 1.6 * h, class: 'label' }, place.label));
     return;
   }
   if (layer === 'curves') {

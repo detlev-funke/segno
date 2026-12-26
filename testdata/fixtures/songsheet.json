@@ -1,0 +1,109 @@
+{
+ "width": 1654,
+ "height": 2339,
+ "signature": {
+  "clefs": [
+   "G"
+  ],
+  "fifths": 1,
+  "beats": 4,
+  "beat_type": 4
+ },
+ "staves": [
+  {
+   "x0": 139.802,
+   "x1": 1614.855,
+   "ys": [396.96, 411.137, 425.314, 439.491, 453.669]
+  },
+  {
+   "x0": 39.381,
+   "x1": 1614.855,
+   "ys": [570.315, 584.492, 598.669, 612.846, 627.024]
+  },
+  {
+   "x0": 39.381,
+   "x1": 531.407,
+   "ys": [748.711, 762.888, 777.065, 791.242, 805.419]
+  }
+ ],
+ "barlines": [
+  { "staff": 0, "kind": "single", "x": 592.053 },
+  { "staff": 0, "kind": "single", "x": 887.883 },
+  { "staff": 0, "kind": "single", "x": 1112.118 },
+  { "staff": 0, "kind": "single", "x": 1375.734 },
+  { "staff": 0, "kind": "single", "x": 1613.831 },
+  { "staff": 1, "kind": "single", "x": 340.96 },
+  { "staff": 1, "kind": "single", "x": 561.336 },
+  { "staff": 1, "kind": "single", "x": 956.327 },
+  { "staff": 1, "kind": "single", "x": 1282.638 },
+  { "staff": 1, "kind": "single", "x": 1613.831 },
+  { "staff": 2, "kind": "single", "x": 340.33 },
+  { "staff": 2, "kind": "final", "x": 523.983 }
+ ],
+ "dynamics": [],
+ "hairpins": [],
+ "accidentals": [
+  { "staff": 0, "step": 4, "kind": "sharp", "x": 204.781, "y": 396.96 },
+  { "staff": 1, "step": 4, "kind": "sharp", "x": 104.36, "y": 570.315 },
+  { "staff": 2, "step": 4, "kind": "sharp", "x": 104.36, "y": 748.711 }
+ ],
+ "rests": [
+  { "staff": 0, "value": 4, "dots": 0, "x": 1271.516, "y": 425.768 },
+  { "staff": 0, "value": 4, "dots": 0, "x": 1327.91, "y": 425.768 }
+ ],
+ "heads": [
+  { "staff": 0, "step": 0, "kind": "filled", "value": 8, "dots": 0, "x": 274.501, "y": 425.314 },
+  { "staff": 0, "step": -1, "kind": "filled", "value": 8, "dots": 0, "x": 313.173, "y": 432.403 },
+  { "staff": 0, "step": -3, "kind": "filled", "value": 8, "dots": 0, "x": 373.111, "y": 446.58 },
+  { "staff": 0, "step": -4, "kind": "filled", "value": 8, "dots": 0, "x": 448.88, "y": 453.669 },
+  { "staff": 0, "step": -3, "kind": "filled", "value": 4, "dots": 0, "x": 487.552, "y": 446.58 },
+  { "staff": 0, "step": -5, "kind": "filled", "value": 4, "dots": 0, "x": 544.024, "y": 460.757 },
+  { "staff": 0, "step": -4, "kind": "filled", "value": 4, "dots": 0, "x": 615.619, "y": 453.669 },
+  { "staff": 0, "step": -5, "kind": "filled", "value": 4, "dots": 1, "x": 672.091, "y": 460.757 },
+  { "staff": 0, "step": -4, "kind": "filled", "value": 8, "dots": 0, "x": 744.158, "y": 453.669 },
+  { "staff": 0, "step": -1, "kind": "filled", "value": 8, "dots": 0, "x": 795.117, "y": 432.403 },
+  { "staff": 0, "step": -2, "kind": "filled", "value": 8, "dots": 0, "x": 855.055, "y": 439.491 },
+  { "staff": 0, "step": -4, "kind": "filled", "value": 4, "dots": 1, "x": 911.449, "y": 453.669 },
+  { "staff": 0, "step": -5, "kind": "filled", "value": 8, "dots": 0, "x": 983.516, "y": 460.757 },
+  { "staff": 0, "step": -5, "kind": "hollow", "value": 2, "dots": 0, "x": 1034.553, "y": 460.757 },
+  { "staff": 0, "step": -5, "kind": "filled", "value": 8, "dots": 0, "x": 1135.684, "y": 460.757 },
+  { "staff": 0, "step": -5, "kind": "filled", "value": 8, "dots": 0, "x": 1174.356, "y": 460.757 },
+  { "staff": 0, "step": -2, "kind": "filled", "value": 4, "dots": 0, "x": 1214.761, "y": 439.491 },
+  { "staff": 0, "step": -1, "kind": "filled", "value": 4, "dots": 1, "x": 1399.3, "y": 432.403 },
+  { "staff": 0, "step": -3, "kind": "filled", "value": 8, "dots": 0, "x": 1471.367, "y": 446.58 },
+  { "staff": 0, "step": -5, "kind": "filled", "value": 4, "dots": 1, "x": 1510.039, "y": 460.757 },
+  { "staff": 0, "step": -4, "kind": "filled", "value": 8, "dots": 0, "x": 1582.027, "y": 453.669 },
+  { "staff": 1, "step": -3, "kind": "hollow", "value": 2, "dots": 0, "x": 138.479, "y": 619.935 },
+  { "staff": 1, "step": -2, "kind": "filled", "value": 8, "dots": 0, "x": 222.203, "y": 612.846 },
+  { "staff": 1, "step": 1, "kind": "filled", "value": 8, "dots": 0, "x": 258.512, "y": 591.581 },
+  { "staff": 1, "step": -2, "kind": "filled", "value": 4, "dots": 0, "x": 294.349, "y": 612.846 },
+  { "staff": 1, "step": -3, "kind": "filled", "value": 4, "dots": 1, "x": 364.998, "y": 619.935 },
+  { "staff": 1, "step": -5, "kind": "filled", "value": 8, "dots": 0, "x": 435.175, "y": 634.112 },
+  { "staff": 1, "step": -4, "kind": "hollow", "value": 2, "dots": 0, "x": 485.977, "y": 627.024 },
+  { "staff": 1, "step": -3, "kind": "filled", "value": 4, "dots": 1, "x": 585.374, "y": 619.935 },
+  { "staff": 1, "step": -2, "kind": "filled", "value": 8, "dots": 0, "x": 655.551, "y": 612.846 },
+  { "staff": 1, "step": 0, "kind": "filled", "value": 8, "dots": 0, "x": 716.434, "y": 598.669 },
+  { "staff": 1, "step": -2, "kind": "filled", "value": 8, "dots": 0, "x": 752.349, "y": 612.846 },
+  { "staff": 1, "step": -5, "kind": "filled", "value": 8, "dots": 0, "x": 827.41, "y": 634.112 },
+  { "staff": 1, "step": -2, "kind": "filled", "value": 8, "dots": 0, "x": 902.076, "y": 612.846 },
+  { "staff": 1, "step": -4, "kind": "filled", "value": 8, "dots": 0, "x": 980.365, "y": 627.024 },
+  { "staff": 1, "step": -5, "kind": "filled", "value": 8, "dots": 0, "x": 1016.281, "y": 634.112 },
+  { "staff": 1, "step": -2, "kind": "filled", "value": 4, "dots": 0, "x": 1071.256, "y": 612.846 },
+  { "staff": 1, "step": -3, "kind": "filled", "value": 4, "dots": 0, "x": 1129.461, "y": 619.935 },
+  { "staff": 1, "step": -2, "kind": "filled", "value": 8, "dots": 0, "x": 1184.516, "y": 612.846 },
+  { "staff": 1, "step": -5, "kind": "filled", "value": 8, "dots": 0, "x": 1255.087, "y": 634.112 },
+  { "staff": 1, "step": -3, "kind": "filled", "value": 8, "dots": 0, "x": 1306.676, "y": 619.935 },
+  { "staff": 1, "step": -4, "kind": "filled", "value": 8, "dots": 0, "x": 1353.303, "y": 627.024 },
+  { "staff": 1, "step": -1, "kind": "filled", "value": 4, "dots": 1, "x": 1415.21, "y": 605.758 },
+  { "staff": 1, "step": 0, "kind": "filled", "value": 8, "dots": 0, "x": 1485.308, "y": 598.669 },
+  { "staff": 1, "step": -1, "kind": "filled", "value": 8, "dots": 0, "x": 1524.374, "y": 605.758 },
+  { "staff": 1, "step": -3, "kind": "filled", "value": 8, "dots": 0, "x": 1586.281, "y": 619.935 },
+  { "staff": 2, "step": -2, "kind": "filled", "value": 4, "dots": 1, "x": 138.007, "y": 791.242 },
+  { "staff": 2, "step": -5, "kind": "filled", "value": 8, "dots": 0, "x": 205.899, "y": 812.508 },
+  { "staff": 2, "step": -5, "kind": "filled", "value": 4, "dots": 1, "x": 240.633, "y": 812.508 },
+  { "staff": 2, "step": -4, "kind": "filled", "value": 8, "dots": 0, "x": 308.526, "y": 805.419 },
+  { "staff": 2, "step": -2, "kind": "hollow", "value": 2, "dots": 0, "x": 363.896, "y": 791.242 },
+  { "staff": 2, "step": 0, "kind": "hollow", "value": 2, "dots": 0, "x": 444.942, "y": 777.065 }
+ ],
+ "curves": []
+}

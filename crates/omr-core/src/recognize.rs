@@ -34,6 +34,7 @@ use crate::margin::Margins;
 use crate::musicxml::{sounds, usual_meter};
 use crate::octaves::{OctaveLine, detect_octaves};
 use crate::ornaments::{detect_tremolos, detect_trills};
+use crate::prose::{TextLine, known, read_prose};
 use crate::repeats::Repeats;
 use crate::rests::{Rest, confirm_together, detect_rests, free_doubtful, rests_in_empty_measures, without_dashes};
 use crate::rhythm::{LocalLength, Printed, Rhythm, check_rhythm};
@@ -84,6 +85,8 @@ pub struct Page {
     pub chords: Vec<ChordSymbol>,
     /// Tempo, expression and other words beside the staves
     pub directions: Vec<Direction>,
+    /// Titles, names, further verses and other text that is not sung. It takes a while, see [`Recognizer::read_texts`].
+    pub texts: Vec<TextLine>,
     /// The digits 1 to 5 at the notes, for the fingers
     pub fingerings: Vec<Fingering>,
 }
@@ -190,6 +193,8 @@ struct Cache {
     directions: Option<Vec<Direction>>,
     /// Digits for the fingers, found before any symbol was corrected
     digits: Option<Vec<Digit>>,
+    /// See [`Recognizer::read_texts`]
+    texts: Option<Vec<TextLine>>,
 }
 
 type ClefInput = (Vec<System>, Vec<Barline>, Vec<Clef>);
@@ -291,6 +296,26 @@ impl Recognizer {
     /// The page with even paper and ink, as the text is read from it
     pub fn level(&self) -> &GrayImage {
         &self.level
+    }
+
+    /// Reads the text that is not sung and adds it to the page, the last result of [`Recognizer::run`]. From then on, this
+    /// one adds it as well. It takes about half as long as the notes, and they do not depend on it.
+    pub fn read_texts(&mut self, page: &mut Page, by_hand: &Corrections) {
+        if self.cache.texts.is_none() {
+            self.cache.texts = Some(read_prose(&self.level, &page.staves, &known(page)));
+        }
+        self.add_texts(page, by_hand);
+    }
+
+    /// Takes over the text if it was read elsewhere, with [`read_prose`].
+    pub fn set_texts(&mut self, texts: Vec<TextLine>) {
+        self.cache.texts = Some(texts);
+    }
+
+    fn add_texts(&self, page: &mut Page, by_hand: &Corrections) {
+        page.texts = self.cache.texts.clone().unwrap_or_default();
+        corrections::texts(&mut page.texts, &by_hand.texts, &page.staves);
+        page.titles = Titles::with_texts(&by_hand.titles, &page.texts);
     }
 
     pub fn run(&mut self, by_hand: &Corrections) -> Page {
@@ -689,6 +714,7 @@ impl Recognizer {
             lyrics,
             chords,
             directions: Vec::new(),
+            texts: Vec::new(),
             fingerings: Vec::new(),
         };
         let directions = cache
@@ -723,6 +749,7 @@ impl Recognizer {
             c.kind = CurveKind::Slur;
         }
         add_written_meters(&mut page, views, &key_signs, by_hand.meter.is_none());
+        self.add_texts(&mut page, by_hand);
         page
     }
 }

@@ -38,8 +38,10 @@ pub struct TextLine {
     pub half_width: f32,
     /// Half the height of a capital
     pub half_height: f32,
-    /// Confidence, 0..1, from the share of the ink that the letters explain
+    /// Confidence, 0..1, from the share of the ink that the letters explain and the known words
     pub score: f32,
+    /// Changed or added by hand
+    pub manual: bool,
 }
 
 impl TextLine {
@@ -230,8 +232,7 @@ fn rows_of(mut blobs: Vec<Blob>) -> Vec<Vec<Blob>> {
     }
     for i in 0..blobs.len() {
         let a = blobs[i];
-        for k in i + 1..blobs.len() {
-            let b = blobs[k];
+        for (k, &b) in blobs.iter().enumerate().skip(i + 1) {
             if b.x0 - a.x1 > GAP * highest {
                 break;
             }
@@ -472,13 +473,54 @@ pub fn read_prose(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]]) -> Ve
     }
     let lines = reader.best.into_iter().flatten().map(|b| b.0);
     let mut out: Vec<TextLine> = lines.filter(TextLine::is_text).collect();
+    out.iter_mut().for_each(|l| l.score = l.worth().min(1.0));
     out.sort_by(|a, b| a.y.total_cmp(&b.y));
     classify(&mut out, staves);
     out
 }
 
+/// The title, or who wrote the music or the words, without the word that says so. A name can stand in the next line.
+pub(crate) fn creators(lines: &[TextLine], kind: TextKind) -> String {
+    let below = |l: &TextLine| {
+        let next = lines.iter().filter(|n| n.y > l.y && n.y - l.y < 6.0 * l.half_height);
+        let near = next.filter(|n| (n.x - l.x).abs() < l.half_width.max(n.half_width));
+        near.min_by(|a, b| a.y.total_cmp(&b.y))
+    };
+    let mut out: Vec<String> = Vec::new();
+    for l in lines {
+        if kind == TextKind::Title {
+            if l.kind == kind {
+                out.push(l.text.clone());
+            }
+            continue;
+        }
+        let both = || kind == TextKind::Lyricist && credits_both(&l.text);
+        if l.kind != kind && !(l.kind == TextKind::Composer && both()) {
+            continue;
+        }
+        let mut text = l.text.split_once(": ").map_or(l.text.as_str(), |t| t.1).to_string();
+        for word in [" by ", " von "] {
+            if let Some((_, name)) = text.split_once(word) {
+                text = name.to_string();
+            }
+        }
+        if [" by", " von", ":"].iter().any(|w| text.ends_with(w)) {
+            text = below(l).map_or(String::new(), |n| n.text.clone());
+        }
+        out.push(text);
+    }
+    out.retain(|t| !t.is_empty());
+    out.join(if kind == TextKind::Title { " " } else { ", " })
+}
+
+/// As in "Text und Musik: ..."
+fn credits_both(text: &str) -> bool {
+    let start = text.split(": ").next().unwrap_or(text).to_lowercase();
+    ["text", "worte", "words", "lyrics"].iter().any(|w| start.contains(w))
+}
+
 /// Finds out what the lines are about, from their place, size and words.
-fn classify(lines: &mut Vec<TextLine>, staves: &[Staff]) {
+fn classify(lines: &mut [TextLine], staves: &[Staff]) {
     let top = |s: &Staff| s.y_at(-2.0, (s.x0 + s.x1) / 2.0);
     let bottom = |s: &Staff| s.y_at(2.0, (s.x0 + s.x1) / 2.0);
     let first = staves.iter().map(top).fold(f32::MAX, f32::min);
@@ -626,7 +668,7 @@ fn agreement(sign: &str, number: u32) -> f32 {
 }
 
 /// Finds the blocks of further verses: each begins with a number, and its lines stand below one another.
-fn verses(lines: &mut Vec<TextLine>, last_staff: f32) {
+fn verses(lines: &mut [TextLine], last_staff: f32) {
     /// Between the lines of a verse, in heights of a capital
     const MAX_DISTANCE: f32 = 2.6;
     let below = |l: &TextLine| l.y > last_staff && l.kind == TextKind::Other;
@@ -791,6 +833,12 @@ fn tidy(text: &str) -> String {
                 continue;
             }
         }
+        // From one year to another
+        let is_year = out.chars().rev().take_while(char::is_ascii_digit).count() == 4;
+        if c == '-' && is_year && digits(i + 1) >= 2 {
+            out.push('–');
+            continue;
+        }
         // A word follows a colon with a gap.
         if c.is_alphabetic() && out.ends_with(':') {
             out.push(' ');
@@ -824,5 +872,6 @@ fn line(f: &Found, r: &Row) -> TextLine {
         half_width: (x1 - x0) / 2.0,
         half_height: 0.72 * f.x,
         score: gain / ink.max(1.0),
+        manual: false,
     }
 }

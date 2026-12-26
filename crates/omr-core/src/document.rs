@@ -9,10 +9,12 @@ use crate::curves::OpenCurve;
 use crate::heads::NoteHead;
 use crate::lyrics::Syllable;
 use crate::musicxml::{Before, Crossing, Writer, escape};
+use crate::prose::TextKind;
 use crate::recognize::Page;
 use crate::repeats::brackets;
 use crate::signatures::{Clef, ClefKind};
 use crate::systems::System;
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 /// Score of a single page.
@@ -70,11 +72,53 @@ pub fn document_to_musicxml(pages: &[&Page]) -> String {
     };
     let title = text(|p| &p.titles.title, "<work><work-title>", "</work-title></work>");
     let composer = text(|p| &p.titles.composer, "<creator type=\"composer\">", "</creator>");
+    let lyricist = text(|p| &p.titles.lyricist, "<creator type=\"lyricist\">", "</creator>");
+    let arranger = text(|p| &p.titles.arranger, "<creator type=\"arranger\">", "</creator>");
+    let all = pages
+        .iter()
+        .flat_map(|p| &p.texts)
+        .filter(|l| l.kind == TextKind::Rights);
+    let rights: Vec<&str> = all.map(|l| l.text.as_str()).collect();
+    let rights = if rights.is_empty() {
+        String::new()
+    } else {
+        format!("<rights>{}</rights>\n", escape(&rights.join("\n")))
+    };
+    let credits = credits(pages);
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<score-partwise version=\"4.0\">\n\
-         {title}<identification>{composer}<encoding><software>segno</software></encoding></identification>\n\
+         {title}<identification>{composer}{lyricist}{arranger}{rights}<encoding><software>segno</software></encoding></identification>\n{credits}\
          <part-list>\n{names}</part-list>\n{parts}</score-partwise>\n"
     )
+}
+
+/// Text of the pages that has no other place in MusicXML. The lines of a verse are one text.
+fn credits(pages: &[&Page]) -> String {
+    let mut out = String::new();
+    for (i, page) in pages.iter().enumerate() {
+        let mut add = |kind: &str, text: &str| {
+            let (page, text) = (i + 1, escape(text));
+            out += &format!(
+                "<credit page=\"{page}\"><credit-type>{kind}</credit-type><credit-words>{text}</credit-words></credit>\n"
+            );
+        };
+        for l in &page.texts {
+            match l.kind {
+                TextKind::Subtitle => add("subtitle", &l.text),
+                TextKind::Other => add("other", &l.text),
+                _ => (),
+            }
+        }
+        let verses = page.texts.iter().filter(|l| l.kind == TextKind::Verse);
+        let mut blocks: BTreeMap<u32, Vec<&str>> = BTreeMap::new();
+        for l in verses {
+            blocks.entry(l.verse.unwrap_or(0)).or_default().push(&l.text);
+        }
+        for lines in blocks.values() {
+            add("verse", &lines.join("\n"));
+        }
+    }
+    out
 }
 
 /// Number of instruments of a page.

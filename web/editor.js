@@ -26,6 +26,7 @@ const TOOLS = [
   ['keychanges', 'Key change'],
   ['endings', 'Ending 1, 2'],
   ['jumps', 'Segno, coda, D.C.'],
+  ['texts', 'Title, other text'],
   ['staves', 'Staff'],
 ];
 const HINTS = {
@@ -46,6 +47,7 @@ const HINTS = {
   keychanges: 'Click into the first measure in the other key.',
   endings: 'Click above the measure that is only played in some repetitions, then drag its ends.',
   jumps: 'Click where the sign or the words belong. Choose which one it is in the panel.',
+  texts: 'Click where the middle of the line belongs, then type it in the panel.',
   staves: 'Drag from the left end of the top line to the right end of the bottom line.',
 };
 /**
@@ -115,13 +117,18 @@ export function createEditor(host, root) {
     other: recognized,
     lost: () => failed('The recognition could not be loaded. Reload the page to try again.'),
   });
+  /**
+   * Another worker reads the title and other text around the staves of the open page, so that it can be corrected in the
+   * meantime: { reader, done: a promise that is kept in any case, ready }.
+   */
+  let prose = null;
   /** The recognition is running, and corrections were made in the meantime. */
   let busy = false;
   let stale = false;
   /** Name of the open file without its extension, for the download. */
   let name = '';
   /** Settings for the next new symbol: those of the last one. */
-  const last = { notes: { value: 4, dots: 0 }, rests: { value: 4, dots: 0 }, accidentals: { kind: 'sharp' }, dynamics: { mark: 'mf' }, articulations: { kind: 'accent' }, fingerings: { digit: 1 }, hairpins: { opens: true }, barlines: { kind: 'single' }, lyrics: { verse: 0 }, chords: { text: 'C' }, keychanges: { key: 0 }, jumps: { kind: 'segno' }, directions: { text: 'rit.', framed: false } };
+  const last = { notes: { value: 4, dots: 0 }, rests: { value: 4, dots: 0 }, accidentals: { kind: 'sharp' }, dynamics: { mark: 'mf' }, articulations: { kind: 'accent' }, fingerings: { digit: 1 }, hairpins: { opens: true }, barlines: { kind: 'single' }, lyrics: { verse: 0 }, chords: { text: 'C' }, keychanges: { key: 0 }, jumps: { kind: 'segno' }, directions: { text: 'rit.', framed: false }, texts: { text: 'Text', kind: 'other', verse: null } };
 
   function status(text, working = false) {
     $('status').textContent = text;
@@ -146,6 +153,8 @@ export function createEditor(host, root) {
     crop?.close();
     status(text, true);
     [page, key, steps, undone, wanted, stale, scan] = [null, null, [], [], null, false, null];
+    prose?.reader?.stop();
+    prose = null;
     select(null);
     setTool('');
     show();
@@ -325,6 +334,29 @@ export function createEditor(host, root) {
     worker.send({ id: job, edits: steps.flat() });
   }
 
+  /** Reads the title and other text of the open page and adds them to it. */
+  function readTexts() {
+    const id = job;
+    const own = (prose = { reader: null, ready: false, done: null });
+    const run = async () => {
+      const { source } = await worker.ask({ source: true });
+      if (id !== job) return;
+      own.reader = helper('recognition');
+      const { lines } = await own.reader.ask({ prose: source }, [source.buffer]);
+      if (id !== job) return;
+      await worker.ask({ lines }, [lines.buffer]);
+      if (id !== job) return;
+      own.ready = true;
+      // Nothing that is selected or being typed gets lost.
+      if (!busy) wanted = remembered(selection);
+      recognize();
+    };
+    // Without them, the notes are still there.
+    own.done = run()
+      .catch(() => (own.ready = true))
+      .finally(() => own.reader?.stop());
+  }
+
   /** The worker opened the page or read it. */
   function recognized(data) {
     if (data.id !== job) return;
@@ -339,7 +371,9 @@ export function createEditor(host, root) {
     for (const n of page.notes) n.name = pitchName(n.pitch, n.alter);
     const time = first ? `, read in ${(data.ms / 1000).toFixed(1)} s` : '';
     const none = 'No staves found. The page should be sharp and evenly lit. You can also add the staves by hand.';
-    status(page.staves.length ? `${page.notes.length} notes on ${page.staves.length} staves${time}` : none);
+    const more = first && page.staves.length ? '. Reading the title and other text…' : '';
+    status(page.staves.length ? `${page.notes.length} notes on ${page.staves.length} staves${time}${more}` : none);
+    if (first && page.staves.length) readTexts();
     if (stale) {
       stale = false;
       recognize();
@@ -347,7 +381,7 @@ export function createEditor(host, root) {
       book.read.add(book.at);
     }
     show();
-    if (!busy) tell('segno-result', { musicxml: page.musicxml, page, index: shownIndex(), count: listed().length, corrected: steps.length > 0 });
+    if (!busy) tell('segno-result', { musicxml: page.musicxml, page, index: shownIndex(), count: listed().length, corrected: steps.length > 0, texts: prose?.ready ?? true });
   }
 
   /** Reads the pages that were not read yet, and answers the notes of all pages. */
@@ -370,7 +404,7 @@ export function createEditor(host, root) {
           if (own.read.has(index)) return [];
           const mark = fingerprint(gray, width, height);
           const edits = [0, 1, 2, 3].map((turns) => read(keyOf(mark, turns), []).flat());
-          return [{ index, gray, width, height, turn: read(turnKey(mark), null), edits }];
+          return [{ index, gray, width, height, turn: read(turnKey(mark), null), edits, texts: true }];
         });
       },
       // In the meantime the page may have been opened and corrected.
@@ -381,6 +415,7 @@ export function createEditor(host, root) {
         if (own.read.size < listed(own).length) progress();
       },
     });
+    await prose?.done;
     const { musicxml } = own === book ? await worker.ask({ order: orderOf(own) }) : {};
     if (own !== book) throw new Error('Another file was opened.');
     return musicxml;
@@ -445,7 +480,7 @@ export function createEditor(host, root) {
     recognize();
     buttons();
   }
-  const titles = () => ({ title: '', composer: '', parts: [], ...steps.flat().findLast((e) => e.layer === 'titles') });
+  const titles = () => ({ title: '', composer: '', lyricist: '', arranger: '', parts: [], ...steps.flat().findLast((e) => e.layer === 'titles') });
 
   const center = (note) => [page.notes[note].x, page.notes[note].y];
   const NEW = {
@@ -454,6 +489,7 @@ export function createEditor(host, root) {
     accidentals: (a) => ({ on: on(page, a.staff, a.x), step: a.step, kind: a.kind }),
     dynamics: (d) => ({ on: on(page, d.staff, d.x), y: d.y, mark: d.mark }),
     directions: (d) => ({ on: on(page, d.staff, d.x), y: d.y, text: d.text, framed: d.framed ?? false }),
+    texts: (t) => ({ on: [t.x, t.y], text: t.text, kind: t.kind, verse: t.verse ?? null }),
     articulations: (a) => ({ on: on(page, a.staff, a.x), y: a.y, kind: a.kind }),
     fingerings: (f) => ({ on: center(f.note), place: [f.x, f.y], digit: f.digit }),
     barlines: (b) => ({ on: on(page, b.staff, b.x), kind: b.kind }),
@@ -519,7 +555,7 @@ export function createEditor(host, root) {
       // Text that is not in the image, or not at this height, stands below its note.
       const note = layer === 'lyrics' && page.notes[next.note];
       if (note && (item.added || next.verse !== item.verse || note.staff !== item.staff)) Object.assign(next, { x: note.x, staff: note.staff });
-      for (const k in last[layer]) last[layer][k] = next[k];
+      if (layer !== 'texts') for (const k in last[layer]) last[layer][k] = next[k];
     }
     commit(edits, spot(layer, next));
   }
@@ -560,7 +596,7 @@ export function createEditor(host, root) {
     item.y ??= centerY(page.staves[item.staff], item.x);
     if (layer === 'hairpins' || layer === 'octaves') Object.assign(item, spread(item.staff, item.x, item.y));
     if (layer === 'endings') Object.assign(item, bracket(item.staff, item.x, item.y));
-    typing = layer === 'chords' || layer === 'directions';
+    typing = ['chords', 'directions', 'texts'].includes(layer);
     commit([{ layer, at: null, new: NEW[layer](item) }], spot(layer, item));
   }
 
@@ -656,6 +692,10 @@ export function createEditor(host, root) {
     if (layer === 'chords') {
       const dx = (begin ?? x) - item.on;
       if (Math.abs(dx) > 0.6 * spacingAt(page.staves[item.staff], x)) change({ on: item.on + dx, x: item.x + dx, y: y ?? item.y });
+      return;
+    }
+    if (layer === 'texts') {
+      if (Math.hypot(x - item.x, y - item.y) > 0.3 * item.h) change({ x, y });
       return;
     }
     if (layer === 'fingerings') {
@@ -893,7 +933,7 @@ export function createEditor(host, root) {
     meter: (meter) => commit([{ layer: 'meter', meter }]),
     titles: (changes) => commit([{ layer: 'titles', ...texts(titles()), ...changes }]),
   };
-  const texts = ({ title, composer, parts }) => ({ title, composer, parts });
+  const texts = ({ title, composer, lyricist, arranger, parts }) => ({ title, composer, lyricist, arranger, parts });
   /** Point in the middle of a staff, by default of the selected one. */
   const here = (index = selection.index) => {
     const [x0, x1] = ends(page.staves[index]);
@@ -920,7 +960,7 @@ export function createEditor(host, root) {
     wanted = busy ? w : null;
     if (typing && !busy) {
       typing = false;
-      if (['chords', 'directions'].includes(selection?.layer)) focusField();
+      if (['chords', 'directions', 'texts'].includes(selection?.layer)) focusField();
     }
   }
   function find(w) {
@@ -945,7 +985,8 @@ export function createEditor(host, root) {
       const d = w.staff !== undefined ? Math.abs((item.on ?? item.x) - w.x) : Math.hypot(item.x - w.x, item.y - w.y);
       if (d < best[0]) best = [d, index];
     });
-    const near = best[1] !== null && best[0] < 2 * spacingAt(page.staves[page[w.layer][best[1]].staff], w.x);
+    const found = page[w.layer][best[1]];
+    const near = found && best[0] < (w.layer === 'texts' ? 2 * found.h : 2 * spacingAt(page.staves[found.staff], w.x));
     if (near && w.syllable !== undefined) select(singing(best[1], w.syllable));
     else select(near ? { layer: w.layer, index: best[1] } : null);
   }
@@ -1075,7 +1116,7 @@ export function createEditor(host, root) {
     $('sheet').hidden = engraved;
     $('options').hidden = engraved;
     // Staves, clefs and printed accidentals belong to the page; accidentals of a note are changed in the panel.
-    for (const layer of ['staves', 'accidentals', 'changes']) root.querySelector(`[name=tool][value=${layer}]`).parentElement.hidden = engraved;
+    for (const layer of ['staves', 'accidentals', 'changes', 'texts']) root.querySelector(`[name=tool][value=${layer}]`).parentElement.hidden = engraved;
     target.hidden = !engraved || !page?.notes.length;
     if (!page?.notes.length) target.replaceChildren();
     if (!engraved || !page?.notes.length || target.xml === page.musicxml) return;
@@ -1186,9 +1227,9 @@ export function createEditor(host, root) {
   const DOUBTFUL = 50;
   /** Symbols that should be checked, the least certain first. */
   function doubtful() {
-    const layers = ['notes', 'rests', 'accidentals', 'curves', 'dynamics', 'directions', 'articulations', 'fingerings', 'hairpins', 'octaves', 'barlines', 'changes', 'keychanges', 'endings', 'jumps', 'lyrics', 'chords'];
+    const layers = ['notes', 'rests', 'accidentals', 'curves', 'dynamics', 'directions', 'articulations', 'fingerings', 'hairpins', 'octaves', 'barlines', 'changes', 'keychanges', 'endings', 'jumps', 'lyrics', 'chords', 'texts'];
     const all = layers.flatMap((layer) => page[layer].map((item, index) => ({ layer, index, item })));
-    const found = all.filter(({ layer, item }) => item.sure <= DOUBTFUL && !(isEngraved() && ['accidentals', 'changes'].includes(layer)));
+    const found = all.filter(({ layer, item }) => item.sure <= DOUBTFUL && !(isEngraved() && ['accidentals', 'changes', 'texts'].includes(layer)));
     return found.sort((a, b) => a.item.sure - b.item.sure || a.item.staff - b.item.staff || a.item.x - b.item.x);
   }
   function nextDoubtful() {
@@ -1221,6 +1262,7 @@ export function createEditor(host, root) {
 
   /** Place for a new symbol under the pointer. */
   function placeAt(layer, x, y) {
+    if (layer === 'texts') return { x, y, label: last.texts.text };
     const staff = staffAt(page, x, y, 10);
     if (staff < 0) return null;
     if (layer === 'lyrics') {
@@ -1252,6 +1294,7 @@ export function createEditor(host, root) {
       const note = hit(page, ['notes'], x, y, 14 * pixel())?.index ?? noteNear(item.staff, x);
       return { note, x, y, label: item.text };
     }
+    if (layer === 'texts') return { x: px, y: py, w: item.w, h: item.h, label: item.text };
     const staff = page.staves[item.staff];
     if (['barlines', 'changes', 'keychanges'].includes(layer)) return { staff: item.staff, x: px };
     if (layer === 'jumps') return { staff: item.staff, x: px, y: py, label: item.kind };

@@ -2,11 +2,11 @@
 
 use omr_core::corrections::{
     AccidentalAt, ArticulationAt, Change, ChordAt, ClefAt, Corrections, CurveAt, DirectionAt, DynamicAt, EndingAt,
-    FingeringAt, HairpinAt, Joint, JumpAt, NoteAt, OctaveAt, Point, RestAt, StaffFrame, SyllableAt, Titles,
+    FingeringAt, HairpinAt, Joint, JumpAt, NoteAt, OctaveAt, Point, RestAt, StaffFrame, SyllableAt, TextAt, Titles,
 };
 use omr_core::{
     AccidentalKind, ArticulationKind, BREATH, BarlineKind, ClefKind, CurveKind, Grace, HairpinKind, JumpKind,
-    MeterSymbol, StemDirection,
+    MeterSymbol, StemDirection, TextKind,
 };
 use serde::Deserialize;
 
@@ -106,11 +106,29 @@ pub enum Edit {
         at: Option<Point>,
         new: Option<Fingering>,
     },
+    /// Lines of text that is not sung
+    Texts {
+        at: Option<Point>,
+        new: Option<TextLine>,
+    },
+    /// The names are missing in corrections that were stored before they were read from the page.
     Titles {
         title: String,
         composer: String,
+        #[serde(default)]
+        lyricist: String,
+        #[serde(default)]
+        arranger: String,
         parts: Vec<String>,
     },
+}
+
+#[derive(Deserialize)]
+pub struct TextLine {
+    on: Point,
+    text: String,
+    kind: TextKind,
+    verse: Option<u32>,
 }
 
 /// Each end as (x, y of the top line, y of the bottom line).
@@ -474,7 +492,27 @@ pub fn corrections(edits: Vec<Edit>) -> Corrections {
                     digit: f.digit,
                 }));
             }
-            Edit::Titles { title, composer, parts } => out.titles = Titles { title, composer, parts },
+            Edit::Texts { at, new } => out.texts.push(change(at, new, |t| TextAt {
+                on: t.on,
+                text: t.text,
+                kind: t.kind,
+                verse: t.verse,
+            })),
+            Edit::Titles {
+                title,
+                composer,
+                lyricist,
+                arranger,
+                parts,
+            } => {
+                out.titles = Titles {
+                    title,
+                    composer,
+                    lyricist,
+                    arranger,
+                    parts,
+                };
+            }
         }
     }
     out
