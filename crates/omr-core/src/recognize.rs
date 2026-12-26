@@ -315,6 +315,8 @@ impl Recognizer {
 
     fn add_texts(&self, page: &mut Page, by_hand: &Corrections) {
         page.texts = self.cache.texts.clone().unwrap_or_default();
+        // The jump says the same as its line.
+        page.texts.retain(|t| !page.jumps.iter().any(|j| t.has(j.x, j.y)));
         corrections::texts(&mut page.texts, &by_hand.texts, &page.staves);
         page.titles = Titles::with_texts(&by_hand.titles, &page.texts);
     }

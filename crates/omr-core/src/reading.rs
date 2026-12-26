@@ -185,8 +185,13 @@ pub(crate) fn fit_letters(strip: &Strip, baseline: f32, c: &mut Chunk, typeset: 
     let all = read_fitted(&c.line, &atoms, &typeset.printer, &typeset.font);
     let all: Vec<_> = all.into_iter().map(one).collect();
     let best = all.into_iter().max_by(|a, b| a.0.total_cmp(&b.0));
-    if let Some((_, gain, _, hits, font)) = best.filter(|b| b.0 > own) {
+    if let Some((_, gain, text, hits, font)) = best.filter(|b| b.0 > own) {
+        // The mark behind it is so small that measuring is better than comparing.
+        let end = text.chars().last().filter(|c| ".,;:".contains(*c));
+        let word = &hits[..hits.len() - usize::from(end.is_some())];
+        let mark = mark_behind(&c.line, &font, word, hits.get(word.len())).flatten();
         c.set(gain, hits, &font);
+        c.mark = mark.filter(|m| Some(*m) != end).map(|m| (m, c.x1));
     }
 }
 

@@ -57,6 +57,11 @@ impl TextLine {
         known as f32 / all.max(1) as f32
     }
 
+    /// Is the point within the line?
+    pub(crate) fn has(&self, x: f32, y: f32) -> bool {
+        (x - self.x).abs() < self.half_width && (y - self.y).abs() < self.half_height
+    }
+
     fn letters(&self) -> usize {
         self.text.chars().filter(|c| c.is_alphanumeric()).count()
     }
@@ -814,7 +819,7 @@ impl Reader<'_> {
 
     fn line(&self, row: &Row, x: f32) -> TextLine {
         let i = row.strip;
-        line(&self.found[i], &with_signs(&self.strips[i], row, x))
+        line(&self.found[i], &with_signs(&self.strips[i], row, x), x)
     }
 
     /// `k`: height of the small letters compared with the measured one
@@ -908,6 +913,41 @@ impl Reader<'_> {
     }
 }
 
+/// Letters in numbers and the sign in "Copyright O 1998" that look like others. A word with two figures and nothing but such
+/// letters is a number.
+fn corrected(text: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for word in text.split(' ') {
+        let digits = word.chars().filter(char::is_ascii_digit).count();
+        let number = |c: char| !c.is_alphabetic() || "IlO".contains(c);
+        let year = |w: &str| w.chars().take_while(char::is_ascii_digit).count() == 4;
+        let word = if digits >= 2 && word.chars().all(number) {
+            let one = |c: char| match c {
+                'I' | 'l' => '1',
+                'O' => '0',
+                c => c,
+            };
+            word.chars().map(one).collect()
+        } else {
+            word.to_string()
+        };
+        if let [.., before, sign] = &mut out[..]
+            && before.eq_ignore_ascii_case("copyright")
+            && matches!(sign.as_str(), "O" | "0" | "o" | "Q")
+            && (year(&word) || is_roman(&word))
+        {
+            *sign = "©".to_string();
+        }
+        out.push(word);
+    }
+    out.join(" ")
+}
+
+/// A year in Roman numerals
+fn is_roman(word: &str) -> bool {
+    word.len() >= 4 && word.starts_with('M') && word.chars().all(|c| "MDCLXVI".contains(c))
+}
+
 /// Removes gaps where text has none, as in "( 1 822–93)" and "süß , eia".
 fn tidy(text: &str) -> String {
     let mut out = String::new();
@@ -941,10 +981,28 @@ fn tidy(text: &str) -> String {
     out.trim_end().to_string()
 }
 
-fn line(f: &Found, r: &Row) -> TextLine {
+/// Does the gap between two words belong to a "1"? It is as wide as other figures in many fonts, with much paper beside it.
+/// `gap`: in x-heights
+fn is_within_number(before: &str, after: &str, gap: f32) -> bool {
+    const WIDEST: f32 = 0.5;
+    // Letters that look like a "1" stand for one beside other figures.
+    let digit = |word: &str, c: Option<char>| match c {
+        Some('I' | 'l') if word.contains(|c: char| c.is_ascii_digit()) => Some('1'),
+        c => c.filter(char::is_ascii_digit),
+    };
+    let word = before.rsplit(' ').next().unwrap_or_default();
+    let ends = (digit(word, word.chars().last()), digit(after, after.chars().next()));
+    matches!(ends, (Some(a), Some(b)) if a == '1' || b == '1') && gap < WIDEST
+}
+
+/// `x`: height of the small letters in the row
+fn line(f: &Found, r: &Row, x: f32) -> TextLine {
     let mut text = String::new();
+    let mut end = 0.0;
     for c in &r.chunks {
-        if !text.is_empty() && !text.ends_with('-') {
+        let within = is_within_number(&text, &c.text, (c.x0 - end) / x);
+        end = c.x1;
+        if !text.is_empty() && !text.ends_with('-') && !within {
             text.push(' ');
         }
         text.push_str(&c.text);
@@ -957,7 +1015,7 @@ fn line(f: &Found, r: &Row) -> TextLine {
     let (x0, x1) = f.ends();
     let middle = (x0 + x1) / 2.0;
     TextLine {
-        text: tidy(&text),
+        text: corrected(&tidy(&text)),
         kind: TextKind::Other,
         verse: None,
         x: middle,
@@ -987,6 +1045,21 @@ mod tests {
             score: 1.0,
             manual: false,
         }
+    }
+
+    #[test]
+    fn numbers_have_no_letters_and_few_gaps() {
+        assert_eq!(corrected("(19I0–l989) by OtIo Hill"), "(1910–1989) by OtIo Hill");
+        assert_eq!(corrected("Copyright O 2004 by A. Hill"), "Copyright © 2004 by A. Hill");
+        assert_eq!(corrected("Copyright 0 MCMXC by"), "Copyright © MCMXC by");
+        assert_eq!(corrected("Copyright O Garden"), "Copyright O Garden");
+        assert!(is_within_number("(1", "993)", 0.4));
+        assert!(is_within_number("53", "173", 0.4));
+        assert!(is_within_number("by A. Hill (1910–I", "989)", 0.4));
+        assert!(!is_within_number("May I", "2", 0.4));
+        assert!(!is_within_number("53", "273", 0.4));
+        assert!(!is_within_number("No. 1", "1993", 0.8));
+        assert!(!is_within_number("Suite 1", "in", 0.4));
     }
 
     #[test]
