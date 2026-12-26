@@ -1,5 +1,5 @@
 //! `cargo run -p omr-wasm --example page_json -- <image>...`: writes `<image>.json` with the recognized symbols and
-//! `<image>.upright.jpg`, for the overlay in `tools/testdata/overlay.mjs`.
+//! `<image>.upright.jpg`, for the overlay in `tools/testdata/overlay.mjs`. Each image is one page and stays as large as it is.
 
 use omr_core::{Corrections, Recognizer, turned, turns};
 use std::sync::Mutex;

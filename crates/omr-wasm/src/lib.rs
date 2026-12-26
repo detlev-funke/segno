@@ -4,9 +4,9 @@ mod edits;
 
 use image::GrayImage;
 use omr_core::{
-    AccidentalKind, ArticulationKind, BarlineKind, Clef, ClefKind, Corrections, CurveKind, Fit, Grace, HairpinKind,
-    HeadKind, MeterSymbol, Page, Recognizer, Staff, StemDirection, chord_places, confidence, document_to_musicxml,
-    harmony, instruments, is_german, sounds, to_musicxml, turned, turns,
+    AccidentalKind, ArticulationKind, BarlineKind, Clef, ClefKind, Corrections, CurveKind, Cut, Fit, Grace,
+    HairpinKind, HeadKind, MeterSymbol, Page, Recognizer, Sheets, Staff, StemDirection, chord_places, confidence, cut,
+    document_to_musicxml, find_sheets, harmony, instruments, is_german, sounds, to_musicxml, turned, turns,
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -21,6 +21,10 @@ thread_local! {
     /// Last result of each page, for the whole document.
     static PAGES: RefCell<Vec<Option<Page>>> = const { RefCell::new(Vec::new()) };
     static RESULT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    /// What was found on the last image, and its size.
+    static SHEETS: RefCell<(Sheets, (u32, u32))> = RefCell::default();
+    /// The next page to be cut out.
+    static CUT: RefCell<Option<Cut>> = const { RefCell::new(None) };
 }
 
 /// Makes room for the gray image or the corrections and returns its address.
@@ -46,6 +50,53 @@ pub extern "C" fn page_open(width: u32, height: u32, turn: i32, index: usize) ->
     turn
 }
 
+/// Looks for the pages in the image written to [`page_input`], or only for the staves if they are known.
+#[unsafe(no_mangle)]
+pub extern "C" fn sheets_find(width: u32, height: u32, search: bool) {
+    let image = GrayImage::from_raw(width, height, INPUT.take()).unwrap_or_default();
+    let sheets = match search {
+        _ if width.min(height) == 0 => Sheets::default(),
+        true => find_sheets(&image),
+        false => Sheets::whole(&image),
+    };
+    SHEETS.set((sheets, (width, height)));
+}
+
+/// How to cut the pages out of the original, which has the given size: writes a JSON list of [`Cut`] and returns its length.
+/// The JSON at [`page_input`] is a list of the corners of the pages, or `null` for those that [`sheets_find`] has found. An
+/// empty list means the whole image.
+#[unsafe(no_mangle)]
+pub extern "C" fn sheets_cuts(width: u32, height: u32) -> usize {
+    let by_hand: Option<Vec<[(f32, f32); 4]>> = serde_json::from_slice(&INPUT.take()).unwrap_or_default();
+    let original = (width, height);
+    let cuts = SHEETS.with_borrow(|(sheets, searched)| match by_hand {
+        None => sheets.cuts(original, *searched),
+        Some(pages) if pages.is_empty() => vec![Cut::new(None, original, &sheets.staves, *searched)],
+        Some(pages) => {
+            let cut = |page| Cut::new(Some(page), original, &sheets.staves, *searched);
+            pages.into_iter().map(cut).collect()
+        }
+    });
+    keep(serde_json::to_vec(&cuts).unwrap_or_default())
+}
+
+/// Takes the [`Cut`] at [`page_input`] for the next call of [`sheet_cut`].
+#[unsafe(no_mangle)]
+pub extern "C" fn sheet_open() {
+    CUT.set(serde_json::from_slice(&INPUT.take()).ok());
+}
+
+/// Cuts the page out of the part of the original at [`page_input`], which has four values for each pixel, and returns the
+/// length of the result.
+#[unsafe(no_mangle)]
+pub extern "C" fn sheet_cut() -> usize {
+    let pixels = INPUT.take();
+    let page = CUT
+        .take()
+        .filter(|c| pixels.len() == 4 * c.drawn.0 as usize * c.drawn.1 as usize);
+    keep(page.map_or(Vec::new(), |c| cut::<4>(&pixels, c.drawn.0, &c.corners, c.size)))
+}
+
 /// Puts the open page aside to read another one, or goes back to it.
 #[unsafe(no_mangle)]
 pub extern "C" fn page_aside(back: bool) {
@@ -62,11 +113,13 @@ pub extern "C" fn document_clear() {
     PAGES.take();
 }
 
-/// Writes the first `count` pages as one MusicXML file and returns its length, or 0 if one of them was not read yet.
+/// Writes the pages whose numbers are at [`page_input`], a JSON list, as one MusicXML file and returns its length, or 0 if one
+/// of them was not read yet.
 #[unsafe(no_mangle)]
-pub extern "C" fn document_run(count: usize) -> usize {
+pub extern "C" fn document_run() -> usize {
+    let order: Vec<usize> = serde_json::from_slice(&INPUT.take()).unwrap_or_default();
     let xml = PAGES.with_borrow(|pages| {
-        let all: Option<Vec<&Page>> = (0..count).map(|i| pages.get(i)?.as_ref()).collect();
+        let all: Option<Vec<&Page>> = order.iter().map(|&i| pages.get(i)?.as_ref()).collect();
         all.map_or(String::new(), |all| document_to_musicxml(&all))
     });
     keep(xml)
@@ -433,7 +486,8 @@ mod tests {
             omr_core::recognize(&image::open(path).unwrap().into_luma8())
         };
         let write = || {
-            let length = document_run(2);
+            INPUT.set(b"[0, 1]".to_vec());
+            let length = document_run();
             RESULT.with_borrow(|r| String::from_utf8(r[..length].to_vec()).unwrap())
         };
         ["duet-1", "duet-2"]
@@ -447,7 +501,8 @@ mod tests {
             RESULT.take()
         });
         document_clear();
-        assert_eq!(document_run(2), 0);
+        INPUT.set(b"[0, 1]".to_vec());
+        assert_eq!(document_run(), 0);
         for (i, page) in saved.into_iter().enumerate() {
             INPUT.set(page);
             assert!(page_load(i));
@@ -455,5 +510,51 @@ mod tests {
         assert_eq!(write(), original);
         INPUT.set(vec![1, 2, 3]);
         assert!(!page_load(0));
+    }
+
+    #[test]
+    fn pages_are_cut_as_found_or_as_the_user_wants() {
+        let table = GrayImage::from_fn(400, 300, |x, y| {
+            image::Luma([if (100..300).contains(&x) && (50..250).contains(&y) {
+                220
+            } else {
+                60
+            }])
+        });
+        let cuts = |corners: &str| -> Vec<Cut> {
+            INPUT.set(table.as_raw().clone());
+            sheets_find(400, 300, corners == "null");
+            INPUT.set(corners.into());
+            // The original is twice as large.
+            let length = sheets_cuts(800, 600);
+            RESULT.with_borrow(|r| serde_json::from_slice(&r[..length]).unwrap())
+        };
+        // There are no staves, so nothing is found.
+        for corners in ["null", "[]"] {
+            assert_eq!((cuts(corners).len(), cuts(corners)[0].size), (1, (800, 600)));
+        }
+        let by_hand = cuts("[[[200, 100], [600, 100], [600, 500], [200, 500]], [[0, 0], [90, 0], [90, 50], [0, 50]]]");
+        assert_eq!(
+            by_hand.iter().map(|c| c.size).collect::<Vec<_>>(),
+            [(400, 400), (90, 50)]
+        );
+        let (first, [x, y, w, h]) = (&by_hand[0], by_hand[0].region);
+        assert_eq!(first.drawn, (w, h));
+        let shade = |x: u32, y: u32| table.get_pixel((x / 2).min(399), (y / 2).min(299))[0];
+        let part = (0..w * h).flat_map(|i| [shade(x + i % w, y + i / w), 1, 2, 255]);
+        INPUT.set(serde_json::to_vec(first).unwrap());
+        sheet_open();
+        INPUT.set(part.collect());
+        assert_eq!(sheet_cut(), 4 * 400 * 400);
+        // Only paper; the pixels at the edge may be mixed with the table.
+        let inside = |i: usize| (2..398).contains(&(i % 400)) && (2..398).contains(&(i / 400));
+        assert!(
+            RESULT
+                .take()
+                .chunks(4)
+                .enumerate()
+                .all(|(i, p)| !inside(i) || p == [220, 1, 2, 255])
+        );
+        assert_eq!(sheet_cut(), 0, "each cut is used once");
     }
 }

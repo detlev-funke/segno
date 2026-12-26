@@ -1,11 +1,11 @@
-//! `segno <images or PDFs>... [output dir] [--turn <n>]`: writes the recognized notes as MusicXML, and debug images of
-//! the staves. Several pages are joined to one score, and each of them gets its own folder.
-//! Sideways photos are turned upright, or by n quarter turns clockwise if that is given.
+//! `segno <images or PDFs>... [output dir] [--turn <n>] [--whole]`: writes the recognized notes as MusicXML, and debug images
+//! of the staves. Several pages are joined to one score, and each of them gets its own folder.
+//! Sideways photos are turned upright, or by n quarter turns clockwise if that is given. Pages are cut out of photos, also
+//! both halves of a double page; with `--whole`, every image is one page.
 
-use image::imageops::{FilterType, resize};
 use image::{DynamicImage, GrayImage, Luma};
 use omr_core::{
-    Binarization, BinaryImage, DewarpOptions, Page, Staff, Verticals, binarize::level, debug, dewarp,
+    Binarization, BinaryImage, DewarpOptions, Page, Staff, Verticals, binarize::level, cut_pages, debug, dewarp,
     document_to_musicxml, find_staves, recognize, to_musicxml, turned, turns,
 };
 use omr_pdf::Document;
@@ -13,9 +13,6 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
-
-/// Longer sides are made smaller, as on the page: it takes less time, and the letters are read better.
-const MAX_SIDE: u32 = 3500;
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -30,12 +27,22 @@ fn main() -> ExitCode {
     if turn == Some(None) {
         return usage();
     }
+    let whole = args
+        .iter()
+        .position(|a| a == "--whole")
+        .map(|i| args.remove(i))
+        .is_some();
     // The last one is the output folder unless it is a page as well.
     let out = args.pop_if(|last| !Path::new(last).is_file());
     if args.is_empty() {
         return usage();
     }
-    match run(&args, &PathBuf::from(out.as_deref().unwrap_or("out")), turn.flatten()) {
+    match run(
+        &args,
+        &PathBuf::from(out.as_deref().unwrap_or("out")),
+        turn.flatten(),
+        !whole,
+    ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("Error: {e}");
@@ -45,46 +52,58 @@ fn main() -> ExitCode {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("Usage: segno <images or PDFs>... [output dir] [--turn <0..3>]");
+    eprintln!("Usage: segno <images or PDFs>... [output dir] [--turn <0..3>] [--whole]");
     ExitCode::from(2)
 }
 
-fn run(inputs: &[String], out: &Path, turn: Option<u32>) -> Result<(), Box<dyn Error>> {
+fn run(inputs: &[String], out: &Path, turn: Option<u32>, search: bool) -> Result<(), Box<dyn Error>> {
     let is_pdf = |input: &&String| {
         let extension = Path::new(input).extension();
         extension.is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
     };
-    if let [image] = inputs
-        && !is_pdf(&image)
-    {
-        run_page(&prepared(&image::open(image)?), out, turn)?;
-        return Ok(());
-    }
-    let mut pages = Vec::new();
-    let mut add = |page: &GrayImage| -> Result<(), Box<dyn Error>> {
-        let number = pages.len() + 1;
-        println!("Page {number}");
-        pages.push(run_page(page, &out.join(format!("page-{number:02}")), turn)?);
+    let mut read = Vec::new();
+    let mut add = |pages: Vec<GrayImage>, turn| -> Result<(), Box<dyn Error>> {
+        for page in &pages {
+            let number = read.len() + 1;
+            println!("Page {number}");
+            read.push(run_page(page, &out.join(format!("page-{number:02}")), turn)?);
+        }
         Ok(())
     };
     for input in inputs {
         if is_pdf(&input) {
             let document = Document::open(std::fs::read(input)?)?;
             for i in 0..document.pages() {
-                add(&document.page(i).ok_or("a page of the PDF cannot be drawn")?)?;
+                let page = document.page(i).ok_or("a page of the PDF cannot be drawn")?;
+                let (pages, turn) = prepared(page, turn, search);
+                add(pages, turn)?;
             }
-        } else {
-            add(&prepared(&image::open(input)?))?;
+            continue;
         }
+        let (pages, turn) = prepared(gray(&image::open(input)?), turn, search);
+        if let ([page], 1) = (pages.as_slice(), inputs.len()) {
+            run_page(page, out, turn)?;
+            return Ok(());
+        }
+        add(pages, turn)?;
     }
-    let pages: Vec<&Page> = pages.iter().collect();
+    let pages: Vec<&Page> = read.iter().collect();
     std::fs::write(out.join("score.musicxml"), document_to_musicxml(&pages))?;
     println!("MusicXML of all pages: {}", out.join("score.musicxml").display());
     Ok(())
 }
 
-/// The image in gray on white paper, and not larger than needed.
-fn prepared(image: &DynamicImage) -> GrayImage {
+/// The pages of an image, not larger than needed, and how often they have to be turned if that is known.
+fn prepared(image: GrayImage, turn: Option<u32>, search: bool) -> (Vec<GrayImage>, Option<u32>) {
+    match turn {
+        // The pages are where they are once the image is turned.
+        Some(turn) if search => (cut_pages(&turned(&image, turn), true), Some(0)),
+        _ => (cut_pages(&image, search), turn),
+    }
+}
+
+/// The image in gray on white paper
+fn gray(image: &DynamicImage) -> GrayImage {
     let mut gray = image.to_luma8();
     if image.color().has_alpha() {
         for (Luma([g]), pixel) in gray.pixels_mut().zip(image.to_rgba8().pixels()) {
@@ -92,13 +111,7 @@ fn prepared(image: &DynamicImage) -> GrayImage {
             *g = ((u32::from(*g) * alpha + 255 * (255 - alpha)) / 255) as u8;
         }
     }
-    let (width, height) = gray.dimensions();
-    let scale = f64::from(MAX_SIDE) / f64::from(width.max(height));
-    if scale >= 1.0 {
-        return gray;
-    }
-    let [width, height] = [width, height].map(|v| ((f64::from(v) * scale).round() as u32).max(1));
-    resize(&gray, width, height, FilterType::Triangle)
+    gray
 }
 
 fn run_page(page: &GrayImage, out: &Path, turn: Option<u32>) -> Result<Page, Box<dyn Error>> {
@@ -166,11 +179,11 @@ fn staves_json(staves: &[Staff]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::{LumaA, RgbImage};
+    use image::LumaA;
 
     #[test]
     fn large_images_become_smaller() {
-        let size = |width, height| prepared(&DynamicImage::ImageRgb8(RgbImage::new(width, height))).dimensions();
+        let size = |width, height| prepared(GrayImage::new(width, height), None, true).0[0].dimensions();
         assert_eq!(size(7000, 3000), (3500, 1500));
         assert_eq!(size(10, 5000), (7, 3500));
         assert_eq!(size(3500, 200), (3500, 200));
@@ -179,6 +192,36 @@ mod tests {
     #[test]
     fn transparent_paper_is_white() {
         let image = image::ImageBuffer::from_fn(2, 1, |x, _| LumaA([0, if x == 0 { 0 } else { 255 }]));
-        assert_eq!(prepared(&DynamicImage::ImageLumaA8(image)).into_raw(), [255, 0]);
+        assert_eq!(gray(&DynamicImage::ImageLumaA8(image)).into_raw(), [255, 0]);
+    }
+
+    #[test]
+    fn a_double_page_gives_two_folders_and_one_score() {
+        let page = |name| {
+            let path = format!("{}/../../testdata/fixtures/{name}.png", env!("CARGO_MANIFEST_DIR"));
+            image::open(path).unwrap().into_luma8()
+        };
+        let folder = std::env::temp_dir().join(format!("segno-double-page-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut table = GrayImage::from_pixel(3700, 2800, Luma([90]));
+        for (name, x) in [("duet-1", 190), ("duet-2", 1844)] {
+            image::imageops::replace(&mut table, &page(name), x, 230);
+        }
+        let photo = folder.join("photo.png");
+        table.save(&photo).unwrap();
+        let files = |search| {
+            let out = folder.join(format!("out-{search}"));
+            run(&[photo.display().to_string()], &out, None, search).unwrap();
+            [
+                "page-01/score.musicxml",
+                "page-02/score.musicxml",
+                "page-03",
+                "score.musicxml",
+            ]
+            .map(|f| out.join(f).exists())
+        };
+        let found = [files(true), files(false)];
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(found, [[true, true, false, true], [false, false, false, true]]);
     }
 }
