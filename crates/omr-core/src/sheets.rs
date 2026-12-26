@@ -250,12 +250,10 @@ fn share_margin(a: &Line, b: &Line, width: f32) -> bool {
     const MAX_TURN: f32 = 0.12;
     let s = a.spacing.max(b.spacing);
     let length = a.length().max(b.length());
-    let overlap = a.to.0.min(b.to.0) - a.from.0.max(b.from.0);
     let distance = (a.middle().1 - b.middle().1).abs();
     let reach = 0.05 * length + (0.12 * distance).min(0.05 * length);
     let same = |p: f32, q: f32| at_border(p, s, width) == at_border(q, s, width) && (p - q).abs() < reach;
-    overlap > 0.7 * a.length().min(b.length())
-        && distance < MAX_DISTANCE * s
+    distance < MAX_DISTANCE * s
         && ratio(a.spacing, b.spacing) < 2.0
         && (a.slope() - b.slope()).abs() < MAX_TURN
         && (same(a.from.0, b.from.0) || same(a.to.0, b.to.0))
@@ -270,8 +268,7 @@ fn are_neighbors(a: &[Line], b: &[Line], width: f32) -> bool {
     let (ax, bx) = (range(a, |l| [l.from.0, l.to.0]), range(b, |l| [l.from.0, l.to.0]));
     let (ay, by) = (range(a, |l| [l.from.1, l.to.1]), range(b, |l| [l.from.1, l.to.1]));
     let mean = |g: &[Line]| total(g) / g.len() as f32;
-    b.len() > 1
-        && (ax.1 < bx.0 || bx.1 < ax.0)
+    (ax.1 < bx.0 || bx.1 < ax.0)
         && ay.1.min(by.1) - ay.0.max(by.0) > 0.4 * (ay.1 - ay.0).min(by.1 - by.0)
         && by.1 - by.0 > 0.3 * (ay.1 - ay.0)
         && ratio(mean(a), mean(b)) < 1.7
@@ -510,8 +507,6 @@ impl Outside {
         /// Enough where a fold has to be
         const WEAK: f32 = 0.45;
         const FAINT: f32 = 0.3;
-        /// There is paper between the fold and the next page's own brackets.
-        const MARGIN: f32 = 2.0;
         let from = MIN_DISTANCE * spacing;
         let best = |all: Vec<Edge>| all.into_iter().max_by(|a, b| a.score.total_cmp(&b.score));
         if next.partner < edge.min(f32::MAX) {
@@ -521,7 +516,7 @@ impl Outside {
         }
         let page = self.next_page(from).min(next.cut_off);
         let found = if page < f32::MAX {
-            best(self.folds(clean, WEAK, from, (page - MARGIN * spacing).min(edge)))
+            best(self.folds(clean, WEAK, from, page.min(edge)))
         } else {
             self.folds(clean, CLEAR, from, edge).into_iter().next()
         };
@@ -569,7 +564,6 @@ impl Outside {
     /// Lines with paper on both sides that are a bit darker, or where the shade of the paper changes.
     fn folds(&self, clean: &Self, min: f32, from: f32, to: f32) -> Vec<Edge> {
         const CLEAR: f32 = 0.08;
-        const MAX_DARK: f32 = 0.7;
         let strength = |(ray, clean): (&Vec<f32>, &Vec<f32>)| -> Vec<f32> {
             let at = |t: usize| {
                 if t < 5 || t + 5 >= ray.len() {
@@ -579,9 +573,6 @@ impl Outside {
                 let sides = |ray: &[f32]| (mean(&ray[t - 4..t - 1]), mean(&ray[t + 2..t + 5]));
                 let (a, b) = sides(ray);
                 let valley = (a.min(b) / (ray[t] + 8.0)).ln();
-                if valley > MAX_DARK {
-                    return 0.0;
-                }
                 let (a, b) = sides(clean);
                 valley.max((a / b).ln().abs()) / CLEAR
             };
@@ -627,8 +618,8 @@ impl Outside {
         found.map_or(f32::MAX, |t| t as f32 * self.step)
     }
 
-    /// Straight lines with a high strength, sorted by their distance, which is between `from` and `to`. More than 1 or less
-    /// than -1 counts as that, so that a few clear places are not enough.
+    /// Straight lines with a high strength, sorted by their distance, which is between `from` and `to`. More than 1
+    /// counts as 1, so that a few clear places are not enough.
     fn search(&self, strength: &[Vec<f32>], min: f32, from: f32, to: f32) -> Vec<Edge> {
         /// Paper is never quite flat.
         const TOLERANCE: usize = 2;
@@ -638,19 +629,13 @@ impl Outside {
         let length = (self.side.1.0 - self.side.0.0).hypot(self.side.1.1 - self.side.0.1) / self.step;
         let tilt = (MAX_TILT * length) as i32;
         // The best value around each place
+        let best = |s: &[f32], t: usize| {
+            let near = &s[t.saturating_sub(TOLERANCE)..(t + TOLERANCE + 1).min(s.len())];
+            near.iter().copied().fold(0.0, f32::max).min(1.0)
+        };
         let wide: Vec<Vec<f32>> = strength
             .iter()
-            .map(|s| {
-                let best = |t: usize| &s[t.saturating_sub(TOLERANCE)..(t + TOLERANCE + 1).min(s.len())];
-                let best = |t: usize| {
-                    best(t)
-                        .iter()
-                        .copied()
-                        .max_by(|a, b| a.abs().total_cmp(&b.abs()))
-                        .unwrap_or(0.0)
-                };
-                (0..s.len()).map(|t| best(t).clamp(-1.0, 1.0)).collect()
-            })
+            .map(|s| (0..s.len()).map(|t| best(s, t)).collect())
             .collect();
         let score = |edge: &Edge| {
             let (mut rays, mut sum) = (0, 0.0);
@@ -1036,6 +1021,15 @@ mod tests {
             self.fill(rect, PAPER)
         }
 
+        /// Something from `top` to `bottom` whose sides are at an angle or bent
+        fn between(mut self, [top, bottom]: [u32; 2], left: fn(f32) -> f32, right: fn(f32) -> f32, shade: u8) -> Self {
+            for y in top..bottom {
+                let v = (y - top) as f32 / (bottom - top) as f32;
+                self = self.fill([left(v).max(0.0) as u32, y, right(v) as u32, y + 1], shade);
+            }
+            self
+        }
+
         /// A staff with barlines, whose first line is at `top`
         fn staff(mut self, left: u32, right: u32, top: u32, s: u32) -> Self {
             for line in 0..5 {
@@ -1155,7 +1149,7 @@ mod tests {
         let scan = Photo::new(1000, 1400).paper([0, 0, 1000, 1400]);
         // Also with a line between them
         let scan = scan.fill([499, 100, 501, 1300], 150);
-        assert_pages(&scan.staves(60, 460, 200, 8).staves(540, 940, 200, 8), &[]);
+        assert_pages(&scan.staves(60, 440, 200, 8).staves(560, 940, 200, 8), &[]);
     }
 
     #[test]
@@ -1205,6 +1199,39 @@ mod tests {
         let pages = find_sheets(&photo.staves(200, 1150, 700, 8).0).pages;
         assert_eq!(pages.len(), 1);
         assert!((360.0..690.0).contains(&pages[0][0].1), "{pages:?}");
+        // The end of the paper above that music is not the end of this page.
+        let photo = Photo::new(1400, 2000)
+            .paper([100, 100, 1400, 1800])
+            .staves(850, 1400, 160, 3);
+        let pages = find_sheets(&photo.staves(200, 1150, 700, 8).0).pages;
+        assert!((440.0..690.0).contains(&pages[0][0].1), "{pages:?}");
+    }
+
+    #[test]
+    fn what_looks_like_a_staff_at_the_edge_does_not_matter() {
+        let photo = Photo::new(1400, 2000).paper([100, 300, 1300, 1900]);
+        let photo = photo.staves(200, 1200, 700, 8).staff(1160, 1400, 310, S);
+        assert_pages(&photo, &[[100, 300, 1300, 1900]]);
+    }
+
+    #[test]
+    fn the_margin_of_the_staves_can_be_at_an_angle() {
+        let row = |i: usize| {
+            let (x, y) = (200.0 + 15.0 * i as f32, 200.0 + 100.0 * i as f32);
+            Line {
+                from: (x, y),
+                to: (1000.0 - x, y),
+                spacing: 10.0,
+            }
+        };
+        let hull = Hull::new(&(0..8).map(row).collect::<Vec<_>>());
+        let near = |side: Side, wanted: Side| {
+            let far = |p: Point, q: Point| (p.0 - q.0).hypot(p.1 - q.1);
+            far(side.0, wanted.0) < 1.0 && far(side.1, wanted.1) < 1.0
+        };
+        // From two spacings above the first middle line to two below the last one
+        assert!(near(hull.left, ((197.0, 180.0), (308.0, 920.0))), "{:?}", hull.left);
+        assert!(near(hull.right, ((803.0, 180.0), (692.0, 920.0))), "{:?}", hull.right);
     }
 
     #[test]
@@ -1214,6 +1241,106 @@ mod tests {
             .staves(300, 1100, 500, 7);
         let photo = photo.fill([200, 1420, 850, 1500], 140);
         assert_pages(&photo, &[[200, 300, 1200, 1500]]);
+    }
+
+    #[test]
+    fn a_short_crease_is_not_the_fold() {
+        let photo = Photo::new(1500, 1800)
+            .paper([200, 300, 1300, 1500])
+            .staves(300, 1050, 500, 6);
+        let photo = photo.fill([1200, 500, 1204, 760], 150);
+        assert_pages(&photo, &[[200, 300, 1300, 1500]]);
+    }
+
+    #[test]
+    fn a_light_table_is_not_a_part_of_the_page() {
+        let photo = Photo::new(1600, 2000)
+            .fill([0, 0, 1600, 2000], 30)
+            .fill([50, 100, 1550, 1900], 172);
+        let photo = photo.paper([250, 300, 1350, 1700]).staves(350, 1250, 500, 8);
+        assert_pages(&photo, &[[250, 300, 1350, 1700]]);
+    }
+
+    #[test]
+    fn a_hand_on_the_page_is_not_its_end() {
+        let photo = Photo::new(1400, 2100)
+            .paper([200, 300, 1200, 1900])
+            .staves(300, 1100, 500, 6);
+        assert_pages(&photo.fill([200, 1350, 620, 1900], 100), &[[200, 300, 1200, 1900]]);
+    }
+
+    #[test]
+    fn a_bracket_beside_the_staves_is_not_the_fold() {
+        let photo = Photo::new(1400, 1800)
+            .paper([200, 300, 1200, 1500])
+            .staves(300, 1100, 500, 6);
+        assert_pages(&photo.fill([244, 500, 246, 1140], 40), &[[200, 300, 1200, 1500]]);
+    }
+
+    #[test]
+    fn the_paper_can_be_at_another_angle_than_the_staves_or_bent() {
+        let photo = Photo::new(1500, 1800).between([300, 1500], |_| 200.0, |v| 1190.0 + 100.0 * v, PAPER);
+        let found = find_sheets(&photo.staves(300, 1100, 500, 6).0).pages;
+        assert_near(
+            &found,
+            &[[(200.0, 300.0), (1190.0, 300.0), (1290.0, 1500.0), (200.0, 1500.0)]],
+        );
+        let photo = Photo::new(1500, 1800).between([300, 1500], |_| 200.0, |v| 1230.0 + 24.0 * (3.0 * v).sin(), PAPER);
+        let page = find_sheets(&photo.staves(300, 1100, 500, 6).0).pages[0];
+        assert!(
+            [page[1], page[2]].iter().all(|p| (1220.0..1265.0).contains(&p.0)),
+            "{page:?}"
+        );
+    }
+
+    #[test]
+    fn a_fold_can_be_bent() {
+        let photo = Photo::new(1400, 1800).paper([100, 200, 1400, 1600]);
+        let bent = |v: f32| 1100.0 + 14.0 * (3.0 * v).sin();
+        let photo = photo.between([200, 1600], bent, |v| 1104.0 + 14.0 * (3.0 * v).sin(), 150);
+        assert_pages(&photo.staves(200, 1000, 400, 8), &[[100, 200, 1110, 1600]]);
+    }
+
+    #[test]
+    fn a_side_of_the_paper_can_leave_the_image() {
+        let photo = Photo::new(1400, 1800).between([300, 1500], |v| 50.0 - 120.0 * v, |_| 1200.0, PAPER);
+        let found = find_sheets(&photo.staves(120, 1100, 500, 6).0).pages;
+        assert_near(
+            &found,
+            &[[(50.0, 300.0), (1200.0, 300.0), (1200.0, 1500.0), (0.0, 1500.0)]],
+        );
+    }
+
+    /// How many edges there are if ray `i` is `length(i)` long and has an edge at `at(i)`
+    fn edges_of(length: impl Fn(usize) -> usize, at: impl Fn(usize) -> usize) -> usize {
+        let ray = |i: usize| {
+            let mut strength = vec![0.0; length(i)];
+            if let Some(s) = strength.get_mut(at(i)) {
+                *s = 1.0;
+            }
+            strength
+        };
+        let strength: Vec<Vec<f32>> = (0..RAYS).map(ray).collect();
+        let outside = Outside {
+            side: ((0.0, 0.0), (0.0, 100.0)),
+            out: (1.0, 0.0),
+            step: 1.0,
+            rays: strength.clone(),
+        };
+        outside.search(&strength, 0.5, 0.0, f32::MAX).len()
+    }
+
+    #[test]
+    fn an_edge_that_is_seen_in_a_few_places_is_none() {
+        // The other rays leave the image at once.
+        let edges = |seen| edges_of(|i| if i < seen { 60 } else { 5 }, |_| 30);
+        assert_eq!((edges(10), edges(24)), (0, 1));
+    }
+
+    #[test]
+    fn an_edge_can_be_a_bit_uneven() {
+        assert_eq!(edges_of(|_| 60, |i| 28 + i * 3 % 5), 1);
+        assert_eq!(edges_of(|_| 60, |i| 15 + i * 7 % 31), 0);
     }
 
     #[test]
@@ -1260,8 +1387,46 @@ mod tests {
         assert!(!shares(line(300.0, 600.0, 620.0)), "no margin in common");
         assert!(!shares(line(950.0, 1100.0, 500.0)), "beside it");
         assert!(!shares(line(100.0, 900.0, 1700.0)), "far away");
-        // At the border of the image, it is not known where it ends.
-        assert!(!share_margin(&long, &line(400.0, 896.0, 620.0), 900.0) || at_border(900.0, 10.0, 900.0));
+        assert!(
+            !shares(Line {
+                to: (900.0, 720.0),
+                ..line(100.0, 900.0, 620.0)
+            }),
+            "another direction"
+        );
+        assert!(
+            !shares(Line {
+                spacing: 21.0,
+                ..line(100.0, 900.0, 620.0)
+            }),
+            "far too large"
+        );
+        // At the border of the image, it is not known where a staff ends.
+        assert!(!share_margin(&long, &line(400.0, 870.0, 620.0), 905.0));
+        assert!(share_margin(&long, &line(400.0, 870.0, 620.0), 1200.0));
+    }
+
+    #[test]
+    fn halves_of_a_double_page_are_alike() {
+        let half = |x0: f32, x1: f32, top: f32, count: usize, spacing: f32| -> Vec<Line> {
+            let row = |i: usize| top + 100.0 * i as f32;
+            let line = |i| Line {
+                from: (x0, row(i)),
+                to: (x1, row(i)),
+                spacing,
+            };
+            (0..count).map(line).collect()
+        };
+        let left = half(100.0, 900.0, 200.0, 8, 10.0);
+        let fits = |b: Vec<Line>, width| are_neighbors(&left, &b, width);
+        assert!(fits(half(1100.0, 1900.0, 200.0, 8, 10.0), 2000.0));
+        assert!(fits(half(1100.0, 1700.0, 300.0, 4, 11.0), 2000.0));
+        assert!(!fits(half(850.0, 1650.0, 200.0, 8, 10.0), 2000.0), "not beside it");
+        assert!(!fits(half(1100.0, 1900.0, 800.0, 8, 10.0), 2000.0), "too far below");
+        assert!(!fits(half(1100.0, 1900.0, 200.0, 3, 10.0), 2000.0), "too few staves");
+        assert!(!fits(half(1100.0, 1500.0, 200.0, 8, 10.0), 2000.0), "too short");
+        assert!(!fits(half(1100.0, 1900.0, 200.0, 8, 16.0), 2000.0), "too large");
+        assert!(!fits(half(1100.0, 1700.0, 200.0, 8, 10.0), 1700.0), "cut off");
     }
 
     #[test]
