@@ -408,7 +408,9 @@ pub fn detect_keys(
             }
         }
     }
-    let places = |i: usize, key: i32| &places[i][(key > 0) as usize];
+    let places_of = |i: usize, kind: usize| &places[i][kind];
+    let places = |i: usize, key: i32| places_of(i, (key > 0) as usize);
+    let digits = meter_shapes();
     const KEYS: std::ops::RangeInclusive<i32> = -7..=7;
     const SURE_SIGN: f32 = 0.25;
     const MIN_ALIKE: f32 = 0.15;
@@ -547,7 +549,16 @@ pub fn detect_keys(
                 .staves
                 .clone()
                 .all(|i| clefs[i].score == 0.0 && close[i].is_empty());
-            let found = previous.filter(|_| bare).unwrap_or(best as i32 - 7);
+            // Clear clefs without any sign behind them: a key signature is never left out, whatever the others show.
+            let none = system.staves.clone().all(|i| {
+                let clear = clefs[i].score > 0.0 && !staves[i].written && close[i].is_empty();
+                clear && (0..2).all(|kind| places_of(i, kind).signs.iter().all(Option::is_none))
+            });
+            let blank = |i: usize| (0..2).all(|kind| !places_of(i, kind).ink[0]);
+            let none = none && (system.staves.clone().all(blank) || meter_at_clefs(staves, system, clefs, &digits));
+            let found = previous
+                .filter(|_| bare)
+                .unwrap_or(if none { 0 } else { best as i32 - 7 });
             let key = fixed.get(n).copied().flatten().unwrap_or(found);
             previous = Some(key);
             for i in system.staves.clone() {
@@ -578,6 +589,19 @@ pub fn detect_keys(
             .any(|o: &Accidental| o.staff == a.staff && o.covers(a))
     });
     (keys, own)
+}
+
+/// Does the time signature follow the clef at once in all staves of a system? The key signature would stand before it.
+fn meter_at_clefs(staves: &[CleanStaff], system: &System, clefs: &[Clef], shapes: &Shapes) -> bool {
+    /// Largest distance from the clef to the middle of the digits, in staff spacings. One sign alone needs more room.
+    const REACH: f32 = 2.2;
+    let mut all: Vec<Vec<Reading>> = Vec::new();
+    for i in system.staves.clone() {
+        let (s, end) = (staves[i].spacing, clefs[i].end);
+        all.push(read(&staves[i], shapes, end as i32..(end + REACH * s) as i32));
+    }
+    let score = |k: usize| all.iter().map(|r| r[k].score).fold(f32::MAX, f32::min);
+    (0..all.first().map_or(0, Vec::len)).any(|k| score(k) >= MIN_METER)
 }
 
 /// The signs that a key signature consists of
@@ -1151,6 +1175,33 @@ mod tests {
             changes(&[(f, 0, 80.0, 1.0), doubtful, (f, 0, 900.0, 0.8), (c, 1, 80.0, 1.0)]),
             [(0, c, 2), (0, f, 2)]
         );
+    }
+
+    #[test]
+    fn line_without_a_key_signature_below_others_with_one() {
+        use crate::corrections::Joint;
+        use crate::drawing::Drawing;
+        // Three lines in E flat major, then a new piece without signs
+        let staff = |flats: bool, meter: bool| {
+            let mut page = Drawing::staff();
+            page.symbol((glyphs::CLEF_G.0, &glyphs::CLEF_G.1), 80.0, -2, 1.0);
+            for (n, step) in [0, 3, -1].into_iter().enumerate().filter(|_| flats) {
+                page.sign(AccidentalKind::Flat, 130.0 + 22.0 * n as f32, step, 1.0);
+            }
+            for step in [2, -2].into_iter().filter(|_| meter) {
+                page.symbol((glyphs::DIGIT_4.0, &glyphs::DIGIT_4.1), 140.0, step, 1.0);
+            }
+            page.views().remove(0)
+        };
+        let keys = |last: &[bool]| {
+            let mut staves: Vec<CleanStaff> = (0..3).map(|_| staff(true, false)).collect();
+            staves.extend(last.iter().map(|&meter| staff(false, meter)));
+            let systems = System::from_joints(&vec![Joint::Separate; staves.len() - 1]);
+            let clefs = detect_clefs(&staves, &systems);
+            let mut signs = crate::accidentals::detect_accidentals(&staves, &[], false);
+            detect_keys(&staves, &systems, &clefs, &mut signs, &vec![None; systems.len()]).0
+        };
+        assert_eq!(keys(&[true, false]), [-3, -3, -3, 0, 0]);
     }
 
     #[test]
