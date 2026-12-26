@@ -8,7 +8,7 @@ use image::{GrayImage, Luma, imageops};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
-pub const FIXTURES: [&str; 12] = [
+pub const FIXTURES: [&str; 13] = [
     "melody",
     "lyrics",
     "chords",
@@ -16,6 +16,7 @@ pub const FIXTURES: [&str; 12] = [
     "ledger",
     "rhythm",
     "trio",
+    "sonata",
     "slurs",
     "graces",
     "marks",

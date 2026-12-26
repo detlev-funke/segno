@@ -161,7 +161,7 @@ function harmonyXml(symbol) {
  * measures: [first, last, numbers, 'stop' | 'discontinue'], and `signs` signs and words for jumps.
  * A part is `absent` in some measures, [first, last] each.
  * With `curves`, a staff has ties and slurs, with `symbols`, a part has these chord symbols above it. `wedges` are hairpins of one measure each.
- * opts: { title, seed, measures, bars: { measure: 'double' | 'repeat-start' | 'repeat-end' }, dynamics: { measure: 'mf' }, wedges: { measure: 'crescendo' | 'diminuendo' }, keys: { measure: fifths }, breaks: { measure: 'system' | 'page' }, endings, signs: { measure: 'segno' | 'coda' | 'tocoda' | 'D.S. al Coda' | ... }, beats, beatType, fifths, parts: [{ name, absent, staves: [{ clef, low, high, style, chords, curves, rests: probability, breaths: probability, graces: probability, marks: probability, arpeggios: probability, dashed: probability, octaves: [first measure, last measure, 1 for up or -1 for down][] }], lyrics, symbols }] }
+ * opts: { title, seed, measures, bars: { measure: 'double' | 'repeat-start' | 'repeat-end' }, dynamics: { measure: 'mf' }, wedges: { measure: 'crescendo' | 'diminuendo' }, keys: { measure: fifths }, breaks: { measure: 'system' | 'page' }, endings, signs: { measure: 'segno' | 'coda' | 'tocoda' | 'D.S. al Coda' | ... }, beats, beatType, fifths, parts: [{ name, absent, staves: [{ clef, size: percent, low, high, style, chords, curves, rests: probability, breaths: probability, graces: probability, marks: probability, arpeggios: probability, dashed: probability, octaves: [first measure, last measure, 1 for up or -1 for down][] }], lyrics, symbols }] }
  * low/high are diatonic steps (octave * 7 + step).
  */
 export function makeScore(opts) {
@@ -207,6 +207,9 @@ export function makeScore(opts) {
         part.staves.forEach((s, i) => {
           const [sign, line] = { G: ['G', 2], F: ['F', 4], C: ['C', 3] }[s.clef];
           xml += `<clef number="${i + 1}"><sign>${sign}</sign><line>${line}</line></clef>`;
+        });
+        part.staves.forEach((s, i) => {
+          if (s.size) xml += `<staff-details number="${i + 1}"><staff-size>${s.size}</staff-size></staff-details>`;
         });
         xml += '</attributes>';
       }

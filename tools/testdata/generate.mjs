@@ -102,6 +102,20 @@ const SCORES = [
     ],
   },
   {
+    // The violin is printed much smaller than the piano.
+    name: 'sonata',
+    title: 'Sonata',
+    seed: 13,
+    measures: 17,
+    beats: 4,
+    beatType: 4,
+    fifths: 1,
+    parts: [
+      { name: 'Violin', staves: [{ ...treble, size: 57, style: 'mixed' }] },
+      { name: 'Piano', staves: [{ ...treble, style: 'mixed', chords: true }, { ...bass, style: 'mixed' }] },
+    ],
+  },
+  {
     name: 'slurs',
     title: 'Ties and slurs',
     seed: 7,

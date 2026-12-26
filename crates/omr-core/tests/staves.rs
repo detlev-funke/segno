@@ -92,6 +92,8 @@ fn ledger() {
 /// After straightening, the lines have to be exactly horizontal at their nominal positions.
 #[test]
 fn dewarped_lines_are_straight() {
+    /// The lines of small staves are thin and therefore pale.
+    const MAX_GRAY: u8 = 200;
     parallel(FIXTURES, |name| {
         let page = load(name).curl(40.0).rotate(2.0);
         let staves = detect(&page);
@@ -104,7 +106,7 @@ fn dewarped_lines_are_straight() {
             for k in 0..5 {
                 let y = img.line_y(k) as u32;
                 let dark = (margin..w - margin)
-                    .filter(|&x| (y - 2..=y + 1).any(|y| img.image.get_pixel(x, y)[0] < 150))
+                    .filter(|&x| (y - 2..=y + 1).any(|y| img.image.get_pixel(x, y)[0] < MAX_GRAY))
                     .count();
                 let share = dark as f32 / (w - 2 * margin) as f32;
                 assert!(share > 0.97, "{name}, line {k}: only {share:.2} covered");

@@ -10,7 +10,7 @@
 
 use crate::binarize::BinaryImage;
 use crate::corrections::{StaffFrame, straight};
-use crate::runs::{ColumnRuns, Scale, estimate_scale};
+use crate::runs::{ColumnRuns, Scale, estimate_scale, estimate_scale_where};
 use serde::{Deserialize, Serialize};
 
 pub const LINES: usize = 5;
@@ -91,13 +91,58 @@ pub fn detect_staves(img: &BinaryImage) -> Vec<Staff> {
     let Some(scale) = estimate_scale(&runs) else {
         return Vec::new();
     };
-    let detector = Detector::new(&runs, scale, img.height());
+    let mut kept = staves_of_size(&runs, scale, img.height(), Vec::new());
+    // In chamber music, the staves of the other instruments are much smaller than those of the piano.
+    if let Some(other) = other_size(&runs, scale, &kept) {
+        let length = |s: &Staff| s.x1 - s.x0;
+        let longest = kept.iter().map(length).fold(0.0, f32::max);
+        let first = kept.len();
+        kept = staves_of_size(&runs, other, img.height(), kept);
+        let more = kept.split_off(first);
+        kept.extend(more.into_iter().filter(|s| length(s) > MIN_SHARE * longest));
+    }
+    let mid = |s: &Staff| s.center_y((s.x0 + s.x1) / 2.0);
+    kept.sort_by(|a, b| mid(a).total_cmp(&mid(b)));
+    kept
+}
+
+/// Staves of a second size differ at least by this factor, see [`Detector::combs_from_peaks`].
+const DIFFERENT: f32 = 1.4;
+
+/// Staves of a second size are at least this long, compared with the longest one.
+const MIN_SHARE: f32 = 0.5;
+
+/// The size of further staves between those that were found: most of what is left there has another spacing, which is so
+/// different that no comb was looked for.
+fn other_size(runs: &ColumnRuns, scale: Scale, found: &[Staff]) -> Option<Scale> {
+    /// From the middle line to the end of the staff
+    const HALF: f32 = 2.5;
+    /// Each staff has four gaps in every column, which are measured at both edges of the lines. Notes hide some.
+    const SAMPLES: f32 = 4.0;
+    let longest = found.iter().map(|s| s.x1 - s.x0).fold(0.0, f32::max);
+    let bands: Vec<Vec<(f32, f32)>> = (0..runs.width())
+        .map(|x| {
+            let x = x as f32 + 0.5;
+            let here = found.iter().filter(|s| (s.x0..=s.x1).contains(&x));
+            let band = |s: &Staff| (s.center_y(x), HALF * s.spacing_at(x));
+            here.map(band).collect()
+        })
+        .collect();
+    let left = |x: usize, y: f32| bands[x].iter().all(|b| (y - b.0).abs() > b.1);
+    let (other, count) = estimate_scale_where(runs, left)?;
+    let ratio = other.spacing / scale.spacing;
+    let differs = !(1.0 / DIFFERENT..=DIFFERENT).contains(&ratio);
+    (differs && count as f32 > SAMPLES * MIN_SHARE * longest).then_some(other)
+}
+
+/// Adds the staves with about this spacing to `kept`, unless they are in the same place.
+fn staves_of_size(runs: &ColumnRuns, scale: Scale, height: usize, mut kept: Vec<Staff>) -> Vec<Staff> {
+    let detector = Detector::new(runs, scale, height);
     let combs: Vec<Vec<Comb>> = (0..detector.strips()).map(|i| detector.find_combs(i)).collect();
     // Best tracks first. While being extended they grow over their own fragments, which are then
     // dropped without expensive refinement.
     let mut tracks = track(&combs);
     let score = |t: &Track| t.iter().map(|(_, c)| c.score).sum::<f32>();
-    let mut kept: Vec<Staff> = Vec::new();
     while let Some(best) = (0..tracks.len()).max_by(|&a, &b| score(&tracks[a]).total_cmp(&score(&tracks[b]))) {
         let t = tracks.swap_remove(best);
         if kept.iter().any(|k| detector.belongs_to(&t, k)) {
@@ -121,8 +166,6 @@ pub fn detect_staves(img: &BinaryImage) -> Vec<Staff> {
             _ => {}
         }
     }
-    let mid = |s: &Staff| s.center_y((s.x0 + s.x1) / 2.0);
-    kept.sort_by(|a, b| mid(a).total_cmp(&mid(b)));
     kept
 }
 
@@ -805,6 +848,31 @@ mod tests {
             seed >> 30 == 0
         });
         assert!(detect_staves(&noise).is_empty());
+    }
+
+    #[test]
+    fn staves_of_two_sizes() {
+        // Two small staves above two large ones, and a short one of a third size
+        let staves = [
+            (60, 600, 11),
+            (150, 600, 11),
+            (260, 600, 20),
+            (400, 600, 20),
+            (540, 150, 32),
+        ];
+        let sizes = |staves: &[(usize, usize, usize)]| {
+            let on_line = |&(top, right, s): &(usize, usize, usize), x: usize, y: usize| {
+                (20..right).contains(&x) && (top..=top + 4 * s + 1).contains(&y) && (y - top) % s < 2
+            };
+            let page = BinaryImage::from_fn(640, 720, |x, y| staves.iter().any(|s| on_line(s, x, y)));
+            let found = detect_staves(&page);
+            found
+                .iter()
+                .map(|s| s.spacing_at(300.0).round() as usize)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sizes(&staves), [11, 11, 20, 20]);
+        assert_eq!(sizes(&staves[1..3]), [11, 20]);
     }
 
     #[test]

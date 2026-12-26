@@ -81,13 +81,20 @@ pub struct Scale {
 /// neighboring runs: it stays stable even if the threshold makes the line thickness vary.
 /// The value is only a starting point; staff detection measures the spacing locally.
 pub fn estimate_scale(runs: &ColumnRuns) -> Option<Scale> {
+    estimate_scale_where(runs, |_, _| true).map(|(scale, _)| scale)
+}
+
+/// The same for the runs that count, by column and height, and how many support the result.
+pub(crate) fn estimate_scale_where(runs: &ColumnRuns, counts: impl Fn(usize, f32) -> bool) -> Option<(Scale, u32)> {
     const MIN_SPACING: usize = 5;
     const MAX_SPACING: usize = 200;
     const MIN_SAMPLES: u32 = 200;
     let mut hist = vec![0u32; MAX_SPACING + 2];
     let pairs = || {
-        (0..runs.width()).flat_map(|x| {
-            runs.column(x).windows(2).flat_map(|w| {
+        let counts = &counts;
+        (0..runs.width()).flat_map(move |x| {
+            let pairs = runs.column(x).windows(2);
+            pairs.filter(move |w| counts(x, w[1].start as f32)).flat_map(|w| {
                 let period = w[1].start - w[0].start;
                 let period_below = w[1].start + w[1].len - w[0].start - w[0].len;
                 [(period, w[0].len), (period_below, w[1].len)]
@@ -118,10 +125,11 @@ pub fn estimate_scale(runs: &ColumnRuns) -> Option<Scale> {
     let lo = t.saturating_sub(1).max(1);
     let n: u32 = thick[lo..=t + 1].iter().sum();
     let thickness = (lo..=t + 1).map(|i| i as f32 * thick[i] as f32).sum::<f32>() / n.max(1) as f32;
-    Some(Scale {
+    let scale = Scale {
         thickness: thickness.max(1.0),
         spacing,
-    })
+    };
+    Some((scale, count))
 }
 
 #[cfg(test)]
