@@ -245,6 +245,11 @@ pub fn check_rhythm(
         /// There is no barline at the end of the line.
         open: bool,
     }
+    // Not at the end of the staff
+    let inner = |b: &Barline| {
+        let staff = &staves[b.staff];
+        b.x < staff.x1 - 2.0 * staff.spacing_at(b.x)
+    };
     let mut measures = Vec::new();
     for (i, staff) in staves.iter().enumerate() {
         let bars: Vec<&Barline> = barlines.iter().filter(|b| b.staff == i).collect();
@@ -257,8 +262,19 @@ pub fn check_rhythm(
             }
             let opens = |b: &&Barline| matches!(b.kind, BarlineKind::RepeatStart | BarlineKind::RepeatBoth);
             let closes = |b: &&Barline| b.kind != BarlineKind::Single;
-            // The first and last measure of the page and of repeated sections.
-            let first = i == 0 && m == 0 || m > 0 && opens(&bars[m - 1]) || m == 0 && i < 2;
+            // The first and last measure of the page and of repeated sections. A song can have a single measure above it that
+            // shows how it is accompanied.
+            let above = |s: &System| {
+                s.staves
+                    .clone()
+                    .all(|k| k < i && !barlines.iter().any(|b| b.staff == k && inner(b)))
+            };
+            let top = match systems {
+                [] => true,
+                [pattern, song, ..] if above(pattern) => song.staves.contains(&i),
+                [first, ..] => first.staves.contains(&i),
+            };
+            let first = m == 0 && top || m > 0 && opens(&bars[m - 1]);
             let last = bars.get(m).is_none_or(closes) || m > 0 && closes(&bars[m - 1]);
             measures.push(Measure {
                 check: MeasureCheck {
@@ -503,6 +519,8 @@ pub fn check_rhythm(
             }
             Some(n) if fits(&m.events, n) => Fit::Exact,
             Some(n) if held(&m.events, n).is_some() || pauses_below_small(&m.events, n) => Fit::Partial,
+            // Values that are read as printed are better than changed ones.
+            Some(n) if in_triplets(&m.events, n) && triplets(&m.events, n, heads, rests) => Fit::Corrected,
             Some(n)
                 if correct_until(
                     |e| fits(e, n),
@@ -552,6 +570,18 @@ pub fn check_rhythm(
             }
             Some(n) if uneven_split(&m.events, n, near(&staves[m.check.staff])).is_some() => Fit::Partial,
             Some(n) if brief_voice(&m.events, n, &staves[m.check.staff]).is_some() => Fit::Partial,
+            Some(n)
+                if correct_until(
+                    |e| brief_voice(e, n, &staves[m.check.staff]).is_some(),
+                    |e| contradictions(&m, e, n),
+                    true,
+                    &only_rests_doubtful(&m.all),
+                    heads,
+                    rests,
+                ) =>
+            {
+                Fit::Corrected
+            }
             Some(n)
                 if let Some(chosen) =
                     choose_triplets_by(&m.events, |e| brief_voice(e, n, &staves[m.check.staff]).is_some(), None) =>
@@ -918,6 +948,15 @@ fn held(events: &[Event], length: u32) -> Option<usize> {
     (0..events.len()).find(|&i| longer(i) && fits(i))
 }
 
+/// The same events with note values that are beyond doubt.
+fn only_rests_doubtful(events: &[Event]) -> Vec<Event> {
+    let mut events = events.to_vec();
+    for e in events.iter_mut().filter(|e| e.rest.is_none()) {
+        e.alternatives.clear();
+    }
+    events
+}
+
 /// The same with another condition than that the events fill the measure.
 fn correct_until(
     good: impl Fn(&[Event]) -> bool,
@@ -1220,6 +1259,19 @@ fn beams_are_on_beat(events: &[Event]) -> bool {
         start += e.duration;
     }
     true
+}
+
+/// Do several beams with triplets explain the measure, as a single voice whose beams begin where they should?
+fn in_triplets(events: &[Event], length: u32) -> bool {
+    const MIN_NOTES: usize = 6;
+    let single = events.windows(2).all(|e| !e[0].together);
+    let fits = |chosen: &Vec<(usize, u32)>| {
+        let events = with_triplets(events, chosen);
+        let sum: u32 = events.iter().map(|e| e.duration).sum();
+        let notes = chosen.iter().all(|&(i, _)| events[i].rest.is_none());
+        notes && chosen.len() >= MIN_NOTES && sum == length && beams_are_on_beat(&events)
+    };
+    single && choose_triplets(events, length).is_some_and(|chosen| fits(&chosen))
 }
 
 /// Makes groups of notes triplets if the measure adds up only then.
@@ -1613,8 +1665,11 @@ fn brief_unison(events: &[Event], length: u32) -> Option<Vec<bool>> {
     let of = |d: StemDirection| events.iter().filter(move |e| e.stem == Some(d));
     let doubled = |d: StemDirection| {
         let main = || voice(d.opposite());
-        // Same head, so exactly the same place.
-        let twin = |e: &Event| main().any(|m| m.stem.is_some() && (m.x - e.x).abs() < 0.5 && m.duration == e.duration);
+        // Two stems at the same head
+        let same = |m: &Event, e: &Event| e.unison.is_some_and(|h| m.heads.contains(&h));
+        let twin = |e: &Event| {
+            main().any(|m| m.stem.is_some() && (m.x - e.x).abs() < 0.5 && m.duration == e.duration && same(m, e))
+        };
         of(d).count() > 0 && of(d).all(twin) && main().map(|e| e.duration).sum::<u32>() == length
     };
     let second = [StemDirection::Down, StemDirection::Up]
@@ -1743,6 +1798,12 @@ fn brief_voice(events: &[Event], length: u32, staff: &Staff) -> Option<Vec<bool>
         let own = events.iter().zip(second).filter(|(_, s)| !**s);
         own.map(|(e, _)| e.duration).sum::<u32>() == length
     };
+    // Notes with a common beam belong to the same voice.
+    let joined = |second: &Vec<bool>| {
+        let next = |i: usize| (i + 1..events.len()).find(|&j| events[j].stem == events[i].stem);
+        let mut starts = (0..events.len()).filter(|&i| events[i].joined);
+        starts.all(|i| next(i).is_none_or(|j| second[i] == second[j]))
+    };
     // Each voice has its stems on the same side, the first one rather at the top.
     let mixed = |second: &Vec<bool>| {
         let of = |voice: bool, d: StemDirection| {
@@ -1752,7 +1813,11 @@ fn brief_voice(events: &[Event], length: u32, staff: &Staff) -> Option<Vec<bool>
         let [first, other] = [false, true].map(|v| (of(v, StemDirection::Up), of(v, StemDirection::Down)));
         (other.0.min(other.1), first.0.min(first.1), other.0)
     };
-    (0..1u32 << pairs.len()).map(divide).filter(main).min_by_key(mixed)
+    (0..1u32 << pairs.len())
+        .map(divide)
+        .filter(main)
+        .filter(joined)
+        .min_by_key(mixed)
 }
 
 /// Grace notes belong to the voice of the note after them.
@@ -1948,6 +2013,13 @@ mod tests {
             brief_voice(&events, 3 * WHOLE / 4, &staff).unwrap(),
             [false, false, false, true]
         );
+        // A dotted eighth note and its beamed neighbor do not divide.
+        let (mut events, staff) = placed(&[(0.0, up, 8, 1), (0.1, down, 4, 0), (5.0, up, 16, 0)]);
+        let longer = duration(4, 0) + duration(16, 0);
+        assert!(brief_voice(&events, longer, &staff).is_some());
+        events[0].joined = true;
+        assert!(brief_voice(&events, longer, &staff).is_none());
+        assert!(brief_voice(&events, WHOLE / 4, &staff).is_some());
         // Notes one after the other are no second voice.
         notes[9].0 = 27.0;
         let (events, staff) = placed(&notes);
@@ -2139,11 +2211,18 @@ mod tests {
     fn a_note_with_two_stems_counts_once() {
         let at = |x: f32, e: Event| Event { x, ..e };
         let (up, down) = (Some(StemDirection::Up), Some(StemDirection::Down));
-        let voice = [at(0.0, event(down, 2, 1)), at(90.0, event(down, 4, 0))];
+        let shared = |stem: Option<StemDirection>, value: u32| Event {
+            heads: vec![0],
+            unison: Some(0),
+            ..event(stem, value, 0)
+        };
+        let voice = [at(0.0, event(down, 2, 1)), at(90.0, shared(down, 4))];
         let with = |other: Event| [&voice[..], &[other]].concat();
-        assert!(fill(&with(at(90.0, event(up, 4, 0))), WHOLE));
-        assert!(!fill(&with(at(50.0, event(up, 4, 0))), WHOLE));
-        assert!(!fill(&with(at(90.0, event(up, 8, 0))), WHOLE));
+        assert!(fill(&with(at(90.0, shared(up, 4))), WHOLE));
+        assert!(!fill(&with(at(50.0, shared(up, 4))), WHOLE));
+        assert!(!fill(&with(at(90.0, shared(up, 8))), WHOLE));
+        // Another note above it is one more voice, which has to be complete.
+        assert!(!fill(&with(at(90.0, event(up, 4, 0))), WHOLE));
     }
 
     /// Beamed notes with the stem down.
