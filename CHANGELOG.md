@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.4
+
+- **Notes:** small notes that stand between the stems of two voices, or right above the head of the main voice, and a head on a pale
+  ledger line if there is another one on the next line further out. Several clear heads are no longer replaced by one small head.
+- **Values:** the dots of small chords, of small notes far from the staff and of small rests. In the middle of a beamed group of the
+  other voice, a note with a flag of its own keeps its value.
+- **Rests:** small eighth rests above or below the staff are found at any height.
+- **Trills:** also if a slur begins right beside the letters. A quarter rest above the staff is no longer taken for one.
+
 ## 0.8.3
 
 - **Notes:** where two voices meet side by side on one straight stroke, the black note is also found if the half note is the clearer one.
