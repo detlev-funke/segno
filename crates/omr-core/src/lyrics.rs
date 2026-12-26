@@ -136,6 +136,8 @@ impl Strip {
 
     /// Collects connected ink that can be letters, and erases everything else.
     fn find_pieces(&mut self, s: f32, taken: &[[f32; 4]], highest: f32) {
+        // Hyphens and dashes, unlike the lines behind words
+        let longest = 0.4 * highest;
         let (w, h) = (self.width, self.height);
         let mut hidden = vec![false; w * h];
         for &[x0, y0, x1, y1] in taken {
@@ -189,7 +191,7 @@ impl Strip {
                     // Letters can touch each other, but long thin strokes are something else.
                     let letter = height < highest
                         && (width < 6.0 || width < 14.0 && self.strokes(&area, &p, s) as f32 > 0.8 * width)
-                        && (width < 1.2 || height > 0.35)
+                        && (width < longest || height > 0.35)
                         && area.len() as f32 > 0.01 * s * s;
                     if letter && covered < 0.3 {
                         area.iter().for_each(|&i| self.owner[i] = p.id);

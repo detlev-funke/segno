@@ -53,7 +53,7 @@ pub struct Harmony {
 
 /// The endings with their meaning in MusicXML and their price, the usual ones first.
 #[rustfmt::skip]
-const ENDINGS: [(&str, &str, &[Degree], f32); 64] = [
+const ENDINGS: [(&str, &str, &[Degree], f32); 66] = [
     ("", "major", &[], 0.0),
     ("m", "minor", &[], 0.0),
     ("7", "dominant", &[], 0.0),
@@ -103,6 +103,8 @@ const ENDINGS: [(&str, &str, &[Degree], f32); 64] = [
     ("5", "power", &[], 1.0),
     ("4", "suspended-fourth", &[], 1.0),
     ("2", "suspended-second", &[], 1.0),
+    ("4–3", "suspended-fourth", &[], 0.5),
+    ("9–8", "major", &[("add", 9, 0)], 0.5),
     ("sus", "suspended-fourth", &[], 2.0),
     ("11", "dominant-11th", &[], 1.0),
     ("m11", "minor-11th", &[], 1.0),
@@ -143,6 +145,7 @@ pub fn typed_chord(typed: &str) -> String {
             '#' => out.push('♯'),
             'b' if !is_note => out.push('♭'),
             ' ' => {}
+            '-' if out.ends_with(|c: char| c.is_ascii_digit()) => out.push('–'),
             c => out.push(c),
         }
     }
@@ -240,6 +243,9 @@ const SIGNS: [(f32, f32); 8] = [
 /// The same for the ring of diminished chords.
 const RINGS: [(f32, f32); 4] = [(0.36, 0.64), (0.45, 0.58), (0.58, 0.42), (0.52, 0.3)];
 
+/// Height of the dash between raised digits
+const DASHES: [(f32, f32); 3] = [(1.0, 0.65), (1.0, 0.8), (1.0, 0.95)];
+
 /// So many columns can belong to two letters, for example to a D and an m.
 const OVERLAP: usize = 10;
 
@@ -299,7 +305,7 @@ struct State {
 fn price(char: char) -> f32 {
     match char {
         '#' => TYPEWRITER,
-        '♯' | '♭' => SIGN,
+        '♯' | '♭' | '–' => SIGN,
         _ => PRICE,
     }
 }
@@ -320,6 +326,14 @@ fn ring(capital: f32) -> Letter {
     };
     let big = Letter::new('°', SIZE as i32, SIZE, (0..SIZE * SIZE).map(pixel).collect());
     big.resized(capital / SIZE as f32, 0.0)
+}
+
+/// Dash as in "4–3", on the baseline
+fn dash(capital: f32) -> Letter {
+    const SIZE: (usize, usize) = (60, 9);
+    const WIDTH: f32 = 0.6;
+    let big = Letter::new('–', SIZE.1 as i32, SIZE.0, vec![1.0; SIZE.0 * SIZE.1]);
+    big.resized(WIDTH * capital / SIZE.0 as f32, 0.0)
 }
 
 /// Font with thin lines, see [`chord_fonts`].
@@ -350,18 +364,20 @@ impl Alphabet {
         let flat = sign('♭', &FLAT.1, capital);
         // It is wider in text fonts than in music fonts.
         plain.extend([1.0, 1.3].map(|width| flat.stretched(width)));
-        plain.retain(|l| l.char != '°');
+        plain.retain(|l| !"°–".contains(l.char));
         // Bold letters can have thin parentheses.
         let thin = fonts[THIN_FONT]
             .iter()
             .filter(|l| print.font != THIN_FONT && "()".contains(l.char));
         plain.extend(thin.cloned());
         plain.push(ring(capital));
+        plain.push(dash(capital));
         let mut shapes = Vec::new();
         for l in &plain {
             let styles = match l.char {
                 '♯' | '♭' | '#' => &SIGNS[..],
                 '°' => &RINGS[..],
+                '–' => &DASHES[..],
                 'A'..='H' | '/' => &STYLES[..ON_BASELINE],
                 _ => &STYLES[..],
             };
@@ -644,6 +660,8 @@ impl Group {
 fn groups(strips: &[Strip], height: Option<f32>) -> Vec<Group> {
     /// Largest gap within a symbol, compared with the height of its letters.
     const GAP: f32 = 0.42;
+    /// The same beside a dash
+    const DASH_GAP: f32 = 0.6;
     let mut out = Vec::new();
     for (strip, own) in strips.iter().enumerate() {
         let mut pieces = own.pieces.clone();
@@ -653,7 +671,10 @@ fn groups(strips: &[Strip], height: Option<f32>) -> Vec<Group> {
             let near = |g: &Group| {
                 let high = height.unwrap_or(g.pieces.iter().map(Piece::height).fold(0.0, f32::max));
                 let both = g.y1.min(p.y1) as f32 - g.y0.max(p.y0) as f32;
-                p.x0 as f32 - (g.x1 as f32) < GAP * high && both > 0.35 * p.height().min((g.y1 - g.y0) as f32)
+                let dash = |p: &Piece| p.height() < 0.25 * high && p.width() > (2.5 * p.height()).max(0.3 * high);
+                let dashed = dash(&p) || g.pieces.last().is_some_and(dash);
+                let gap = if dashed { DASH_GAP } else { GAP };
+                p.x0 as f32 - (g.x1 as f32) < gap * high && both > 0.35 * p.height().min((g.y1 - g.y0) as f32)
             };
             match open.iter_mut().rfind(|g| near(g)) {
                 Some(g) => {
@@ -768,7 +789,7 @@ fn read(line: &Line, alphabet: &mut Alphabet) -> Option<(f32, Vec<Hit>)> {
         before: Option<usize>,
     }
     let grammar = std::mem::take(&mut alphabet.grammar);
-    let signs: Vec<bool> = alphabet.shapes.iter().map(|s| "♯♭".contains(s.char)).collect();
+    let signs: Vec<bool> = alphabet.shapes.iter().map(|s| "♯♭–".contains(s.char)).collect();
     let is_sign = |i: usize| signs[i];
     let thin: Vec<bool> = alphabet.shapes.iter().map(|s| "/()♯♭".contains(s.char)).collect();
     // Ink to the left of each column
@@ -1318,13 +1339,13 @@ fn has_bowls(glyph: &Letter) -> Option<bool> {
     /// Parts of the height, from the top
     const BANDS: [std::ops::Range<f32>; 2] = [0.2..0.4, 0.6..0.8];
     /// The faintest row compared to the stroke on the left side
-    const MAX_OPEN: f32 = 0.5;
+    const MAX_OPEN: f32 = 0.55;
     const MIN_CLOSED: f32 = 0.6;
     let mut faintest = f32::MAX;
     for band in BANDS {
         let sides = sides(glyph, band)?;
         let left = sides.iter().map(|s| s[0]).sum::<f32>() / sides.len().max(1) as f32;
-        let right = sides.iter().map(|s| s[1]).fold(f32::MAX, f32::min);
+        let right = sides.iter().map(|s| s[3]).fold(f32::MAX, f32::min);
         faintest = faintest.min(right / left.max(0.01));
     }
     if faintest <= MAX_OPEN {
@@ -1348,8 +1369,8 @@ fn has_foot(glyph: &Letter) -> Option<bool> {
     }
 }
 
-/// The darkest places on the left, on the right side, and in the middle of the right side of a letter in each row of this part of its height
-fn sides(glyph: &Letter, band: std::ops::Range<f32>) -> Option<Vec<[f32; 3]>> {
+/// The darkest places on the left, on the right side, in the middle of the right side, and far on the right of a letter in each row of this part of its height
+fn sides(glyph: &Letter, band: std::ops::Range<f32>) -> Option<Vec<[f32; 4]>> {
     const INK: f32 = 0.25;
     /// Anything wider has a slash or a sign at its side. In heights of the letter
     const MAX_WIDTH: f32 = 1.08;
@@ -1368,8 +1389,15 @@ fn sides(glyph: &Letter, band: std::ops::Range<f32>) -> Option<Vec<[f32; 3]>> {
     };
     let rows = y0 + (band.start * h).round() as usize..y0 + (band.end * h).round() as usize;
     Some(
-        rows.map(|y| [darkest(y, 0.0, 0.5), darkest(y, 0.55, 1.0), darkest(y, 0.7, 0.85)])
-            .collect(),
+        rows.map(|y| {
+            [
+                darkest(y, 0.0, 0.5),
+                darkest(y, 0.55, 1.0),
+                darkest(y, 0.7, 0.85),
+                darkest(y, 0.7, 1.0),
+            ]
+        })
+        .collect(),
     )
 }
 
@@ -1617,6 +1645,15 @@ mod tests {
             "",
         ];
         assert_eq!(typed.map(typed_chord), text);
+    }
+
+    /// A fourth that is resolved is written with a dash.
+    #[test]
+    fn suspensions() {
+        assert_eq!(typed_chord("E4-3"), "E4–3");
+        assert_eq!(meaning("E4–3", false), (('E', 0), "suspended-fourth", None));
+        assert_eq!(harmony("D9–8", false).unwrap().degrees, [("add", 9, 0)]);
+        assert_eq!(typed_chord("F-7"), "F-7", "no digit before it");
     }
 
     #[test]
