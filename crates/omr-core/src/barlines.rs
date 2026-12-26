@@ -6,7 +6,7 @@
 use crate::breaths::commas;
 use crate::components::Component;
 use crate::heads::Template;
-use crate::symbols::{CleanStaff, Span, spans};
+use crate::symbols::{CleanStaff, Span, of_same_size, spans};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,13 +39,21 @@ pub fn detect_barlines(staves: &[CleanStaff]) -> Vec<Barline> {
     let finders: Vec<Finder> = staves.iter().enumerate().map(|(i, s)| Finder::new(s, i)).collect();
     let mut bars: Vec<Barline> = finders.iter().flat_map(Finder::find).collect();
     let widths: Vec<f32> = bars.iter().map(|b| finders[b.staff].line_width(b)).collect();
-    thick_singles(&mut bars, &widths);
+    // The lines of small staves are thicker compared with their spacing.
+    for group in of_same_size(staves) {
+        let (own, widths): (Vec<&mut Barline>, Vec<f32>) = bars
+            .iter_mut()
+            .zip(&widths)
+            .filter(|(b, _)| group.contains(&b.staff))
+            .unzip();
+        thick_singles(own, &widths);
+    }
     bars
 }
 
-/// The thick line of a final barline without its thin one is much thicker than the single barlines of the page. Otherwise,
+/// The thick line of a final barline without its thin one is much thicker than the single barlines of these staves. Otherwise,
 /// it is a single one with a little more ink. `widths` in staff spacings
-fn thick_singles(bars: &mut [Barline], widths: &[f32]) {
+fn thick_singles(bars: Vec<&mut Barline>, widths: &[f32]) {
     const MIN_RATIO: f32 = 1.5;
     const MIN_SINGLES: usize = 4;
     /// Together with the thin line, it is wider.
@@ -60,7 +68,7 @@ fn thick_singles(bars: &mut [Barline], widths: &[f32]) {
     }
     singles.sort_unstable_by(f32::total_cmp);
     let usual = singles[singles.len() / 2];
-    for (b, &w) in bars.iter_mut().zip(widths) {
+    for (b, &w) in bars.into_iter().zip(widths) {
         if b.kind == BarlineKind::Final && w > 0.0 && w < ALONE.min(MIN_RATIO * usual) {
             b.kind = BarlineKind::Single;
         }
@@ -600,7 +608,7 @@ mod tests {
                 u1: 0.0,
             };
             let mut bars = [[bar(BarlineKind::Single); 4].as_slice(), &[bar(BarlineKind::Final)]].concat();
-            thick_singles(&mut bars, &[usual, usual, usual, usual, width]);
+            thick_singles(bars.iter_mut().collect(), &[usual, usual, usual, usual, width]);
             bars[4].kind
         };
         assert_eq!(kind(0.3, 0.22), BarlineKind::Single);

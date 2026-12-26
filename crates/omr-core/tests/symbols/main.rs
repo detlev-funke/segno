@@ -602,6 +602,8 @@ struct Limits {
     accidentals: usize,
     /// Notes without their arpeggio, the page has 99 with one.
     arpeggios: usize,
+    /// Missing, spurious and misclassified barlines.
+    barlines: usize,
 }
 
 fn limits(label: &str) -> Limits {
@@ -612,10 +614,13 @@ fn limits(label: &str) -> Limits {
         score: if label.ends_with("/clean") { 0.01 } else { 0.08 },
         accidentals: 4,
         arpeggios: 0,
+        barlines: 0,
     };
     match label {
         // Double flags merge with the stem in the noisy scan.
         "rhythm/scan" => Limits { recall: 0.97, ..usual },
+        // Still wrong: one barline through all three staves is taken for a final one in the noisy scan.
+        "sonata/scan" => Limits { barlines: 3, ..usual },
         // Still missing: a dashed slur with only two dashes in one of its lines, and ties that run along a staff line.
         _ if label.starts_with("ornaments/") => Limits {
             curves: 0.11,
@@ -643,7 +648,7 @@ fn check(name: &str) {
             || r.values() < limits.values
             || r.accidental_errors > limits.accidentals
             || r.rest_errors > 0
-            || r.barline_errors > 0
+            || r.barline_errors > limits.barlines
             || r.dynamics_errors > 0
             || r.hairpin_errors > 0
             || r.arpeggio_errors.0 > limits.arpeggios
@@ -745,6 +750,12 @@ fn rhythm() {
 #[test]
 fn trio() {
     check("trio");
+}
+
+/// The staff of the violin is much smaller than those of the piano.
+#[test]
+fn sonata() {
+    check("sonata");
 }
 
 #[test]

@@ -22,6 +22,8 @@ pub struct CleanStaff {
     pub cover: Cover,
     /// Like `cover`, with small holes filled, but without [`Cover::total`] and [`Cover::mean_in`].
     pub cover_solid: Cover,
+    /// How much closer to the staff than usual its ledger lines are, compared with the staff spacing.
+    pub ledger_offset: f32,
     /// Apparent thickness of the staff lines at a coverage of 0.3 and 0.45. Blur widens stems and barlines just as much.
     pub line_widths: [f32; 2],
     /// Size of the noteheads compared with the usual one, the same on the whole page.
@@ -264,11 +266,34 @@ pub fn spans(reach: i32, contains: impl Fn(f32, f32) -> bool) -> Vec<Span> {
 pub fn clean_staves(level: &GrayImage, staves: &[Staff]) -> Vec<CleanStaff> {
     let verticals = Verticals::estimate(&BinaryImage::from_level(level), staves);
     let mut views: Vec<CleanStaff> = staves.iter().map(|s| CleanStaff::new(level, s, &verticals)).collect();
-    let (size, written) = head_size(&views);
+    for group in of_same_size(&views) {
+        for (&i, offset) in group.iter().zip(ledgers(group.iter().map(|&i| &views[i]))) {
+            if offset > 0.0 {
+                views[i].move_ledgers(offset);
+            }
+        }
+    }
+    let (head_size, written) = head_size(&views);
+    for view in &mut views {
+        view.head_size = head_size;
+        view.written = written;
+    }
     views
-        .iter_mut()
-        .for_each(|v| (v.head_size, v.written) = (size, written));
-    views
+}
+
+/// The staves in groups of about the same size, in most cases a single one.
+pub(crate) fn of_same_size(views: &[CleanStaff]) -> Vec<Vec<usize>> {
+    const DIFFERENT: f32 = 1.25;
+    let size = |i: usize| views[i].staff.spacing_at(views[i].staff.x0);
+    let mut order: Vec<usize> = (0..views.len()).collect();
+    order.sort_by(|&a, &b| size(a).total_cmp(&size(b)));
+    let groups = order.chunk_by(|&a, &b| size(b) < DIFFERENT * size(a));
+    let sorted = groups.map(|g| {
+        let mut group = g.to_vec();
+        group.sort_unstable();
+        group
+    });
+    sorted.collect()
 }
 
 impl CleanStaff {
@@ -294,11 +319,15 @@ impl CleanStaff {
             margin_y: 8.0,
             ..DewarpOptions::default()
         };
-        Self {
+        let mut out = Self {
             head_size: self.head_size,
             written: self.written,
             ..Self::with_options(level, &self.staff, &self.geometry.verticals, &options)
+        };
+        if self.ledger_offset > 0.0 {
+            out.move_ledgers(self.ledger_offset);
         }
+        out
     }
 
     fn with_options(level: &GrayImage, staff: &Staff, verticals: &Verticals, options: &DewarpOptions) -> Self {
@@ -317,14 +346,7 @@ impl CleanStaff {
         let filled = BinaryImage::from_fn(w, h, |x, y| a.get(x, y) || (b.get(x, y) && !closed.get(x, y)));
         let solid = remove_lines(&filled, std::array::from_fn(|k| geometry.line_y(k)), thickness, spacing);
         let ink = BinaryImage::from_fn(w, h, |x, y| solid.get(x, y) && raw.get(x, y));
-        // Outside the staff too: there can be ledger lines.
-        let half = thickness / 2.0 + 0.06 * spacing;
-        let known: Vec<bool> = (0..h)
-            .map(|y| {
-                let t = (y as f32 + 0.5 - geometry.line_y(0)) / spacing;
-                (t - t.round()).abs() * spacing > half
-            })
-            .collect();
+        let known = known_rows(staff, &geometry, 0.0);
         let cover = Cover::new(w, h, known.clone(), |x, y| gray[y * w + x]);
         let cover_solid = Cover::without_area(w, h, known, |x, y| {
             if filled.get(x, y) && !raw.get(x, y) {
@@ -342,6 +364,7 @@ impl CleanStaff {
             spacing,
             cover,
             cover_solid,
+            ledger_offset: 0.0,
             head_size: 1.0,
             written: false,
             components: Components::default(),
@@ -351,8 +374,124 @@ impl CleanStaff {
 
     /// Height of a step (half staff spacings above the middle line) in the normalized image.
     pub fn step_y(&self, step: i32) -> f32 {
-        self.geometry.line_y(LINES / 2) - step as f32 * self.spacing / 2.0
+        let outside = (step.abs() - LINES as i32 + 1).max(0) as f32 / 2.0;
+        let closer = step.signum() as f32 * moved_by(self.ledger_offset, outside);
+        self.geometry.line_y(LINES / 2) - (step as f32 / 2.0 - closer) * self.spacing
     }
+
+    fn move_ledgers(&mut self, offset: f32) {
+        self.ledger_offset = offset;
+        let known = known_rows(&self.staff, &self.geometry, offset);
+        let (w, h) = (self.cover.width, self.cover.height);
+        self.cover = Cover::new(w, h, known.clone(), |x, y| self.cover.at(x, y));
+        self.cover_solid = Cover::without_area(w, h, known, |x, y| self.cover_solid.at(x, y));
+    }
+}
+
+/// Rows between the lines. Outside the staff too: there can be ledger lines.
+fn known_rows(staff: &Staff, geometry: &StaffImage, ledger_offset: f32) -> Vec<bool> {
+    let spacing = geometry.spacing;
+    let thickness = staff.thickness * spacing / staff.spacing_at((staff.x0 + staff.x1) / 2.0);
+    let half = thickness / 2.0 + 0.06 * spacing;
+    let last = LINES as f32 - 1.0;
+    let known = |y: usize| {
+        let t = (y as f32 + 0.5 - geometry.line_y(0)) / spacing;
+        let outside = (-t).max(t - last);
+        if ledger_offset == 0.0 || outside * spacing <= half {
+            return (t - t.round()).abs() * spacing > half;
+        }
+        let next = outside.ceil();
+        let mut lines = [next, next + 1.0].into_iter().map(|n| n - moved_by(ledger_offset, n));
+        lines.all(|line| (outside - line).abs() * spacing > half)
+    };
+    (0..geometry.image.height() as usize).map(known).collect()
+}
+
+/// How much closer something is that should be so many staff spacings away from the staff. Only the first two ledger lines
+/// have the whole offset.
+fn moved_by(ledger_offset: f32, outside: f32) -> f32 {
+    ledger_offset * outside.min(1.0) * (1.0 - (outside - 2.0).clamp(0.0, 1.0) / 2.0)
+}
+
+/// In some prints, the ledger lines are closer to the staff than its lines are to each other. How much in each of these staves,
+/// or 0 if they are where they should be, or if there are only a few.
+fn ledgers<'a>(views: impl Iterator<Item = &'a CleanStaff>) -> Vec<f32> {
+    /// Less does no harm.
+    const MIN_OFFSET: f32 = 0.15;
+    const MIN_LINES: usize = 6;
+    /// Enough to use the offset of a single staff instead
+    const MIN_OWN: usize = 2;
+    const SAME: f32 = 0.08;
+    /// Ends of slurs look like ledger lines, too, but are at any height.
+    const MIN_SHARE: f32 = 0.45;
+    // How many have about the same offset, and which one
+    let usual = |all: &[f32]| {
+        let same = |offset: f32| all.iter().filter(move |&&o| (o - offset).abs() <= SAME);
+        let count = |&&o: &&f32| same(o).count();
+        let most = all.iter().max_by_key(count);
+        most.map_or((0, 0.0), |o| (count(&o), same(*o).sum::<f32>() / count(&o) as f32))
+    };
+    let own: Vec<Vec<f32>> = views.map(ledger_offsets).collect();
+    let all = own.concat();
+    let (count, offset) = usual(&all);
+    if count < MIN_LINES || (count as f32) < MIN_SHARE * all.len() as f32 || offset < MIN_OFFSET {
+        return vec![0.0; own.len()];
+    }
+    let of_staff = |own: &Vec<f32>| {
+        let near: Vec<f32> = own.iter().copied().filter(|&o| o > 0.0).collect();
+        let (count, own) = usual(&near);
+        let offset = if count >= MIN_OWN { own } else { offset };
+        if offset >= MIN_OFFSET { offset } else { 0.0 }
+    };
+    own.iter().map(of_staff).collect()
+}
+
+/// Offset of each first ledger line of a staff: short, thin, and with nothing above and below its ends.
+fn ledger_offsets(view: &CleanStaff) -> Vec<f32> {
+    const LENGTH: Range<f32> = 1.6..3.0;
+    const MIN_INK: f32 = 0.4;
+    /// A flag or a slur can be close to one end.
+    const MAX_BESIDE: f32 = 1.3;
+    /// Above and below
+    const BESIDE: f32 = 0.22;
+    const REACH: f32 = 0.4;
+    let (s, cover) = (view.spacing, &view.cover);
+    let (w, h) = (cover.width as i32, cover.height as i32);
+    let dark = |x: i32, y: i32| (0..h).contains(&y) && cover.at(x as usize, y as usize) >= MIN_INK;
+    let mut out = Vec::new();
+    for (line, away) in [(0, -1.0), (LINES - 1, 1.0)] {
+        let usual = view.geometry.line_y(line) + away * s;
+        let mut runs: Vec<(f32, i32, i32, i32)> = Vec::new();
+        for d in -(REACH * s) as i32..=(REACH * s) as i32 {
+            let y = (usual - away * d as f32).round() as i32;
+            let columns: Vec<i32> = (0..w).filter(|&x| dark(x, y)).collect();
+            for run in columns.chunk_by(|a, b| b - a <= 2) {
+                let (x0, x1) = (run[0], run[run.len() - 1] + 1);
+                if !LENGTH.contains(&((x1 - x0) as f32 / s)) {
+                    continue;
+                }
+                let end = (0.2 * s) as i32;
+                let ink = |x: i32, side: f32| {
+                    let y = y + (side * BESIDE * s).round() as i32;
+                    (x..x + end).filter(|&x| dark(x, y)).count() as f32 / end as f32
+                };
+                let beside: f32 = [x0, x1 - end].iter().map(|&x| ink(x, -1.0) + ink(x, 1.0)).sum();
+                if beside <= MAX_BESIDE {
+                    runs.push((beside, x0, x1, d));
+                }
+            }
+        }
+        // Heads that touch each other are as wide, but round. All rows of a line are equally good.
+        runs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        while let Some(&(beside, x0, x1, _)) = runs.first() {
+            let (own, others) = runs.iter().partition(|r| r.1 < x1 && r.2 > x0);
+            let own: Vec<(f32, i32, i32, i32)> = own;
+            let rows: Vec<f32> = own.iter().filter(|r| r.0 <= beside).map(|r| r.3 as f32 / s).collect();
+            out.push(rows.iter().sum::<f32>() / rows.len() as f32);
+            runs = others;
+        }
+    }
+    out
 }
 
 /// Gray value of solid areas such as filled heads and beams in each section. Some scans show them paler than lines.
@@ -599,6 +738,7 @@ fn fill_holes(img: &BinaryImage, spacing: f32) -> BinaryImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drawing::{Drawing, SPACING};
 
     #[test]
     fn line_removal_keeps_crossing_symbols() {
@@ -607,6 +747,45 @@ mod tests {
         let out = remove_lines(&img, [21.0, 100.0, 100.0, 100.0, 100.0], 2.0, 20.0);
         assert!((0..40).all(|y| out.get(10, y)));
         assert!((0..30).filter(|&x| x != 10).all(|x| !out.get(x, 20)));
+    }
+
+    #[test]
+    fn staves_are_compared_with_those_of_their_size() {
+        let page = Drawing::staff();
+        let views = [page.views(), page.small_views(), page.views()].concat();
+        assert_eq!(of_same_size(&views), [vec![1], vec![0, 2]]);
+        assert_eq!(of_same_size(&views[..1]), [[0]]);
+    }
+
+    #[test]
+    fn ledger_lines_close_to_the_staff() {
+        let view = |closer: f32| {
+            let mut page = Drawing::staff();
+            for (k, step) in [6, 6, 8, 8, 6, 8, 6, 8].into_iter().enumerate() {
+                let (x, down) = (300.0 + 100.0 * k as f32, closer * SPACING);
+                page.blot(x, page.y(step) + down);
+                for line in (6..=step).step_by(2) {
+                    let y = page.y(line) + down;
+                    page.line((x - 1.1 * SPACING, y), (x + 1.1 * SPACING, y), 2.0);
+                }
+            }
+            page.views().remove(0)
+        };
+        let usual = view(0.0);
+        assert_eq!(usual.ledger_offset, 0.0);
+        let close = view(0.25);
+        assert!((close.ledger_offset - 0.25).abs() < 0.06, "{}", close.ledger_offset);
+        let moved = |step: i32| (close.step_y(step) - usual.step_y(step)) / SPACING;
+        assert_eq!([moved(4), moved(-4)], [0.0, 0.0]);
+        assert!(
+            [6, 8]
+                .iter()
+                .all(|&step| (moved(step) - close.ledger_offset).abs() < 0.01)
+        );
+        assert!((moved(-6) + close.ledger_offset).abs() < 0.01);
+        // The staff lines and the ledger lines are not known, but the rows between them are.
+        let known = |step: i32| close.cover.known(close.step_y(step) as usize);
+        assert!([4, 6, 8].iter().all(|&step| !known(step)) && known(7));
     }
 
     #[test]

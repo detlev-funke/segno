@@ -10,7 +10,7 @@ use crate::glyphs;
 use crate::samples::Sample;
 use crate::shapes::{Match, Shapes, Symbol, find};
 use crate::symbols::CleanStaff;
-use crate::systems::System;
+use crate::systems::{System, continued};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,6 +285,30 @@ fn clef_of_others(staff: usize, systems: &[System], found: &[Option<Clef>]) -> O
     best.map(|b| b.1)
 }
 
+/// What follows the clefs is printed in line in all staves of a system. In a small staff, it is therefore as far away as
+/// the larger clefs of the other staves take: moves the end of its clef there.
+fn aligned(clefs: &[Clef], staves: &[CleanStaff], systems: &[System]) -> Vec<Clef> {
+    const MIN_RATIO: f32 = 1.25;
+    /// Between a clef and the next sign, in staff spacings
+    const GAP: f32 = 0.7;
+    let size = |i: usize| staves[i].staff.spacing_at(staves[i].staff.x0);
+    let end = |i: usize| {
+        let own = systems.iter().find(|s| s.staves.contains(&i))?.staves.clone();
+        let large = own.max_by(|&a, &b| size(a).total_cmp(&size(b)))?;
+        let ratio = size(large) / size(i);
+        let g = &staves[large].geometry;
+        let (x, y) = g.to_page(clefs[large].end, staves[large].step_y(0));
+        let (x, _) = continued(staves, large, (x, y), i);
+        let u = staves[i].geometry.from_page(x, staves[i].staff.center_y(x)).0;
+        (ratio > MIN_RATIO).then_some(u + GAP * (ratio - 1.0) * staves[i].spacing)
+    };
+    let moved = |(i, c): (usize, &Clef)| Clef {
+        end: end(i).map_or(c.end, |u| u.max(c.end)),
+        ..*c
+    };
+    clefs.iter().enumerate().map(moved).collect()
+}
+
 /// Key signature of each system as the number of sharps, negative for flats. The signs that belong to it are
 /// moved from `signs` to the second list. `fixed`: keys that are already known.
 pub fn detect_keys(
@@ -294,6 +318,7 @@ pub fn detect_keys(
     signs: &mut Vec<Accidental>,
     fixed: &[Option<i32>],
 ) -> (Vec<i32>, Vec<Accidental>) {
+    let clefs = &aligned(clefs, staves, systems);
     let chains = |gap: f32| -> Vec<Vec<Accidental>> {
         let of = |i: usize| chain(&staves[i], &clefs[i], i, signs, gap);
         (0..staves.len()).map(of).collect()
@@ -694,6 +719,7 @@ pub fn detect_meter(
     keys: &[Accidental],
     barlines: &[Barline],
 ) -> Option<Meter> {
+    let clefs = &aligned(clefs, staves, systems);
     let shapes = meter_shapes();
     // Index in the order of `meter` and score.
     let mut best: Option<(usize, f32)> = None;
