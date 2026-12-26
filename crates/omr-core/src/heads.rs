@@ -4203,10 +4203,19 @@ impl<'a> StaffFinder<'a> {
         // The black edges of touching heads look like a stem as well, but there is no paper between them.
         let free = |other: &Stem| {
             let from = other.x + if left { 0.2 } else { -0.45 } * s;
-            [-0.7, 0.7].iter().any(|dy| {
+            let paper = |dy: f32| {
                 let (x, y) = (floor(from), floor(y + dy * s));
                 self.staff.cover.total(x..x + (0.25 * s) as i32, y - 1..y + 2) < 0.3 * 0.75 * s
-            })
+            };
+            // Where two hollow heads touch, the ink goes from stem to stem, between their holes.
+            let hole = |dy: f32| {
+                let (y, r) = (y + dy * s, 0.15 * s);
+                self.staff
+                    .cover
+                    .mean_in((x - r) as i32..(x + r) as i32, (y - r) as i32..(y + r) as i32)
+                    < 0.5
+            };
+            (paper(0.0) || !hole(-0.5) || !hole(0.5)) && (paper(-0.7) || paper(0.7))
         };
         self.pairs.get().is_some_and(|pairs| {
             pairs.iter().any(|[down, up]| {
@@ -4405,7 +4414,7 @@ impl<'a> StaffFinder<'a> {
                     far = 0.0;
                     corners *= 0.5;
                 }
-                if t.size < 1.0 && far > 0.0 && self.beside_stem(x, y, far_left) {
+                if t.size < 1.0 && far > 0.0 && cores[i] >= 0.9 && self.beside_stem(x, y, far_left) {
                     far = 0.0;
                     corners *= 0.5;
                 }
@@ -7332,6 +7341,31 @@ mod tests {
         let beside = |step: i32| [true, false].map(|left| finder.beside_stem(x, y(step), left));
         assert_eq!(beside(0), [true, false]);
         assert_eq!(beside(-2), [false, true]);
+    }
+
+    #[test]
+    fn nothing_small_between_two_hollow_heads() {
+        let known = Known::default();
+        for hollow in [false, true] {
+            let mut page = Drawing::staff();
+            // Their edges meet between the lines, and one head can be black.
+            let (y, half) = (page.y(-1), 0.55 * SPACING);
+            page.line((700.0 - half, y), (700.0 + half, y), 4.0);
+            if !hollow {
+                page.head(700.0, -2, CUE_SIZE);
+            }
+            let views = page.views();
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let ((x, _), s) = (views[0].geometry.from_page(700.0, page.y(-1)), views[0].spacing);
+            let stem = |side: f32, top: i32, bottom: i32| Stem {
+                x: x + side * 0.55 * s,
+                top: views[0].step_y(top),
+                bottom: views[0].step_y(bottom),
+            };
+            let _ = finder.pairs.set(vec![[stem(-1.0, 1, -8), stem(1.0, 6, -3)]]);
+            let beside = [true, false].map(|left| finder.beside_stem(x, views[0].step_y(-1), left));
+            assert_eq!(beside, [!hollow; 2]);
+        }
     }
 
     #[test]

@@ -158,10 +158,11 @@ pub(crate) fn detect_trills(views: &[CleanStaff], heads: &[NoteHead]) -> Vec<Art
             if score < MIN_SCORE || is_word(view, edges, score >= CLEAR) || is_narrow(view, edges) {
                 continue;
             }
-            // A quarter rest above the staff is much higher than wide.
+            // A quarter rest above the staff is much higher than wide, and goes on above or below the letters.
             let rest = |c: &Component| {
                 let within = c.left >= edges[0] - 0.4 * s && c.right <= edges[2] + 0.4 * s;
-                within && c.top < edges[3] && c.bottom > edges[1] && c.height() >= HIGH * s
+                let common = c.bottom.min(edges[3]) - c.top.max(edges[1]);
+                within && common >= 0.8 * (edges[3] - edges[1]) && c.height() >= HIGH * s
             };
             if parts.get_or_insert_with(|| all_components(view)).iter().any(rest) {
                 continue;
@@ -205,7 +206,8 @@ fn is_word(view: &CleanStaff, [left, top, right, bottom]: [f32; 4], clear: bool)
     let middle = (top + bottom) / 2.0;
     let ink = |from: f32, to: f32, end: f32| view.cover.mean_in(from as i32..to as i32, top as i32..end as i32);
     ink(left - 0.9 * s, left - 0.15 * s, middle) > MIN_INK
-        || ink(right + 0.15 * s, right + 0.9 * s, if clear { middle } else { bottom }) > MIN_INK
+        || ink(right + 0.15 * s, right + 0.9 * s, bottom) > MIN_INK
+            && !(clear && ink(right + 0.15 * s, right + 0.9 * s, middle) <= MIN_INK)
 }
 
 /// Is there white at one side of the box? Something smaller can fill most of one letter.
@@ -291,19 +293,22 @@ mod tests {
     fn trill_beside_a_slur_and_a_rest_above_the_staff() {
         let mut page = Drawing::staff();
         let y = page.y(4) - 1.7 * SPACING;
-        for x in [300.0, 700.0] {
+        for x in [300.0, 500.0, 700.0] {
             page.head(x, 1, 1.0);
             page.stem(x, 1, 1.0, page.y(-6));
             page.letter(&glyphs::TRILL, (x, y));
         }
-        // A slur begins beside the lower half of the first one, and the other one is as high as a quarter rest.
+        // A slur begins beside the lower half of the first one and beside the upper half of the second one. The last one is
+        // as high as a quarter rest.
         page.line((322.0, y + 9.0), (360.0, y + 4.0), 5.0);
+        page.line((514.0, y - 2.0), (560.0, y - 8.0), 3.0);
         page.line((700.0, y), (700.0, y - 2.1 * SPACING), 4.0);
         let views = page.views();
         let heads = heads_of(&views);
         let found = detect_trills(&views, &heads);
         let places: Vec<f32> = found.iter().map(|a| heads[a.head.unwrap()].x).collect();
-        assert!(places.len() == 1 && (places[0] - 300.0).abs() < 5.0, "{places:?}");
+        let near = |i: usize, x: f32| (places[i] - x).abs() < 5.0;
+        assert!(places.len() == 2 && near(0, 300.0) && near(1, 500.0), "{places:?}");
     }
 
     #[test]

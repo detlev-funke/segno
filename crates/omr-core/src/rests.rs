@@ -66,6 +66,20 @@ const MIN_SHAPE: f32 = 0.5;
 const MIN_DOUBTFUL: f32 = 0.3;
 const MIN_COARSE_SHAPE: f32 = 0.4;
 
+/// Is there paper around it, unlike around a part of a word or a flag?
+fn has_margin(staff: &CleanStaff, m: &Match) -> bool {
+    /// Share of ink in the frame
+    const MAX_AROUND: f32 = 0.07;
+    let within = |d: f32| {
+        let (w, y0, y1) = (m.half_width + d, m.y - m.above - d, m.y + m.below + d);
+        let columns = (m.x - w) as i32..(m.x + w) as i32;
+        let area = 2.0 * w * (y1 - y0);
+        (staff.cover.mean_in(columns, y0 as i32..y1 as i32) * area, area)
+    };
+    let (near, far) = (within(0.08 * staff.spacing), within(0.35 * staff.spacing));
+    (far.0 - near.0) / (far.1 - near.1) <= MAX_AROUND
+}
+
 /// Adds quarter, eighth and sixteenth rests that look like the best ones in staves of the same size. Every print has its own shapes.
 fn find_alike(
     staves: &[CleanStaff],
@@ -164,7 +178,9 @@ fn find_alike(
             let outside = outside.flat_map(|step| reduced.find(staff, step, from, MIN_NEAR_SMALL, &bars(i)));
             let outside = outside.filter_map(|m| match m.score {
                 MIN_DOUBTFUL_SMALL.. => Some(m),
-                _ if symbol == 3 => exact(&m).filter(|m| ink(staff, m) >= MIN_INK_SMALL * usual_ink),
+                _ if symbol == 3 => {
+                    exact(&m).filter(|m| ink(staff, m) >= MIN_INK_SMALL * usual_ink && has_margin(staff, m))
+                }
                 // Letters look too much like small quarter rests.
                 _ => None,
             });
@@ -894,6 +910,36 @@ mod tests {
         for low in [0.0, 0.1, 0.2, 0.25, 0.3, 0.4] {
             assert_eq!(found(low), [(8, true)], "{low}");
         }
+    }
+
+    #[test]
+    fn small_rests_have_a_margin() {
+        let margin = |lines: &[f32]| {
+            let mut page = Drawing::staff();
+            let (origin, rows) = glyphs::REST_EIGHTH;
+            page.symbol((origin, &rows), 700.0, -9, 0.7);
+            let y = page.y(-9);
+            for x in lines {
+                page.line((700.0 + x * SPACING, y - 12.0), (700.0 + x * SPACING, y + 12.0), 3.0);
+            }
+            let views = page.views();
+            let ((x, y), s) = (views[0].geometry.from_page(700.0, y), views[0].spacing);
+            let place = Match {
+                symbol: 3,
+                ink: 1.0,
+                small: true,
+                step: -9,
+                x,
+                y,
+                score: 1.0,
+                half_width: 0.35 * s,
+                above: 0.6 * s,
+                below: 0.8 * s,
+            };
+            has_margin(&views[0], &place)
+        };
+        assert!(margin(&[]) && margin(&[1.2]));
+        assert!(!margin(&[0.6]) && !margin(&[-0.6]));
     }
 
     #[test]
