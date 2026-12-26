@@ -615,6 +615,8 @@ pub(crate) fn complete_at_graces(staves: &[CleanStaff], signs: &mut Vec<Accident
     const MIN_SURE: f32 = 0.45;
     /// A small sharp loses its thin strokes in blurred scans, but nothing else looks like it there.
     const MIN_SHARP: f32 = 0.28;
+    /// Largest distance of a sign with another one between it and its head, in staff spacings
+    const MAX_FAR: f32 = 3.2;
     let is_small = |h: &NoteHead| h.size < 0.9 && h.stem.is_some() && !h.manual;
     if !heads.iter().any(is_small) {
         return;
@@ -664,6 +666,20 @@ pub(crate) fn complete_at_graces(staves: &[CleanStaff], signs: &mut Vec<Accident
                 a.score >= min
             });
             let found = found.or_else(|| is_small(h).then(|| tiny_sharp(staff, h.view, h.step)).flatten());
+            // The sign of another voice can stand between them.
+            let between = |a: &Accidental| {
+                let middle = (a.view[0] + a.view[2]) / 2.0;
+                let rows = a.view[1] - 0.5 * s..a.view[3] + 0.5 * s;
+                a.staff == i && (0.7 * s..2.2 * s).contains(&(x - middle)) && rows.contains(&h.view.1)
+            };
+            let found = found.or_else(|| {
+                let other = signs.iter().find(|a| is_small(h) && a.step != h.step && between(a))?;
+                let columns = (x - MAX_FAR * s) as i32..(other.view[0] - 0.2 * s) as i32;
+                let all = KINDS
+                    .iter()
+                    .filter_map(|&k| best_sign(staff, &small, k, h.step, MIN_SURE, columns.clone()));
+                all.max_by(|a, b| a.score.total_cmp(&b.score))
+            });
             if let Some(best) = found.filter(|b| !signs.iter().any(|a| near(a) && a.score >= b.score)) {
                 signs.retain(|a| !near(a));
                 signs.push(Accidental { staff: i, ..best });
@@ -827,6 +843,36 @@ mod tests {
         assert_eq!(found(&[], 0.95), None);
         assert_eq!(found(&[-0.32, 0.32], 3.0), None);
         assert_eq!(found(&[0.0], 0.95), None);
+    }
+
+    #[test]
+    fn sign_of_a_small_note_before_that_of_another_voice() {
+        use crate::drawing::SPACING;
+        use crate::heads::Known;
+        let found = |distance: f32| {
+            let mut page = Drawing::staff();
+            page.head(700.0, 1, 1.0);
+            page.stem(700.0, 1, 1.0, page.y(8));
+            page.head(700.0, -4, 0.75);
+            page.stem(700.0, -4, 0.75, page.y(-10));
+            let views = page.views();
+            let heads = crate::detect_heads(&views, &Known::default());
+            page.sign(AccidentalKind::Natural, 700.0 - 1.5 * SPACING, -1, 1.0);
+            page.sign(AccidentalKind::Sharp, 700.0 - distance * SPACING, -4, 0.75);
+            let views = page.views();
+            let mut signs = on_staff(&views[0], &Shapes::new(&symbols(false, MIN_SCORE)), 0, &[]);
+            signs.retain(|a| a.kind == AccidentalKind::Natural);
+            assert_eq!(signs.len(), 1);
+            complete_at_graces(&views, &mut signs, &heads);
+            signs
+                .iter()
+                .filter(|a| a.step == -4)
+                .map(|a| a.kind)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(found(2.6), [AccidentalKind::Sharp]);
+        // It belongs to something else.
+        assert!(found(4.5).is_empty());
     }
 
     #[test]

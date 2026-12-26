@@ -508,16 +508,22 @@ fn is_chord(sign: &Accidental, heads: &[NoteHead]) -> bool {
     const CLEARER: f32 = 0.3;
     /// The same for a single head
     const MIN_SINGLE: f32 = 0.9;
+    const CLEAR_SMALL: f32 = 0.95;
     const MAX_DOUBTFUL: f32 = 0.45;
     let min = MIN_SCORE.max(sign.score + CLEARER);
     let inside = |h: &&NoteHead| {
         let own = h.staff == sign.staff && sign.contains(h.x, h.y);
         own && h.kind[0].value == HeadKind::Filled && h.score >= min
     };
-    // The strokes of a sharp end inside it.
+    // The strokes of a sharp end inside it. The flag of a very clear small note makes it look larger than it is.
     let beyond = |h: &&NoteHead| {
         let end = h.stem_end.map_or(sign.y, |e| e.1);
-        end < sign.y - 1.2 * sign.above || end > sign.y + 1.2 * sign.below
+        let reach = if h.size < 1.0 && h.score >= CLEAR_SMALL {
+            0.9
+        } else {
+            1.2
+        };
+        end < sign.y - reach * sign.above || end > sign.y + reach * sign.below
     };
     let inside: Vec<&NoteHead> = heads.iter().filter(inside).filter(beyond).collect();
     let chord = |a: &NoteHead, b: &NoteHead| a.tip == b.tip && a.stem == b.stem && a.step > b.step + 1;
@@ -7064,6 +7070,23 @@ mod tests {
         assert_eq!(steps(0.4), (vec![-5, -3], 0));
         // A clear sign
         assert_eq!(steps(0.8), (vec![], 1));
+    }
+
+    #[test]
+    fn small_note_whose_flag_resembles_a_sharp() {
+        let mut page = two_voices();
+        page.head(700.0, 0, CUE_SIZE);
+        page.stem(700.0, 0, CUE_SIZE, page.y(-5) - 0.2 * SPACING);
+        let steps = |score: f32| {
+            let known = Known {
+                accidentals: vec![sharp((700.0, page.y(-2)), score)],
+                ..Known::default()
+            };
+            let heads = detect_heads(&page.views(), &known);
+            let steps: Vec<i32> = heads.iter().filter(|h| h.x > 650.0).map(|h| h.step).collect();
+            steps
+        };
+        assert_eq!((steps(0.32), steps(0.6)), (vec![0], vec![]));
     }
 
     /// The heads of an old print

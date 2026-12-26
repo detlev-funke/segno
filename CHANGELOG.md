@@ -4,6 +4,8 @@
 
 - **Notes:** the small heads of a second voice are also found if they are smaller than usual, or a little beside their place below
   the staff.
+- **Signs:** the small sharp or flat of a second voice is also found if the sign of the other voice stands between it and its note, and
+  a small note with a flag is no longer taken for a sharp.
 - **Dynamics:** a p is also read if a slur begins right behind it.
 - **Texts:** a name below "Music by" or beside "Arr." belongs to it and is no title, and neither are words at the right edge.
 
