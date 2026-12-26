@@ -520,6 +520,7 @@ pub fn check_rhythm(
             Some(n) if corrected_triplets(&m.events, n, |e| contradictions(&m, e, n), false, heads, rests) => {
                 Fit::Corrected
             }
+            Some(n) if correct_group(&m.events, n, |e| contradictions(&m, e, n), heads) => Fit::Corrected,
             Some(n) if correct_until(|e| held(e, n).is_some(), |_| 0, false, &m.all, heads, rests) => Fit::Corrected,
             // One voice is complete as soon as its doubtful values are corrected, and the other one pauses without rests.
             Some(n)
@@ -550,6 +551,14 @@ pub fn check_rhythm(
                 Fit::Partial
             }
             Some(n) if uneven_split(&m.events, n, near(&staves[m.check.staff])).is_some() => Fit::Partial,
+            Some(n) if brief_voice(&m.events, n, &staves[m.check.staff]).is_some() => Fit::Partial,
+            Some(n)
+                if let Some(chosen) =
+                    choose_triplets_by(&m.events, |e| brief_voice(e, n, &staves[m.check.staff]).is_some()) =>
+            {
+                mark_triplets(&m.events, &chosen, heads, rests);
+                Fit::Partial
+            }
             _ => Fit::Wrong,
         };
         MeasureCheck { fit, ..m.check }
@@ -1004,6 +1013,55 @@ fn choose(
     }
 }
 
+/// Notes under the same beams, from left to right
+fn beamed_groups(events: &[Event]) -> Vec<Vec<usize>> {
+    let mut out = Vec::new();
+    for direction in [StemDirection::Up, StemDirection::Down] {
+        let mut group = Vec::new();
+        for i in (0..events.len()).filter(|&i| events[i].stem == Some(direction)) {
+            group.push(i);
+            if !events[i].joined {
+                out.push(std::mem::take(&mut group));
+            }
+        }
+    }
+    out
+}
+
+/// A beam that lies on a staff line over its whole length is missing at all notes of a group. Adds it if the measure
+/// adds up only then.
+fn correct_group(
+    events: &[Event],
+    length: u32,
+    contradictions: impl Fn(&[Event]) -> usize,
+    heads: &mut [NoteHead],
+) -> bool {
+    const MIN_NOTES: usize = 3;
+    let shorter = |i: usize| {
+        let half = |a: &&Change| 2 * a.duration == events[i].duration;
+        events[i].alternatives.iter().find(half)?.note
+    };
+    let mut works = Vec::new();
+    for group in beamed_groups(events).into_iter().filter(|g| g.len() >= MIN_NOTES) {
+        let same = group.iter().all(|&i| events[i].duration == events[group[0]].duration);
+        let Some(values) = group.iter().map(|&i| shorter(i)).collect::<Option<Vec<_>>>() else {
+            continue;
+        };
+        let mut changed = events.to_vec();
+        group.iter().for_each(|&i| changed[i].duration /= 2);
+        if same && fits(&changed, length) && contradictions(&changed) == 0 {
+            works.push((group, values));
+        }
+    }
+    let [(group, values)] = works.as_slice() else {
+        return false;
+    };
+    for (&i, &value) in group.iter().zip(values) {
+        events[i].heads.iter().for_each(|&h| set_value(&mut heads[h], value));
+    }
+    true
+}
+
 fn set_value(head: &mut NoteHead, other: Alternative) {
     head.value = other.value;
     head.dots = other.dots;
@@ -1101,6 +1159,11 @@ fn with_triplets(events: &[Event], chosen: &[(usize, u32)]) -> Vec<Event> {
 
 /// Events that become triplets, and the normal duration of each, if the measure adds up only then.
 fn choose_triplets(events: &[Event], length: u32) -> Option<Vec<(usize, u32)>> {
+    choose_triplets_by(events, |e| fits(e, length))
+}
+
+/// `explained`: does the measure add up with these events?
+fn choose_triplets_by(events: &[Event], explained: impl Fn(&[Event]) -> bool) -> Option<Vec<(usize, u32)>> {
     const MAX_GROUPS: usize = 6;
     let groups = triplet_groups(events);
     if groups.is_empty() || groups.len() > MAX_GROUPS {
@@ -1110,7 +1173,7 @@ fn choose_triplets(events: &[Event], length: u32) -> Option<Vec<(usize, u32)>> {
         let own = groups.iter().enumerate().filter(move |(k, _)| set >> k & 1 == 1);
         own.flat_map(|(_, (group, duration))| group.iter().map(move |&i| (i, *duration)))
     };
-    let works = |set: u32| fits(&with_triplets(events, &chosen(set).collect::<Vec<_>>()), length);
+    let works = |set: u32| explained(&with_triplets(events, &chosen(set).collect::<Vec<_>>()));
     let all = (1u32 << groups.len()) - 1;
     let found: Vec<u32> = if works(all) {
         vec![all]
@@ -1595,6 +1658,47 @@ fn uneven_split(events: &[Event], length: u32, near: impl Fn(&Event, &Event) -> 
     Some((0..n).map(|i| second(best, i)).collect())
 }
 
+/// Division of a measure that is a single voice, except that another one joins in for single notes: each of them stands
+/// at the same place as a note of the main voice and has the opposite stem.
+fn brief_voice(events: &[Event], length: u32, staff: &Staff) -> Option<Vec<bool>> {
+    const MAX_PAIRS: usize = 6;
+    // The heads of a second are next to each other, so that the stems meet.
+    const BESIDE: f32 = 1.4;
+    let near = near(staff);
+    let pair = |i: &usize| {
+        let (a, b) = (&events[*i], &events[i + 1]);
+        let second = a.stem == Some(StemDirection::Up) && b.x - a.x < BESIDE * staff.spacing_at(a.x);
+        a.stem.is_some() && b.stem == a.stem.map(StemDirection::opposite) && (second || near(a, b))
+    };
+    let pairs: Vec<usize> = (0..events.len().saturating_sub(1)).filter(pair).collect();
+    if pairs.is_empty() || pairs.len() > MAX_PAIRS || pairs.windows(2).any(|p| p[1] == p[0] + 1) {
+        return None;
+    }
+    let divide = |set: u32| {
+        let mut second = vec![false; events.len()];
+        for (k, &i) in pairs.iter().enumerate() {
+            second[i + (set >> k & 1) as usize] = true;
+        }
+        second
+    };
+    let main = |second: &Vec<bool>| {
+        let own = events.iter().zip(second).filter(|(_, s)| !**s);
+        own.map(|(e, _)| e.duration).sum::<u32>() == length
+    };
+    // The other voice has all its stems on the same side.
+    let mixed = |second: &Vec<bool>| {
+        let of = |d: StemDirection| {
+            events
+                .iter()
+                .zip(second)
+                .filter(|(e, s)| **s && e.stem == Some(d))
+                .count()
+        };
+        of(StemDirection::Up).min(of(StemDirection::Down))
+    };
+    (0..1u32 << pairs.len()).map(divide).filter(main).min_by_key(mixed)
+}
+
 /// Grace notes belong to the voice of the note after them.
 fn voices_with_graces(events: &[Event], length: u32, staff: &Staff) -> Vec<Vec<usize>> {
     let index: Vec<usize> = (0..events.len()).filter(|&i| !events[i].grace).collect();
@@ -1687,6 +1791,8 @@ pub(crate) fn voices(events: &[Event], length: u32, staff: &Staff) -> Vec<Vec<us
                 second
             } else if let Some(second) = uneven_split(events, length, near) {
                 second
+            } else if let Some(second) = brief_voice(events, length, staff) {
+                second
             } else if has(StemDirection::Up)
                 && has(StemDirection::Down)
                 && (together || second_voice_pauses(events, length))
@@ -1708,6 +1814,7 @@ pub(crate) fn voices(events: &[Event], length: u32, staff: &Staff) -> Vec<Vec<us
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::corrections::{StaffFrame, straight};
     use crate::drawing::Drawing;
     use crate::heads::{Known, detect_heads};
 
@@ -1728,6 +1835,38 @@ mod tests {
             heads: Vec::new(),
             alternatives: Vec::new(),
         }
+    }
+
+    /// Events at places counted in staff spacings
+    fn placed(events: &[(f32, Option<StemDirection>, u32, u32)]) -> (Vec<Event>, Staff) {
+        let frame = StaffFrame {
+            left: (0.0, 100.0, 180.0),
+            right: (2000.0, 100.0, 180.0),
+        };
+        let place = |&(x, stem, value, dots): &(f32, Option<StemDirection>, u32, u32)| Event {
+            x: 20.0 * x,
+            ..event(stem, value, dots)
+        };
+        (events.iter().map(place).collect(), straight(&frame))
+    }
+
+    #[test]
+    fn another_voice_joins_in_for_single_notes() {
+        let (up, down) = (Some(StemDirection::Up), Some(StemDirection::Down));
+        let mut notes: Vec<(f32, Option<StemDirection>, u32, u32)> =
+            (0..8).map(|i| (3.0 * i as f32, up, 16, 0)).collect();
+        // A second, whose lower note is to the right, and a chord with two stems
+        notes.extend([(24.0, up, 4, 0), (25.2, down, 8, 1), (30.0, down, 16, 0)]);
+        notes.extend([(33.0, down, 4, 0), (33.1, up, 8, 0), (36.0, up, 8, 0)]);
+        let (events, staff) = placed(&notes);
+        let second = brief_voice(&events, WHOLE, &staff).unwrap();
+        let second: Vec<usize> = (0..second.len()).filter(|&i| second[i]).collect();
+        assert_eq!(second, [8, 11]);
+        assert!(brief_voice(&events, 5 * WHOLE / 4, &staff).is_none());
+        // Notes one after the other are no second voice.
+        notes[9].0 = 27.0;
+        let (events, staff) = placed(&notes);
+        assert!(brief_voice(&events, WHOLE, &staff).is_none());
     }
 
     #[test]
@@ -1970,6 +2109,27 @@ mod tests {
         let mut chosen = choose_triplets(&events, WHOLE).unwrap();
         chosen.sort_unstable();
         assert_eq!(chosen, (0..12).map(|i| (i, WHOLE / 8)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_beam_on_a_staff_line_is_missing_everywhere() {
+        let works = |values: &[u32], length: u32| {
+            let mut events = beamed(values);
+            for e in &mut events {
+                let value = 2 * WHOLE / e.duration;
+                e.alternatives = vec![Change::note(Alternative {
+                    value,
+                    dots: 0,
+                    cost: 2,
+                })];
+            }
+            events[3].joined = false;
+            correct_group(&events, length, |_| 0, &mut [])
+        };
+        assert!(works(&[16, 16, 16, 16, 8, 8, 8, 8], WHOLE / 2));
+        // It could be either group, or neither helps.
+        assert!(!works(&[8; 8], 3 * WHOLE / 4));
+        assert!(!works(&[16, 16, 16, 16, 4, 4, 4, 4], WHOLE / 2));
     }
 
     #[test]

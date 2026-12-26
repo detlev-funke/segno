@@ -447,7 +447,7 @@ impl Recognizer {
         let arpeggios = if old {
             Vec::new()
         } else {
-            detect_arpeggios(views, &heads)
+            detect_arpeggios(views, &heads, &signs)
         };
         // Pieces of the wavy lines look like dots, flags and rests.
         let erased: Vec<CleanStaff> = if arpeggios.is_empty() {

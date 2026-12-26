@@ -1,5 +1,6 @@
 //! Arpeggios: vertical wavy lines in front of a chord whose notes are played one after the other.
 
+use crate::accidentals::Accidental;
 use crate::articulations::{Articulation, ArticulationKind};
 use crate::heads::NoteHead;
 use crate::symbols::CleanStaff;
@@ -48,6 +49,9 @@ const MIN_REGULAR: f32 = 0.55;
 const DISTANCE: std::ops::Range<f32> = 0.7..4.0;
 /// Stems are closer to the middle of their head than this. A wave does not fit in between.
 const BESIDE_HEAD: f32 = 0.9;
+/// An accidental at the same place and as high, up to this distance in staff spacings, and how good its match has to be
+const SAME: f32 = 0.2;
+const CLEAR_SIGN: f32 = 0.55;
 /// The line can end so far above or below the outer heads.
 const BEYOND: f32 = 1.6;
 
@@ -65,7 +69,11 @@ struct Wave {
 /// One mark for each staff in which there are notes of the chord. Where a line goes on across several staves, their
 /// boxes touch each other.
 /// Also returns the area of each one in the view of its staff: left, top, right and bottom edge.
-pub(crate) fn detect_arpeggios(views: &[CleanStaff], heads: &[NoteHead]) -> Vec<(Articulation, [f32; 4])> {
+pub(crate) fn detect_arpeggios(
+    views: &[CleanStaff],
+    heads: &[NoteHead],
+    accidentals: &[Accidental],
+) -> Vec<(Articulation, [f32; 4])> {
     let mut out = Vec::new();
     for (i, view) in views.iter().enumerate().filter(|(_, v)| !v.written) {
         let s = view.spacing;
@@ -102,6 +110,18 @@ pub(crate) fn detect_arpeggios(views: &[CleanStaff], heads: &[NoteHead]) -> Vec<
             };
             let (x, top) = view.geometry.to_page(wave.x, wave.top);
             let (_, bottom) = view.geometry.to_page(wave.x, wave.bottom);
+            // The two bars of a sharp and the ends of its stems make two waves as well.
+            let sign = |a: &Accidental| {
+                let scale = view.staff.spacing_at(x);
+                let near = |a: f32, b: f32, far: f32| (a - b).abs() < far * scale;
+                let same = near(a.x, x, SAME)
+                    && near(a.y - a.above, top, 2.0 * SAME)
+                    && near(a.y + a.below, bottom, 2.0 * SAME);
+                a.staff == i && a.score >= CLEAR_SIGN && same
+            };
+            if accidentals.iter().any(sign) {
+                continue;
+            }
             let area = [
                 wave.x - wave.half_width,
                 wave.top,

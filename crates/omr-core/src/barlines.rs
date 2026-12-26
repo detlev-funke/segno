@@ -305,6 +305,7 @@ impl<'a> Finder<'a> {
     fn carries_head(&self, strokes: &[Stroke], i: usize) -> bool {
         let stroke = &strokes[i];
         const MIN_INK: f32 = 0.3;
+        const MIN_TOUCHING: f32 = 0.1;
         // Stems are much more frequent than pale barlines.
         let min_inside = if stroke.pale || self.carries_beam(stroke) {
             0.7
@@ -367,6 +368,18 @@ impl<'a> Finder<'a> {
         };
         let room_left = room(i.checked_sub(1).map(|i| &strokes[i]));
         let room_right = room(strokes.get(i + 1));
+        // A head begins at its stem, but an accidental is a bit further away.
+        let strip: Vec<Span> = (-(0.35 * self.s) as i32..=(0.35 * self.s) as i32)
+            .map(|dy| Span {
+                dy,
+                x0: 0,
+                x1: (0.2 * self.s) as i32,
+            })
+            .collect();
+        let touched = |left: bool, y: f32| {
+            let x = if left { u0 - 0.3 * self.s } else { u1 + 0.1 * self.s };
+            cover.mean(x, y, &strip) >= MIN_TOUCHING
+        };
         let from = if connects_up || breath { line_top } else { top } - if breath { 0.0 } else { margin };
         let to = if connects_down { line_bottom } else { bottom } + margin;
         (-16..=16).any(|step| {
@@ -384,7 +397,7 @@ impl<'a> Finder<'a> {
                         let y = y + (d / 4 - 1) as f32 * 0.12 * self.s;
                         let inside = solid.mean(x, y, &self.head.inside);
                         // White fields enclosed by barline, stem and lines are filled like the hole of a head.
-                        if cover.mean(x, y, &self.head.inside) < MIN_INK {
+                        if cover.mean(x, y, &self.head.inside) < MIN_INK || !touched(x < u0, y) {
                             return false;
                         }
                         // An accidental may touch the far side; then the head itself has to be clear.
@@ -572,6 +585,7 @@ impl<'a> Finder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::accidentals::AccidentalKind;
     use crate::drawing::Drawing;
 
     #[test]
@@ -617,5 +631,24 @@ mod tests {
             detect_barlines(&page.views()).len()
         };
         assert_eq!((bars(false), bars(true)), (3, 1));
+    }
+
+    /// The field between a barline, the stems of a natural and its slanted strokes is as large as a head.
+    #[test]
+    fn a_natural_is_no_head() {
+        // Whatever the line and the distance to the barline
+        for (k, step) in (-3..=3).enumerate() {
+            for distance in [14.0, 16.0, 18.0, 20.0] {
+                let mut page = Drawing::staff();
+                let x = 500.0 + 40.0 * k as f32;
+                page.line((x, page.y(4)), (x, page.y(-4)), 3.0);
+                page.sign(AccidentalKind::Natural, x + distance, step, 1.0);
+                let bars = detect_barlines(&page.views());
+                assert!(
+                    bars.iter().any(|b| (b.x - x).abs() < 2.0),
+                    "step {step}, distance {distance}"
+                );
+            }
+        }
     }
 }

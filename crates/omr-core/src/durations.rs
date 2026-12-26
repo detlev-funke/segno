@@ -88,6 +88,7 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             marks.end_at_beams(&mut stems);
         }
         let beams = marks.beams(&stems);
+        let odd = lacking_a_beam(&stems, &beams);
         for (k, stem) in stems.iter().enumerate() {
             let (count, doubt) = if beams[k].count > 0 {
                 (beams[k].count, beams[k].doubt)
@@ -138,7 +139,8 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                     let merged = (old && flags_only && count == 1).then_some((16, 2));
                     let fewer = flags_only.then(|| (4 << (count - 1), if count > 1 { 1 } else { 3 }));
                     // Short extra beams are easy to miss.
-                    let more = (beams[k].count > 0).then(|| (4 << (count + 1), if beams[k].pale { 1 } else { 2 }));
+                    let likely = beams[k].pale || odd.contains(&k);
+                    let more = (beams[k].count > 0).then(|| (4 << (count + 1), if likely { 1 } else { 2 }));
                     // Or are torn off their stem.
                     let torn = (old && count == 0 && beams[k].count == 0).then_some([(8, 3), (16, 3)]);
                     let bow = beams[k].bow.then_some((4, 1));
@@ -442,6 +444,32 @@ fn shared_flags(heads: &[NoteHead], staff: usize, s: f32) -> Vec<(usize, u32)> {
     };
     let quarters = heads.iter().enumerate().filter(|(_, h)| own(h) && h.value == 4);
     quarters.filter_map(|(k, h)| Some((k, flagged(h)?))).collect()
+}
+
+/// Stems at the end of a beamed group that has one more beam everywhere else, where beams can merge with a staff line
+fn lacking_a_beam(stems: &[Stem], beams: &[Beams]) -> Vec<usize> {
+    const MIN_NOTES: usize = 4;
+    let mut out = Vec::new();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for k in 0..stems.len() {
+        let continued = |g: &&mut Vec<usize>| {
+            let last = g[g.len() - 1];
+            beams[last].next && stems[last].sign == stems[k].sign
+        };
+        match groups.iter_mut().rfind(continued) {
+            Some(group) => group.push(k),
+            None => groups.push(vec![k]),
+        }
+    }
+    for g in groups.iter().filter(|g| g.len() >= MIN_NOTES) {
+        for (end, others) in [(g[0], &g[1..]), (g[g.len() - 1], &g[..g.len() - 1])] {
+            let count = beams[end].count;
+            if count > 0 && others.iter().all(|&k| beams[k].count == count + 1) {
+                out.push(end);
+            }
+        }
+    }
+    out
 }
 
 /// Beamed notes whose head also belongs to a longer note of the other voice, with a dot: it belongs to the longer one,
@@ -1754,6 +1782,33 @@ mod tests {
     use super::*;
     use crate::drawing::{Drawing, SPACING};
     use crate::heads::detect_heads;
+
+    #[test]
+    fn one_beam_less_at_the_end_of_a_group() {
+        let odd = |counts: &[u32]| {
+            let stem = |k: usize| Stem {
+                x: 3.0 * SPACING * k as f32,
+                tip: 100.0,
+                head: 170.0,
+                sign: 1.0,
+                size: 1.0,
+                small: false,
+                heads: vec![k],
+            };
+            let stems: Vec<Stem> = (0..counts.len()).map(stem).collect();
+            let beams = counts.iter().enumerate().map(|(k, &count)| Beams {
+                count,
+                next: k + 1 < counts.len(),
+                ..Default::default()
+            });
+            lacking_a_beam(&stems, &beams.collect::<Vec<_>>())
+        };
+        assert_eq!(odd(&[3, 3, 3, 2]), [3]);
+        assert_eq!(odd(&[1, 2, 2, 2]), [0]);
+        // A common pattern, and one that says nothing
+        assert!(odd(&[1, 2, 2]).is_empty());
+        assert!(odd(&[2, 3, 3, 2]).is_empty());
+    }
 
     #[test]
     fn dot_beside_a_head_of_two_voices() {

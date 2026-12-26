@@ -687,13 +687,12 @@ fn fingerings() {
     assert!(truth.len() > 100);
     let failures = parallel(CASES, |(case, _)| {
         let found = fingered_notes(&to_musicxml(&pages::read("fingers", case).1));
-        let missing = without(&truth, &found).len();
-        let wrong = without(&found, &truth).len();
+        let (missing, wrong) = (without(&truth, &found), without(&found, &truth));
         println!(
-            "fingers/{case:12} {} fingerings: {missing} missing, {wrong} wrong",
+            "fingers/{case:12} {} fingerings: missing {missing:?}, wrong {wrong:?}",
             truth.len()
         );
-        (missing > 0 || wrong > 0).then_some(case)
+        (missing.len() + wrong.len() > 0).then_some(case)
     });
     let failures: Vec<&str> = failures.into_iter().flatten().collect();
     assert!(failures.is_empty(), "fingerings missing or wrong: {failures:?}");

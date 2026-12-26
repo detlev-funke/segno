@@ -467,6 +467,16 @@ impl Paper {
         }
     }
 
+    /// Is there a vertical line? Those of other systems only stand at the same place by chance.
+    fn has_line(&self, x: f32, (top, bottom): (f32, f32)) -> bool {
+        const MIN_SHARE: f32 = 0.9;
+        let side = 0.2 * self.spacing;
+        let columns = (x - side).max(0.0) as usize..((x + side + 1.0).max(0.0) as usize).min(self.width);
+        let rows = (top - self.top).max(0.0) as usize..((bottom - self.top).max(0.0) as usize).min(self.height);
+        let dark = |y: &usize| columns.clone().any(|x| self.ink[y * self.width + x] > 0.5);
+        !rows.is_empty() && rows.clone().filter(dark).count() as f32 >= MIN_SHARE * rows.len() as f32
+    }
+
     fn hide_symbols(&mut self, views: &[CleanStaff], page: &Page) {
         let view = &views[self.staff];
         let (g, s) = (&view.geometry, self.spacing);
@@ -497,6 +507,7 @@ impl Paper {
                 .iter()
                 .filter(|o| o.staff.abs_diff(b.staff) == 1 && (o.x - b.x).abs() < s);
             let ends = ends.map(|o| g.from_page(o.x, o.y).1);
+            let ends = ends.filter(|&v| self.has_line(x, (y.min(v) + 2.2 * s, y.max(v) - 2.2 * s)));
             let (top, bottom) = ends.fold((y, y), |(top, bottom), v| (v.min(top), v.max(bottom)));
             self.hide((x - 0.2 * s, x + 0.2 * s), (top - 2.2 * s, bottom + 2.2 * s));
         }
