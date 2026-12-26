@@ -8,7 +8,7 @@ use crate::heads::{COARSE, Known, NoteHead};
 use crate::samples::Sample;
 use crate::shapes::{self, Match, Shapes, Symbol};
 use crate::staff::Staff;
-use crate::symbols::{CleanStaff, Span};
+use crate::symbols::{CleanStaff, Span, of_same_size};
 use crate::systems::System;
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
@@ -65,8 +65,14 @@ const MIN_SHAPE: f32 = 0.5;
 const MIN_DOUBTFUL: f32 = 0.3;
 const MIN_COARSE_SHAPE: f32 = 0.4;
 
-/// Adds quarter and eighth rests that look like the best ones of the page. Every print has its own shapes.
-fn find_alike(staves: &[CleanStaff], bars: &dyn Fn(usize) -> Vec<Barline>, old: bool, found: &mut [Vec<Match>]) {
+/// Adds quarter and eighth rests that look like the best ones in staves of the same size. Every print has its own shapes.
+fn find_alike(
+    staves: &[CleanStaff],
+    group: &[usize],
+    bars: &dyn Fn(usize) -> Vec<Barline>,
+    old: bool,
+    found: &mut [Vec<Match>],
+) {
     const MIN_SAMPLE: f32 = 0.6;
     /// Rests reach 0.89, other symbols 0.85.
     const MIN_LIKENESS: f32 = 0.87;
@@ -86,10 +92,7 @@ fn find_alike(staves: &[CleanStaff], bars: &dyn Fn(usize) -> Vec<Barline>, old: 
     let usual = if old { MIN_OLD } else { MIN_LIKENESS };
     // An eighth rest of an old print is part of its sixteenth rest.
     for symbol in if old { [2, 4] } else { [2, 3] } {
-        let all = found
-            .iter()
-            .enumerate()
-            .flat_map(|(i, f)| f.iter().map(move |m| (i, *m)));
+        let all = group.iter().flat_map(|&i| found[i].iter().map(move |m| (i, *m)));
         let own = all.filter(|(_, m)| m.symbol == symbol && m.step.abs() <= 4 && m.score >= MIN_SHAPE);
         let mut own: Vec<(usize, Match)> = own.collect();
         own.sort_by(|a, b| b.1.score.total_cmp(&a.1.score));
@@ -122,7 +125,8 @@ fn find_alike(staves: &[CleanStaff], bars: &dyn Fn(usize) -> Vec<Barline>, old: 
             sample
         };
         let small = Sample::new(&staves[i], (best.x, best.step), half, best.above, best.below, &SMALL);
-        for (i, staff) in staves.iter().enumerate() {
+        for &i in group {
+            let staff = &staves[i];
             let from = staff.geometry.from_page(staff.staff.x0, 0.0).0 + START * staff.spacing;
             // Some prints also move them by half a spacing. Small ones outside the staff belong to small notes.
             let clean = !old && !staff.written && !staff.is_coarse();
@@ -651,7 +655,9 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
     let bars = |i: usize| -> Vec<Barline> { barlines.iter().filter(|b| b.staff == i).copied().collect() };
     let find = |(i, staff): (usize, &CleanStaff)| shapes::find(staff, &shapes, (-REACH..=REACH).step_by(2), &bars(i));
     let mut found: Vec<Vec<Match>> = staves.iter().enumerate().map(find).collect();
-    find_alike(staves, &bars, old, &mut found);
+    for group in of_same_size(staves) {
+        find_alike(staves, &group, &bars, old, &mut found);
+    }
     for (i, (staff, found)) in staves.iter().zip(found).enumerate() {
         let mut all: Option<Vec<Component>> = None;
         // Small photos are blurred, but there nothing else has the right height.
@@ -778,6 +784,28 @@ mod tests {
         };
         assert_eq!(found(&[0]), [8]);
         assert_eq!(found(&[0, 2]), [16]);
+    }
+
+    #[test]
+    fn small_staves_have_their_own_rests() {
+        let shape = (glyphs::REST_EIGHTH.0, &glyphs::REST_EIGHTH.1[..]);
+        let (mut large, mut small) = (Drawing::staff(), Drawing::staff());
+        large.symbol(shape, 700.0, 0, 1.0);
+        // Other proportions than in the large staff, and more and more ink
+        for (x, width) in [(400.0, 2.0), (700.0, 4.0), (1000.0, 6.0)] {
+            small.symbol(shape, x, 0, 0.8);
+            let y = small.y(0);
+            small.line((x, y - 8.0), (x, y + 8.0), width);
+        }
+        let views: Vec<CleanStaff> = large.views().into_iter().chain(small.views_with(12.0)).collect();
+        let rests = detect_rests(&views, &[], false);
+        let found = |staff: usize| {
+            rests
+                .iter()
+                .filter(|r| r.staff == staff && r.value == 8 && !r.doubtful)
+                .count()
+        };
+        assert_eq!((found(0), found(1)), (1, 3));
     }
 
     #[test]

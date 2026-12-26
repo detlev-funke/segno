@@ -174,8 +174,12 @@ impl Drawing {
 
     /// The same page in a small photo, see [`CleanStaff::is_coarse`].
     pub fn small_views(&self) -> Vec<CleanStaff> {
-        const SMALL: f32 = 6.8;
-        let size = |n: u32| (n as f32 * SMALL / SPACING) as u32;
+        self.views_with(6.8)
+    }
+
+    /// The same page with another staff spacing
+    pub fn views_with(&self, spacing: f32) -> Vec<CleanStaff> {
+        let size = |n: u32| (n as f32 * spacing / SPACING) as u32;
         let (w, h) = self.0.dimensions();
         Self::views_of(&resize(&self.0, size(w), size(h), FilterType::Triangle))
     }
