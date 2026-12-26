@@ -65,6 +65,11 @@ impl Drawing {
         self.oval(x, step, size, 0.0);
     }
 
+    /// Small black head at any height, without ledger lines
+    pub fn small_blot(&mut self, x: f32, y: f32, size: f32) {
+        self.tilted((x, y), size, 0.0);
+    }
+
     pub fn hollow_head(&mut self, x: f32, step: i32) {
         self.oval(x, step, 1.0, 0.62);
     }

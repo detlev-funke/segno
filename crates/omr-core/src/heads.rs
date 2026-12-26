@@ -116,6 +116,8 @@ pub struct NoteHead {
 const HEAD: (f32, f32) = (0.62, 0.46);
 const WHOLE: (f32, f32) = (0.85, 0.48);
 const CUE_SIZE: f32 = 0.75;
+/// Size of the second voice in some piano reductions.
+const TINY_SIZE: f32 = 0.64;
 /// Staff spacing in pixels of the image below which thin lines are often broken.
 pub(crate) const COARSE: f32 = 8.0;
 /// Old prints have half notes as wide as whole notes.
@@ -1571,6 +1573,7 @@ impl<'a> StaffFinder<'a> {
         const MIN_FREE: f32 = 1.1;
         let (s, t) = (self.s, &self.cue);
         let offset = 0.55 * t.size * s * self.staff.head_size;
+        let tiny = Template::new(HEAD, TINY_SIZE, 22.0, s * self.staff.head_size);
         let filled = |h: &NoteHead| h.kind[0].value == HeadKind::Filled;
         for direction in [StemDirection::Up, StemDirection::Down] {
             let up = direction == StemDirection::Up;
@@ -1608,7 +1611,18 @@ impl<'a> StaffFinder<'a> {
                     if !on_stem || taken(x, y) {
                         return None;
                     }
-                    let h = self.match_step(t, step, x, far_left);
+                    let mut h = self.match_step(t, step, x, far_left);
+                    if h.score < MIN_CERTAIN {
+                        let closer = (t.size - tiny.size) * 0.55 * s * self.staff.head_size;
+                        let x = if up { x + closer } else { x - closer };
+                        // Below the staff of a photo, the places of the steps are less exact.
+                        let shifts = if step.abs() > 4 { &[0.0, -0.2, 0.2][..] } else { &[0.0] };
+                        let all = shifts
+                            .iter()
+                            .map(|d| self.match_shifted(&tiny, step, x, far_left, d * s));
+                        let best = all.max_by(|a, b| a.score.total_cmp(&b.score));
+                        h = best.filter(|o| o.score >= MIN_CERTAIN).unwrap_or(h);
+                    }
                     let clear = h.score >= MIN_OTHER && self.white(&h, t) <= MAX_WHITE && self.has_ledgers(&h, t);
                     let usual = || self.match_step(&self.normal, step, x, far_left).score;
                     (clear && h.score > usual() - USUAL).then_some(h)
@@ -6981,6 +6995,21 @@ mod tests {
             let (up, down) = (StemDirection::Up, StemDirection::Down);
             assert_eq!(notes(&page, 650.0..750.0), [(2, 4, up), (step, 4, down)]);
         }
+    }
+
+    #[test]
+    fn even_smaller_notes_below_the_staff() {
+        let mut page = two_voices();
+        let low = 0.28 * SPACING;
+        for x in [600.0, 700.0, 800.0] {
+            page.head(x, 1, 1.0);
+            page.stem(x, 1, 1.0, page.y(8));
+            page.small_blot(x, page.y(-5) + low, TINY_SIZE);
+            page.stem(x, -5, TINY_SIZE, page.y(-10));
+        }
+        let (up, down) = (StemDirection::Up, StemDirection::Down);
+        let both = [(1, 4, up), (-5, 4, down)];
+        assert_eq!(notes(&page, 550.0..850.0), [both; 3].concat());
     }
 
     #[test]

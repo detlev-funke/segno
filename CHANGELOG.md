@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.1
+
+- **Notes:** the small heads of a second voice are also found if they are smaller than usual, or a little beside their place below
+  the staff.
+
 ## 0.8.0
 
 - **Text around the staves:** the title, subtitle, names of those who wrote the music and the words, further verses, copyright notices
