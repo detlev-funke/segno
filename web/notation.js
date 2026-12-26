@@ -58,11 +58,19 @@ function articulation({ kind, x, y, w, h, above, strokes }) {
 
 /** Joins the stems of each beam, by `before` and `after`. */
 function join(stems) {
-  // `beam` tells that a beam leads to the next note. Small notes above those of the staff have beams of their own.
-  stems.sort((a, b) => a.staff - b.staff || a.measure - b.measure || a.up - b.up || a.size - b.size || a.x - b.x);
+  // `beam` tells that a beam leads to the next note. Small notes above those of the staff mostly have beams of their own,
+  // but those of an ossia share the beams of the large ones: then the tips of their stems are in line.
+  stems.sort((a, b) => a.staff - b.staff || a.measure - b.measure || a.up - b.up || a.x - b.x);
+  const together = (a, b) => a.staff === b.staff && a.measure === b.measure && a.up === b.up;
+  const inLine = (a, b) => !a.free && !b.free && Math.abs(b.tip - a.tip) < 0.25 * (b.x - a.x) + 0.3 * a.s;
   stems.forEach((a, i) => {
-    const next = stems[i + 1];
-    if (a.beam && next && next.staff === a.staff && next.measure === a.measure && next.up === a.up && next.size === a.size) [a.after, next.before] = [next, a];
+    if (!a.beam) return;
+    for (const next of stems.slice(i + 1)) {
+      if (!together(a, next)) break;
+      if (next.before || (next.size !== a.size && !inLine(a, next))) continue;
+      [a.after, next.before] = [next, a];
+      break;
+    }
   });
   for (const first of stems.filter((a) => a.after && !a.before)) {
     const group = [];
