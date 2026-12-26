@@ -135,10 +135,6 @@ impl Drawing {
         level(&self.0, Binarization::Auto)
     }
 
-    pub fn image(&self) -> GrayImage {
-        self.0.clone()
-    }
-
     /// The page after it was copied several times: everything thick has white pores.
     pub fn worn(&self) -> GrayImage {
         GrayImage::from_fn(self.0.width(), self.0.height(), |x, y| {

@@ -843,7 +843,7 @@ mod tests {
             let steps: Vec<(i32, u32)> = heads.iter().map(|h| (h.step, h.value)).collect();
             (reader.solid.is_some(), steps)
         };
-        assert_eq!(read(&page.image()), (false, printed.clone()));
+        assert_eq!(read(page.image()), (false, printed.clone()));
         assert_eq!(read(&page.worn()), (true, printed));
     }
 }
