@@ -742,7 +742,7 @@ const SURE_RING: f32 = 0.83;
 const OPEN_WHOLE: f32 = 0.9;
 /// Minimum ink coverage of the rim of one that does not enclose its hole, right outside the staff and on a line.
 const MIN_TORN_RIM: f32 = 0.84;
-const MIN_TORN_RIM_ON_LINE: f32 = 0.7;
+const MIN_TORN_RIM_ON_LINE: f32 = 0.56;
 /// Coverage from which a pixel can belong to a stem. Thin strokes are pale in blurred photos.
 const MIN_INK: f32 = 0.3;
 /// Largest width of a stem.
@@ -5112,13 +5112,13 @@ impl<'a> StaffFinder<'a> {
                 let torn = || {
                     let on_line = !self.known.old && !self.coarse && !small && step % 2 == 0 && step.abs() <= 4;
                     on_line
-                        && inside < min_whole
                         && mean(&t.rim) >= MIN_TORN_RIM_ON_LINE
                         && 1.0 - mean(&t.core) >= 0.88
                         && clean()
                         && self.has_walls_beside_line(x, y, t)
                 };
-                if open || below_line || torn() {
+                let torn = torn();
+                if open || below_line || torn && inside < min_whole {
                     inside = OPEN_WHOLE;
                 }
                 // A line through the middle leaves less of a thin rim.
@@ -5151,10 +5151,10 @@ impl<'a> StaffFinder<'a> {
                 let white = 1.0 - mean(&t.core);
                 // Some prints have a large hole.
                 let clear = !self.known.old && inside >= 0.9 && mean(&t.rim) >= 0.65;
-                let max_white = if clear { 0.98 } else { max_white };
+                let max_white = if clear || torn { 0.98 } else { max_white };
                 // The staff line and the ledger line above and below take a part of the rim.
                 let framed = ledger() && inside >= 0.85 && crowded < 0.08 && corners[0].max(corners[1]) < 0.05;
-                let min_rim = if framed { 0.55 } else { min_rim };
+                let min_rim = if framed || torn { 0.55 } else { min_rim };
                 if alone < min_whole || !(0.12..max_white).contains(&white) || mean(&t.rim) < min_rim {
                     continue;
                 }
@@ -5497,6 +5497,15 @@ mod tests {
             page.head(x, step, CUE_SIZE);
             page.stem(x, step, CUE_SIZE, 140.0);
         }
+    }
+
+    #[test]
+    fn whole_note_on_a_line_with_an_open_hole() {
+        let mut page = Drawing::staff();
+        page.open_whole(400.0, 0);
+        let found = detect_heads(&page.views(), &Known::default());
+        let found: Vec<_> = found.iter().map(|h| (h.step, h.kind[0].value)).collect();
+        assert_eq!(found, [(0, HeadKind::Whole)]);
     }
 
     #[test]

@@ -91,9 +91,22 @@ impl Drawing {
     }
 
     pub fn sign(&mut self, kind: AccidentalKind, x: f32, step: i32, size: f32) {
-        let (origin, rows) = accidentals::drawing(kind);
+        self.symbol(accidentals::drawing(kind), x, step, size);
+    }
+
+    /// One of the finely drawn shapes with its origin at a step
+    pub fn symbol(&mut self, (origin, rows): (f32, &[&str]), x: f32, step: i32, size: f32) {
         let k = glyphs::PER_SPACE_FINE / (size * SPACING);
         self.glyph(rows, k, (x, self.y(step) - origin / k));
+    }
+
+    /// Whole note whose hole is only closed by the lines above and below it
+    pub fn open_whole(&mut self, x: f32, step: i32) {
+        let center = (x, self.y(step));
+        self.fill(center, SPACING, |dx, dy| {
+            let r = (dx / (0.8 * SPACING)).hypot(dy / (0.5 * SPACING));
+            r <= 1.0 && (dx / (0.42 * SPACING)).hypot(dy / (0.5 * SPACING)) >= 1.0
+        });
     }
 
     /// Letter of a dynamic mark around a point
