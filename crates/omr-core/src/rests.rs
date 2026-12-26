@@ -60,6 +60,7 @@ const SMALL_REACH: i32 = 13;
 const MIN_BLOCK: f32 = 0.66;
 const MIN_CLEAR_BLOCK: f32 = 0.72;
 const MIN_PALE_BLOCK: f32 = 0.4;
+const MIN_SMALL_HALF: f32 = 0.5;
 /// The same for the others.
 const MIN_SHAPE: f32 = 0.5;
 const MIN_DOUBTFUL: f32 = 0.3;
@@ -78,6 +79,10 @@ fn find_alike(
     const MIN_LIKENESS: f32 = 0.87;
     /// At the usual height in small photos, others only reach 0.72.
     const MIN_COARSE_LIKENESS: f32 = 0.76;
+    /// The same for eighth rests in small staves, whose shape is simpler
+    const MIN_SMALL_EIGHTH: f32 = 0.8;
+    /// Below that, down to this one, they count only if the measure needs them.
+    const MIN_DOUBTFUL_LIKENESS: f32 = 0.73;
     /// In old prints, all of them reach 0.84, other symbols 0.73.
     const MIN_OLD: f32 = 0.8;
     const LEANING: [f32; 3] = [-0.12, 0.12, 0.24];
@@ -106,7 +111,11 @@ fn find_alike(
         };
         let clear =
             |(i, m): &&(usize, Match)| m.score >= MIN_SAMPLE || !old && !staves[*i].written && has_twin(&(*i, *m));
-        let Some(&(i, best)) = own.iter().find(clear) else {
+        let mut first = own.iter().find(clear).copied();
+        if first.is_none() && !old {
+            first = most_alike(staves, group, found, symbol);
+        }
+        let Some((i, best)) = first else {
             continue;
         };
         let half = best.half_width;
@@ -124,16 +133,17 @@ fn find_alike(
         } else {
             sample
         };
-        let small = Sample::new(&staves[i], (best.x, best.step), half, best.above, best.below, &SMALL);
+        let reduced = Sample::new(&staves[i], (best.x, best.step), half, best.above, best.below, &SMALL);
         for &i in group {
             let staff = &staves[i];
             let from = staff.geometry.from_page(staff.staff.x0, 0.0).0 + START * staff.spacing;
             // Some prints also move them by half a spacing. Small ones outside the staff belong to small notes.
             let clean = !old && !staff.written && !staff.is_coarse();
+            let small = clean && staff.is_small();
             let odd = (1 - REACH..REACH).step_by(2).filter(|_| clean);
             let odd = odd.flat_map(|step| sample.find(staff, step, from, usual, &bars(i)));
             let outside = (-SMALL_REACH..=SMALL_REACH).filter(|step| clean && step.abs() >= MIN_OUTSIDE);
-            let outside = outside.flat_map(|step| small.find(staff, step, from, MIN_DOUBTFUL_SMALL, &bars(i)));
+            let outside = outside.flat_map(|step| reduced.find(staff, step, from, MIN_DOUBTFUL_SMALL, &bars(i)));
             let mut more: Vec<Match> = odd.chain(outside.map(|m| Match { small: true, ..m })).collect();
             more.sort_by(|a, b| b.score.total_cmp(&a.score));
             for m in more {
@@ -153,16 +163,24 @@ fn find_alike(
                 }
             }
             for step in (-REACH..=REACH).step_by(2) {
-                let min = if staff.is_coarse() && step == 0 {
-                    MIN_COARSE_LIKENESS
-                } else {
-                    usual
+                let min = match step {
+                    0 if staff.is_coarse() || small && symbol == 2 => MIN_COARSE_LIKENESS,
+                    0 if small => MIN_SMALL_EIGHTH,
+                    _ => usual,
                 };
-                for m in sample.find(staff, step, from, min, &bars(i)) {
+                let lowest = if small && step == 0 { MIN_DOUBTFUL_LIKENESS } else { min };
+                for m in sample.find(staff, step, from, lowest, &bars(i)) {
                     let clash = |o: &Match| {
                         let apart = (o.x - m.x).abs() >= 0.8 * (o.half_width + m.half_width);
                         !apart && o.y - o.above < m.y + m.below && o.y + o.below > m.y - m.above
                     };
+                    if m.score < min {
+                        if !found[i].iter().any(|o| clash(o) && o.score >= MIN_DOUBTFUL) {
+                            let score = (MIN_SHAPE + MIN_DOUBTFUL) / 2.0;
+                            found[i].push(Match { symbol, score, ..m });
+                        }
+                        continue;
+                    }
                     match found[i].iter().position(clash) {
                         Some(k) if VALUES[found[i][k].symbol] > 2 && found[i][k].score >= MIN_SHAPE => {}
                         k => {
@@ -176,6 +194,30 @@ fn find_alike(
             }
         }
     }
+}
+
+/// In some prints, all quarter rests fit our shape badly. But if several doubtful ones at their usual height look alike, they
+/// are the rests of this print, and the one that most others look like is the best sample.
+fn most_alike(staves: &[CleanStaff], group: &[usize], found: &[Vec<Match>], symbol: usize) -> Option<(usize, Match)> {
+    const MIN_ALIKE: f32 = 0.9;
+    const MIN_OTHERS: usize = 2;
+    let clean = |i: &&usize| !staves[**i].written && !staves[**i].is_coarse();
+    let all = group.iter().filter(clean);
+    let all = all.flat_map(|&i| found[i].iter().map(move |m| (i, *m)));
+    let own: Vec<(usize, Match)> = all
+        .filter(|(_, m)| m.symbol == symbol && m.step == 0 && !m.small)
+        .collect();
+    let count = |k: usize| {
+        let (i, m) = own[k];
+        let sample = Sample::new(&staves[i], (m.x, m.step), m.half_width, m.above, m.below, &[1.0]);
+        let others = own.iter().enumerate().filter(|(j, _)| *j != k);
+        others
+            .filter(|(_, (i, o))| sample.is_at(&staves[*i], (o.x, o.y), MIN_ALIKE))
+            .count()
+    };
+    let counts = (0..own.len()).map(|k| (count(k), k));
+    let best = counts.max_by(|a, b| a.0.cmp(&b.0).then(own[a.1].1.score.total_cmp(&own[b.1].1.score)));
+    best.filter(|b| b.0 >= MIN_OTHERS).map(|b| own[b.1])
 }
 
 /// Outside the staff, a block has a short line of its own, from which a whole rest hangs and on which a half rest lies.
@@ -680,7 +722,14 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
                 };
                 let clear = m.score >= MIN_BLOCK && is_block(staff, &m, corner);
                 let pale = VALUES[m.symbol] == 1 && m.step == 2 && is_block(staff, &m, 0.3) && is_alone(staff, &m);
-                if !clear && !pale
+                // Blurred half rests of small staves only count if the measure needs them.
+                let small_half = VALUES[m.symbol] == 2
+                    && m.step == 0
+                    && !old
+                    && staff.is_small()
+                    && m.score >= MIN_SMALL_HALF
+                    && is_block(staff, &m, 0.3);
+                if !clear && !pale && !small_half
                     || m.step.abs() > 4 && is_dash(&m, all.get_or_insert_with(|| all_components(staff)), staff.spacing)
                 {
                     continue;
@@ -827,5 +876,54 @@ mod tests {
         assert_eq!(found(20.0), [(2, 0)]);
         // The thin ends of a tie
         assert!(found(0.9).is_empty());
+    }
+
+    fn quarter() -> (f32, &'static [&'static str]) {
+        (glyphs::REST_QUARTER.0, &glyphs::REST_QUARTER.1[..])
+    }
+
+    /// Quarter rests with strokes at these distances and of these widths: value and whether each is doubtful
+    fn smeared(places: &[(f32, f32)], spacing: f32) -> Vec<(u32, bool)> {
+        let mut page = Drawing::staff();
+        for (k, &(dx, width)) in places.iter().enumerate() {
+            let x = 300.0 + 200.0 * k as f32;
+            page.symbol(quarter(), x, 0, 1.0);
+            if width > 0.0 {
+                page.line((x + dx, page.y(2)), (x + dx, page.y(-2)), width);
+            }
+        }
+        let rests = detect_rests(&page.views_with(spacing), &[], false);
+        rests.iter().map(|r| (r.value, r.doubtful)).collect()
+    }
+
+    #[test]
+    fn blurred_quarter_rests_of_small_staves() {
+        let places = [(0.0, 0.0), (9.0, 5.0)];
+        assert_eq!(smeared(&places, 11.4), [(4, false), (4, false)]);
+        assert_eq!(smeared(&places, SPACING), [(4, false), (4, true)]);
+        // It stays doubtful if it is even less clear.
+        assert_eq!(smeared(&[(0.0, 0.0), (9.0, 7.0)], 11.4), [(4, false), (4, true)]);
+    }
+
+    #[test]
+    fn several_unusual_quarter_rests_prove_each_other() {
+        let unusual = (-9.0, 9.0);
+        assert_eq!(smeared(&[unusual; 2], SPACING), [(4, true); 2]);
+        assert_eq!(smeared(&[unusual; 3], SPACING), [(4, false); 3]);
+    }
+
+    #[test]
+    fn half_rests_that_lost_their_ends_in_small_staves() {
+        let found = |spacing: f32, width: f32| {
+            let mut page = Drawing::staff();
+            let (y, side) = (page.y(0) - 5.0, width / 2.0 - 4.5);
+            page.line((700.0 - side, y), (700.0 + side, y), 9.0);
+            let rests = detect_rests(&page.views_with(spacing), &[], false);
+            rests.iter().map(|r| (r.value, r.doubtful)).collect::<Vec<_>>()
+        };
+        assert_eq!(found(11.4, 20.0), [(2, false)]);
+        assert_eq!(found(11.4, 14.0), [(2, true)]);
+        assert_eq!(found(SPACING, 14.0), []);
+        assert_eq!(found(11.4, 10.0), []);
     }
 }
