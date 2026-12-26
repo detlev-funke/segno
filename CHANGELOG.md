@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.2
+
+- **Barlines:** the stem of a half note with a thin rim is no longer taken for one if it is as long as the staff is high.
+- **Notes:** a second whose head on the other side of the stem is printed a little pale is found, and a head that belongs to the lower
+  voice is no longer given to the upper one as well.
+- **Chord symbols:** suspensions with a dash, such as E4–3 and D9–8. They can be typed with a hyphen.
+
 ## 0.8.1
 
 - **Notes:** the small heads of a second voice are also found if they are smaller than usual, or a little beside their place below
