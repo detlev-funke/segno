@@ -24,6 +24,8 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut Vec<Row>, x: f32, system: &
     const SIZES: [f32; 4] = [0.8, 0.9, 1.0, 1.1];
     /// Even in the wrong font, some words of a text are read right, but none of pictures and other signs.
     const MIN_KNOWN: f32 = 0.15;
+    /// But a song that is read in its own font consists of words, unlike tempo marks and pictures.
+    const MIN_SONG: f32 = 0.6;
     let all = fonts();
     // Lines that go only over a part of the width can be anything. They may only take part if they are certainly text.
     let (mut now, other) = find_print(strips, rows, x, &all, false);
@@ -85,7 +87,7 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut Vec<Row>, x: f32, system: &
                 let mut read = song.clone();
                 (learned(&mut read, print), read)
             });
-        let better = read.filter(|(found, _)| before.1 > MIN_KNOWN && is_better(*found, before));
+        let better = read.filter(|(found, _)| before.1 > MIN_KNOWN && found.1 >= MIN_SONG && is_better(*found, before));
         let best = better.max_by(|(a, _), (b, _)| (a.0 + a.1).total_cmp(&(b.0 + b.1)));
         for (i, r) in apart.into_iter().zip(best.into_iter().flat_map(|b| b.1)) {
             rows[i] = r;
