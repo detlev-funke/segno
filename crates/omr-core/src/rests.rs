@@ -92,6 +92,11 @@ fn find_alike(
     const MIN_SMALL: f32 = 0.9;
     /// Below that, they count only if the measure needs them.
     const MIN_DOUBTFUL_SMALL: f32 = 0.81;
+    const MIN_EXACT_SMALL: f32 = 0.8;
+    /// Share of ink in its box compared with that of the usual one: 1.05 at least, pale false ones reach 0.82.
+    const MIN_INK_SMALL: f32 = 0.9;
+    /// The same up to a quarter of a spacing above or below them
+    const MIN_NEAR_SMALL: f32 = 0.5;
     const SMALL: [f32; 6] = [0.55, 0.6, 0.65, 0.7, 0.75, 0.8];
     const MIN_OUTSIDE: i32 = 5;
     let usual = if old { MIN_OLD } else { MIN_LIKENESS };
@@ -119,6 +124,14 @@ fn find_alike(
             continue;
         };
         let half = best.half_width;
+        // The likeness of pale places next to other symbols says little.
+        let ink = |staff: &CleanStaff, m: &Match| {
+            let columns = (m.x - m.half_width) as i32..(m.x + m.half_width) as i32;
+            staff
+                .cover
+                .mean_in(columns, (m.y - m.above) as i32..(m.y + m.below) as i32)
+        };
+        let usual_ink = ink(&staves[i], &best);
         let sample = Sample::new(
             &staves[i],
             (best.x, best.step),
@@ -143,7 +156,18 @@ fn find_alike(
             let odd = (1 - REACH..REACH).step_by(2).filter(|_| clean);
             let odd = odd.flat_map(|step| sample.find(staff, step, from, usual, &bars(i)));
             let outside = (-SMALL_REACH..=SMALL_REACH).filter(|step| clean && step.abs() >= MIN_OUTSIDE);
-            let outside = outside.flat_map(|step| reduced.find(staff, step, from, MIN_DOUBTFUL_SMALL, &bars(i)));
+            // Beside the staff, no line tells how high they stand.
+            let exact = |m: &Match| {
+                let columns = m.x as i32 - 3..m.x as i32 + 4;
+                reduced.best(staff, m.step, columns, (0.3 * staff.spacing) as i32, MIN_EXACT_SMALL)
+            };
+            let outside = outside.flat_map(|step| reduced.find(staff, step, from, MIN_NEAR_SMALL, &bars(i)));
+            let outside = outside.filter_map(|m| match m.score {
+                MIN_DOUBTFUL_SMALL.. => Some(m),
+                _ if symbol == 3 => exact(&m).filter(|m| ink(staff, m) >= MIN_INK_SMALL * usual_ink),
+                // Letters look too much like small quarter rests.
+                _ => None,
+            });
             let mut more: Vec<Match> = odd.chain(outside.map(|m| Match { small: true, ..m })).collect();
             more.sort_by(|a, b| b.score.total_cmp(&a.score));
             for m in more {
@@ -850,6 +874,26 @@ mod tests {
         };
         assert_eq!(found(&[0]), [8]);
         assert_eq!(found(&[0, 2]), [16]);
+    }
+
+    #[test]
+    fn small_eighth_rest_between_the_usual_heights() {
+        let (origin, rows) = glyphs::REST_EIGHTH;
+        let found = |low: f32| {
+            let mut page = Drawing::staff();
+            // As thick as in most prints
+            for dx in [0.0, 1.0, 2.0] {
+                page.symbol((origin, &rows), 300.0 + dx, 0, 1.0);
+                let shift = low * glyphs::PER_SPACE_FINE / 0.7;
+                page.symbol((origin - shift, &rows), 700.0 + dx, -7, 0.7);
+            }
+            let rests = detect_rests(&page.views(), &[], false);
+            let own = rests.iter().filter(|r| r.x > 600.0);
+            own.map(|r| (r.value, r.cue)).collect::<Vec<_>>()
+        };
+        for low in [0.0, 0.1, 0.2, 0.25, 0.3, 0.4] {
+            assert_eq!(found(low), [(8, true)], "{low}");
+        }
     }
 
     #[test]

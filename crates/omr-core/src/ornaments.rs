@@ -122,10 +122,14 @@ pub(crate) fn detect_trills(views: &[CleanStaff], heads: &[NoteHead]) -> Vec<Art
     const MIN_INK: f32 = 0.5;
     /// Largest distance of the letters from the note, in staff spacings
     const REACH: f32 = 4.5;
+    const CLEAR: f32 = 0.8;
+    /// Height of a quarter rest
+    const HIGH: f32 = 2.4;
     let mut out: Vec<Articulation> = Vec::new();
     for (i, view) in views.iter().enumerate().filter(|(_, v)| !v.written && !v.is_coarse()) {
         let s = view.spacing;
         let mut found: Vec<(f32, Articulation)> = Vec::new();
+        let mut parts: Option<Vec<Component>> = None;
         for (k, h) in heads
             .iter()
             .enumerate()
@@ -151,7 +155,15 @@ pub(crate) fn detect_trills(views: &[CleanStaff], heads: &[NoteHead]) -> Vec<Art
             let Some((edges, score)) = best_place(view, &glyphs::TRILL, &SIZES, area) else {
                 continue;
             };
-            if score < MIN_SCORE || is_word(view, edges) || is_narrow(view, edges) {
+            if score < MIN_SCORE || is_word(view, edges, score >= CLEAR) || is_narrow(view, edges) {
+                continue;
+            }
+            // A quarter rest above the staff is much higher than wide.
+            let rest = |c: &Component| {
+                let within = c.left >= edges[0] - 0.4 * s && c.right <= edges[2] + 0.4 * s;
+                within && c.top < edges[3] && c.bottom > edges[1] && c.height() >= HIGH * s
+            };
+            if parts.get_or_insert_with(|| all_components(view)).iter().any(rest) {
                 continue;
             }
             // A head with a ledger line and a stem is similar.
@@ -185,14 +197,15 @@ pub(crate) fn detect_trills(views: &[CleanStaff], heads: &[NoteHead]) -> Vec<Art
     out
 }
 
-/// Do other letters follow or precede it?
-fn is_word(view: &CleanStaff, [left, top, right, bottom]: [f32; 4]) -> bool {
+/// Do other letters follow or precede it? `clear`: a slur may begin beside the lower half.
+fn is_word(view: &CleanStaff, [left, top, right, bottom]: [f32; 4], clear: bool) -> bool {
     const MIN_INK: f32 = 0.12;
     let s = view.spacing;
     // The beam of a grace note can touch the lower half on the left.
     let middle = (top + bottom) / 2.0;
     let ink = |from: f32, to: f32, end: f32| view.cover.mean_in(from as i32..to as i32, top as i32..end as i32);
-    ink(left - 0.9 * s, left - 0.15 * s, middle) > MIN_INK || ink(right + 0.15 * s, right + 0.9 * s, bottom) > MIN_INK
+    ink(left - 0.9 * s, left - 0.15 * s, middle) > MIN_INK
+        || ink(right + 0.15 * s, right + 0.9 * s, if clear { middle } else { bottom }) > MIN_INK
 }
 
 /// Is there white at one side of the box? Something smaller can fill most of one letter.
@@ -272,6 +285,25 @@ mod tests {
         assert!((own(found[0].head) - 300.0).abs() < 5.0 && (own(found[0].to) - 420.0).abs() < 5.0);
         let values: Vec<bool> = heads.iter().map(|h| h.value == 2).collect();
         assert_eq!(values.iter().filter(|v| **v).count(), 2);
+    }
+
+    #[test]
+    fn trill_beside_a_slur_and_a_rest_above_the_staff() {
+        let mut page = Drawing::staff();
+        let y = page.y(4) - 1.7 * SPACING;
+        for x in [300.0, 700.0] {
+            page.head(x, 1, 1.0);
+            page.stem(x, 1, 1.0, page.y(-6));
+            page.letter(&glyphs::TRILL, (x, y));
+        }
+        // A slur begins beside the lower half of the first one, and the other one is as high as a quarter rest.
+        page.line((322.0, y + 9.0), (360.0, y + 4.0), 5.0);
+        page.line((700.0, y), (700.0, y - 2.1 * SPACING), 4.0);
+        let views = page.views();
+        let heads = heads_of(&views);
+        let found = detect_trills(&views, &heads);
+        let places: Vec<f32> = found.iter().map(|a| heads[a.head.unwrap()].x).collect();
+        assert!(places.len() == 1 && (places[0] - 300.0).abs() < 5.0, "{places:?}");
     }
 
     #[test]
