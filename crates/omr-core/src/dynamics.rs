@@ -41,7 +41,9 @@ impl Dynamic {
     }
 }
 
-const MARKS: [&str; 11] = ["p", "pp", "ppp", "mp", "mf", "f", "ff", "fff", "sf", "sfz", "sffz"];
+const MARKS: [&str; 12] = [
+    "p", "pp", "ppp", "mp", "mf", "f", "ff", "fff", "fp", "sf", "sfz", "sffz",
+];
 const SIZES: [f32; 7] = [0.8, 0.88, 0.96, 1.05, 1.15, 1.25, 1.35];
 /// Minimum quality of a single letter and of a whole mark.
 const MIN_LETTER: f32 = 0.45;
@@ -983,10 +985,13 @@ fn best_mark(hits: &[Hit], blob: &Blob, s: f32, inside: bool) -> Option<(String,
     let follows = |a: &Hit, b: &Hit| {
         let gap = (b.x - b.half.0) - (a.x + a.half.0);
         let same_size = (a.size / b.size).max(b.size / a.size) < 1.2;
+        // The p of an "fp" goes below the line of the text. Heads and stems beside an f can look like a higher one.
+        let is_low = a.name != 'f' || b.name != 'p' || b.y > a.y - 0.15 * s;
         (-s..0.5 * s).contains(&gap)
             && b.x - a.x > 0.6 * s
             && (a.y - b.y).abs() < 0.9 * s
             && same_size
+            && is_low
             && a.text == b.text
     };
     let quality = |g: &[Hit]| {
@@ -1086,6 +1091,27 @@ mod tests {
         let found = detect_dynamics(views.iter().enumerate(), false);
         let marks: Vec<&str> = found.iter().map(|d| &*d.mark).collect();
         assert_eq!(marks, ["ff"]);
+    }
+
+    #[test]
+    fn loud_and_soft_at_once() {
+        let mut page = Drawing::staff();
+        let y = page.y(-10);
+        let second = [
+            (300.0, &glyphs::P[..], 0.3),
+            (700.0, &glyphs::F[..], 0.0),
+            (1100.0, &glyphs::P[..], -0.8),
+        ];
+        for (x, letter, low) in second {
+            page.letter(&glyphs::F, (x, y));
+            page.letter(letter, (x + 1.4 * SPACING, y + low * SPACING));
+        }
+        let views = page.views();
+        let found = detect_dynamics(views.iter().enumerate(), false);
+        let marks: Vec<&str> = found.iter().map(|d| &*d.mark).collect();
+        // The last one is no letter behind an f.
+        assert_eq!(marks[..2], ["fp", "ff"]);
+        assert!(marks[2..].iter().all(|m| *m != "fp"));
     }
 
     #[test]
