@@ -5,9 +5,11 @@
 - **Notes:** half notes right below a black head of the other voice, notes right behind a natural or a sharp, blurred small notes above
   the other voice, and heads whose ledger line is touched by handwriting or a sign. Whole notes behind grace notes are found.
 - **Grace notes:** tiny ones right behind their accidental.
-- **Values:** beams between the two staves of a piano part, and flags that lie on a staff line.
+- **Values:** beams between the two staves of a piano part, and flags that lie on a staff line. Dust at a ledger line is no longer
+  taken for a dot. Where two voices share their heads, both of them get their beam.
 - **Marks:** trills with a wavy line, staccato dots right above a fingering, and "sf" and "fp" that touch a barline or a dot.
-- **Slurs:** what runs inside of a beam is none, and they no longer begin at the foot of a fingering.
+- **Slurs and ties:** what runs inside of a beam is none, and they no longer begin at the foot of a fingering. The lower tie of a
+  chord belongs to its lower note.
 - **Fingerings:** digits that are certain, although they look a little like another one.
 
 ## 0.8.8

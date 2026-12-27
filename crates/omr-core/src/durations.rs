@@ -1448,7 +1448,9 @@ impl Marks<'_> {
         // Ink in the columns next to the stem, from the tip towards the head.
         let runs = |x: usize, length: f32| {
             let (mut runs, mut run, mut last) = (0, 0.0, 0.0);
-            // A flag can begin on a staff line, but beside other ink and at the left, the line alone does not count.
+            // A flag can begin on a staff line. For small notes, a thick line alone is as high as a flag, so beside other ink
+            // and at the left, it does not count.
+            let small = stem.size < 1.0;
             let mut lines = 0;
             // Thick staff lines of old prints alone are no flag.
             let mut beyond_lines = 0.0;
@@ -1467,7 +1469,7 @@ impl Marks<'_> {
                     beyond_lines += if cover.known(y as usize) { 1.0 } else { 0.0 };
                 } else {
                     if is_flag(run, beyond_lines) {
-                        if beyond_lines > 0.0 {
+                        if beyond_lines > 0.0 || !small {
                             runs += 1;
                         } else {
                             lines = 1;
@@ -1500,7 +1502,7 @@ impl Marks<'_> {
         let counts = counts(1.0, length);
         // The end of a single one that bends back to the stem is seen twice, but only further away from it.
         let near_stem = |i: i32| runs((stem.x + (0.2 + 0.05 * i as f32) * s) as usize, length);
-        let bends_back = !self.old && counts[1] == 2 && (0..3).all(|i| near_stem(i) == 1);
+        let bends_back = !self.old && stem.size < 1.0 && counts[1] == 2 && (0..3).all(|i| near_stem(i) == 1);
         let count = match counts[1] {
             _ if counts[3] == 0 => 0,
             2 if bends_back => 1,
@@ -1918,7 +1920,7 @@ impl Marks<'_> {
                     && !repeat(x)
                     && !taken(x, y)
                     && !(shape == DotShape::BehindFlag && flag_end(x, y))
-                    && !(shape == DotShape::Free && digit(x, y))
+                    && !(shape == DotShape::Free && (digit(x, y) || is_dust(self.staff, x, y)))
             })
         };
         shifts
@@ -2072,6 +2074,21 @@ impl Marks<'_> {
         }
         sides[0] != sides[1] || self.runs_across(&seen, width as usize)
     }
+}
+
+/// Dust above or below a ledger line is no dot whose other part is hidden by the line.
+fn is_dust(staff: &CleanStaff, x: f32, y: f32) -> bool {
+    /// Least visible ink of a dot, in square staff spacings
+    const MIN_INK: f32 = 0.04;
+    let (s, cover) = (staff.spacing, &staff.cover);
+    let reach = (0.3 * s) as i32;
+    let rows = (y as i32 - reach..=y as i32 + reach)
+        .filter(|&row| row >= 0 && (row as usize) < cover.height() && cover.known(row as usize));
+    let ink = |row: i32| {
+        let columns = (x as i32 - reach).max(0)..(x as i32 + reach + 1).min(cover.width() as i32);
+        columns.map(|x| cover.at(x as usize, row as usize)).sum::<f32>()
+    };
+    rows.map(ink).sum::<f32>() < MIN_INK * s * s
 }
 
 #[cfg(test)]
@@ -2275,6 +2292,20 @@ mod tests {
     #[test]
     fn thick_staff_lines_are_no_flags_of_small_notes() {
         assert_eq!(value_with_small_flag(0.7, 5.0), 8);
+    }
+
+    #[test]
+    fn dust_at_a_ledger_line_is_no_dot() {
+        let read = |size: f32| {
+            let mut page = Drawing::staff();
+            // Right above a line of the staff, which hides the lower part
+            let place = (400.0, page.y(0) - 0.2 * SPACING);
+            page.line(place, place, size * SPACING);
+            let view = &page.views()[0];
+            let (x, y) = view.geometry.from_page(400.0, page.y(0));
+            is_dust(view, x, y)
+        };
+        assert!(read(0.1) && !read(0.3));
     }
 
     #[test]

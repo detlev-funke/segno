@@ -2122,7 +2122,11 @@ pub fn detect_curves(
             });
         }
         if !view.written && !known.old {
-            own.retain(|f| at_grace(&f.arc, &taken, view.spacing) || !is_text(&f.arc, view.spacing));
+            own.retain(|f| {
+                // Hardly anything is left of some ties that lead into the next line, but there are no words between the lines.
+                let open = (f.from == End::Open || f.to == End::Open) && is_between_lines(view, &f.arc);
+                open || at_grace(&f.arc, &taken, view.spacing) || !is_text(&f.arc, view.spacing)
+            });
             own.retain(|f| !has_corner(&f.arc, view.spacing) && !across_letters(&f.arc, view.spacing));
         }
         if !view.written && !known.old && !view.is_coarse() {
@@ -2709,6 +2713,12 @@ fn across_letters(arc: &Stroke, s: f32) -> bool {
     (b.1 - a.1).abs() >= MIN_SLOPE * width
         && gap >= MIN_GAP * width
         && arc.points.iter().map(bow).fold(0.0, f32::max) < MAX_BOW * s
+}
+
+/// Does the whole arc lie between the lines of the staff?
+fn is_between_lines(view: &CleanStaff, arc: &Stroke) -> bool {
+    let lines = view.geometry.line_y(0)..view.geometry.line_y(LINES - 1);
+    arc.points.iter().all(|p| lines.contains(&p.1))
 }
 
 /// Flat and wavy: the upper or lower edges of the letters of a word.
@@ -3424,18 +3434,26 @@ fn tied(
     if between > 0 {
         return None;
     }
+    /// Usual distance of the ends from the middle of the head, in staff spacings
+    const BESIDE: f32 = 0.6;
     let s = views[a.staff].spacing;
     let (start, end) = (a.arc.first().1, b.arc.last().1);
     let off = |step: i32| {
         let (ya, yb) = (views[a.staff].step_y(step), views[b.staff].step_y(step));
         ((start - ya).abs() + (end - yb).abs()) / s
     };
+    // Ties begin and end above or below their heads, so that the ends are often closer to the next head of the chord.
+    let beside = |step: i32| {
+        let side = if a.above { -BESIDE * s } else { BESIDE * s };
+        let (ya, yb) = (views[a.staff].step_y(step), views[b.staff].step_y(step));
+        ((start - ya - side).abs() + (end - yb - side).abs()) / s
+    };
     let same = first.heads.iter().filter_map(|&h| {
         let step = heads[h].step;
         let other = last.heads.iter().find(|&&o| heads[o].step == step)?;
-        Some((off(step), h, *other))
+        Some((off(step), h, *other, beside(step)))
     });
-    let best = same.min_by(|a, b| a.0.total_cmp(&b.0))?;
+    let best = same.min_by(|a, b| a.3.total_cmp(&b.3))?;
     let max = match () {
         // The ends of the curve are often missing.
         () if old => 4.0,
@@ -3643,6 +3661,16 @@ mod tests {
     }
 
     #[test]
+    fn arcs_between_the_lines_of_the_staff() {
+        let view = &Drawing::staff().views()[0];
+        let arc = |step: i32| Stroke {
+            points: (300..=320).map(|x| (x as f32, view.step_y(step))).collect(),
+        };
+        assert!(is_between_lines(view, &arc(3)) && is_between_lines(view, &arc(-3)));
+        assert!(!is_between_lines(view, &arc(5)) && !is_between_lines(view, &arc(-5)));
+    }
+
+    #[test]
     fn beam_beside_its_slur() {
         let view = &Drawing::staff().views()[0];
         let s = view.spacing;
@@ -3820,6 +3848,41 @@ mod tests {
         separate(&mut curves, &views, &heads, &[chords]);
         assert_eq!((heads[curves[0].from].step, heads[curves[0].to].step), (1, 1));
         assert_eq!((heads[curves[1].from].step, heads[curves[1].to].step), (4, 4));
+    }
+
+    #[test]
+    fn ties_below_the_heads_of_a_chord() {
+        let mut page = Drawing::staff();
+        for (x, step) in [(300.0, -1), (300.0, 1), (400.0, -1), (400.0, 1)] {
+            page.head(x, step, 1.0);
+        }
+        for x in [300.0, 400.0] {
+            page.stem(x, -1, 1.0, page.y(8));
+        }
+        let (views, _, _) = chords_of(&page);
+        let mut heads = detect_heads(&views, &Known::default());
+        detect_durations(&views, &mut Known::default(), &mut heads);
+        let chords = [chords(&views[0], 0, &heads, &[], WHOLE)];
+        let s = views[0].spacing;
+        // Step of the head with a tie whose ends are 0.6 spacings beside this step
+        let read = |step: i32, above: bool| {
+            let y = views[0].step_y(step) + if above { -0.6 } else { 0.6 } * s;
+            let tie = Found {
+                staff: 0,
+                arc: Stroke {
+                    points: vec![(315.0, y), (385.0, y)],
+                },
+                from: End::Chord(0),
+                to: End::Chord(1),
+                cost: 0.0,
+                above,
+                dashed: false,
+            };
+            let (from, _) = tied(&views, &heads, &chords, &tie, &tie, (0, 1), false).unwrap();
+            heads[from].step
+        };
+        assert_eq!([read(-1, false), read(1, false)], [-1, 1]);
+        assert_eq!([read(-1, true), read(1, true)], [-1, 1]);
     }
 
     #[test]

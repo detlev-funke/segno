@@ -2957,6 +2957,7 @@ impl<'a> StaffFinder<'a> {
     fn divide_voices(&self, chords: &mut [Chord]) {
         let s = self.s;
         let goes = |c: &Chord, d: StemDirection| c.1.first().is_some_and(|h| h.stem == Some(d));
+        agree_on_size(chords, s);
         for i in 0..chords.len() {
             if !goes(&chords[i], StemDirection::Up) {
                 continue;
@@ -6872,6 +6873,31 @@ fn all_run_widths(staff: &CleanStaff) -> Vec<u16> {
     out
 }
 
+/// Two stems at the same heads can take them for heads of different sizes, but there is only one chord.
+fn agree_on_size(chords: &mut [Chord], s: f32) {
+    /// A single head can be that of a grace note.
+    const MIN_HEADS: usize = 2;
+    let is_small = |c: &Chord| c.1.len() >= MIN_HEADS && c.1.iter().all(|h| h.size < 1.0);
+    let opposite = |a: &Chord, b: &Chord| a.1[0].stem.is_some() && a.1[0].stem != b.1[0].stem;
+    let same = |a: &Chord, b: &Chord| {
+        let near = |(a, b): (&NoteHead, &NoteHead)| a.step == b.step && (a.x - b.x).abs() < 0.5 * s;
+        a.1.len() == b.1.len() && a.1.iter().zip(&b.1).all(near)
+    };
+    for k in (0..chords.len()).filter(|&k| is_small(&chords[k])).collect::<Vec<_>>() {
+        let usual = |c: &&Chord| same(&chords[k], c) && opposite(&chords[k], c) && c.1.iter().all(|h| h.size == 1.0);
+        let Some(other) = chords.iter().find(usual).map(|c| c.1.clone()) else {
+            continue;
+        };
+        for (h, o) in chords[k].1.iter_mut().zip(other) {
+            *h = NoteHead {
+                stem: h.stem,
+                tip: h.tip,
+                ..o
+            };
+        }
+    }
+}
+
 /// Best selection without two heads on neighboring steps (they would overlap).
 fn independent(hits: &[Option<Hit>]) -> Vec<Hit> {
     const BONUS: f32 = 0.1;
@@ -6917,6 +6943,43 @@ mod tests {
             page.head(x, step, CUE_SIZE);
             page.stem(x, step, CUE_SIZE, 140.0);
         }
+    }
+
+    #[test]
+    fn two_stems_agree_on_the_size_of_their_heads() {
+        let mut page = Drawing::staff();
+        for step in [-3, -1, 1] {
+            page.head(400.0, step, 1.0);
+        }
+        page.stem(400.0, 1, 1.0, page.y(8));
+        let heads = detect_heads(&page.views(), &Known::default());
+        let sizes_of = |sizes: [f32; 2], count: usize| {
+            let chord = |direction: StemDirection, size: f32| {
+                let stem = Stem {
+                    x: heads[0].x,
+                    top: page.y(8),
+                    bottom: page.y(-8),
+                };
+                let own = heads[..count].iter().cloned();
+                let own = own.map(|h| NoteHead {
+                    size,
+                    stem: Some(direction),
+                    ..h
+                });
+                (stem, own.collect())
+            };
+            let mut chords = [chord(StemDirection::Up, sizes[0]), chord(StemDirection::Down, sizes[1])];
+            agree_on_size(&mut chords, SPACING);
+            assert!(chords[0].1.iter().all(|h| h.stem == Some(StemDirection::Up)));
+            assert!(chords[1].1.iter().all(|h| h.stem == Some(StemDirection::Down)));
+            chords.map(|c| c.1[0].size)
+        };
+        assert_eq!(heads.len(), 3);
+        assert_eq!(sizes_of([1.0, CUE_SIZE], 3), [1.0, 1.0]);
+        assert_eq!(sizes_of([CUE_SIZE, 1.0], 3), [1.0, 1.0]);
+        // Two small chords, and a single small head that can be a grace note
+        assert_eq!(sizes_of([CUE_SIZE, CUE_SIZE], 3), [CUE_SIZE, CUE_SIZE]);
+        assert_eq!(sizes_of([1.0, CUE_SIZE], 1), [1.0, CUE_SIZE]);
     }
 
     #[test]
