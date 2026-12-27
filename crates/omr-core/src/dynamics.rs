@@ -271,6 +271,44 @@ pub(crate) fn settle_doubtful(dynamics: &mut Vec<Dynamic>, systems: &[System], v
             |o: &Dynamic| fits(&o.mark) && o.staff != d.staff && system(o) == system(d) && (o.x - d.x).abs() < reach;
         is_certain(d) || certain.iter().any(same)
     });
+    // If only a few dots are left of the s before an f, another staff can tell what they are.
+    for d in dynamics.iter_mut().filter(|d| d.mark == "f" && !views[d.staff].written) {
+        let torn = |o: &Dynamic| {
+            let reach = REACH * views[d.staff].staff.spacing_at(d.x);
+            o.mark == "sf" && o.staff != d.staff && system(o) == system(d) && (o.x - d.x).abs() < reach
+        };
+        if let Some(left) = certain
+            .iter()
+            .any(torn)
+            .then(|| torn_letter(d, &views[d.staff]))
+            .flatten()
+        {
+            let right = d.x + d.half_width;
+            (d.x, d.half_width) = ((left + right) / 2.0, (right - left) / 2.0);
+            d.mark = "sf".into();
+        }
+    }
+}
+
+/// Left edge of the remains of a letter right before an f, if there is nothing else
+fn torn_letter(f: &Dynamic, view: &CleanStaff) -> Option<f32> {
+    const MIN_HEIGHT: f32 = 0.6;
+    let (s, zoom) = (view.spacing, view.spacing / view.staff.spacing_at(f.x));
+    let (x, y) = view.geometry.from_page(f.x, f.y);
+    let left = x - f.half_width * zoom;
+    let mut own: Vec<Blob> = pieces(&view.ink);
+    own.retain(|b| b.x1 > left - s && b.x0 < left + 0.8 * s && b.y1 > y - s && b.y0 < y + 1.3 * s);
+    // Lower than the f, and to the left of it
+    let (rest, others): (Vec<Blob>, Vec<Blob>) = own.into_iter().partition(|b| {
+        let small = b.x1 - b.x0 < 1.1 * s && b.y1 - b.y0 < 1.3 * s;
+        small && b.x0 > left - 1.2 * s && b.x1 < left + s && b.y0 > y - 0.7 * s
+    });
+    let mut parts = rest.into_iter();
+    let mut letter = parts.next()?;
+    parts.for_each(|b| letter.add(&b));
+    let before = others.iter().any(|b| b.x0 < left - 0.3 * s && b.y1 - b.y0 < 4.0 * s);
+    let whole = letter.y1 - letter.y0 >= MIN_HEIGHT * s;
+    (whole && !before).then(|| f.x - (x - letter.x0.min(left)) / zoom)
 }
 
 /// Marks that lie in the staff, which old prints have where there is no room above it. Only what no other symbol explains
@@ -1652,6 +1690,35 @@ mod tests {
             found.into_iter().map(|d| d.mark).collect::<Vec<_>>()
         };
         assert_eq!([marks(false), marks(true)], [["mf"], ["mf"]]);
+    }
+
+    #[test]
+    fn another_staff_tells_a_torn_letter() {
+        // Dots before the f, and the mark of the other staff
+        let read = |dots: bool, other: &str| {
+            let mut page = Drawing::staff();
+            let y = page.y(-10);
+            page.letter(&glyphs::F, (500.0, y));
+            if dots {
+                page.line((479.0, y - 5.0), (481.0, y - 3.0), 4.0);
+                page.line((475.0, y + 7.0), (476.0, y + 9.0), 4.0);
+            }
+            let views: Vec<CleanStaff> = [page.views(), Drawing::staff().views()].concat();
+            let mark = |staff: usize, mark: &str| Dynamic {
+                mark: mark.into(),
+                staff,
+                x: 500.0,
+                y,
+                half_width: SPACING,
+                half_height: 1.3 * SPACING,
+                score: 0.9,
+            };
+            let mut all = vec![mark(0, "f"), mark(1, other)];
+            settle_doubtful(&mut all, &System::from_joints(&[Joint::System]), &views);
+            all.remove(0).mark
+        };
+        assert_eq!(read(true, "sf"), "sf");
+        assert_eq!([read(false, "sf"), read(true, "f")], ["f", "f"]);
     }
 
     #[test]
