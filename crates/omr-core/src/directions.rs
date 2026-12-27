@@ -64,7 +64,7 @@ const TERMS: &str = "allegro allegretto andante andantino adagio larghetto largo
     gehaucht geflüstert intro refrain glock. tpts. gt. sw. ch. hands.";
 /// Those that only stand beside another one
 const SMALL: &str = "a poco molto meno mosso piu assai non troppo ma con moto brio senza sotto voce mezza primo e in \
-    gradual subito zart sehr nicht to nothing tempo and und both";
+    gradual un subito zart sehr nicht to nothing tempo and und both";
 /// Words that look like a short term, but are none. The term has to explain the ink clearly better than these.
 const SIMILAR: &str = "oh ah chr.";
 /// Those who sing or play, which are printed in capital letters. They can end with a period.
@@ -839,6 +839,10 @@ fn is_known(page: &Page, lyrics: &[&Syllable], x: f32, y: f32) -> bool {
 
 /// Reads the words of a line.
 fn parts(reader: &Reader, m: &Margin, line: &[Words]) -> Vec<Part> {
+    let widest_gap = |w: &Words| {
+        let gaps = w.letters.windows(2).map(|p| p[1].x0 as f32 - p[0].x1 as f32);
+        gaps.fold(0.0, f32::max)
+    };
     const LETTERS: usize = 24;
     let s = m.spacing;
     let fits = |w: &Words| {
@@ -928,12 +932,17 @@ fn parts(reader: &Reader, m: &Margin, line: &[Words]) -> Vec<Part> {
             None => out.push(new(w.clone(), own)),
         }
     }
+    /// Gap between two letters of a word at least, compared with the gap between both parts of it
+    const SPACED: f32 = 0.5;
     // Or a letter stands so far from the others that it looks like two.
     let mut k = 1;
     while k < out.len() {
         let (a, b) = (&out[k - 1], &out[k]);
         let narrow = a.words.all.width().min(b.words.all.width()) < 3.0 * s;
-        let near = narrow && (b.words.all.x0 as f32 - a.words.all.x1 as f32) < 0.7 * s;
+        let gap = b.words.all.x0 as f32 - a.words.all.x1 as f32;
+        // The letters of headings can all stand apart.
+        let spaced = || widest_gap(&a.words).min(widest_gap(&b.words)) > SPACED * gap;
+        let near = gap < 0.7 * s && (narrow || spaced());
         let letters: Vec<Blob> = a.words.letters.iter().chain(&b.words.letters).copied().collect();
         let both = Words::new(&letters).filter(|w| near && !(a.clear && b.clear) && fits(w));
         let joined = both.and_then(|w| Some((read(&w).filter(Reading::is_clear)?, w)));
@@ -1749,6 +1758,20 @@ mod tests {
         ] {
             assert_eq!(read_line(2, text), [""; 0], "{text}");
         }
+    }
+
+    #[test]
+    fn letters_of_headings_can_stand_apart() {
+        let m = print(0, &["Moderato"]);
+        let line = lines(&m.blobs(), m.spacing).remove(0);
+        assert_eq!(line.len(), 1);
+        // Both halves are wide, and their gap is not much wider than those within them.
+        let halves = line[0].letters.split_at(line[0].letters.len() / 2);
+        let line = [halves.0, halves.1].map(|l| Words::new(l).expect("four letters"));
+        assert!(line.iter().all(|w| w.all.width() > 3.0 * m.spacing));
+        let read = parts(&Reader::new(), &m, &line);
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].reading.as_ref().map(|r| r.text.as_str()), Some("Moderato"));
     }
 
     #[test]
