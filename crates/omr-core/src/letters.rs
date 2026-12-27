@@ -2,6 +2,7 @@
 //! ink as possible remains unexplained. The shapes adapt to the letters of the page.
 
 use std::collections::HashSet;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 /// Shape of a letter: gray image of its ink, 0..1.
@@ -1535,6 +1536,42 @@ fn shares(
     between.map(|up| row(up) / mean).collect()
 }
 
+/// Does a stroke end in a hook to the left like a "J"? The serifs of an "l" or "I" stand out on both sides.
+fn has_hook(line: &Line, font: &Font, hit: &Hit) -> bool {
+    /// Ink on the left side of its foot at least, and share of it on the right at most, in pixels and widths of a stroke
+    const MIN_LEFT: f32 = 6.0;
+    const MAX_RIGHT: f32 = 0.2;
+    const REACH: usize = 5;
+    let base = line.baseline + line.dy;
+    let ink = |up: Range<i32>, x: usize| -> f32 {
+        let rows = up.filter_map(|up| usize::try_from(base - up).ok().filter(|y| *y < line.height));
+        rows.map(|y| line.ink[y * line.width + x].max(0.0)).sum()
+    };
+    let columns = hit.x + HALO..(hit.x + font.letters[hit.letter].width - HALO).min(line.width);
+    let stroke = |x: usize| ink(6..14, x) / 8.0;
+    let Some(center) = columns.max_by(|a, b| stroke(*a).total_cmp(&stroke(*b))) else {
+        return false;
+    };
+    let wide = |x: &usize| stroke(*x) > 0.35 * stroke(center);
+    let left = (0..=center).rev().take_while(wide).last().unwrap_or(center);
+    let right = (center..line.width).take_while(wide).last().unwrap_or(center);
+    let foot = |columns: Range<usize>| columns.map(|x| ink(-1..4, x)).sum::<f32>();
+    let sides = (
+        foot(left.saturating_sub(REACH)..left),
+        foot(right + 1..(right + 1 + REACH).min(line.width)),
+    );
+    sides.0 > MIN_LEFT * stroke(center) && sides.1 < MAX_RIGHT * sides.0
+}
+
+/// Does a letter that ends at the baseline go on below it like a "g"? A mark or the line below stands apart from it.
+pub fn has_tail(line: &Line, font: &Font, hit: &Hit) -> bool {
+    /// Rows below the baseline, with some room for blur, and ink in each of them compared with those of the letter
+    const ROWS: Range<i32> = -3..-1;
+    const MIN_INK: f32 = 0.9;
+    let below = shares(line, font, hit, 1..11, ROWS);
+    below.iter().all(|s| *s > MIN_INK)
+}
+
 /// Unexplained ink where the dots of a letter are, compared with the mean of its columns, or nothing if it goes on farther
 /// up, as in the line above. `left`: the ink that the letters do not explain.
 fn dots(line: &Line, left: &[f32], font: &Font, hit: &Hit) -> f32 {
@@ -1770,6 +1807,7 @@ pub fn explained(line: &Line, font: &Font, hits: &[Hit]) -> f32 {
     // A "j" without a gap below its dot is a "J", and such an "i" an "I".
     let solid = |h: &&Hit| match char(h) {
         '!' => gap(line, font, h, 9..15, 3..9) > 0.6,
+        'l' if hits.len() > 1 && h.x == hits[0].x && has_hook(line, font, h) => true,
         'l' if h.x > hits[0].x && h.x == hits[hits.len() - 1].x && gap(line, font, h, 9..15, 3..9) < 0.3 => true,
         'l' => gap(line, font, h, 3..10, 11..17) < 0.3,
         // Within words of heavy print, the dot of an i can touch it.
@@ -2105,6 +2143,34 @@ mod tests {
         // The other fonts have only capitals, which tell nothing about lines with small letters.
         let small = [[2.0, 5.0, 9.0, 1.0, 1.0, 1.0, 8.0], [2.0, 5.0, 1.0, 1.0, 1.0, 1.0, 5.1]];
         assert_eq!(chosen(&small), [0, 1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn a_capital_j_has_a_hook_and_a_g_a_tail() {
+        let (font, _) = stroke();
+        // The stroke of the letter, and what else belongs to it
+        let with = |more: &[(Range<usize>, Range<i32>)]| line(&[&[(10..12, 0..18)], more].concat());
+        let hit = Hit {
+            letter: 0,
+            x: 10 - HALO,
+            gain: 1.0,
+        };
+        let hook = |more: &[(Range<usize>, Range<i32>)]| has_hook(&with(more), &font, &hit);
+        assert!(hook(&[(5..10, 0..3)]));
+        assert!(!hook(&[(5..10, 0..3), (12..17, 0..3)]) && !hook(&[(12..17, 0..3)]) && !hook(&[]));
+        let tail = |more: &[(Range<usize>, Range<i32>)]| has_tail(&with(more), &font, &hit);
+        assert!(tail(&[(10..12, -5..0)]) && !tail(&[]));
+        // The letters of the line below
+        assert!(!tail(&[(10..12, -5..-2)]));
+        // Such a stroke is no "l", but the first letter of "Ja".
+        let gain = |char: char, more: &[(Range<usize>, Range<i32>)]| {
+            let mut letters = font.letters.clone();
+            letters[0].char = char;
+            let next = Hit { x: 20, ..hit };
+            explained(&with(more), &Font::without_prices(letters), &[hit, next])
+        };
+        let foot = [(5..10, 0..3)];
+        assert!(gain('J', &foot) > gain('l', &foot) + 2.0 && gain('J', &[]) < gain('l', &[]) + 2.0);
     }
 
     #[test]

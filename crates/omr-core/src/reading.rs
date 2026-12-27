@@ -5,8 +5,8 @@
 use crate::fitted::{Fitted, Lexicon, Look, Printer, Templates, atoms, read_fitted};
 use crate::letters::{
     Fits, Font, HALO, Hit, LANGUAGES, Letter, Line, Shapes, Texts, X_HEIGHT, choose_capitals, explained, fonts,
-    known_syllables, known_words, mark_behind, printed, prose_fonts, read, read_as, read_far, read_level, rise,
-    similar, stretched, with_narrow_capitals,
+    has_tail, known_syllables, known_words, mark_behind, printed, prose_fonts, read, read_as, read_far, read_level,
+    rise, similar, stretched, with_narrow_capitals,
 };
 use crate::lyrics::{Chunk, Piece, Row, Strip, Sung, is_vowel, take_brackets};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1541,6 +1541,11 @@ struct Reading {
     bonus: f32,
 }
 
+/// Is it a letter like "e" with a tail below the baseline, so that it must be a "g"?
+fn goes_below(line: &Line, font: &Font, hit: &Hit) -> bool {
+    "aceos".contains(font.letters[hit.letter].char) && has_tail(line, font, hit)
+}
+
 /// The possible texts of one chunk, the best one first.
 fn readings(
     c: &Chunk,
@@ -1554,6 +1559,8 @@ fn readings(
     const KNOWN: usize = 6;
     const SIMILAR: usize = 3;
     const KEPT: usize = 10;
+    /// Price of a letter that should not have a tail
+    const TAIL: f32 = 4.5;
     let letter = |h: &Hit| font.letters[h.letter].char;
     let mut found: Vec<Vec<Hit>> = vec![c.hits.clone()];
     // Texts that explain much less are not worth a comparison.
@@ -1602,11 +1609,29 @@ fn readings(
             *hits = other;
         }
     }
+    if last_round {
+        let text = |hits: &Vec<Hit>| -> String {
+            let one = |h: &Hit| if goes_below(&c.line, font, h) { 'g' } else { letter(h) };
+            hits.iter().map(one).collect()
+        };
+        let below = found
+            .iter()
+            .find(|hits| hits.iter().any(|h| goes_below(&c.line, font, h)));
+        if let Some(t) = below.and_then(|hits| spelled(&text(hits), index)) {
+            found.extend(
+                read_as(&c.line, font, fits, &Texts::one(t), None, 1, 0.0)
+                    .into_iter()
+                    .map(|r| r.1),
+            );
+        }
+    }
     let mut out: Vec<Reading> = Vec::new();
     for hits in found.into_iter().filter(|h| !h.is_empty()) {
         let text: String = hits.iter().map(letter).collect();
         if out.iter().all(|r| r.text != text) {
-            let (gain, bonus) = (explained(&c.line, font, &hits), known.bonus(&text, c.place()));
+            let below = last_round && hits.iter().any(|h| goes_below(&c.line, font, h));
+            let gain = explained(&c.line, font, &hits) - if below { TAIL } else { 0.0 };
+            let bonus = known.bonus(&text, c.place());
             out.push(Reading {
                 text,
                 hits,

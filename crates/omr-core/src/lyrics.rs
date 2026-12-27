@@ -966,6 +966,20 @@ fn join_parts(rows: &mut Vec<Row>, x: f32) {
     *rows = out;
 }
 
+/// A "B" behind a vowel within a word is an "ß", as in "sü-ßes". `before`: the syllable before it in the same word
+fn with_sharp_s(before: &str, text: &str) -> String {
+    let mut last = before.chars().last();
+    let mut chars = text.chars().peekable();
+    let mut out = String::new();
+    while let Some(c) = chars.next() {
+        let vowel = last.is_some_and(|l| l.is_lowercase() && (is_vowel(l) || "äöü".contains(l)));
+        let small = chars.peek().is_none_or(|n| !n.is_uppercase());
+        out.push(if c == 'B' && vowel && small { 'ß' } else { c });
+        last = Some(c);
+    }
+    out
+}
+
 /// The staves of a choir often sing the same words at the same time, and then all of them have the same hyphens. `place`: the
 /// staff of a strip and its system.
 fn agree_on_hyphens(rows: &mut [Row], x: f32, place: impl Fn(usize) -> (usize, usize)) {
@@ -1101,6 +1115,13 @@ pub(crate) fn read_text(
         let staff = strips[strip].staff;
         (staff, system[staff])
     });
+    for r in &mut rows {
+        for i in 0..r.chunks.len() {
+            let before = r.chunks[..i].last().filter(|c| c.hyphen).map(|c| c.text.clone());
+            let c = &mut r.chunks[i];
+            c.text = with_sharp_s(before.as_deref().unwrap_or(""), &c.text);
+        }
+    }
     let first: Vec<char> = rows.iter().flat_map(|r| &r.chunks).filter_map(|c| c.around.0).collect();
     for c in rows.iter_mut().flat_map(|r| &mut r.chunks) {
         c.add_mark();
@@ -3805,6 +3826,15 @@ mod tests {
         let first = found(&[(20, 60), (80, 130), (150, 190)]);
         assert!(first.len() == 2 && (first[1] - 100.0).abs() < 4.0, "{first:?}");
         assert_eq!(found(&[(20, 60)]), [140.0]);
+    }
+
+    #[test]
+    fn a_capital_b_within_a_word_is_a_sharp_s() {
+        assert_eq!(with_sharp_s("sü", "Bes"), "ßes");
+        assert_eq!(with_sharp_s("", "süB,"), "süß,");
+        assert_eq!(with_sharp_s("", "Bes"), "Bes");
+        assert_eq!(with_sharp_s("Al", "Bert"), "Bert");
+        assert_eq!(with_sharp_s("", "SATB"), "SATB");
     }
 
     #[test]
