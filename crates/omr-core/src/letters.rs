@@ -147,6 +147,8 @@ pub(crate) fn prose_fonts() -> Vec<Vec<Letter>> {
     let mut out = fonts();
     let marks = decode(include_bytes!("mark_letters.bin"));
     out.iter_mut().zip(marks).for_each(|(own, marks)| own.extend(marks));
+    let count = out.len();
+    out.extend(decode(include_bytes!("prose_letters.bin")).into_iter().skip(count));
     out
 }
 

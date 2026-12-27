@@ -629,12 +629,15 @@ mod tests {
 
     /// A word of letters with their widths and heights above the baseline, and the ink of each one
     fn word(letters: &[(char, usize, usize)]) -> (Line, Vec<Vec<f32>>) {
-        let fonts = prose_fonts();
+        word_of(&prose_fonts()[0], letters)
+    }
+
+    fn word_of(font: &[Letter], letters: &[(char, usize, usize)]) -> (Line, Vec<Vec<f32>>) {
         let width = letters.iter().map(|l| l.1 + 1).sum::<usize>() + 5;
         let mut pieces = Vec::new();
         let mut x = 3;
         for &(char, w, h) in letters {
-            let l = fonts[0].iter().find(|l| l.char == char).unwrap();
+            let l = font.iter().find(|l| l.char == char).unwrap();
             let image = Image {
                 width: l.width,
                 ink: &l.ink,
@@ -687,6 +690,22 @@ mod tests {
             let (line, pieces) = word(&[('1', 6, h), ('8', 9, h), ('7', 9, h), ('5', 9, h)]);
             let atoms = atoms(pieces, line.width);
             assert_eq!(texts(&line, &atoms).first().map(String::as_str), Some("1875"), "{h}");
+        }
+    }
+
+    #[test]
+    fn bold_letters_without_serifs_are_read() {
+        let bold = &prose_fonts()[crate::letters::fonts().len()];
+        for text in ["GARDEN", "Waltz"] {
+            let size = |c: char| {
+                bold.iter()
+                    .find(|l| l.char == c)
+                    .map(|l| (c, l.width, l.height))
+                    .unwrap()
+            };
+            let (line, pieces) = word_of(bold, &text.chars().map(size).collect::<Vec<_>>());
+            let atoms = atoms(pieces, line.width);
+            assert_eq!(texts(&line, &atoms).first().map(String::as_str), Some(text));
         }
     }
 
