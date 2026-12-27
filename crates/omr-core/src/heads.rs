@@ -4110,6 +4110,9 @@ impl<'a> StaffFinder<'a> {
         const LENGTH: std::ops::Range<f32> = 1.7..3.2;
         const MIN_SCORE: f32 = 0.8;
         const MAX_WHITE: f32 = 0.05;
+        /// In a blurred print, it can be paler, but then nothing else may be there.
+        const MAX_PALE_WHITE: f32 = 0.14;
+        const MAX_BESIDE: f32 = 0.2;
         const REACH: std::ops::Range<f32> = 0.9..3.2;
         const MIN_FLAG: f32 = 0.7;
         const MAX_BELOW: f32 = 0.3;
@@ -4151,8 +4154,13 @@ impl<'a> StaffFinder<'a> {
                 let (w, d) = (HEAD.0 * SIZE * s, HEAD.1 * SIZE * s);
                 let columns = (h.x - 0.8 * w).max(0.0) as i32..(h.x + 0.5 * w) as i32;
                 let below = cover.mean_in(columns, (h.y + 1.35 * d) as i32..(h.y + 2.1 * d) as i32);
+                let white = self.white(h, &t);
                 h.score >= MIN_SCORE
-                    && self.white(h, &t) <= MAX_WHITE
+                    && (white <= MAX_WHITE
+                        || !paired
+                            && white <= MAX_PALE_WHITE
+                            && below <= MAX_BESIDE
+                            && !self.inside_sign(h.x, h.y, &[]))
                     && below
                         <= if h.score >= CLEAR || no_half {
                             MAX_SLUR
@@ -7616,6 +7624,26 @@ mod tests {
                     (x + 0.4 * SPACING, top + 1.6 * SPACING),
                     3.0,
                 );
+            }
+            let heads = detect_heads(&page.views(), &Known::default());
+            let near = heads.iter().filter(|h| (680.0..715.0).contains(&h.x));
+            near.map(|h| (h.step, h.size < 1.0)).collect::<Vec<_>>()
+        };
+        assert_eq!(found(true), [(-1, true)]);
+        assert_eq!(found(false), []);
+    }
+
+    #[test]
+    fn grace_note_with_a_blurred_head() {
+        let found = |flag: bool| {
+            let mut page = Drawing::staff();
+            page.head(730.0, 1, 1.0);
+            page.stem(730.0, 1, 1.0, page.y(-6));
+            page.pale(40, |p| p.head(700.0, -1, 0.48));
+            let top = page.y(-1) - 2.3 * SPACING;
+            let x = page.stem(700.0, -1, 0.55, top);
+            if flag {
+                page.line((x, top), (x + 0.5 * SPACING, top + 1.4 * SPACING), 4.0);
             }
             let heads = detect_heads(&page.views(), &Known::default());
             let near = heads.iter().filter(|h| (680.0..715.0).contains(&h.x));
