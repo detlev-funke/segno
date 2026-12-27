@@ -1151,7 +1151,7 @@ fn by_height(line: &Line, font: &Font, hits: &[Hit]) -> Option<String> {
         let share = rise(line, font, h, false);
         let new = if i == 0 && SAME_SHAPE.contains(small) && share > 0.06 {
             small.to_ascii_uppercase()
-        } else if old == 'n' && (i == 0 && share > 0.09 || share > 0.06 && rise(line, font, h, true) < 0.2 * share) {
+        } else if old == 'n' && (i == 0 && share > 0.09 || share > 0.03 && rise(line, font, h, true) < 0.2 * share) {
             // Below its stem, an h looks like an n. Other ink reaches over its right half as well.
             'h'
         } else if SAME_SHAPE.contains(small) && share < 0.03 {
@@ -2076,7 +2076,7 @@ mod tests {
         let letters = printed(&crate::letters::fonts()[SANS], 0.35, 1.0);
         let font = Font::without_prices(letters);
         let place = |c: char| font.letters.iter().position(|l| l.char == c).unwrap();
-        let read = |print: [char; 2], read: [char; 2]| {
+        let read = |print: [char; 2], read: [char; 2], dy: i32| {
             let (width, height, baseline) = (120, 80, 60);
             let mut ink = vec![0.0; width * height];
             let mut hits = Vec::new();
@@ -2094,14 +2094,17 @@ mod tests {
                 width,
                 height,
                 baseline,
-                dy: 0,
+                dy,
                 faint: ink.clone(),
                 ink,
             };
             by_height(&line, &font, &hits)
         };
-        assert_eq!(read(['U', 'h'], ['U', 'n']).as_deref(), Some("Uh"));
-        assert_eq!(read(['U', 'n'], ['U', 'n']), None);
+        // Its height is not always found exactly.
+        for dy in [0, -1] {
+            assert_eq!(read(['U', 'h'], ['U', 'n'], dy).as_deref(), Some("Uh"), "{dy}");
+            assert_eq!(read(['U', 'n'], ['U', 'n'], dy), None, "{dy}");
+        }
     }
 
     #[test]
