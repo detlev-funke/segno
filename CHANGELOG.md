@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.6
+
+- **Rests:** quarter rests that stand at any height above the staff, for example above the small notes of another text, with their
+  dots. What looks like a rest is compared with the most usual rest of the page instead of the clearest one, so that pale and
+  blurred ones are found as well. Parts of clefs are no longer taken for small rests.
+
 ## 0.8.5
 
 - **Notes:** in copies of copies, a chord of which one head is pale. Small chords whose last head touches a sign, small seconds whose

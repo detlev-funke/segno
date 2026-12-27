@@ -1609,6 +1609,10 @@ impl Marks<'_> {
         };
         let (edge, y) = (r.view.0 + r.view_half_width, self.staff.step_y(r.step));
         let dots = self.dots(occupied, edge, y, shifts, shape);
+        // Above small notes, rests stand at any height.
+        if dots == 0 && r.value == 4 && r.step >= 4 && !r.cue && !self.old && !self.coarse {
+            return self.dots(occupied, edge, r.view.1, &[-0.9, -0.7, -0.5, -0.3], shape);
+        }
         // Those of small rests are small as well.
         if dots == 0 && r.cue && !self.old && !self.coarse {
             return self.dots(occupied, edge, y, shifts, DotShape::Clear);
@@ -1897,6 +1901,26 @@ mod tests {
         };
         assert_eq!(dots(2, 3), 1);
         assert_eq!(dots(1, 1), 1);
+    }
+
+    #[test]
+    fn dot_of_a_rest_at_any_height_above_the_staff() {
+        let (origin, rows) = glyphs::REST_QUARTER;
+        let dots = |low: f32| {
+            let mut page = Drawing::staff();
+            page.symbol((origin, &rows), 300.0, 0, 1.0);
+            page.symbol((origin - low * glyphs::PER_SPACE_FINE, &rows), 700.0, 8, 1.0);
+            let place = (700.0 + 0.95 * SPACING, page.y(8) + (low - 0.7) * SPACING);
+            page.line(place, place, 0.34 * SPACING);
+            let views = page.views();
+            let mut rests = detect_rests(&views, &[], false);
+            rests.retain(|r| r.x > 600.0);
+            dots_of_rests(&views, &Known::default(), &[], &mut rests);
+            rests.iter().map(|r| r.dots).collect::<Vec<_>>()
+        };
+        for low in [-0.3, -0.2, -0.1, 0.0, 0.1, 0.2, 0.3] {
+            assert_eq!(dots(low), [1], "{low}");
+        }
     }
 
     #[test]

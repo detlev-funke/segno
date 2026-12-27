@@ -4,7 +4,7 @@ use crate::accidentals::Accidental;
 use crate::barlines::{Barline, measure_index};
 use crate::components::{Component, all_components, components};
 use crate::glyphs;
-use crate::heads::{COARSE, Known, NoteHead};
+use crate::heads::{COARSE, Known, NoteHead, StemDirection};
 use crate::samples::Sample;
 use crate::shapes::{self, Match, Shapes, Symbol};
 use crate::staff::Staff;
@@ -66,6 +66,16 @@ const MIN_SHAPE: f32 = 0.5;
 const MIN_DOUBTFUL: f32 = 0.3;
 const MIN_COARSE_SHAPE: f32 = 0.4;
 
+/// Is there paper at both sides, unlike in a clef? Words can stand right above or below it.
+fn has_free_sides(staff: &CleanStaff, m: &Match) -> bool {
+    const MAX_BESIDE: f32 = 0.2;
+    let s = staff.spacing;
+    let (near, far) = (m.half_width + 0.08 * s, m.half_width + 0.35 * s);
+    let rows = (m.y - m.above) as i32..(m.y + m.below) as i32;
+    let ink = |x0: f32, x1: f32| staff.cover.mean_in(x0 as i32..x1 as i32, rows.clone());
+    ink(m.x - far, m.x - near).max(ink(m.x + near, m.x + far)) <= MAX_BESIDE
+}
+
 /// Is there paper around it, unlike around a part of a word or a flag?
 fn has_margin(staff: &CleanStaff, m: &Match) -> bool {
     /// Share of ink in the frame
@@ -111,6 +121,9 @@ fn find_alike(
     const MIN_INK_SMALL: f32 = 0.9;
     /// Everything resembles a rest a little where there is only paper.
     const MIN_INK: f32 = 0.4;
+    /// Quarter rests of the usual size above small notes
+    const MIN_HIGH: f32 = 0.85;
+    const MIN_DOUBTFUL_HIGH: f32 = 0.77;
     /// The same up to a quarter of a spacing above or below them
     const MIN_NEAR_SMALL: f32 = 0.5;
     const SMALL: [f32; 6] = [0.55, 0.6, 0.65, 0.7, 0.75, 0.8];
@@ -162,7 +175,14 @@ fn find_alike(
         } else {
             sample
         };
-        let reduced = Sample::new(&staves[i], (best.x, best.step), half, best.above, best.below, &SMALL);
+        // Beside the staff, where nothing else helps, they are compared with the most usual one.
+        let several: Vec<(usize, Match)> = own.iter().filter(|o| o.1.score >= MIN_SHAPE).copied().collect();
+        let (k, usual_one) = most_usual(staves, &several).unwrap_or((i, best));
+        let copy = |sizes: &[f32]| {
+            let m = &usual_one;
+            Sample::new(&staves[k], (m.x, m.step), m.half_width, m.above, m.below, sizes)
+        };
+        let (typical, reduced) = (copy(&[0.95, 1.0, 1.05]), copy(&SMALL));
         for &i in group {
             let staff = &staves[i];
             let from = staff.geometry.from_page(staff.staff.x0, 0.0).0 + START * staff.spacing;
@@ -179,21 +199,35 @@ fn find_alike(
             };
             let outside = outside.flat_map(|step| reduced.find(staff, step, from, MIN_NEAR_SMALL, &bars(i)));
             let outside = outside.filter_map(|m| match m.score {
-                MIN_DOUBTFUL_SMALL.. => Some(m).filter(|m| ink(staff, m) >= MIN_INK * usual_ink),
+                MIN_DOUBTFUL_SMALL.. => Some(m).filter(|m| {
+                    ink(staff, m) >= MIN_INK * usual_ink
+                        && (symbol != 3 || m.score >= MIN_SMALL || has_free_sides(staff, m))
+                }),
                 _ if symbol == 3 => {
                     exact(&m).filter(|m| ink(staff, m) >= MIN_INK_SMALL * usual_ink && has_margin(staff, m))
                 }
                 // Letters look too much like small quarter rests.
                 _ => None,
             });
-            let mut more: Vec<Match> = odd.chain(outside.map(|m| Match { small: true, ..m })).collect();
+            // A rest of the usual size stands anywhere above a small note.
+            let high = (4..=SMALL_REACH).filter(|_| clean && symbol == 2);
+            let high = high.flat_map(|step| typical.find(staff, step, from, 0.6, &bars(i)));
+            let high = high.filter_map(|m| {
+                let columns = m.x as i32 - 3..m.x as i32 + 4;
+                let m = typical.best(staff, m.step, columns, (0.3 * staff.spacing) as i32, MIN_DOUBTFUL_HIGH)?;
+                (ink(staff, &m) >= MIN_INK_SMALL * usual_ink).then_some(m)
+            });
+            let mut more: Vec<Match> = odd
+                .chain(high)
+                .chain(outside.map(|m| Match { small: true, ..m }))
+                .collect();
             more.sort_by(|a, b| b.score.total_cmp(&a.score));
             for m in more {
                 let clash = |o: &Match| {
                     let apart = (o.x - m.x).abs() >= 0.8 * (o.half_width + m.half_width);
                     !apart && o.y - o.above < m.y + m.below && o.y + o.below > m.y - m.above
                 };
-                if m.small && m.score < MIN_SMALL {
+                if m.small && m.score < MIN_SMALL || !m.small && m.score < MIN_HIGH {
                     if !found[i].iter().any(clash) {
                         let score = (MIN_SHAPE + MIN_DOUBTFUL) / 2.0;
                         found[i].push(Match { symbol, score, ..m });
@@ -260,6 +294,26 @@ fn most_alike(staves: &[CleanStaff], group: &[usize], found: &[Vec<Match>], symb
     let counts = (0..own.len()).map(|k| (count(k), k));
     let best = counts.max_by(|a, b| a.0.cmp(&b.0).then(own[a.1].1.score.total_cmp(&own[b.1].1.score)));
     best.filter(|b| b.0 >= MIN_OTHERS).map(|b| own[b.1])
+}
+
+/// The one that the others resemble most, if there are at least three. The clearest one can be bent or blurred at the edge of a
+/// photo.
+fn most_usual(staves: &[CleanStaff], own: &[(usize, Match)]) -> Option<(usize, Match)> {
+    const MAX_COMPARED: usize = 10;
+    let own = &own[..own.len().min(MAX_COMPARED)];
+    let support = |(i, m): &(usize, Match)| -> f32 {
+        let sample = Sample::new(&staves[*i], (m.x, m.step), m.half_width, m.above, m.below, &[1.0]);
+        let likeness = |(k, o): &(usize, Match)| {
+            let columns = o.x as i32 - 2..o.x as i32 + 3;
+            sample
+                .best(&staves[*k], o.step, columns, 2, 0.0)
+                .map_or(0.0, |m| m.score)
+        };
+        own.iter().map(likeness).sum()
+    };
+    let most = own.iter().map(|o| (support(o), o));
+    let most = most.max_by(|a, b| a.0.total_cmp(&b.0));
+    most.filter(|_| own.len() >= 3).map(|m| *m.1)
 }
 
 /// Is there an area as thick as a black head? The same chord several times in a row looks alike, too.
@@ -529,6 +583,24 @@ pub(crate) fn confirm_together(rests: &mut [Rest], systems: &[System], staves: &
 }
 
 /// Moves the doubtful rests out of `rests` if nothing else is printed there.
+/// A quarter rest right above a small note: one voice pauses where the other text or the other instrument has a note.
+pub(crate) fn confirm_above_small_notes(rests: &mut [Rest], heads: &[NoteHead], staves: &[CleanStaff]) {
+    const MIN_STEP: i32 = 4;
+    for r in rests
+        .iter_mut()
+        .filter(|r| r.value == 4 && !r.cue && r.step >= MIN_STEP)
+    {
+        let s = staves[r.staff].spacing;
+        let below = |h: &NoteHead| {
+            let own = h.staff == r.staff && h.size < 1.0 && h.stem == Some(StemDirection::Up);
+            own && (h.view.0 - r.view.0).abs() <= 0.7 * s && h.view.1 > r.view.1 + 2.0 * s
+        };
+        if heads.iter().any(below) {
+            r.doubtful = false;
+        }
+    }
+}
+
 pub(crate) fn free_doubtful(
     doubtful: Vec<Rest>,
     heads: &[NoteHead],
@@ -853,6 +925,7 @@ mod tests {
     use super::*;
     use crate::corrections::Joint;
     use crate::drawing::{Drawing, SPACING};
+    use crate::heads::{CUE_SIZE, detect_heads};
 
     #[test]
     fn half_rests_confirm_each_other() {
@@ -927,6 +1000,116 @@ mod tests {
             detect_rests(&page.views(), &[], false).len()
         };
         assert_eq!([0, 200].map(found), [2, 1]);
+    }
+
+    #[test]
+    fn quarter_rest_at_any_height_above_a_small_note() {
+        let (origin, rows) = glyphs::REST_QUARTER;
+        let found = |low: f32| {
+            let mut page = Drawing::staff();
+            page.symbol((origin, &rows), 300.0, 0, 1.0);
+            page.symbol((origin - low * glyphs::PER_SPACE_FINE, &rows), 700.0, 8, 1.0);
+            let rests = detect_rests(&page.views(), &[], false);
+            let own = rests.iter().filter(|r| r.x > 600.0);
+            own.map(|r| (r.value, r.cue, r.doubtful)).collect::<Vec<_>>()
+        };
+        for low in [0.0, 0.1, 0.2, 0.25, 0.3, 0.4] {
+            assert_eq!(found(low), [(4, false, false)], "{low}");
+        }
+    }
+
+    #[test]
+    fn most_usual_rest_of_a_page() {
+        let (origin, rows) = glyphs::REST_QUARTER;
+        let mut page = Drawing::staff();
+        let columns = [200.0, 350.0, 500.0, 650.0];
+        for x in columns {
+            page.symbol((origin, &rows), x, 0, 1.0);
+        }
+        // The first one is damaged.
+        page.blot(200.0 + 0.4 * SPACING, page.y(2));
+        let views = page.views();
+        let shape = |x: f32| {
+            let (x, y) = views[0].geometry.from_page(x, page.y(0));
+            let s = views[0].spacing;
+            let place = Match {
+                symbol: 2,
+                step: 0,
+                x,
+                y,
+                half_width: 0.6 * s,
+                above: 1.4 * s,
+                below: 1.4 * s,
+                score: 0.9,
+                ink: 0.9,
+                small: false,
+            };
+            (0, place)
+        };
+        let own = columns.map(shape);
+        assert!(most_usual(&views, &own).unwrap().1.x > own[0].1.x);
+        assert!(most_usual(&views, &own[..2]).is_none());
+    }
+
+    #[test]
+    fn quarter_rest_right_above_a_small_note_is_certain() {
+        let mut page = Drawing::staff();
+        let (origin, rows) = glyphs::REST_QUARTER;
+        page.symbol((origin, &rows), 700.0, 8, 1.0);
+        for x in [300.0, 380.0, 460.0, 700.0] {
+            page.head(x, -1, CUE_SIZE);
+            page.stem(x, -1, CUE_SIZE, page.y(4));
+        }
+        let views = page.views();
+        let heads = detect_heads(&views, &Known::default());
+        let rest = detect_rests(&views, &[], false)
+            .into_iter()
+            .find(|r| r.x > 600.0)
+            .unwrap();
+        let doubtful = |shift: f32, value: u32| {
+            let view = (rest.view.0 + shift * views[0].spacing, rest.view.1);
+            let mut rests = [Rest {
+                view,
+                value,
+                doubtful: true,
+                ..rest
+            }];
+            confirm_above_small_notes(&mut rests, &heads, &views);
+            rests[0].doubtful
+        };
+        assert_eq!(
+            [doubtful(0.0, 4), doubtful(2.0, 4), doubtful(0.0, 8)],
+            [false, true, true]
+        );
+    }
+
+    #[test]
+    fn words_below_small_rests_and_ink_beside_them() {
+        let alone = |lines: &[(f32, f32)]| {
+            let mut page = Drawing::staff();
+            let y = page.y(-9);
+            for (dx, dy) in lines {
+                let (x, y) = (700.0 + dx * SPACING, y + dy * SPACING);
+                page.line((x - 3.0, y), (x + 3.0, y), 10.0);
+            }
+            let views = page.views();
+            let ((x, y), s) = (views[0].geometry.from_page(700.0, y), views[0].spacing);
+            let place = Match {
+                symbol: 3,
+                step: -9,
+                x,
+                y,
+                half_width: 0.35 * s,
+                above: 0.6 * s,
+                below: 0.8 * s,
+                score: 0.85,
+                ink: 0.85,
+                small: true,
+            };
+            has_free_sides(&views[0], &place)
+        };
+        assert!(alone(&[]) && alone(&[(0.0, 1.1), (0.0, -0.9)]));
+        assert!(!alone(&[(-0.6, 0.0)]) && !alone(&[(0.6, 0.0)]));
     }
 
     #[test]

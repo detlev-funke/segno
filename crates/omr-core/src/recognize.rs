@@ -37,7 +37,10 @@ use crate::octaves::{OctaveLine, detect_octaves};
 use crate::ornaments::{detect_tremolos, detect_trills};
 use crate::prose::{TextLine, known, read_prose};
 use crate::repeats::Repeats;
-use crate::rests::{Rest, confirm_together, detect_rests, free_doubtful, rests_in_empty_measures, without_dashes};
+use crate::rests::{
+    Rest, confirm_above_small_notes, confirm_together, detect_rests, free_doubtful, rests_in_empty_measures,
+    without_dashes,
+};
 use crate::rhythm::{LocalLength, Printed, Rhythm, check_rhythm};
 use crate::sharpen::sharpened;
 use crate::signatures::{
@@ -637,6 +640,7 @@ impl Recognizer {
         let mut doubtful = free_doubtful(doubtful, &heads, &known, views);
         doubtful.retain(|r| !on_arpeggio(r));
         dots_of_rests(views, &known, &heads, &mut doubtful);
+        confirm_above_small_notes(&mut doubtful, &heads, views);
         let mut late = doubtful;
         if !old {
             // Doubtful small ones are mostly letters.
