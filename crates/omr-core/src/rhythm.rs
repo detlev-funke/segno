@@ -495,6 +495,25 @@ pub fn check_rhythm(
         barlines,
     };
     let completed = sections.complete_pickups(&|m| length_of(&m.check()), heads, rests);
+    // The same with a voice that goes on in the other staff of its instrument: no value has to change.
+    let elsewhere: Vec<(usize, usize)> = measures
+        .iter()
+        .filter(|m| {
+            let part = systems
+                .iter()
+                .flat_map(|s| &s.parts)
+                .find(|p| p.contains(&m.check.staff));
+            let beside = |o: &&Measure| {
+                let (own, other) = (&m.check, &o.check);
+                other.staff != own.staff
+                    && other.measure == own.measure
+                    && part.is_some_and(|p| p.contains(&other.staff))
+            };
+            let mut others = measures.iter().filter(beside);
+            length_of(&m.check).is_some_and(|n| others.any(|o| goes_on(&m.events, &o.events, n)))
+        })
+        .map(|m| (m.check.staff, m.check.measure))
+        .collect();
     let checks = measures.into_iter().zip(joined).map(|(m, joined)| {
         let place = |c: &&(usize, usize, Fit)| (c.0, c.1) == (m.check.staff, m.check.measure);
         let known = joined.or(completed.iter().find(place).map(|c| c.2));
@@ -519,6 +538,7 @@ pub fn check_rhythm(
             }
             Some(n) if fits(&m.events, n) => Fit::Exact,
             Some(n) if held(&m.events, n).is_some() || pauses_below_small(&m.events, n) => Fit::Partial,
+            Some(_) if elsewhere.contains(&(m.check.staff, m.check.measure)) => Fit::Partial,
             // Values that are read as printed are better than changed ones.
             Some(n) if in_triplets(&m.events, n) && triplets(&m.events, n, heads, rests) => Fit::Corrected,
             Some(n)
@@ -2495,6 +2515,50 @@ mod tests {
         assert_eq!(found, [Some(3 * WHOLE / 4), Some(WHOLE)]);
         // A few odd measures do not make another time signature.
         assert_eq!(lengths(&[&[3, 4, 2], &[4, 4, 4, 4]]), [Some(WHOLE); 2]);
+    }
+
+    #[test]
+    fn a_voice_that_goes_on_elsewhere_keeps_its_values() {
+        let mut page = Drawing::staff();
+        page.head(300.0, 1, 1.0);
+        page.stem(300.0, 1, 1.0, page.y(8));
+        let views = page.views();
+        let head = detect_heads(&views, &Known::default()).remove(0);
+        let staves = [views[0].staff.clone(), views[0].staff.clone()];
+        let systems = [System {
+            staves: 0..2,
+            parts: vec![Range { start: 0, end: 2 }],
+        }];
+        // Three quarter notes follow an eighth note that could also be one, above four quarter notes. `last`: is there an
+        // eighth note of the upper hand at the end of the lower staff?
+        let first = |last: bool| {
+            let note = |staff: usize, x: f32, stem: StemDirection, value: u32| NoteHead {
+                staff,
+                x,
+                value,
+                stem: Some(stem),
+                tip: Some((x, staff as f32)),
+                measure: 0,
+                ..head.clone()
+            };
+            let xs = [300.0, 500.0, 700.0, 900.0];
+            let mut heads: Vec<NoteHead> = xs.map(|x| note(0, x, StemDirection::Up, 4)).to_vec();
+            let (value, dots, cost) = (4, 0, 1);
+            heads[0].value = 8;
+            heads[0].alternatives = vec![Alternative { value, dots, cost }];
+            heads.extend(xs.map(|x| note(1, x, StemDirection::Down, 4)));
+            if last {
+                heads.push(note(1, 1000.0, StemDirection::Up, 8));
+            }
+            let printed = Some(Printed {
+                length: WHOLE,
+                certain: true,
+            });
+            check_rhythm(&staves, &systems, &[], &mut heads, &mut [], printed, Vec::new());
+            heads[0].value
+        };
+        assert_eq!(first(true), 8);
+        assert_eq!(first(false), 4);
     }
 
     #[test]

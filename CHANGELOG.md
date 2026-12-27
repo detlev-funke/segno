@@ -4,6 +4,7 @@
 
 - **Notes:** whole notes of a third voice right beside a black head, the lower of two heads that touch each other, and torn whole
   notes behind an accidental. A head keeps its size if a sign or a ledger line touches it, and if two voices share it.
+- **Rhythm:** a voice that goes on in the other staff of a piano keeps its values.
 - **Slurs and ties:** long ones between neighboring notes whose beginning is lost.
 - **Dynamics:** "sf" with a pale or torn s.
 - **Slurs:** arcs that just clear higher notes between their ends, also from the first note of a line.
