@@ -238,6 +238,21 @@ impl Strip {
         let covered = std::mem::take(&mut self.covered).into_iter().map(|c| (c, false));
         let touching = std::mem::take(&mut self.touching).into_iter().map(|c| (c, true));
         let mut open: Vec<_> = covered.chain(touching).collect();
+        // No symbol consists of several letters side by side, but the serifs of a word can look like a slur.
+        let hidden: Vec<Piece> = open.iter().filter(|o| !o.1).map(|o| o.0.0).collect();
+        for word in words_among(&hidden, baselines, NEAR * x, on) {
+            for p in word {
+                let place = open
+                    .iter()
+                    .position(|o| o.0.0.id == p.id && o.0.0.x0 == p.x0 && o.0.0.y0 == p.y0);
+                let Some(((mut p, area), _)) = place.map(|k| open.swap_remove(k)) else {
+                    continue;
+                };
+                p.id = self.pieces.len() as u32 + 1;
+                area.iter().for_each(|&i| self.owner[i] = p.id);
+                self.pieces.push(p);
+            }
+        }
         // A letter that was found again can be the one beside another.
         loop {
             let count = open.len();
@@ -535,6 +550,29 @@ impl Strip {
         }
         sum / ((x1 - x0) * (y1 - y0))
     }
+}
+
+/// Three or more pieces side by side on one of the baselines, with the dots above them. `near`: largest gap; `on`: does it
+/// stand there?
+fn words_among(all: &[Piece], baselines: &[f32], near: f32, on: impl Fn(&Piece, f32) -> bool) -> Vec<Vec<Piece>> {
+    const LETTERS: usize = 3;
+    let mut out = Vec::new();
+    for &b in baselines {
+        let mut line: Vec<Piece> = all.iter().filter(|p| p.y0 > 0 && on(p, b)).copied().collect();
+        line.sort_by_key(|p| p.x0);
+        for word in line.chunk_by(|a, b| a.x1 <= b.x0 && ((b.x0 - a.x1) as f32) < near) {
+            if word.len() < LETTERS {
+                continue;
+            }
+            let dot = |d: &&Piece| {
+                let above =
+                    |p: &Piece| d.x0 >= p.x0 && d.x1 <= p.x1 + 1 && d.y1 <= p.y0 && (p.y0 - d.y1) as f32 <= near;
+                d.y0 > 0 && word.iter().any(above)
+            };
+            out.push(word.iter().chain(all.iter().filter(dot)).copied().collect());
+        }
+    }
+    out
 }
 
 /// Boxes of all known symbols that can reach into the strip below a staff, in the coordinates of its view.
@@ -3053,6 +3091,31 @@ mod tests {
         assert!(!found(&line, (17, 50, 0)));
         // With a tail, like a `g`
         assert!(found(&line, (17, 20, -8)));
+    }
+
+    #[test]
+    fn covered_words_come_back() {
+        let piece = |x0: usize, width: usize, top: usize, bottom: usize| Piece {
+            x0,
+            x1: x0 + width,
+            y0: 50 - top,
+            y1: 50 - bottom,
+            id: 0,
+        };
+        let (large, small, dot) = (piece(20, 18, 28, 0), piece(41, 14, 20, 0), piece(59, 4, 28, 24));
+        let found = |last: Piece| {
+            let mut strip = strip(&[]);
+            (strip.width, strip.height) = (400, 60);
+            strip.ink = vec![0.0; 400 * 60];
+            strip.owner = vec![0; 400 * 60];
+            strip.covered = [dot, last, large, small].map(|p| (p, vec![p.y0 * 400 + p.x0])).to_vec();
+            strip.uncover(&[50.0], 20.0);
+            strip.pieces.len()
+        };
+        assert_eq!(found(piece(58, 6, 20, 0)), 4);
+        // Two of them, or not on the same line
+        assert_eq!(found(piece(70, 6, 20, 0)), 0);
+        assert_eq!(found(piece(58, 6, 24, 4)), 0);
     }
 
     /// Strip of 400 by 60 pixels with ink in these columns and rows
