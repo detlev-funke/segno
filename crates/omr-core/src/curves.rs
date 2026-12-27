@@ -2050,6 +2050,12 @@ pub fn detect_curves(
             && (systems.iter()).any(|y| y.staves.contains(&staff) && y.staves.contains(&(staff + 1)))
         {
             for arc in &all_arcs {
+                if let Some((from, to)) = out_of_staff_below(views, &all, staff, arc)
+                    && let Some(&to) = all[staff][to].heads.last()
+                {
+                    wide.push(crossing_slur(staff, from, to, vec![on_page(view, arc)]));
+                    continue;
+                }
                 let Some((from, to)) = into_staff_below(views, &all, staff, arc) else {
                     continue;
                 };
@@ -2295,6 +2301,7 @@ pub fn detect_curves(
         partner_ties(views, heads, &all, &mut out);
     }
     separate(&mut out, views, heads, &all);
+    one_tie_per_voice(&mut out, heads, &|h| views[h.staff].staff.spacing_at(h.x));
     out.sort_by_key(|c| (c.from, c.to));
     out.dedup_by_key(|c| (c.from, c.to, c.kind == CurveKind::Tie));
     (out, open)
@@ -2935,37 +2942,66 @@ fn crossing_slur(staff: usize, from: usize, to: usize, parts: Vec<Vec<(f32, f32)
     }
 }
 
+/// Head of the chord in the staff below at whose top or upper stem a slur ends or begins, from the end of the slur in `view`.
+fn head_below(view: &CleanStaff, below: &CleanStaff, chords: &[Chord], end: (f32, f32)) -> Option<usize> {
+    // The slur can pass the tip of the stem a little.
+    const HEIGHT: Range<f32> = -0.8..3.0;
+    let end = view.geometry.to_page(end.0, end.1);
+    let unit = view.staff.spacing_at(end.0);
+    let distance = |c: &Chord| {
+        let tip = c.tip.filter(|_| c.stem == Some(StemDirection::Up));
+        let (x, y) = tip.unwrap_or((c.x, c.top));
+        let (x, y) = below.geometry.to_page(x, y);
+        let (dx, dy) = ((x - end.0).abs() / unit, (y - end.1) / unit);
+        (dx < 1.5 && HEIGHT.contains(&dy)).then_some(dx + 0.5 * dy.abs())
+    };
+    let near = chords.iter().filter_map(|c| Some((distance(c)?, *c.heads.last()?)));
+    near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|n| n.1)
+}
+
+/// Long slur that begins at a note of the staff below and goes up through the lines of this one: the head where it begins,
+/// and the chord where it ends.
+fn out_of_staff_below(
+    views: &[CleanStaff],
+    chords: &[Vec<Chord>],
+    staff: usize,
+    arc: &Stroke,
+) -> Option<(usize, usize)> {
+    let view = &views[staff];
+    let s = view.spacing;
+    let (a, b) = (arc.first(), arc.last());
+    let up = a.1 >= view.step_y(2) && b.1 <= view.step_y(4);
+    let alone = |c: &Chord| !(a.0 - 3.0 * s..a.0 + 5.0 * s).contains(&c.x);
+    if !up || b.0 - a.0 < CROSSING_LENGTH * s || arc.arch() > -0.6 * s || !chords[staff].iter().all(alone) {
+        return None;
+    }
+    let from = head_below(view, &views[staff + 1], &chords[staff + 1], a)?;
+    let cost = |i: usize| self::distance(&chords[staff][i], b, true, -1.0, s);
+    let to = (0..chords[staff].len()).min_by(|&i, &j| cost(i).total_cmp(&cost(j)))?;
+    (cost(to) <= MAX_COST).then_some((from, to))
+}
+
+/// Least length of a slur between two staves in staff spacings
+const CROSSING_LENGTH: f32 = 15.0;
+
 /// Long slur above a staff that ends at a note of the staff below, because the music goes on there: where it begins in its
 /// own staff, and the head where it ends.
 fn into_staff_below(views: &[CleanStaff], chords: &[Vec<Chord>], staff: usize, arc: &Stroke) -> Option<(End, usize)> {
-    const MIN_LENGTH: f32 = 15.0;
-    let (view, below) = (&views[staff], &views[staff + 1]);
+    let view = &views[staff];
     let s = view.spacing;
     let (a, b) = (arc.first(), arc.last());
     // It comes down through the lines.
-    if b.0 - a.0 < MIN_LENGTH * s || arc.arch() > -0.6 * s || a.1 > view.step_y(4) || b.1 < view.step_y(2) {
+    if b.0 - a.0 < CROSSING_LENGTH * s || arc.arch() > -0.6 * s || a.1 > view.step_y(4) || b.1 < view.step_y(2) {
         return None;
     }
     // Its own staff has no notes there.
-    let end = view.geometry.to_page(b.0, b.1);
-    let unit = view.staff.spacing_at(end.0);
     if chords[staff]
         .iter()
         .any(|c| (b.0 - 5.0 * s..b.0 + 3.0 * s).contains(&c.x))
     {
         return None;
     }
-    let distance = |c: &Chord| {
-        let tip = c.tip.filter(|_| c.stem == Some(StemDirection::Up));
-        let (x, y) = tip.unwrap_or((c.x, c.top));
-        let (x, y) = below.geometry.to_page(x, y);
-        let (dx, dy) = ((x - end.0).abs() / unit, (y - end.1) / unit);
-        (dx < 1.5 && (0.0..3.0).contains(&dy)).then_some(dx + 0.5 * dy)
-    };
-    let near = chords[staff + 1]
-        .iter()
-        .filter_map(|c| Some((distance(c)?, *c.heads.last()?)));
-    let to = near.min_by(|a, b| a.0.total_cmp(&b.0))?.1;
+    let to = head_below(view, &views[staff + 1], &chords[staff + 1], b)?;
     let first = chords[staff].iter().position(|c| !c.grace)?;
     if a.0 < chords[staff][first].x - 0.5 * s && a.0 < view.geometry.left_edge() + FIRST * s {
         return Some((End::Open, to));
@@ -3304,6 +3340,45 @@ fn finish(
         });
     }
     (out, halves)
+}
+
+/// Two voices can share a head. If both of its notes are tied to the same note, one of them belongs to the other voice there,
+/// or there is only one tie.
+fn one_tie_per_voice(curves: &mut Vec<Curve>, heads: &[NoteHead], spacing: &dyn Fn(&NoteHead) -> f32) {
+    let shared = |a: usize, b: usize| {
+        let (p, q) = (&heads[a], &heads[b]);
+        a != b && (p.staff, p.step) == (q.staff, q.step) && p.stem != q.stem && (p.x - q.x).abs() < 0.3 * spacing(p)
+    };
+    let ends = |c: &Curve, first: bool| if first { (c.from, c.to) } else { (c.to, c.from) };
+    for first in [true, false] {
+        let mut k = 0;
+        while k < curves.len() {
+            // `a`: head that can be shared, `b`: the note that both are tied to
+            let (a, b) = ends(&curves[k], first);
+            let tie = |c: &Curve| c.kind == CurveKind::Tie && !c.manual;
+            let double = |c: &Curve| tie(c) && ends(c, first).1 == b && shared(a, ends(c, first).0);
+            let other = curves.iter().position(double).filter(|_| tie(&curves[k]));
+            let Some(other) = other else {
+                k += 1;
+                continue;
+            };
+            let twin = (0..heads.len()).find(|&h| shared(b, h));
+            if let Some(twin) = twin {
+                let own = heads[a].stem == heads[twin].stem;
+                let moved = &mut curves[if own { k } else { other }];
+                if first {
+                    moved.to = twin;
+                } else {
+                    moved.from = twin;
+                }
+                k += 1;
+            } else {
+                let worse =
+                    curves[other].score < curves[k].score || curves[other].score == curves[k].score && other > k;
+                curves.remove(if worse { other } else { k });
+            }
+        }
+    }
 }
 
 /// If one note of a chord is tied over a line break, others are mostly tied as well. A staff line can hide the greater part of
@@ -4128,6 +4203,81 @@ mod tests {
         assert_eq!(slur(314.0, &more, 890.0), None);
         let next = [upper.clone(), vec![chord(5, 1000.0, low + 20.0)]].concat();
         assert!(slur(314.0, &next, 890.0).is_some());
+    }
+
+    #[test]
+    fn slur_that_comes_out_of_the_staff_below() {
+        // Both staves are at the same place, which does not matter here.
+        let views = [Drawing::staff().views(), Drawing::staff().views()].concat();
+        let s = views[0].spacing;
+        let (high, low) = (views[0].step_y(6), views[0].step_y(0));
+        let chord = |k: usize, x: f32, tip: f32| Chord {
+            heads: vec![k],
+            x,
+            top: tip + 60.0,
+            bottom: tip + 60.0,
+            tip: Some((x + 12.0, tip)),
+            stem: Some(StemDirection::Up),
+            voice: 0,
+            time: 96,
+            beam: false,
+            grace: false,
+        };
+        let lower = [chord(0, 200.0, low), chord(1, 300.0, low + s)];
+        // `upper`: places of the notes in the upper staff, `from`: beginning of the slur
+        let slur = |from: (f32, f32), upper: &[f32]| {
+            let upper = upper
+                .iter()
+                .enumerate()
+                .map(|(k, &x)| chord(k + 2, x, high + 0.8 * s))
+                .collect();
+            let points = vec![from, (600.0, high - 40.0), (900.0, high)];
+            out_of_staff_below(&views, &[upper, lower.to_vec()], 0, &Stroke { points })
+        };
+        assert_eq!(slur((312.0, low), &[700.0, 890.0]), Some((1, 1)));
+        // It passes the tip of the stem a little.
+        assert_eq!(slur((312.0, low + 1.5 * s), &[700.0, 890.0]), Some((1, 1)));
+        // No note at its beginning or its end, or one in its own staff
+        assert_eq!(slur((400.0, low), &[700.0, 890.0]), None);
+        assert_eq!(slur((312.0, low), &[700.0]), None);
+        assert_eq!(slur((312.0, low), &[330.0, 890.0]), None);
+    }
+
+    #[test]
+    fn a_shared_head_has_one_tie_per_voice() {
+        let mut page = Drawing::staff();
+        page.head(300.0, 1, 1.0);
+        page.stem(300.0, 1, 1.0, page.y(8));
+        let head = detect_heads(&page.views(), &Known::default()).remove(0);
+        let note = |x: f32, stem: StemDirection| NoteHead {
+            x,
+            stem: Some(stem),
+            ..head.clone()
+        };
+        let (up, down) = (StemDirection::Up, StemDirection::Down);
+        let tie = |from: usize, to: usize, score: f32| Curve {
+            staff: 0,
+            kind: CurveKind::Tie,
+            above: false,
+            from,
+            to,
+            parts: vec![vec![(0.0, 0.0)]],
+            score,
+            manual: false,
+            dashed: false,
+        };
+        let left = |heads: &[NoteHead], ties: &[Curve]| {
+            let mut curves = ties.to_vec();
+            one_tie_per_voice(&mut curves, heads, &|_| 20.0);
+            curves.iter().map(|c| (c.from, c.to)).collect::<Vec<_>>()
+        };
+        // Both notes of the first head are tied to the third note, whose head is shared as well.
+        let heads = [note(300.0, up), note(301.0, down), note(400.0, up), note(401.0, down)];
+        assert_eq!(left(&heads, &[tie(0, 2, 0.9), tie(1, 2, 0.8)]), [(0, 2), (1, 3)]);
+        assert_eq!(left(&heads, &[tie(1, 2, 0.9), tie(1, 3, 0.8)]), [(0, 2), (1, 3)]);
+        // Without a second voice there, only one tie is left.
+        assert_eq!(left(&heads[..3], &[tie(0, 2, 0.7), tie(1, 2, 0.8)]), [(1, 2)]);
+        assert_eq!(left(&heads, &[tie(0, 2, 0.7), tie(1, 3, 0.8)]).len(), 2);
     }
 
     #[test]

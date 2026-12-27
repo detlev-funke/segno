@@ -7,7 +7,8 @@
 - **Rhythm:** a voice that goes on in the other staff of a piano keeps its values.
 - **Slurs and ties:** long ones between neighboring notes whose beginning is lost.
 - **Dynamics:** "sf" with a pale or torn s.
-- **Slurs:** arcs that just clear higher notes between their ends, also from the first note of a line.
+- **Slurs:** arcs that just clear higher notes between their ends, also from the first note of a line, and long ones that begin
+  in the lower staff of a piano and end in the upper one. Two voices with a common head have one tie each.
 - **Pedal:** "Ped." and the star where it is released are read, also in their old form and where they touch a note, and written to
   MusicXML. In the app, they can be set, moved and deleted like dynamics.
 
