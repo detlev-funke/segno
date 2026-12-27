@@ -437,12 +437,20 @@ fn marks(view: &CleanStaff, all: &[Component], staff: usize, heads: &[&NoteHead]
             let near = |a: &&Accidental| a.staff.abs_diff(staff) <= 1;
             known.accidentals.iter().filter(near).any(|a| a.contains(x, y))
         };
+        // The hook of a rest, or a small rest as a whole
+        let is_rest = |c: &Component| {
+            let (x, y) = view.geometry.to_page(c.center().0, c.center().1);
+            known
+                .rests
+                .iter()
+                .any(|r| r.staff == staff && r.value > 2 && r.contains(x, y))
+        };
         // Parts of letters at the edge of the view
         let cut = c.top < 0.2 * s || c.bottom > view.cover.height() as f32 - 0.2 * s;
         let text = |(j, o): (usize, &Component)| {
             j != i && is_text(c, o, kind, heads, s, known.old) && !is_mark(o) && !is_sign(o)
         };
-        if cut && kind != ArticulationKind::Accent || is_mark(c) || all.iter().enumerate().any(text) {
+        if cut && kind != ArticulationKind::Accent || is_mark(c) || is_rest(c) || all.iter().enumerate().any(text) {
             continue;
         }
         let (x, y) = c.center();
@@ -683,6 +691,47 @@ mod tests {
             area,
             rows,
         }
+    }
+
+    #[test]
+    fn small_rest_is_no_mark() {
+        use crate::drawing::{Drawing, SPACING};
+        let mut page = Drawing::staff();
+        page.head(700.0, 3, 1.0);
+        page.stem(700.0, 3, 1.0, page.y(-4));
+        // An accent above the note
+        let (x, y) = (700.0, page.y(7));
+        for side in [-0.35, 0.35] {
+            page.line((x - 0.7 * SPACING, y + side * SPACING), (x + 0.7 * SPACING, y), 2.5);
+        }
+        let views = page.views();
+        let heads = crate::detect_heads(&views, &Known::default());
+        let count = |value: Option<u32>| {
+            let rest = |value: u32| Rest {
+                staff: 0,
+                measure: 0,
+                step: 7,
+                value,
+                dots: 0,
+                triplet: false,
+                x,
+                y,
+                half_width: 0.5 * SPACING,
+                half_height: SPACING,
+                view: views[0].geometry.from_page(x, y),
+                view_half_width: 0.5 * views[0].spacing,
+                score: 0.9,
+                doubtful: false,
+                cue: true,
+                manual: false,
+            };
+            let known = Known {
+                rests: value.map(rest).into_iter().collect(),
+                ..Known::default()
+            };
+            detect_articulations(&views, &page.level(), &heads, &known).len()
+        };
+        assert_eq!([count(None), count(Some(8)), count(Some(1))], [1, 0, 1]);
     }
 
     #[test]

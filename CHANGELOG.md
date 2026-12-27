@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.7
+
+- **Notes:** a head whose stem is torn over a whole space is found through the beam at the other end of the stem, and a clear head
+  right behind a blurred accidental is no longer dropped.
+- **Rhythm:** a single head that seems to have another size than the rest of its chord no longer counts as a voice of its own.
+- **Articulations:** small rests are no longer read as accents.
+
 ## 0.8.6
 
 - **Rests:** quarter rests that stand at any height above the staff, for example above the small notes of another text, with their

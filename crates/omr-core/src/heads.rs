@@ -1054,6 +1054,9 @@ impl<'a> StaffFinder<'a> {
                 self.small_on_beam(&mut chords, StemDirection::Down);
             }
         }
+        if !known.old {
+            self.head_beyond_a_gap(&mut chords);
+        }
         if !known.old && !self.coarse {
             self.heads_at_ledgers(&mut chords, &wholes);
         }
@@ -1548,6 +1551,51 @@ impl<'a> StaffFinder<'a> {
                     tip: Some((stem.x, stem.top)),
                     ..self.note(&h, t, Some(StemDirection::Up))
                 });
+            }
+        }
+    }
+
+    /// The rest of a torn stem on a beam: the clear black head beyond the gap belongs to it.
+    fn head_beyond_a_gap(&self, chords: &mut [Chord]) {
+        const MIN_SCORE: f32 = 0.88;
+        const MAX_WHITE: f32 = 0.15;
+        let s = self.s;
+        let t = &self.normal;
+        let own = |c: &&Chord| !c.1.is_empty();
+        let with_heads: Vec<Chord> = chords.iter().filter(own).cloned().collect();
+        for (stem, heads) in chords.iter_mut().filter(|c| c.1.is_empty()) {
+            for direction in [StemDirection::Up, StemDirection::Down] {
+                let up = direction == StemDirection::Up;
+                let on_beam = |(m, heads): &&Chord| {
+                    let near = (0.6 * s..4.0 * s).contains(&(m.x - stem.x).abs());
+                    near && heads[0].stem == Some(direction) && self.is_beam_between(stem, m, direction)
+                };
+                if !with_heads.iter().any(|c| on_beam(&c)) {
+                    continue;
+                }
+                let offset = 0.55 * t.width * t.size * s * self.staff.head_size;
+                let x = stem.x + if up { -offset } else { offset };
+                let beyond = |h: &Hit| if up { h.y - stem.bottom } else { stem.top - h.y };
+                let taken = |h: &Hit| {
+                    let same = |o: &NoteHead| (o.x - h.x).abs() < 0.8 * s && (o.y - h.y).abs() < 0.8 * s;
+                    with_heads.iter().flat_map(|c| &c.1).any(same)
+                };
+                let hits = self.steps.clone().map(|k| self.match_step(t, k, x, up));
+                let fits = |h: &Hit| {
+                    h.score >= MIN_SCORE
+                        && (0.8 * s..2.4 * s).contains(&beyond(h))
+                        && self.white(h, t) <= MAX_WHITE
+                        && self.has_ledgers(h, t)
+                        && !taken(h)
+                };
+                if let Some(h) = hits.filter(fits).max_by(|a, b| a.score.total_cmp(&b.score)) {
+                    let tip = Some((stem.x, if up { stem.top } else { stem.bottom }));
+                    heads.push(NoteHead {
+                        tip,
+                        ..self.note(&h, t, Some(direction))
+                    });
+                    break;
+                }
             }
         }
     }
@@ -4177,10 +4225,10 @@ impl<'a> StaffFinder<'a> {
     }
 
     /// Does an accidental end right before the head at this place?
-    fn behind_sign(&self, x: f32, y: f32) -> bool {
+    fn behind_sign(&self, x: f32, y: f32, min_score: f32) -> bool {
         let s = self.s;
         let own = self.known.accidentals.iter().filter(|a| a.staff == self.index);
-        own.filter(|a| a.score >= CERTAIN || a.manual).any(|a| {
+        own.filter(|a| a.score >= min_score || a.manual).any(|a| {
             let [_, top, right, bottom] = a.view;
             (x - 1.2 * s..x - 0.4 * s).contains(&right) && top < y + 0.5 * s && bottom > y - 0.5 * s
         })
@@ -4415,7 +4463,10 @@ impl<'a> StaffFinder<'a> {
                 // Beams and thick strokes also fill the corners next to the oval.
                 let [mut far, mut corners] = sides.get_or_insert_with(means).map(|all| all[i]);
                 // The accidental of the note may touch it.
-                if far_left && far > 0.0 && self.behind_sign(x, y) {
+                // In front of a clear head, a blurred sign will do.
+                let clear = !self.known.old && !self.coarse && inside >= 0.9 && cores[i] >= 0.9 && corners < 0.15;
+                let min_sign = if clear { 0.0 } else { CERTAIN };
+                if far_left && far > 0.0 && self.behind_sign(x, y, min_sign) {
                     far = 0.0;
                     corners *= 0.5;
                 }
@@ -6745,6 +6796,68 @@ mod tests {
         let stem = 700.0 - 0.55 * SPACING;
         page.line((stem, page.y(6) + 0.7 * SPACING), (stem, page.y(-1)), 3.0);
         assert_eq!(notes(&page, 650.0..750.0), [(7, 4, StemDirection::Down)]);
+    }
+
+    #[test]
+    fn head_beyond_a_gap_of_its_stem() {
+        let found = |gap: bool, beam: bool, up: bool| {
+            let mut page = Drawing::staff();
+            let side = if up { 1.0 } else { -1.0 };
+            let step = |k: i32| if up { -k } else { k };
+            let end = page.y(step(-7));
+            let columns = [640.0, 700.0, 760.0];
+            let mut stems = Vec::new();
+            for (i, x) in columns.into_iter().enumerate() {
+                page.blot(x, page.y(step(1)));
+                let x = x + side * 0.55 * SPACING;
+                stems.push(x);
+                // Only a short piece is left of the stem in the middle.
+                let from = if gap && i == 1 {
+                    end + side * 1.9 * SPACING
+                } else {
+                    page.y(step(1))
+                };
+                page.line((x, from), (x, end), 2.0);
+            }
+            if beam {
+                page.line((stems[0], end), (stems[2], end), 9.0);
+            }
+            let heads = detect_heads(&page.views(), &Known::default());
+            let own = heads.iter().filter(|h| (h.x - 700.0).abs() < 20.0);
+            own.map(|h| {
+                (
+                    h.step == step(1),
+                    h.stem == Some(if up { StemDirection::Up } else { StemDirection::Down }),
+                )
+            })
+            .collect::<Vec<_>>()
+        };
+        for up in [true, false] {
+            assert_eq!(found(false, true, up), [(true, true)]);
+            assert_eq!(found(true, true, up), [(true, true)]);
+            // Without the beam, the piece can be anything.
+            assert_eq!(found(true, false, up), []);
+        }
+    }
+
+    #[test]
+    fn blurred_sign_right_in_front_of_a_clear_head() {
+        let mut page = Drawing::staff();
+        page.head(700.0, 1, 1.0);
+        page.stem(700.0, 1, 1.0, page.y(8));
+        page.sign(AccidentalKind::Natural, 676.0, 1, 1.0);
+        let views = page.views();
+        let signs = crate::accidentals::detect_accidentals(&views, &[], false);
+        assert_eq!(signs.len(), 1);
+        for (score, clear) in [(Some(0.9), true), (Some(CERTAIN - 0.05), true), (None, false)] {
+            let accidentals = score.map(|score| Accidental { score, ..signs[0] });
+            let known = Known {
+                accidentals: accidentals.into_iter().collect(),
+                ..Known::default()
+            };
+            let heads = detect_heads(&views, &known);
+            assert_eq!(heads[0].score > 0.95, clear);
+        }
     }
 
     #[test]

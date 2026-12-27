@@ -792,6 +792,29 @@ impl Sections<'_> {
     }
 }
 
+/// If everything else in the measure has the same size, a single head of the other size belongs to the chord on its stem.
+fn join_odd_size(notes: &mut Vec<(&NoteHead, Event)>) {
+    let main: Vec<usize> = (0..notes.len()).filter(|&i| !notes[i].1.grace).collect();
+    for cue in [true, false] {
+        let mut odd = main.iter().copied().filter(|&i| notes[i].1.cue == cue);
+        let (Some(i), None) = (odd.next(), odd.next()) else {
+            continue;
+        };
+        let on_stem = |&&j: &&usize| {
+            let ((a, own), (b, other)) = (&notes[i], &notes[j]);
+            let tips = a.tip.zip(b.tip);
+            let same = tips.is_some_and(|(a, b)| (a.0 - b.0).abs() < 1.0 && (a.1 - b.1).abs() < 1.0);
+            j != i && same && own.stem == other.stem && own.duration == other.duration
+        };
+        if let Some(&j) = main.iter().find(on_stem) {
+            let heads = std::mem::take(&mut notes[i].1.heads);
+            notes[j].1.heads.extend(heads);
+            notes.remove(i);
+            return;
+        }
+    }
+}
+
 /// Notes, chords and rests of a measure from left to right.
 pub(crate) fn events(staff: &Staff, index: usize, measure: usize, heads: &[NoteHead], rests: &[Rest]) -> Vec<Event> {
     let mut notes: Vec<(&NoteHead, Event)> = Vec::new();
@@ -837,6 +860,7 @@ pub(crate) fn events(staff: &Staff, index: usize, measure: usize, heads: &[NoteH
             notes.push((h, event));
         }
     }
+    join_odd_size(&mut notes);
     let rests = rests.iter().enumerate();
     let rests = rests
         .filter(|(_, r)| r.staff == index && r.measure == measure)
@@ -1969,6 +1993,30 @@ mod tests {
             ..event(stem, value, dots)
         };
         (events.iter().map(place).collect(), straight(&frame))
+    }
+
+    #[test]
+    fn single_head_of_another_size_on_a_common_stem() {
+        let mut page = Drawing::staff();
+        for x in [400.0, 700.0] {
+            page.head(x, 1, 1.0);
+            page.head(x, -3, 1.0);
+            page.stem(x, -3, 1.0, page.y(9));
+        }
+        let views = page.views();
+        let heads = detect_heads(&views, &Known::default());
+        let count = |sizes: [f32; 4]| {
+            let mut own = heads.clone();
+            own.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.step.cmp(&b.step)));
+            own.iter_mut().zip(sizes).for_each(|(h, size)| h.size = size);
+            events(&views[0].staff, 0, 0, &own, &[]).len()
+        };
+        let small = 0.75;
+        assert_eq!(count([1.0; 4]), 2);
+        assert_eq!(count([1.0, 1.0, small, 1.0]), 2);
+        assert_eq!(count([small, small, small, 1.0]), 2);
+        // A voice in small notes
+        assert_eq!(count([1.0, small, 1.0, small]), 4);
     }
 
     #[test]
