@@ -1025,7 +1025,7 @@ fn join_parts(rows: &mut Vec<Row>, x: f32) {
     const LOWER: f32 = 0.7;
     let inside = |(x0, x1): (f32, f32), c: &Chunk| (x0..x1).contains(&((c.x0 + c.x1) / 2.0));
     let typical = typical(rows);
-    rows.retain(|r| r.own.is_none() || r.is_clear(typical) && !r.is_direction());
+    rows.retain(|r| r.own.is_none() || r.is_clear(typical) && !r.is_direction(x));
     // What was read there at the height of the line beside them is no word.
     let parts: Vec<(usize, f32, (f32, f32))> = rows
         .iter()
@@ -1237,7 +1237,7 @@ pub(crate) fn read_text(
         c.add_mark();
         c.add_around(&first);
     }
-    rows.retain(|r| !r.is_direction());
+    rows.retain(|r| !r.is_direction(x));
     for r in &mut rows {
         let view = &views[strips[r.strip].staff];
         let left = view
@@ -1783,9 +1783,12 @@ impl Row {
         self.chunks.sort_by(|a, b| a.x0.total_cmp(&b.x0));
     }
 
-    /// Is it a direction for the musicians like "poco rit."? They stand alone and are not divided into syllables.
-    pub(crate) fn is_direction(&self) -> bool {
+    /// Is it a direction for the musicians like "poco rit."? They stand alone and are not divided into syllables. `x`: height
+    /// of the small letters
+    pub(crate) fn is_direction(&self, x: f32) -> bool {
         const MAX_WORDS: usize = 7;
+        /// Smaller gaps, in x-heights, can also be between two letters.
+        const TORN: f32 = 0.7;
         const TERMS: &str = " accel adagio allargando allegretto allegro andante andantino cres cresc decresc dim diminuendo crescendo div espr espress legato marc marcato maestoso \
             meno moderato molto mosso piu più poco rall rit ritard ritardando sempre senza sim simile sost sotto stacc staccato subito tenuto tempo tutti \
             unis vivace ";
@@ -1815,6 +1818,12 @@ impl Row {
             word.len() > 2
                 && (TERMS.contains(&format!(" {word} ")) || similar(&word) && (!is_known(&word) || abbreviated(c)))
         };
+        // Notes on both sides can divide a word that is printed wide, as in "cre sc.".
+        let torn = |p: &[Chunk]| {
+            let whole = word(&p[0]) + &word(&p[1]);
+            let near = !p[0].hyphen && p[1].x0 - p[0].x1 < TORN * x && whole.len() > 4;
+            near && !is_known(&whole) && similar(&whole)
+        };
         // As in "to Coda (p. 12)"
         let page = |c: &[Chunk]| {
             matches!(c[0].text.to_lowercase().as_str(), "p." | "(p.")
@@ -1838,7 +1847,7 @@ impl Row {
         let whole_term = |c: &Chunk| term(c) && !c.part && word(c).len() > 3;
         count <= MAX_WORDS
             && (one_word || !self.words().any(|c| c.hyphen) || self.words().any(whole_term))
-            && self.words().any(term)
+            && (self.words().any(term) || self.chunks.windows(2).any(torn))
     }
 
     /// Lyrics stand below the notes and can be read; other text and symbols do not.
@@ -3055,7 +3064,7 @@ mod tests {
                 own: None,
                 chunks: texts.iter().enumerate().map(place).collect(),
             };
-            row.is_direction()
+            row.is_direction(10.0)
         };
         assert!(is_direction(&["sempre", "cresc."], false));
         assert!(is_direction(&["poco", "a", "poco", "rit."], false));
@@ -3078,6 +3087,48 @@ mod tests {
         assert!(!is_direction(&["la", "la", "la"], false));
         // "in tem-po-re"
         assert!(!is_direction(&["in", "tempo", "re"], true));
+    }
+
+    #[test]
+    fn directions_can_be_divided_at_notes() {
+        let is_direction = |texts: &[&str], gap: f32| {
+            let place = |(i, t): (usize, &&str)| {
+                let x = (40.0 + gap) * i as f32;
+                chunk(t, x, x + 40.0)
+            };
+            let row = Row {
+                strip: 0,
+                baseline: 0.0,
+                own: None,
+                chunks: texts.iter().enumerate().map(place).collect(),
+            };
+            row.is_direction(10.0)
+        };
+        assert!(is_direction(&["cre", "se", "I"], 5.0));
+        assert!(!is_direction(&["cre", "se", "I"], 12.0));
+        assert!(!is_direction(&["sleep", "ing", "I"], 5.0));
+    }
+
+    #[test]
+    fn torn_words_are_joined_if_the_page_has_them_whole() {
+        let clear = |c: Chunk| Chunk { sure: 0.9, ..c };
+        let row = |words: &[(&str, f32, f32)]| Row {
+            strip: 0,
+            baseline: 0.0,
+            own: None,
+            chunks: words.iter().map(|&(t, x0, x1)| clear(chunk(t, x0, x1))).collect(),
+        };
+        let torn = |x0: f32| {
+            let chunks = [("ye", 100.0, 120.0), ("a", x0, x0 + 10.0), ("my", 200.0, 220.0)];
+            let mut rows = vec![row(&[("Yea,", 0.0, 40.0)]), row(&chunks)];
+            join_torn(&mut rows, 20.0);
+            rows[1].chunks.iter().map(|c| c.text.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(torn(125.0), ["yea", "my"]);
+        assert_eq!(torn(135.0), ["ye", "a", "my"]);
+        let mut other = vec![row(&[("ye", 100.0, 120.0), ("a", 125.0, 135.0)])];
+        join_torn(&mut other, 20.0);
+        assert_eq!(other[0].chunks.len(), 2);
     }
 
     #[test]

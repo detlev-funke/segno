@@ -101,7 +101,7 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut Vec<Row>, x: f32, system: &
     if let Some(groups) = two_styles(strips, rows, &all, now) {
         for mut own in groups {
             // Lines like "a tempo" are no translation, and other letters do not help them.
-            own.retain(|&i| !rows[i].is_direction());
+            own.retain(|&i| !rows[i].is_direction(x));
             if own.is_empty() {
                 continue;
             }
