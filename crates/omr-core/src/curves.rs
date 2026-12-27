@@ -2813,6 +2813,24 @@ fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke, old: 
     if b.0 > last.x + 0.8 * s && b.0 > edge - 3.5 * s {
         to = (0.3, End::Open);
     }
+    // One that comes down again beside the last note ends there.
+    let printed = !old && !view.written && !view.is_coarse();
+    let sign = if above { 1.0 } else { -1.0 };
+    if printed
+        && to.1 == End::Open
+        && sign * (b.1 - a.1) > -0.5 * s
+        && let Some((from, to)) = over_all(chords, &arc, [from.1 == End::Open, false], above, s)
+    {
+        return Some(Found {
+            staff,
+            arc,
+            from,
+            to,
+            cost: MAX_COST,
+            above,
+            dashed: false,
+        });
+    }
     // A slur from a grace note leads to its main note, even if it ends beside the stem of that note.
     if let End::Chord(i) = from.1
         && let Some(main) = chords[i]
@@ -2853,12 +2871,29 @@ fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke, old: 
         false if passes_over(chords, &arc, (from.1, to.1), above, s) => MAX_COST + 2.0,
         false => MAX_COST,
     };
-    (forward && cost <= max_cost).then_some(Found {
+    if forward && cost <= max_cost {
+        let (from, to) = (from.1, to.1);
+        return Some(Found {
+            staff,
+            arc,
+            from,
+            to,
+            cost,
+            above,
+            dashed: false,
+        });
+    }
+    if !printed {
+        return None;
+    }
+    let open = [from.1, to.1].map(|e| e == End::Open);
+    let (from, to) = over_all(chords, &arc, open, above, s).filter(|_| open != [true, true])?;
+    Some(Found {
         staff,
         arc,
-        from: from.1,
-        to: to.1,
-        cost,
+        from,
+        to,
+        cost: MAX_COST,
         above,
         dashed: false,
     })
@@ -2885,6 +2920,39 @@ fn passes_over(chords: &[Chord], arc: &Stroke, ends: (End, End), above: bool, s:
         && over(arc.first(), &chords[i])
         && over(arc.last(), &chords[j])
         && ROOM.contains(&(closest / s))
+}
+
+/// The first and the last note of all those that an arc passes over, if its ends are near them: the outer ones can lie much
+/// lower than those between them. `open`: an end of the arc that leads to another line.
+fn over_all(chords: &[Chord], arc: &Stroke, open: [bool; 2], above: bool, s: f32) -> Option<(End, End)> {
+    const MIN_ARCH: f32 = 1.0;
+    const MIN_NOTES: usize = 3;
+    const BESIDE: f32 = 1.3;
+    /// From the heads to the arc: of all of them, and of the closest one
+    const ROOM: (f32, f32) = (0.3, 2.2);
+    let (a, b) = (arc.first(), arc.last());
+    let below: Vec<usize> = (0..chords.len())
+        .filter(|&i| !chords[i].grace && (a.0 - BESIDE * s..b.0 + BESIDE * s).contains(&chords[i].x))
+        .collect();
+    let room = |&i: &usize| {
+        let c = &chords[i];
+        let near = |p: &&(f32, f32)| (p.0 - c.x).abs();
+        let y = arc
+            .points
+            .iter()
+            .min_by(|p, q| near(p).total_cmp(&near(q)))
+            .map_or(0.0, |p| p.1);
+        (if above { c.top - y } else { y - c.bottom }) / s
+    };
+    let closest = below.iter().map(room).fold(f32::MAX, f32::min);
+    let (&i, &j) = (below.first()?, below.last()?);
+    let ends = [(chords[i].x - a.0, open[0]), (chords[j].x - b.0, open[1])];
+    let fits = below.len() >= MIN_NOTES
+        && arc.arch().abs() >= MIN_ARCH * s
+        && (ROOM.0..ROOM.1).contains(&closest)
+        && ends.iter().all(|&(dx, open)| open || dx.abs() <= BESIDE * s);
+    let end = |open: bool, i: usize| if open { End::Open } else { End::Chord(i) };
+    fits.then(|| (end(open[0], i), end(open[1], j)))
 }
 
 /// Is it a clear arc over nearly the whole way from one long note to the next? Its thin ends can be lost.
@@ -4851,5 +4919,67 @@ mod tests {
         };
         assert!(is_bar(true, -11));
         assert!(!is_bar(false, -11) && !is_bar(true, 1));
+    }
+
+    /// Chords with one head each at `x` and at a step, for tests without any picture.
+    fn bare_chords(view: &CleanStaff, notes: &[(f32, i32)]) -> Vec<Chord> {
+        let chord = |&(x, step): &(f32, i32)| Chord {
+            heads: vec![0],
+            x,
+            top: view.step_y(step),
+            bottom: view.step_y(step),
+            tip: None,
+            stem: Some(StemDirection::Down),
+            voice: 0,
+            time: 96,
+            beam: false,
+            grace: false,
+        };
+        notes.iter().map(chord).collect()
+    }
+
+    fn bow_between(a: (f32, f32), b: (f32, f32), height: f32) -> Stroke {
+        let point = |k: i32| {
+            let t = k as f32 / 60.0;
+            (
+                a.0 + t * (b.0 - a.0),
+                a.1 + t * (b.1 - a.1) + height * 4.0 * t * (1.0 - t),
+            )
+        };
+        Stroke {
+            points: (0..=60).map(point).collect(),
+        }
+    }
+
+    #[test]
+    fn slur_over_low_and_high_notes() {
+        let view = &Drawing::staff().views()[0];
+        let s = view.spacing;
+        // Low notes at both ends, high ones between them
+        let steps = [-4, 5, -4, 5, -4, 5, -4];
+        let notes: [(f32, i32); 7] = std::array::from_fn(|k| (400.0 + 2.0 * s * k as f32, steps[k]));
+        let chords = bare_chords(view, &notes);
+        let y = view.step_y(4);
+        let arc = |shift: f32| bow_between((395.0 + shift, y), (405.0 + 12.0 * s + shift, y), -2.4 * s);
+        let found = connect(view, 0, &chords, arc(0.0), false, false).unwrap();
+        assert!(found.from == End::Chord(0) && found.to == End::Chord(6) && found.above);
+        // Its ends are far from both notes, or it runs through a note.
+        assert!(connect(view, 0, &chords[1..6], arc(0.0), false, false).is_none());
+        let high = bare_chords(view, &[(400.0, -4), (400.0 + 6.0 * s, 9), (400.0 + 12.0 * s, -4)]);
+        assert!(over_all(&high, &arc(0.0), [false; 2], true, s).is_none());
+        // At the end of the line, it ends at the last note only if it comes down to it.
+        let edge = view
+            .geometry
+            .from_page(view.staff.x1, view.staff.center_y(view.staff.x1))
+            .0;
+        let shift = edge - 1.5 * s - notes[6].0;
+        let last = bare_chords(view, &notes.map(|n| (n.0 + shift, n.1)));
+        let ends = |rise: f32| {
+            let (from, to) = (notes[0].0 + shift - 5.0, notes[6].0 + shift + 1.1 * s);
+            let arc = bow_between((from, y), (to, y - rise), -2.4 * s);
+            connect(view, 0, &last, arc, false, false).map(|f| f.to)
+        };
+        assert_eq!(ends(0.0), Some(End::Chord(6)));
+        assert_ne!(ends(s), Some(End::Chord(6)));
     }
 }
