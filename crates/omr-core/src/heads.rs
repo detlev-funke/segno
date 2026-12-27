@@ -4217,6 +4217,8 @@ impl<'a> StaffFinder<'a> {
     fn without_double_bars(&self, chords: &mut [Chord], strokes: &[Stem]) {
         const MIN_COMMON: f32 = 3.0;
         const SURE: f32 = 0.9;
+        const EDGE: f32 = 0.8;
+        const MIN_BEYOND: f32 = 1.5;
         let s = self.s;
         // The stem of a black note of the voice above can go on along the rims of the half notes below it.
         let voices: Vec<Stem> = chords
@@ -4240,7 +4242,14 @@ impl<'a> StaffFinder<'a> {
                     .iter()
                     .all(|h| hollow(h) && h.score >= SURE && h.stem == Some(StemDirection::Down));
             let is_voice = |o: &Stem| chord && voices.contains(o) && o.top < stem.top - s;
-            let is_double = |h: &NoteHead| strokes.iter().any(|o| beside(h, o) && !is_voice(o));
+            // The edges of half notes on top of each other form a stroke, too, but the stem goes on beyond them.
+            let ys = || heads.iter().map(|h| h.view.1);
+            let (highest, lowest) = (ys().fold(f32::MAX, f32::min), ys().fold(f32::MIN, f32::max));
+            let is_edge = |o: &Stem| {
+                let within = o.top > highest - EDGE * s && o.bottom < lowest + EDGE * s;
+                heads.len() >= 2 && within && (o.top - stem.top).max(stem.bottom - o.bottom) >= MIN_BEYOND * s
+            };
+            let is_double = |h: &NoteHead| strokes.iter().any(|o| beside(h, o) && !is_voice(o) && !is_edge(o));
             if heads.iter().any(|h| hollow(h) && is_double(h)) {
                 heads.clear();
             }
@@ -8117,6 +8126,45 @@ mod tests {
         assert_eq!(heads(y(2), y(6)), [2, 0]);
         // A stem of its own
         assert_eq!(heads(y(3), y(10)), [2, 1]);
+    }
+
+    #[test]
+    fn edges_of_half_notes_are_no_second_barline() {
+        let page = Drawing::staff();
+        let (views, known) = (page.views(), Known::default());
+        let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+        let (s, y) = (finder.s, |step: i32| views[0].step_y(step));
+        let left = |bottom: f32, steps: &[i32]| {
+            let note = |&step: &i32| {
+                let hit = Hit {
+                    step,
+                    x: 300.0,
+                    y: y(step),
+                    score: 0.95,
+                };
+                NoteHead {
+                    kind: vec![Candidate {
+                        value: HeadKind::Hollow,
+                        p: 1.0,
+                    }],
+                    ..finder.note(&hit, &finder.normal, Some(StemDirection::Down))
+                }
+            };
+            let stroke = |side: f32, top: f32, bottom: f32| Stem {
+                x: 300.0 + side * 0.55 * s,
+                top,
+                bottom,
+            };
+            let stem = stroke(-1.0, y(5), y(-8));
+            let mut chords = vec![(stem, steps.iter().map(note).collect())];
+            finder.without_double_bars(&mut chords, &[stem, stroke(1.0, y(5), bottom)]);
+            chords[0].1.len()
+        };
+        assert_eq!(left(y(-1), &[4, 2, 0]), 3);
+        // Two strokes of the same length
+        assert_eq!(left(y(-8), &[4, 2, 0]), 0);
+        // Nothing beside the stroke
+        assert_eq!(left(y(-3), &[4]), 0);
     }
 
     #[test]
