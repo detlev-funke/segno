@@ -947,13 +947,23 @@ fn drop_unknown(rows: &mut Vec<Row>, played: impl Fn(usize) -> bool) {
         let known = |t: &str| if c.part { is_known(t) } else { is_word(t) };
         known(bare(&c.text)) || known(&bare(&c.text).to_lowercase())
     };
-    let known = |r: &Row| r.words().filter(is_known).count();
-    let all: usize = rows.iter().map(known).sum();
     let count: usize = rows.iter().map(|r| r.words().count()).sum();
+    let all: usize = rows.iter().map(|r| r.words().filter(is_known).count()).sum();
     if 2 * all > count {
         let least = |r: &Row| r.words().count().div_ceil(if played(r.strip) { 2 } else { 3 });
+        // Those that stand among known ones elsewhere are words of the song as well, even if no list has them.
+        let text = |c: &Chunk| bare(&c.text).to_lowercase();
+        let sung = rows
+            .iter()
+            .filter(|r| r.words().filter(is_known).count() >= least(r).max(2));
+        let sung: HashSet<String> = sung.flat_map(|r| r.words().map(text)).collect();
+        let known = |r: &Row| r.words().filter(|c| is_known(c) || sung.contains(&text(c))).count();
         let clear = |r: &Row| 2 * r.words().filter(|c| c.sure >= 0.9).count() > r.words().count();
-        rows.retain(|r| r.words().count() < 3 || known(r) >= least(r) || clear(r));
+        let kept: Vec<bool> = (rows.iter())
+            .map(|r| r.words().count() < 3 || known(r) >= least(r) || clear(r))
+            .collect();
+        let mut kept = kept.into_iter();
+        rows.retain(|_| kept.next().unwrap_or(false));
     }
 }
 
@@ -965,7 +975,9 @@ fn drop_lonely(lines: &mut Vec<TextLine>) {
         let word = bare(&w.text);
         w.score >= 0.9 && word.chars().count() > 1 && (is_word(word) || is_word(&word.to_lowercase()))
     };
-    if lines.iter().all(|l| l.words.len() < FEW) {
+    // Stems look like single strokes.
+    let few = |l: &TextLine| l.words.iter().filter(|w| !matches!(bare(&w.text), "l" | "I")).count() < FEW;
+    if lines.iter().all(few) {
         lines.retain(|l| l.words.iter().all(clear));
     }
 }
@@ -3097,6 +3109,9 @@ mod tests {
         // One word can be a rare one, and the lists do not have all languages.
         assert_eq!(left(&[lyrics, "Onuxus."]), 2);
         assert_eq!(left(&["Qxa zwu vrk", "Onuxus. Sopxano. sotro"]), 2);
+        // It stands among known words elsewhere.
+        let sotro = format!("{lyrics} sotro");
+        assert_eq!(left(&[&sotro, "Sotro, sotro, vxoe."]), 2);
     }
 
     #[test]
@@ -3872,6 +3887,9 @@ mod tests {
         assert_eq!(left(&[numbers[0], &[("night,", 0.98)]]), [1]);
         let lyrics: &[(&str, f32)] = &[("the", 0.9), ("ro", 0.4), ("night", 0.9)];
         assert_eq!(left(&[numbers[0], numbers[1], lyrics]), [2, 1, 3]);
+        // Stems
+        let stems: &[(&str, f32)] = &[("ro", 0.5), ("l", 0.9), ("I", 0.9), ("l", 0.9)];
+        assert!(left(&[stems]).is_empty());
     }
 
     #[test]
