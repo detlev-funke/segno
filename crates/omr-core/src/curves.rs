@@ -2655,6 +2655,7 @@ fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke, old: 
         // Letters have short arcs, too.
         false if b.0 - a.0 < 1.5 * s => 0.6 * MAX_COST,
         false if old && b.0 - a.0 > 6.0 * s => MAX_COST + 1.0,
+        false if !view.is_coarse() && spans_gap(chords, &arc, (from.1, to.1), s) => MAX_COST + 1.5,
         false => MAX_COST,
     };
     (forward && cost <= max_cost).then_some(Found {
@@ -2666,6 +2667,19 @@ fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke, old: 
         above,
         dashed: false,
     })
+}
+
+/// Is it a clear arc over nearly the whole way from one long note to the next? Its thin ends can be lost.
+fn spans_gap(chords: &[Chord], arc: &Stroke, ends: (End, End), s: f32) -> bool {
+    const MIN_LENGTH: f32 = 8.0;
+    const MIN_ARCH: f32 = 0.5;
+    const MIN_SHARE: f32 = 0.8;
+    let (End::Chord(i), End::Chord(j)) = ends else {
+        return false;
+    };
+    let length = arc.last().0 - arc.first().0;
+    let gap = chords[j].x - chords[i].x;
+    j == i + 1 && length >= MIN_LENGTH * s && arc.arch().abs() >= MIN_ARCH * s && length >= MIN_SHARE * gap
 }
 
 /// Some points of an arc on the page.
@@ -3883,6 +3897,36 @@ mod tests {
         };
         assert_eq!([read(-1, false), read(1, false)], [-1, 1]);
         assert_eq!([read(-1, true), read(1, true)], [-1, 1]);
+    }
+
+    #[test]
+    fn long_arc_whose_beginning_is_lost() {
+        // Is an arc found that begins so far behind the first note, in staff spacings?
+        let found = |start: f32, arch: f32| {
+            let mut page = Drawing::staff();
+            for x in [300.0, 800.0] {
+                page.hollow_head(x, 5);
+                page.stem(x, 5, 1.0, page.y(-2));
+            }
+            let (views, chords, _) = chords_of(&page);
+            let (view, s) = (&views[0], views[0].spacing);
+            let (a, b) = (chords[0].x + start * s, chords[1].x - 0.1 * s);
+            let (first, last) = (view.step_y(7), view.step_y(6));
+            let points = (0..=40).map(|k| k as f32 / 40.0).map(|t| {
+                let bow = 4.0 * t * (1.0 - t) * arch * s;
+                (a + (b - a) * t, first + (last - first) * t - bow)
+            });
+            let arc = Stroke {
+                points: points.collect(),
+            };
+            let found = connect(view, 0, &chords, arc, false, true);
+            found.map(|f| (f.from, f.to)) == Some((End::Chord(0), End::Chord(1)))
+        };
+        assert!(found(2.0, 1.2));
+        assert!(found(3.4, 1.2));
+        // Too far, or perhaps only a line
+        assert!(!found(6.0, 1.2));
+        assert!(!found(3.4, 0.3));
     }
 
     #[test]

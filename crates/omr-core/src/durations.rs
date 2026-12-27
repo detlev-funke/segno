@@ -184,6 +184,16 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             marks.end_at_beams(&mut stems);
         }
         let beams = marks.beams(&stems);
+        if !old && !marks.coarse && !staff.written {
+            let edge = |k: usize| {
+                let all = stems[k].heads.iter().map(|&h| edge_cover(staff, &stems[k], &heads[h]));
+                all.fold(1.0, f32::min)
+            };
+            for k in seemingly_small(&stems, &beams, staff.spacing, edge) {
+                stems[k].size = 1.0;
+                stems[k].heads.iter().for_each(|&h| heads[h].size = 1.0);
+            }
+        }
         let odd = lacking_a_beam(&stems, &beams);
         for (k, stem) in stems.iter().enumerate() {
             let (count, doubt) = if beams[k].count > 0 {
@@ -589,10 +599,44 @@ fn among_beamed(others: &[(u32, u32)], other_voice: bool, value: u32) -> Vec<(u3
     }
 }
 
-/// Stems at the end of a beamed group that has one more beam everywhere else, where beams can merge with a staff line
-fn lacking_a_beam(stems: &[Stem], beams: &[Beams]) -> Vec<usize> {
-    const MIN_NOTES: usize = 4;
-    let mut out = Vec::new();
+/// The single small note among usual ones under a beam: a sign touches its head, for instance. `edge`: ink where only
+/// the usual heads are black
+fn seemingly_small(stems: &[Stem], beams: &[Beams], s: f32, edge: impl Fn(usize) -> f32) -> Vec<usize> {
+    const MIN_SHARE: f32 = 0.75;
+    const MIN_NOTES: usize = 3;
+    /// Grace notes between the others have shorter stems, which do not reach the beam.
+    const MIN_LENGTH: f32 = 2.6;
+    let small = |k: &usize| stems[*k].size < 1.0 && beams[*k].count > 0;
+    let groups = beamed_groups(stems, beams);
+    let single = groups.iter().filter(|g| g.len() >= MIN_NOTES).filter_map(|g| {
+        let mut all = g.iter().copied().filter(small);
+        let k = all.next().filter(|_| all.next().is_none())?;
+        let least = g.iter().filter(|&&o| o != k).map(|&o| edge(o)).fold(1.0, f32::min);
+        (edge(k) >= MIN_SHARE * least).then_some(k)
+    });
+    single
+        .filter(|&k| (stems[k].head - stems[k].tip).abs() >= MIN_LENGTH * s)
+        .collect()
+}
+
+/// Ink in the outermost part of a black head of the usual size, which small ones do not reach
+fn edge_cover(staff: &CleanStaff, stem: &Stem, head: &NoteHead) -> f32 {
+    let s = staff.spacing;
+    let edge = spans((0.65 * s) as i32, |x, y| {
+        let (sin, cos) = 22f32.to_radians().sin_cos();
+        let (u, v) = (x * cos - y * sin, x * sin + y * cos);
+        (0.82..=0.95).contains(&((u / 0.62).hypot(v / 0.46) / s))
+    });
+    let side = if head.stem == Some(StemDirection::Up) {
+        -1.0
+    } else {
+        1.0
+    };
+    staff.cover.mean(stem.x + side * 0.55 * s, head.view.1, &edge)
+}
+
+/// Numbers of the stems under each beam, and of those without one
+fn beamed_groups(stems: &[Stem], beams: &[Beams]) -> Vec<Vec<usize>> {
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for k in 0..stems.len() {
         let continued = |g: &&mut Vec<usize>| {
@@ -604,7 +648,14 @@ fn lacking_a_beam(stems: &[Stem], beams: &[Beams]) -> Vec<usize> {
             None => groups.push(vec![k]),
         }
     }
-    for g in groups.iter().filter(|g| g.len() >= MIN_NOTES) {
+    groups
+}
+
+/// Stems at the end of a beamed group that has one more beam everywhere else, where beams can merge with a staff line
+fn lacking_a_beam(stems: &[Stem], beams: &[Beams]) -> Vec<usize> {
+    const MIN_NOTES: usize = 4;
+    let mut out = Vec::new();
+    for g in beamed_groups(stems, beams).iter().filter(|g| g.len() >= MIN_NOTES) {
         for (end, others) in [(g[0], &g[1..]), (g[g.len() - 1], &g[..g.len() - 1])] {
             let count = beams[end].count;
             if count > 0 && others.iter().all(|&k| beams[k].count == count + 1) {
@@ -2200,6 +2251,37 @@ mod tests {
         // Without a trace of a flag, or in the same voice
         assert_eq!(among_beamed(&[(2, 3)], true, 16), [(16, 1)]);
         assert_eq!(among_beamed(&[(8, 1)], false, 16), [(16, 1)]);
+    }
+
+    #[test]
+    fn single_small_note_under_a_beam() {
+        // `share`: ink at the edge of the small one
+        let small = |sizes: &[f32], length: f32, share: f32| {
+            let stem = |k: usize| Stem {
+                x: 3.0 * SPACING * k as f32,
+                tip: 100.0,
+                head: 100.0 + length * SPACING,
+                sign: 1.0,
+                size: sizes[k],
+                small: false,
+                heads: vec![k],
+            };
+            let stems: Vec<Stem> = (0..sizes.len()).map(stem).collect();
+            let beams = (0..sizes.len()).map(|k| Beams {
+                count: 1,
+                next: k + 1 < sizes.len(),
+                ..Default::default()
+            });
+            let edge = |k: usize| if sizes[k] < 1.0 { share } else { 0.6 };
+            seemingly_small(&stems, &beams.collect::<Vec<_>>(), SPACING, edge)
+        };
+        assert_eq!(small(&[1.0, 0.75, 1.0, 1.0], 3.5, 0.5), [1]);
+        // It is really small.
+        assert!(small(&[1.0, 0.75, 1.0, 1.0], 3.5, 0.3).is_empty());
+        // Grace notes, and those that may be some
+        assert!(small(&[1.0, 0.75, 0.75, 1.0], 3.5, 0.5).is_empty());
+        assert!(small(&[1.0, 0.75, 1.0], 2.2, 0.5).is_empty());
+        assert!(small(&[1.0, 0.75], 3.5, 0.5).is_empty());
     }
 
     #[test]

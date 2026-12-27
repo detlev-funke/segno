@@ -2,6 +2,7 @@
 //! certain, while elsewhere it could be a part of another symbol.
 
 use super::{HeadKind, Hit, Known, NoteHead, StaffFinder};
+use crate::accidentals::{Accidental, AccidentalKind};
 use crate::symbols::CleanStaff;
 
 /// Whole notes in the measures without any note or rest, and those that belong to the same chord as other whole notes.
@@ -70,7 +71,7 @@ impl StaffFinder<'_> {
         let note = |h: &Hit| {
             self.note(
                 &Hit {
-                    score: h.score / 2.0,
+                    score: (h.score / 2.0).min(1.0),
                     ..*h
                 },
                 &self.whole,
@@ -92,7 +93,17 @@ impl StaffFinder<'_> {
         /// One side can touch a tie or an accidental.
         const MAX_SIDE: f32 = 0.2;
         const MAX_OTHER_SIDE: f32 = 0.55;
+        /// A clear accidental right before a ring needs a note, so less of the ring has to be left.
+        const MIN_SIGN: f32 = 0.5;
+        const MIN_RIM_AT_SIGN: f32 = 0.35;
+        const AT_SIGN: f32 = 0.3;
         let (s, t, cover) = (self.s, &self.whole, &self.staff.cover);
+        // Not those of the key signature
+        let signs = self.known.accidentals.iter().filter(|a| {
+            let clear = a.kind != AccidentalKind::Flat && a.score >= MIN_SIGN;
+            a.staff == self.index && clear && a.view[0] > columns.start as f32 - s
+        });
+        let signs: Vec<&Accidental> = signs.collect();
         let mut out = Vec::new();
         for step in self.steps.clone() {
             let middle = self.staff.step_y(step);
@@ -114,11 +125,17 @@ impl StaffFinder<'_> {
                 let corner = mean(&t.left_corners).max(mean(&t.right_corners));
                 let sides = [mean(&t.left), mean(&t.right)];
                 let (free, crowded) = (sides[0].min(sides[1]), sides[0].max(sides[1]));
-                let clear = rim >= MIN_RIM && white >= MIN_WHITE && corner <= MAX_CORNER;
+                let before = |a: &&Accidental| {
+                    let apart = x - (a.view[0] + a.view[2]) / 2.0;
+                    (a.step - step).abs() <= 1 && (1.2 * s..2.2 * s).contains(&apart)
+                };
+                let at_sign = signs.iter().any(before);
+                let min_rim = if at_sign { MIN_RIM_AT_SIGN } else { MIN_RIM };
+                let clear = rim >= min_rim && white >= MIN_WHITE && corner <= MAX_CORNER;
                 if !clear || free > MAX_SIDE || crowded > MAX_OTHER_SIDE {
                     continue;
                 }
-                let score = rim + white - corner - free - 0.3 * crowded;
+                let score = rim + white - corner - free - 0.3 * crowded + if at_sign { AT_SIGN } else { 0.0 };
                 let h = Hit { step, x, y, score };
                 let on_sign = || self.known.on_sign(self.staff.geometry.to_page(x, y));
                 if self.has_ledgers(&h, t) && self.has_ledger_ends(&h, t) && !on_sign() {
@@ -133,6 +150,7 @@ impl StaffFinder<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::accidentals::detect_accidentals;
     use crate::barlines::Barline;
     use crate::drawing::{Drawing, SPACING};
 
@@ -169,6 +187,7 @@ mod tests {
         };
         let known = Known {
             barlines: vec![bar(600.0), bar(1100.0)],
+            accidentals: detect_accidentals(&views, &[], false),
             ..Known::default()
         };
         let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
@@ -203,6 +222,23 @@ mod tests {
             // A grace note
             assert_eq!(read_beside(&page, Some(HeadKind::Filled), 0.6), [step]);
         }
+    }
+
+    #[test]
+    fn torn_whole_note_behind_a_sign() {
+        // Only both sides of the ring are left.
+        let mut page = Drawing::staff();
+        for degrees in [-20, -10, 0, 10, 20, 160, 170, 180, 190, 200] {
+            let (sin, cos) = (degrees as f32).to_radians().sin_cos();
+            let place = (800.0 + 0.62 * SPACING * cos, page.y(-3) - 0.42 * SPACING * sin);
+            page.line(place, place, 0.3 * SPACING);
+        }
+        assert_eq!(read(&page, None), []);
+        // This sign belongs to another note.
+        page.sign(AccidentalKind::Sharp, 700.0, -3, 1.0);
+        assert_eq!(read(&page, None), []);
+        page.sign(AccidentalKind::Sharp, 800.0 - 1.6 * SPACING, -3, 1.0);
+        assert_eq!(read(&page, None), [-3]);
     }
 
     #[test]

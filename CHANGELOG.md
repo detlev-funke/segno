@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.10
+
+- **Notes:** whole notes of a third voice right beside a black head, the lower of two heads that touch each other, and torn whole
+  notes behind an accidental. A head keeps its size if a sign or a ledger line touches it, and if two voices share it.
+- **Slurs and ties:** long ones between neighboring notes whose beginning is lost.
+
 ## 0.8.9
 
 - **Notes:** half notes right below a black head of the other voice, notes right behind a natural or a sharp, blurred small notes above
