@@ -1016,6 +1016,8 @@ impl Known {
         // An apostrophe can stand for a letter, as in “list’ning” and “ev’ry”.
         let word = text.trim_end_matches(|c| MARKS.contains(c));
         let mark = match text.len() - word.len() {
+            // It is an i in front of a hyphen.
+            1 if text.ends_with(':') && part && !last => -Known::MARKS,
             1 if text.ends_with(['.', ',']) => Known::MARK,
             count => -Known::MARKS * count.saturating_sub(1) as f32,
         };
