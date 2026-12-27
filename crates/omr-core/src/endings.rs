@@ -40,7 +40,7 @@ impl Ending {
 }
 
 /// Length of a hook in staff spacings.
-const HOOK: (f32, f32) = (0.6, 3.2);
+const HOOK: (f32, f32) = (0.6, 3.6);
 /// So far do the numbers reach behind the hook.
 const REACH: f32 = 9.0;
 
@@ -161,6 +161,7 @@ struct Line {
 fn lines(m: &Margin) -> Vec<Line> {
     const MIN_LENGTH: f32 = 4.0;
     const GAP: f32 = 0.4;
+    const PALE: f32 = 0.2;
     /// Largest distance of the hooks of two brackets beside each other
     const BESIDE: f32 = 0.9;
     let s = m.spacing;
@@ -182,7 +183,13 @@ fn lines(m: &Margin) -> Vec<Line> {
             let mut path = vec![(x, y)];
             let mut u = x + 1;
             while u < m.width as i32 && u - end <= (GAP * s) as i32 {
-                if let Some(v) = [row, row - 1, row + 1].into_iter().find(|&v| dark(u, v)) {
+                let near = [row, row - 1, row + 1];
+                // In a photo, a thin line that was clear so far can become pale.
+                let pale = || {
+                    let best = near.into_iter().max_by(|&a, &b| m.at(u, a).total_cmp(&m.at(u, b)));
+                    best.filter(|&v| m.at(u, v) >= PALE)
+                };
+                if let Some(v) = near.into_iter().find(|&v| dark(u, v)).or_else(pale) {
                     (end, row) = (u, v);
                     path.push((u, v));
                     rows += v as f32;
@@ -199,19 +206,21 @@ fn lines(m: &Margin) -> Vec<Line> {
                 }
                 u += 1;
             }
-            if ((end - x) as f32) < MIN_LENGTH * s || 5 * thick > n || !is_free(m, x, end, rows / n as f32) {
+            if ((end - x) as f32) < MIN_LENGTH * s || 5 * thick > n || !is_free(m, &path) || is_bowed(&path, s) {
                 continue;
             }
             let y = rows / n as f32;
+            // In a photo, the line can rise or fall by more than the thickness of a stroke.
+            let row_at = |u: i32| path[path.partition_point(|p| p.0 < u).min(path.len() - 1)].1;
             // Two brackets beside each other can touch.
             let reach = (0.6 * s) as i32;
-            let between = (x + reach..end - reach).filter(|&u| hook(m, u, y as i32, 0).is_some());
-            let mut start = (x, hook(m, x, y as i32, reach / 2));
+            let between = (x + reach..end - reach).filter(|&u| hook(m, u, row_at(u), 0).is_some());
+            let mut start = (x, hook(m, x, row_at(x), reach / 2));
             for u in between.chain([end]) {
                 let found = if u == end {
                     hook(m, u, row, reach / 2)
                 } else {
-                    hook(m, u, y as i32, 0)
+                    hook(m, u, row_at(u), 0)
                 };
                 let long = (u - start.0) as f32 >= MIN_LENGTH * s;
                 if !long && u != end && start.1.is_some() && (u - start.0) as f32 > BESIDE * s {
@@ -248,14 +257,32 @@ fn lines(m: &Margin) -> Vec<Line> {
 }
 
 /// Is the paper right above the line almost white? A staff has more lines.
-fn is_free(m: &Margin, x0: i32, x1: i32, y: f32) -> bool {
+fn is_free(m: &Margin, path: &[(i32, i32)]) -> bool {
     const MAX_INK: f32 = 0.2;
     let s = m.spacing;
     let share = |from: f32, to: f32| {
-        let dark = |x: &i32| ((y + from * s) as i32..=(y + to * s) as i32).any(|v| m.at(*x, v) >= INK);
-        (x0..x1).filter(dark).count() as f32 / (x1 - x0) as f32
+        let dark = |&&(x, y): &&(i32, i32)| (y + (from * s) as i32..=y + (to * s) as i32).any(|v| m.at(x, v) >= INK);
+        path.iter().filter(dark).count() as f32 / path.len() as f32
     };
-    share(-0.9, -0.35) < MAX_INK && share(0.35, 0.6) < 0.5
+    // At its upper edge, the lowest line of the staff above can reach into the margin.
+    let below_staff = !m.is_cut && path.iter().map(|p| p.1 as f32).sum::<f32>() < 0.5 * s * path.len() as f32;
+    share(-0.9, -0.35) < MAX_INK && share(0.35, 0.6) < 0.5 && !below_staff
+}
+
+/// Is it the upper part of a slur?
+fn is_bowed(path: &[(i32, i32)], s: f32) -> bool {
+    /// For a short and for a long line, which a curved page can bend a little
+    const MAX_BOW: (f32, f32) = (0.2, 0.3);
+    const LONG: f32 = 20.0;
+    let max = if path.len() as f32 > LONG * s {
+        MAX_BOW.1
+    } else {
+        MAX_BOW.0
+    };
+    let third = path.len() / 3;
+    let mean = |part: &[(i32, i32)]| part.iter().map(|p| p.1 as f32).sum::<f32>() / part.len().max(1) as f32;
+    let outer = (mean(&path[..third]) + mean(&path[path.len() - third..])) / 2.0;
+    outer - mean(&path[third..path.len() - third]) > max * s
 }
 
 /// Length of a stroke that goes down from a line, at most `reach` beside `x`, in staff spacings.
@@ -585,5 +612,42 @@ mod tests {
             whole_digits(vec![piece(0, 30, 10), piece(40, 70, 10)], 48.0, 20.0).len(),
             2
         );
+    }
+
+    #[test]
+    fn oblique_line_and_slur() {
+        let one = [
+            ((1.3, 0.5), (1.3, 2.25), 7.0),
+            ((1.2, 0.6), (0.85, 1.2), 3.0),
+            ((0.9, 2.25), (1.7, 2.25), 3.0),
+        ];
+        let found = numbers(18.0, &one);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].0 == Some(vec![1]) && found[0].2 - found[0].1 > 650.0,
+            "{found:?}"
+        );
+        let path = |bow: f32| -> Vec<(i32, i32)> {
+            let row = |x: i32| 40.0 - bow * (1.0 - (x as f32 / 100.0 - 1.0).powi(2));
+            (0..200).map(|x| (x, row(x) as i32)).collect()
+        };
+        assert!(is_bowed(&path(1.0 * SPACING), SPACING) && !is_bowed(&path(0.2 * SPACING), SPACING));
+    }
+
+    #[test]
+    fn long_hook_and_line_of_the_staff_above() {
+        let views = Drawing::staff().views();
+        let read = |row: usize, depth: f32, is_cut: bool| {
+            let (width, height) = (1000, 200);
+            let mut ink = vec![0.0; width * height];
+            (300..900).for_each(|x| (row..row + 3).for_each(|y| ink[y * width + x] = 1.0));
+            (row..row + (depth * SPACING) as usize).for_each(|y| (300..303).for_each(|x| ink[y * width + x] = 1.0));
+            let mut margin = Margin::above(&Drawing::staff().level(), &views, 0).unwrap();
+            (margin.width, margin.height, margin.ink, margin.is_cut, margin.spacing) =
+                (width, height, ink, is_cut, SPACING);
+            lines(&margin).iter().filter(|l| l.left.is_some()).count()
+        };
+        assert_eq!([read(60, 3.4, false), read(4, 2.0, true)], [1, 1]);
+        assert_eq!([read(60, 4.0, false), read(4, 2.0, false)], [0, 0]);
     }
 }
