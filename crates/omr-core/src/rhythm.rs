@@ -847,7 +847,7 @@ pub(crate) fn events(staff: &Staff, index: usize, measure: usize, heads: &[NoteH
         } else {
             let event = Event {
                 x: h.x,
-                stem: h.stem,
+                stem: h.voice_stem.or(h.stem),
                 duration: match h.grace {
                     Some(_) => 0,
                     None => duration(h.value, h.dots) * if h.triplet { 2 } else { 3 } / 3,

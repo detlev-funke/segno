@@ -60,6 +60,101 @@ pub fn join_beams(staves: &[CleanStaff], barlines: &[Barline], old: bool, heads:
     }
 }
 
+/// Groups of notes on two neighboring staves whose stems end at a common beam in the space between them: the stems of the
+/// upper staff point down, those of the lower one up. Sets the value of the notes and returns their indices from left to
+/// right.
+pub(crate) fn beams_between(
+    staves: [(usize, &CleanStaff); 2],
+    barlines: &[Barline],
+    old: bool,
+    heads: &mut [NoteHead],
+) -> Vec<Vec<usize>> {
+    /// How far the stems lead out of their staff, in staff spacings
+    const MIN_BEYOND: f32 = 0.5;
+    const MAX_LENGTH: f32 = 8.0;
+    /// Other stems can stand between two of a group.
+    const MAX_OTHERS: usize = 3;
+    let (upper, lower) = (staves[0].1, staves[1].1);
+    let mut all: Vec<Stem> = Vec::new();
+    for (k, (index, staff)) in staves.into_iter().enumerate() {
+        let s = staff.spacing;
+        for mut stem in stems(staff, index, heads) {
+            let beyond = match k {
+                0 => stem.tip - staff.step_y(-4),
+                _ => staff.step_y(4) - stem.tip,
+            };
+            let inward = stem.sign == if k == 0 { -1.0 } else { 1.0 };
+            let black = |&h: &usize| {
+                let h = &heads[h];
+                h.kind[0].value == HeadKind::Filled && !h.manual && h.voice_staff.is_none() && h.grace.is_none()
+            };
+            if !inward || beyond < MIN_BEYOND * s || !stem.heads.iter().all(black) {
+                continue;
+            }
+            if k == 1 {
+                let page = staff.geometry.to_page(stem.x, stem.tip);
+                (stem.x, stem.tip) = upper.geometry.from_page(page.0, page.1);
+            }
+            all.push(stem);
+        }
+    }
+    all.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let s = upper.spacing;
+    let bars: Vec<&Barline> = barlines.iter().filter(|b| b.staff == staves[0].0).collect();
+    let marks = |staff| Marks {
+        staff,
+        bars: &[],
+        old,
+        coarse: upper.is_coarse(),
+    };
+    // The space between them can be too wide for one view.
+    let count = |a: &Stem, b: &Stem| -> u32 {
+        let place = |(x, y): (f32, f32)| {
+            let page = upper.geometry.to_page(x, y);
+            lower.geometry.from_page(page.0, page.1)
+        };
+        marks(upper)
+            .levels_between(a, b, |p| p)
+            .max(marks(lower).levels_between(a, b, place))
+    };
+    let mut next: Vec<Option<(usize, u32)>> = vec![None; all.len()];
+    for i in 0..all.len() {
+        let a = &all[i];
+        let mut others = (i + 1..all.len()).take(MAX_OTHERS);
+        next[i] = others.find_map(|j| {
+            let b = &all[j];
+            let crosses = bars.iter().any(|m| m.u0 > a.x && m.u1 < b.x);
+            let near = (0.6 * s..MAX_LENGTH * s).contains(&(b.x - a.x));
+            (near && !crosses).then(|| (j, count(a, b))).filter(|c| c.1 > 0)
+        });
+    }
+    let mut out = Vec::new();
+    let mut used = vec![false; all.len()];
+    for i in 0..all.len() {
+        let mut group = vec![i];
+        while let Some((j, _)) = next[group[group.len() - 1]].filter(|n| !used[n.0]) {
+            group.push(j);
+        }
+        let mixed = [1.0, -1.0].iter().all(|d| group.iter().any(|&g| all[g].sign == *d));
+        if used[i] || !mixed {
+            continue;
+        }
+        let mut before = 0;
+        for &g in &group {
+            used[g] = true;
+            let after = next[g].filter(|n| group.contains(&n.0)).map_or(0, |n| n.1);
+            for &h in &all[g].heads {
+                heads[h].value = 4 << before.max(after);
+                heads[h].beam = after > 0;
+                heads[h].alternatives.clear();
+            }
+            before = after;
+        }
+        out.push(group.iter().flat_map(|&g| all[g].heads.clone()).collect());
+    }
+    out
+}
+
 /// Sets `value`, `dots` and `beam` of the heads and `dots` of the rests, except for those set by hand.
 pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [NoteHead]) {
     let mut rest_dots = Vec::new();
@@ -1074,6 +1169,42 @@ impl Marks<'_> {
     /// Distance between the tip of a stem and the center of a beam, 0 = outermost.
     fn offset(&self, level: usize, size: f32) -> f32 {
         (BEAM / 2.0 + level as f32 * BEAM_DISTANCE) * size * self.staff.spacing
+    }
+
+    /// Number of beams that connect two stems which can come from different sides. `place`: where their points are in this view
+    fn levels_between(&self, a: &Stem, b: &Stem, place: impl Fn((f32, f32)) -> (f32, f32)) -> u32 {
+        const MAX: u32 = 3;
+        let s = self.staff.spacing;
+        let size = a.size.min(b.size);
+        let (thick, apart) = (BEAM * size * s, BEAM_DISTANCE * size * s);
+        // Stems go on to the far side of the outermost beam.
+        let top = |stem: &Stem, n: u32| {
+            let (x, y) = place((stem.x, stem.tip));
+            let inner = (n - 1) as f32 * apart;
+            (
+                x,
+                y + if stem.sign > 0.0 {
+                    thick / 2.0
+                } else {
+                    -thick / 2.0 - inner
+                },
+            )
+        };
+        let joined = |n: u32| {
+            let (a, b) = (top(a, n), top(b, n));
+            let margin = 0.2 * s;
+            let mut shifts = (-5..=5).flat_map(|i| (-5..=5).map(move |j| (i as f32, j as f32)));
+            shifts.any(|(i, j)| {
+                let (ya, yb) = (a.1 + 0.08 * i * s, b.1 + 0.08 * j * s);
+                let slope = (yb - ya) / (b.0 - a.0);
+                (0..n).all(|k| {
+                    let down = k as f32 * apart;
+                    let from = (a.0 + margin, ya + margin * slope + down);
+                    self.is_band(from, (b.0 - margin, yb - margin * slope + down), size)
+                })
+            })
+        };
+        (1..=MAX).rev().find(|&n| joined(n)).unwrap_or(0)
     }
 
     /// Number of beams between two stem tips, and where the first one meets the stems.

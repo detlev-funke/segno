@@ -1079,6 +1079,7 @@ pub(crate) fn notes(heads: &mut Vec<NoteHead>, changes: &[Change<NoteAt>], views
         Some(NoteHead {
             staff: i,
             voice_staff: None,
+            voice_stem: None,
             measure: measure_index(barlines, i, x),
             step: new.step,
             x,

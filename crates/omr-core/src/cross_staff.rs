@@ -4,8 +4,10 @@
 //! followed into the view of the neighbor, and its note value is determined there. For the rhythm, the note belongs to
 //! the voice of the neighbor.
 
-use crate::durations::detect_durations;
+use crate::barlines::Barline;
+use crate::durations::{beams_between, detect_durations};
 use crate::heads::{Known, NoteHead, StemDirection};
+use crate::rests::Rest;
 use crate::symbols::CleanStaff;
 use crate::systems::System;
 
@@ -51,6 +53,66 @@ pub(crate) fn cross_staves(
         for c in &found {
             let upper = heads[c.head].staff.min(c.staff);
             join_parts(systems, upper);
+        }
+    }
+}
+
+/// Groups under a beam between two staves of an instrument belong to one voice. It is that of the staff which has fewer other
+/// notes at the same time.
+pub(crate) fn groups_between(
+    staves: &[CleanStaff],
+    systems: &[System],
+    barlines: &[Barline],
+    rests: &[Rest],
+    old: bool,
+    heads: &mut [NoteHead],
+) {
+    let same = |s: &System, i: usize| s.parts.iter().any(|p| p.contains(&i) && p.contains(&(i + 1)));
+    let pairs = systems
+        .iter()
+        .flat_map(|s| s.staves.clone().filter(move |&i| same(s, i)));
+    for upper in pairs {
+        let views = [upper, upper + 1].map(|i| (i, &staves[i]));
+        for group in beams_between(views, barlines, old, heads) {
+            let s = staves[upper].staff.spacing_at(heads[group[0]].x);
+            let measure = heads[group[0]].measure;
+            let (x0, x1) = group.iter().fold((f32::MAX, f32::MIN), |(a, b), &h| {
+                (a.min(heads[h].x), b.max(heads[h].x))
+            });
+            let during = |x: f32| x > x0 - 1.5 * s && x < x1 + 0.5 * s;
+            // Other notes of the measure by the direction of their stems, those at the same time first
+            let others = |staff: usize, direction: StemDirection, at_once: bool| {
+                let own = heads.iter().enumerate().filter(|(i, h)| {
+                    let (place, stem) = (h.voice_staff.unwrap_or(h.staff), h.voice_stem.or(h.stem));
+                    place == staff && h.measure == measure && stem == Some(direction) && !group.contains(i)
+                });
+                own.filter(|(_, h)| h.grace.is_none() && (!at_once || during(h.x)))
+                    .count()
+            };
+            let (up, down) = (StemDirection::Up, StemDirection::Down);
+            let busy = |staff: usize| {
+                let own = rests.iter().filter(|r| r.staff == staff && r.measure == measure);
+                own.filter(|r| !r.doubtful && during(r.x)).count() + others(staff, up, true) + others(staff, down, true)
+            };
+            let staff = if busy(upper + 1) < busy(upper) {
+                upper + 1
+            } else {
+                upper
+            };
+            let usual = if others(staff, down, false) > others(staff, up, false) {
+                down
+            } else {
+                up
+            };
+            let stem = match (others(staff, up, true), others(staff, down, true)) {
+                (0, 0) => usual,
+                (a, b) if a > b => down,
+                _ => up,
+            };
+            for &h in &group {
+                heads[h].voice_staff = Some(staff);
+                heads[h].voice_stem = Some(stem);
+            }
         }
     }
 }
@@ -154,4 +216,92 @@ fn with_neighbors(
         h.voice_staff = Some(c.staff);
     }
     (known, moved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::binarize::{Binarization, BinaryImage, level};
+    use crate::corrections::Joint;
+    use crate::detect_heads;
+    use crate::detect_staves;
+    use crate::drawing::{Drawing, SPACING};
+    use crate::symbols::clean_staves;
+    use image::{GrayImage, Luma};
+
+    type Note = (usize, u32, Option<usize>, Option<StemDirection>, bool);
+
+    /// Distance of the two staves
+    const APART: u32 = 200;
+
+    /// Notes at 400 and 520 on the lower staff and at 460 on the upper one, with beams between them, and a quarter of each
+    /// of the `others` at the same time as the first one. Staff and value of each note, the staff and stem of its voice, and its beam
+    fn group(beams: usize, others: &[usize]) -> Vec<Note> {
+        let (mut upper, mut lower) = (Drawing::staff(), Drawing::staff());
+        let top = upper.y(-4) + 2.2 * SPACING;
+        let bottom = top + (beams - 1) as f32 * 0.75 * SPACING + 0.5 * SPACING;
+        let left = lower.stem(400.0, 1, 1.0, top - APART as f32);
+        let right = lower.stem(520.0, 2, 1.0, top - APART as f32);
+        lower.head(400.0, 1, 1.0);
+        lower.head(520.0, 2, 1.0);
+        upper.head(460.0, -5, 1.0);
+        upper.stem(460.0, -5, 1.0, bottom);
+        for k in 0..beams {
+            let y = top + (0.25 + 0.75 * k as f32) * SPACING;
+            upper.line((left, y), (right, y), 0.5 * SPACING);
+        }
+        // Another note of the upper staff
+        upper.head(700.0, 1, 1.0);
+        upper.stem(700.0, 1, 1.0, upper.y(8));
+        if others.contains(&0) {
+            upper.head(405.0, 0, 1.0);
+            upper.stem(405.0, 0, 1.0, upper.y(7));
+        }
+        if others.contains(&1) {
+            lower.head(405.0, -4, 1.0);
+            lower.stem(405.0, -4, 1.0, lower.y(-11));
+        }
+        let page = GrayImage::from_fn(1400, 600 + APART, |x, y| {
+            let at = |page: &Drawing, y: Option<u32>| {
+                y.and_then(|y| page.image().get_pixel_checked(x, y))
+                    .map_or(255, |p| p[0])
+            };
+            Luma([at(&upper, Some(y)).min(at(&lower, y.checked_sub(APART)))])
+        });
+        let leveled = level(&page, Binarization::Auto);
+        let staves = detect_staves(&BinaryImage::from_level(&leveled));
+        assert_eq!(staves.len(), 2);
+        let views = clean_staves(&leveled, &staves);
+        let systems = System::from_joints(&[Joint::Part]);
+        let mut known = Known::default();
+        let mut heads = detect_heads(&views, &known);
+        detect_durations(&views, &mut known, &mut heads);
+        groups_between(&views, &systems, &[], &[], false, &mut heads);
+        heads.retain(|h| h.x < 650.0 && h.step > -10);
+        heads.sort_by(|a, b| a.x.total_cmp(&b.x));
+        let all = heads.iter();
+        all.map(|h| (h.staff, h.value, h.voice_staff, h.voice_stem, h.beam))
+            .collect()
+    }
+
+    #[test]
+    fn beams_between_two_staves() {
+        use StemDirection::{Down, Up};
+        let notes = |value: u32, voice: usize, stem: StemDirection| {
+            let note = |staff: usize, beam: bool| (staff, value, Some(voice), Some(stem), beam);
+            [note(1, true), note(0, true), note(1, false)]
+        };
+        assert_eq!(group(1, &[]), notes(8, 0, Up));
+        assert_eq!(group(2, &[]), notes(16, 0, Up));
+        let beside = |others: &[usize]| {
+            let all = group(1, others);
+            assert_eq!(all.iter().filter(|n| n.2.is_none()).count(), others.len());
+            all.into_iter().filter(|n| n.2.is_some()).collect::<Vec<_>>()
+        };
+        // They belong to the staff with nothing else at the same time.
+        assert_eq!(beside(&[1]), notes(8, 0, Up));
+        assert_eq!(beside(&[0]), notes(8, 1, Up));
+        // Or they are another voice than the notes there.
+        assert_eq!(beside(&[0, 1]), notes(8, 0, Down));
+    }
 }

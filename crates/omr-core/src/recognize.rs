@@ -12,7 +12,7 @@ use crate::brackets::mark_brackets;
 use crate::breaths::{BREATH, detect_breaths};
 use crate::chords::{ChordSymbol, detect_chords};
 use crate::corrections::{self, Change, Corrections, StaffFrame, Titles};
-use crate::cross_staff::cross_staves;
+use crate::cross_staff::{cross_staves, groups_between};
 use crate::curves::{Curve, CurveKind, OpenCurve, detect_curves};
 use crate::dewarp::DewarpOptions;
 use crate::directions::{Direction, detect_directions, without_marks, without_terms};
@@ -607,6 +607,7 @@ impl Recognizer {
         cross_staves(views, &mut systems, !by_hand.joints.is_empty(), &mut known, &mut heads);
         mark_brackets(views, &mut heads);
         mark_graces(views, &mut heads, &known.accidentals, old);
+        groups_between(views, &systems, &known.barlines, &known.rests, old, &mut heads);
         if !views.iter().any(|v| v.written) {
             cache.inside.resize_with(views.len(), Memo::default);
             let taken = areas_of_symbols(views, &heads, &known);

@@ -70,6 +70,8 @@ pub struct NoteHead {
     pub staff: usize,
     /// The staff with the beam if the stem leads into the neighboring one, see [`crate::cross_staff`].
     pub voice_staff: Option<usize>,
+    /// Direction of the stems in the voice of the note if its own stem ends at a beam between two staves.
+    pub(crate) voice_stem: Option<StemDirection>,
     /// Measure within the staff, from 0 (number of barlines to the left).
     pub measure: usize,
     /// Half staff spacings above the middle line.
@@ -938,7 +940,7 @@ impl<'a> StaffFinder<'a> {
         let mut found: Vec<NoteHead> = Vec::new();
         let strokes = self.strokes();
         if !known.old && !self.coarse {
-            let _ = self.pairs.set(self.pairs_of_stems(&strokes));
+            let _ = self.pairs.set(self.pairs_of_stems(&strokes, 6.0));
         }
         let mut stems = without_accidentals(&strokes, self.s, known.old);
         if known.old {
@@ -984,8 +986,10 @@ impl<'a> StaffFinder<'a> {
                 .unwrap_or_else(|| self.heads_on(stem))
         };
         let mut chords: Vec<Chord> = stems.iter().map(|&stem| (stem, on_stem(&stem))).collect();
+        let mut settled = Vec::new();
         if !known.old && !self.coarse {
             self.complete_broken_stems(&mut chords);
+            settled = self.half_notes_below_black_ones(&mut chords);
         }
         for (stem, heads) in chords.iter_mut().filter(|(_, heads)| heads.is_empty() && !known.old) {
             heads.extend(self.cross_on(stem));
@@ -1026,7 +1030,10 @@ impl<'a> StaffFinder<'a> {
             self.small_beside_ink(&mut chords);
         }
         // Seconds between two voices replace whatever else was seen on their common stem.
-        for (stem, heads) in chords.iter_mut().filter(|c| !beside_signs.contains(&c.0)) {
+        for (stem, heads) in chords
+            .iter_mut()
+            .filter(|c| !beside_signs.contains(&c.0) && !settled.contains(&c.0))
+        {
             if let Some(pair) = self.second_between_voices(stem) {
                 *heads = pair;
             }
@@ -4260,12 +4267,75 @@ impl<'a> StaffFinder<'a> {
         })
     }
 
-    fn pairs_of_stems(&self, strokes: &[Stem]) -> Vec<[Stem; 2]> {
+    /// Black head of one voice right above a chord of half notes of the other one: where the half notes touch each other,
+    /// they look like more black heads on the stem of the first voice.
+    /// Returns the stems of the half notes.
+    fn half_notes_below_black_ones(&self, chords: &mut [Chord]) -> Vec<Stem> {
+        const MIN_SCORE: f32 = 0.85;
+        const MIN_WHITE: f32 = 0.45;
+        const SURE: f32 = 0.9;
+        /// The stem of the black head goes on beside all of the half notes.
+        const LONGEST: f32 = 9.0;
+        let mut settled = Vec::new();
+        let stems: Vec<Stem> = chords.iter().map(|c| c.0).collect();
+        for [down, up] in self.pairs_of_stems(&stems, LONGEST) {
+            let of = |stem: Stem| chords.iter().position(|c| c.0 == stem);
+            let (Some(down), Some(up)) = (of(down), of(up)) else {
+                continue;
+            };
+            let halves = [&self.steep, &self.wide].into_iter().find_map(|t| {
+                let hits = self.chord(&chords[down].0, StemDirection::Down, t);
+                let clear = |h: &Hit| h.score >= MIN_SCORE && self.white(h, t) >= MIN_WHITE;
+                let tip = (chords[down].0.x, chords[down].0.bottom);
+                let note = |h: &Hit| NoteHead {
+                    tip: Some(tip),
+                    ..self.note(h, t, Some(StemDirection::Down))
+                };
+                let notes = || hits.iter().map(note);
+                (hits.len() > 1 && hits.iter().all(clear)).then(|| notes().collect::<Vec<_>>())
+            });
+            let Some(halves) = halves else {
+                continue;
+            };
+            let top = halves.iter().map(|h| h.step).max().unwrap_or(0);
+            let black = |h: &NoteHead| h.kind[0].value == HeadKind::Filled;
+            let own = |h: &NoteHead| h.stem == Some(StemDirection::Up);
+            let (mut above, below): (Vec<_>, Vec<_>) = chords[up].1.iter().cloned().partition(|h| h.step > top);
+            let part = |h: &NoteHead| {
+                let reach = if black(h) { 1 } else { 0 };
+                halves.iter().any(|o| (o.step - h.step).abs() == reach)
+            };
+            if above.is_empty() {
+                // It can be missing because the stem goes on beside the half notes.
+                let (stem, t) = (chords[up].0, &self.normal);
+                let x = stem.x - 0.55 * t.width * self.s * self.staff.head_size;
+                let hits = (top + 2..=top + 5).map(|k| self.match_step(t, k, x, true));
+                let clear = |h: &Hit| h.score >= SURE && self.white(h, t) <= MIN_HOLE && h.y > stem.top + 1.6 * self.s;
+                above.extend(
+                    hits.filter(clear)
+                        .max_by(|a, b| a.score.total_cmp(&b.score))
+                        .map(|h| NoteHead {
+                            tip: Some((stem.x, stem.top)),
+                            ..self.note(&h, t, Some(StemDirection::Up))
+                        }),
+                );
+            }
+            let sure = above.iter().all(|h| black(h) && own(h)) && above.iter().any(|h| h.score >= SURE);
+            if sure && below.iter().all(|h| own(h) && part(h)) {
+                chords[down].1 = halves;
+                chords[up].1 = above;
+                settled.push(chords[down].0);
+            }
+        }
+        settled
+    }
+
+    /// See [`Self::pairs`]. `longest`: length in staff spacings
+    fn pairs_of_stems(&self, strokes: &[Stem], longest: f32) -> Vec<[Stem; 2]> {
         const DISTANCE: std::ops::Range<f32> = 0.9..1.4;
-        const LENGTH: std::ops::Range<f32> = 2.0..6.0;
         let s = self.s;
         let stem = |m: &&Stem| {
-            LENGTH.contains(&((m.bottom - m.top) / s)) && !self.on_barline(m.x) && !self.in_sign(m, self.known)
+            (2.0..longest).contains(&((m.bottom - m.top) / s)) && !self.on_barline(m.x) && !self.in_sign(m, self.known)
         };
         let stems: Vec<&Stem> = strokes.iter().filter(stem).collect();
         let pair = |a: &Stem, b: &Stem| {
@@ -6172,6 +6242,7 @@ impl<'a> StaffFinder<'a> {
         NoteHead {
             staff: self.index,
             voice_staff: None,
+            voice_stem: None,
             measure: 0,
             step: h.step,
             x: h.x,
@@ -7407,6 +7478,43 @@ mod tests {
         let view = &page.views()[0];
         assert!(is_open(&found[1], &[], view) && !is_open(&found[0], &[], view));
         assert!(is_open(&found[0], &found, view));
+    }
+
+    #[test]
+    fn black_head_right_above_half_notes() {
+        for (shift, count, sharps) in [(0.0, 2, false), (0.0, 3, true), (0.03, 3, false), (0.06, 2, true)] {
+            let mut page = Drawing::staff();
+            page.head(400.0, 2, 1.0);
+            page.stem(400.0, 2, 1.0, page.y(9));
+            let x = 400.0 + shift * SPACING;
+            let steps: Vec<i32> = (0..count).map(|k| -2 * k).collect();
+            for &step in &steps {
+                page.hollow_head(x, step);
+            }
+            // The edges of the half notes make both stems longer.
+            let (left, right, last) = (x - 0.55 * SPACING, 400.0 + 0.55 * SPACING, steps[steps.len() - 1]);
+            page.line((left, page.y(0)), (left, page.y(last - 7)), 3.0);
+            page.line((right, page.y(2)), (right, page.y(last)), 2.0);
+            if sharps {
+                page.sign(AccidentalKind::Sharp, 400.0 - 1.3 * SPACING, 0, 1.0);
+                page.sign(AccidentalKind::Sharp, 400.0 - 2.2 * SPACING, -2, 1.0);
+            }
+            let views = page.views();
+            let known = Known {
+                accidentals: crate::accidentals::detect_accidentals(&views, &[], false),
+                ..Known::default()
+            };
+            let mut heads = detect_heads(&views, &known);
+            heads.retain(|h| (390.0..410.0).contains(&h.x));
+            heads.sort_by_key(|h| -h.step);
+            let found: Vec<_> = heads.iter().map(|h| (h.step, h.kind[0].value, h.stem)).collect();
+            let halves = steps.iter().map(|&k| (k, HeadKind::Hollow, Some(StemDirection::Down)));
+            let expected: Vec<_> = std::iter::once((2, HeadKind::Filled, Some(StemDirection::Up)))
+                .chain(halves)
+                .collect();
+            assert_eq!(found, expected);
+            assert!(heads.iter().all(|h| h.tip.is_some()));
+        }
     }
 
     #[test]
