@@ -1530,7 +1530,13 @@ const LEDGER: f32 = 0.95;
 
 /// Searches a tie between two heads of the same height. Its place is known well, so that it can be found even
 /// if most of it lies on a staff line.
-fn tie_between(view: &CleanStaff, taken: &Taken, a: (f32, f32), b: (f32, f32)) -> Option<(f32, bool, Stroke)> {
+fn tie_between(
+    view: &CleanStaff,
+    taken: &Taken,
+    (a, b): ((f32, f32), (f32, f32)),
+    above: Option<bool>,
+    (min_dark, min_seen): (f32, f32),
+) -> Option<(f32, bool, Stroke)> {
     let s = view.spacing;
     let y = (a.1 + b.1) / 2.0;
     let ink = |x: f32, y: f32| {
@@ -1574,6 +1580,9 @@ fn tie_between(view: &CleanStaff, taken: &Taken, a: (f32, f32), b: (f32, f32)) -
     // Height of the arc at each point, for the lengths that occur.
     let mut arcs: Vec<(usize, Vec<f32>)> = Vec::new();
     for side in [-1.0f32, 1.0] {
+        if above.is_some_and(|above| above != (side < 0.0)) {
+            continue;
+        }
         for i in 0..5 * 5 * STARTS * 7 {
             let from = a.0 + (0.4 + 0.22 * (i % 5) as f32) * s;
             let to = b.0 - (0.4 + 0.22 * (i / 5 % 5) as f32) * s;
@@ -1600,7 +1609,7 @@ fn tie_between(view: &CleanStaff, taken: &Taken, a: (f32, f32), b: (f32, f32)) -
             }
             let (mut seen, mut dark, mut beside) = (0.0, 0.0, 0.0);
             // With more white than this, it cannot become dark enough.
-            let max_white = (1.0 - TIE.0) * n as f32 + 0.01;
+            let max_white = (1.0 - min_dark) * n as f32 + 0.01;
             for (x, y) in (0..n).map(point) {
                 if seen - dark > max_white {
                     break;
@@ -1619,18 +1628,43 @@ fn tie_between(view: &CleanStaff, taken: &Taken, a: (f32, f32), b: (f32, f32)) -
                 let clear = |d: f32| if visible(x, y + d) { ink(x, y + d) } else { 0.0 };
                 beside += clear(-0.32 * s).max(clear(0.32 * s));
             }
-            if seen - dark > max_white || seen < TIE.1 * n as f32 || seen < 0.3 * s {
+            if seen - dark > max_white || seen < min_seen * n as f32 || seen < 0.3 * s {
                 continue;
             }
             // The more of it is visible, the better.
             let score = dark / seen - 0.5 * beside / seen + 0.1 * seen / n as f32;
-            if dark / seen >= TIE.0 && beside / seen < 0.35 && best.as_ref().is_none_or(|b| score > b.0) {
+            if dark / seen >= min_dark && beside / seen < 0.35 && best.as_ref().is_none_or(|b| score > b.0) {
                 let points = (0..n).map(point).collect();
                 best = Some((score, side < 0.0, Stroke { points }));
             }
         }
     }
     best
+}
+
+/// Two voices can share both heads, each with a tie on its own side. A flag or a stem often crosses one of them.
+fn ties_of_shared_heads(view: &CleanStaff, taken: &Taken, heads: &[NoteHead], found: &mut [(Found, usize, usize)]) {
+    /// See [`TIE`]
+    const OTHER: (f32, f32) = (0.7, 0.3);
+    let shared = |a: usize, b: usize| {
+        let (p, q) = (&heads[a], &heads[b]);
+        a != b && p.step == q.step && p.stem != q.stem && (p.view.0 - q.view.0).abs() < 0.3 * view.spacing
+    };
+    for k in 0..found.len() {
+        let (_, from, to) = found[k];
+        let side = heads[from].stem == Some(StemDirection::Up);
+        let twin = |o: &(Found, usize, usize)| {
+            shared(o.1, from) && (o.2 == to || shared(o.2, to)) && o.0.above == found[k].0.above
+        };
+        if found[k].0.above == side || !found.iter().any(twin) {
+            continue;
+        }
+        let ends = (heads[from].view, heads[to].view);
+        if let Some((score, above, arc)) = tie_between(view, taken, ends, Some(side), OTHER) {
+            (found[k].0.arc, found[k].0.above) = (arc, above);
+            found[k].0.cost = (1.1 - score).max(0.0);
+        }
+    }
 }
 
 /// Ties between neighboring chords of a staff.
@@ -1665,7 +1699,7 @@ fn ties(
                 };
                 a.beam && near(a, heads[h].view.1) && near(&chords[j], heads[o].view.1)
             };
-            let tie = tie_between(view, taken, heads[h].view, heads[o].view);
+            let tie = tie_between(view, taken, (heads[h].view, heads[o].view), None, TIE);
             if let Some((score, above, arc)) = tie.filter(|t| !t.1 || !on_beam(&t.2)) {
                 let found = Found {
                     staff,
@@ -1680,6 +1714,7 @@ fn ties(
             }
         }
     }
+    ties_of_shared_heads(view, taken, heads, &mut out);
     out
 }
 
@@ -3999,7 +4034,7 @@ mod tests {
             thin_arc(&mut page, (xs[0] + 0.8 * s, xs[1] - 0.8 * s), end, 0.3 * s, width);
             let (views, chords, taken) = chords_of(&page);
             let a: Vec<(f32, f32)> = chords.iter().map(|c| (c.x, c.top)).collect();
-            tie_between(&views[0], &taken, a[0], a[1]).map(|t| t.1)
+            tie_between(&views[0], &taken, (a[0], a[1]), None, TIE).map(|t| t.1)
         };
         // Its middle lies where the next ledger line would be.
         assert_eq!(tie(-6, 2.9, 0.75, 2.0), Some(false));
@@ -4514,6 +4549,40 @@ mod tests {
         assert!(read(Some(9.0), true));
         // Not without ink, and the main note has to be much higher.
         assert!(!read(None, true) && !read(Some(9.0), false));
+    }
+
+    #[test]
+    fn ties_of_two_voices_with_the_same_notes() {
+        let sides = |upper: bool| {
+            let mut page = Drawing::staff();
+            let (a, b, y) = (500.0, 600.0, page.y(-1));
+            for x in [a, b] {
+                page.head(x, -1, 1.0);
+                page.stem(x, -1, 1.0, page.y(6));
+                page.stem(x, -1, 1.0, page.y(-8));
+            }
+            for side in [-1.0, 1.0].into_iter().filter(|&side| upper || side > 0.0) {
+                let point = |k: i32| {
+                    let t = k as f32 / 20.0;
+                    (a + 16.0 + t * 68.0, y + side * (8.0 + 9.0 * 4.0 * t * (1.0 - t)))
+                };
+                // A flag hides a part of the upper one.
+                let drawn = |k: &i32| side > 0.0 || !(9..12).contains(k);
+                (0..20)
+                    .filter(drawn)
+                    .for_each(|k| page.line(point(k), point(k + 1), 3.0));
+            }
+            let (views, mut known) = (page.views(), Known::default());
+            let mut heads = detect_heads(&views, &known);
+            detect_durations(&views, &mut known, &mut heads);
+            let taken = Taken::new(&views, 0, &heads, &known, &[]);
+            let chords = chords(&views[0], 0, &heads, &[], WHOLE);
+            let mut found = ties(&views[0], &taken, 0, &chords, &heads);
+            found.sort_by_key(|f| heads[f.1].stem == Some(StemDirection::Down));
+            found.iter().map(|f| f.0.above).collect::<Vec<_>>()
+        };
+        assert_eq!(sides(true), [true, false]);
+        assert_eq!(sides(false), [false, false]);
     }
 
     #[test]
