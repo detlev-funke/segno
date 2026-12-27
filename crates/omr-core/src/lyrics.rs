@@ -1240,7 +1240,9 @@ pub(crate) fn read_text(
         c.add_mark();
         c.add_around(&first);
     }
-    rows.retain(|r| !r.is_direction(x));
+    let system_of = |r: &Row| system[strips[r.strip].staff];
+    let (terms, mut rows): (Vec<Row>, Vec<Row>) = rows.into_iter().partition(|r| r.is_direction(x));
+    rows.retain(|r| !terms.iter().any(|t| system_of(t) == system_of(r) && r.is_part_of(t, x)));
     for r in &mut rows {
         let view = &views[strips[r.strip].staff];
         let left = view
@@ -1851,6 +1853,20 @@ impl Row {
         count <= MAX_WORDS
             && (one_word || !self.words().any(|c| c.hyphen) || self.words().any(whole_term))
             && (self.words().any(term) || self.chunks.windows(2).any(torn))
+    }
+
+    /// Has the direction of another staff the same words at the same places? All voices have the same ones, but a curve can
+    /// hide some letters. `x`: height of the small letters
+    fn is_part_of(&self, direction: &Row, x: f32) -> bool {
+        const MIN_LETTERS: usize = 3;
+        let word = |c: &Chunk| c.text.trim_matches(|c: char| !c.is_alphabetic()).to_lowercase();
+        let long = |w: &str| w.chars().count() >= MIN_LETTERS;
+        let same = |a: &Chunk, b: &Chunk| {
+            let (u, v) = (word(a), word(b));
+            (a.x0 - b.x0).abs() < x && (u == v || long(&u) && long(&v) && (u.starts_with(&v) || v.starts_with(&u)))
+        };
+        let repeated = |c: &Chunk| direction.chunks.iter().any(|d| same(c, d));
+        self.chunks.iter().all(repeated) && self.words().any(|c| long(&word(c)))
     }
 
     /// Lyrics stand below the notes and can be read; other text and symbols do not.
@@ -3090,6 +3106,21 @@ mod tests {
         assert!(!is_direction(&["la", "la", "la"], false));
         // "in tem-po-re"
         assert!(!is_direction(&["in", "tempo", "re"], true));
+    }
+
+    #[test]
+    fn part_of_a_direction_is_one() {
+        let row = |words: &[(&str, f32)]| Row {
+            strip: 0,
+            baseline: 0.0,
+            own: None,
+            chunks: words.iter().map(|(t, x)| chunk(t, *x, x + 40.0)).collect(),
+        };
+        let whole = row(&[("rit.", 0.0), ("a", 200.0), ("tempo.", 250.0)]);
+        assert!(row(&[("a.", 198.0), ("tem", 252.0)]).is_part_of(&whole, 10.0));
+        assert!(!row(&[("a", 198.0), ("tree", 252.0)]).is_part_of(&whole, 10.0));
+        assert!(!row(&[("a", 298.0), ("tem", 352.0)]).is_part_of(&whole, 10.0));
+        assert!(!row(&[("a", 198.0)]).is_part_of(&whole, 10.0));
     }
 
     #[test]
