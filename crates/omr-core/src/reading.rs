@@ -1144,6 +1144,12 @@ fn by_height(line: &Line, font: &Font, hits: &[Hit]) -> Option<String> {
         let before = i.checked_sub(1).map(|i| font.letters[hits[i].letter].char);
         before.is_some_and(|c| c.is_uppercase() || "fr".contains(c))
     };
+    // Within a word, other ink reaches over the right half as well. Less of the stem is seen if the line is too low.
+    let least = if line.dy < 0 { 0.03 } else { 0.06 };
+    let left_only = |i: usize, h: &Hit, share: f32| {
+        let arm = i == 0 || "fr".contains(font.letters[hits[i - 1].letter].char);
+        !arm && share > least && rise(line, font, h, true) < 0.2 * share
+    };
     let mut changed = false;
     let mut correct = |(i, h): (usize, &Hit)| {
         let old = font.letters[h.letter].char;
@@ -1151,8 +1157,8 @@ fn by_height(line: &Line, font: &Font, hits: &[Hit]) -> Option<String> {
         let share = rise(line, font, h, false);
         let new = if i == 0 && SAME_SHAPE.contains(small) && share > 0.06 {
             small.to_ascii_uppercase()
-        } else if old == 'n' && (i == 0 && share > 0.09 || share > 0.03 && rise(line, font, h, true) < 0.2 * share) {
-            // Below its stem, an h looks like an n. Other ink reaches over its right half as well.
+        } else if old == 'n' && (i == 0 && share > 0.09 || left_only(i, h, share)) {
+            // Below its stem, an h looks like an n.
             'h'
         } else if SAME_SHAPE.contains(small) && share < 0.03 {
             small
@@ -2104,6 +2110,8 @@ mod tests {
         for dy in [0, -1] {
             assert_eq!(read(['U', 'h'], ['U', 'n'], dy).as_deref(), Some("Uh"), "{dy}");
             assert_eq!(read(['U', 'n'], ['U', 'n'], dy), None, "{dy}");
+            // The arm of an f reaches over the next letter.
+            assert_eq!(read(['f', 'h'], ['f', 'n'], dy), None, "{dy}");
         }
     }
 
