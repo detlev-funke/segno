@@ -60,7 +60,10 @@ const LONG_GAP: f32 = 3.5;
 const MIN_PIECE: f32 = 0.7;
 /// Accents have the same shape, but are shorter.
 const MIN_LENGTH: f32 = 2.6;
+/// No accent opens to the right, so that two clear lines that do can be shorter.
+const MIN_CRESCENDO: f32 = 1.5;
 const MIN_SCORE: f32 = 0.6;
+const MIN_SHORT: f32 = 0.75;
 /// Steepest line.
 const MAX_SLOPE: f32 = 0.45;
 /// Largest distance of the points of a line from it, and the same in old prints and drawn by hand.
@@ -290,8 +293,9 @@ fn pairs(view: &CleanStaff, staff: usize, lines: &[Line]) -> Vec<Hairpin> {
             let (x0, x1) = (a.x0().min(b.x0()), a.x1().max(b.x1()));
             let common = a.x1().min(b.x1()) - a.x0().max(b.x0());
             // An accent can be joined with a slur at its tip.
-            let min_common = if x1 - x0 < 5.0 * s { 0.8 } else { 0.55 };
-            if x1 - x0 < MIN_LENGTH * s || common < min_common * (x1 - x0) {
+            let opens = (a.at(x1) - b.at(x1)).abs() > (a.at(x0) - b.at(x0)).abs();
+            let min_common = if x1 - x0 < 5.0 * s && !opens { 0.8 } else { 0.55 };
+            if x1 - x0 < MIN_CRESCENDO * s || common < min_common * (x1 - x0) {
                 continue;
             }
             let (up, down) = if a.at((x0 + x1) / 2.0) < b.at((x0 + x1) / 2.0) {
@@ -335,6 +339,10 @@ fn pairs(view: &CleanStaff, staff: usize, lines: &[Line]) -> Vec<Hairpin> {
             // A long hairpin can be turned a little, and one with two perfect lines a little more.
             let off = up.off.max(down.off) / s;
             let perfect = closed.abs() < 0.12 && ends < 0.25 * s && off < 0.05;
+            let short = x1 - x0 < MIN_LENGTH * s;
+            if short && (kind == HairpinKind::Diminuendo || ends > 0.25 * s || view.written || view.is_coarse()) {
+                continue;
+            }
             let max_tilt = if perfect { 1.4 } else { 0.5 * loose };
             let turned = tilt > max_tilt * spread && tilt / 2.0 * (x1 - x0) > 0.25 * s;
             if !(-0.35..max_closed).contains(&closed)
@@ -346,7 +354,7 @@ fn pairs(view: &CleanStaff, staff: usize, lines: &[Line]) -> Vec<Hairpin> {
             }
             let tilted = if perfect { 0.15 } else { 0.3 } * tilt / spread;
             let score = 1.0 - 2.0 * off - 0.3 * ends / s - tilted - 0.3 * (1.0 - common / (x1 - x0));
-            if score < MIN_SCORE {
+            if score < if short { MIN_SHORT } else { MIN_SCORE } {
                 continue;
             }
             // Close to the end where they meet, both lines are one, which is too thick or too short to be traced.
@@ -421,5 +429,21 @@ mod tests {
         assert_eq!(count(-0.1, 0.0, 5.0), 0);
         // Two lines that rise together
         assert_eq!(count(-0.2, -0.1, 0.0), 0);
+    }
+
+    #[test]
+    fn short_hairpins_open_to_the_right() {
+        let count = |length: f32, opens: bool| {
+            let mut page = Drawing::staff();
+            let (left, right, y) = (500.0, 500.0 + length * SPACING, page.y(-10));
+            let (closed, open) = if opens { (left, right) } else { (right, left) };
+            for side in [-0.6, 0.6] {
+                page.line((closed, y), (open, y + side * SPACING), 2.0);
+            }
+            detect_hairpins(page.views().iter().enumerate(), false).len()
+        };
+        assert_eq!([count(2.4, true), count(4.0, true), count(4.0, false)], [1, 1, 1]);
+        // An accent
+        assert_eq!(count(2.4, false), 0);
     }
 }
