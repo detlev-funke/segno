@@ -2299,6 +2299,7 @@ pub fn detect_curves(
                 open || at_grace(&f.arc, &taken, view.spacing) || !is_text(&f.arc, view.spacing)
             });
             own.retain(|f| !has_corner(&f.arc, view.spacing) && !across_letters(&f.arc, view.spacing));
+            own.retain(|f| !is_crossbar(view, &f.arc));
         }
         if !view.written && !known.old && !view.is_coarse() {
             for (arc, needed) in dashed_arcs(view, &taken) {
@@ -2932,6 +2933,43 @@ fn across_letters(arc: &Stroke, s: f32) -> bool {
     (b.1 - a.1).abs() >= MIN_SLOPE * width
         && gap >= MIN_GAP * width
         && arc.points.iter().map(bow).fold(0.0, f32::max) < MAX_BOW * s
+}
+
+/// Is it the bar of a letter like H, perhaps with that of the next letter: a short, flat line outside the staff that begins
+/// or ends at an upright stroke and meets another one?
+fn is_crossbar(view: &CleanStaff, arc: &Stroke) -> bool {
+    const MAX_LENGTH: f32 = 3.0;
+    const MAX_ARCH: f32 = 0.3;
+    /// The strokes go on so far above and below, and stand so far beside the end.
+    const HALF: f32 = 0.35;
+    const REACH: f32 = 0.35;
+    let s = view.spacing;
+    let (a, b) = (arc.first(), arc.last());
+    let outside = |p: (f32, f32)| p.1 < view.step_y(4) - 0.5 * s || p.1 > view.step_y(-4) + 0.5 * s;
+    if b.0 - a.0 > MAX_LENGTH * s || arc.arch().abs() > MAX_ARCH * s || !outside(a) || !outside(b) {
+        return false;
+    }
+    let half = (HALF * s) as i32;
+    let size = (view.cover.width() as i32, view.cover.height() as i32);
+    let dark = |x: i32, y: i32| {
+        (0..size.0).contains(&x) && (0..size.1).contains(&y) && view.cover.at(x as usize, y as usize) >= 0.5
+    };
+    let reach = REACH * s;
+    let upright = |x: i32| {
+        let near = |p: &&(f32, f32)| (p.0 - x as f32).abs();
+        let y = arc
+            .points
+            .iter()
+            .min_by(|p, q| near(p).total_cmp(&near(q)))
+            .map_or(a.1, |p| p.1);
+        (-half..=half).all(|d| dark(x, y as i32 + d))
+    };
+    let columns: Vec<i32> = ((a.0 - reach) as i32..=(b.0 + reach) as i32)
+        .filter(|&x| upright(x))
+        .collect();
+    let strokes = columns.chunk_by(|p, q| q - p <= 2).count();
+    let at = |x: f32| columns.iter().any(|&c| (c as f32 - x).abs() <= reach);
+    strokes >= 2 && (at(a.0) || at(b.0))
 }
 
 /// Does the whole arc lie between the lines of the staff?
@@ -4769,5 +4807,29 @@ mod tests {
         assert!(inside(&arc(290.0, 190.0)));
         // Above the letters, and far beyond them
         assert!(!inside(&arc(290.0, 180.0)) && !inside(&arc(318.0, 190.0)));
+    }
+
+    #[test]
+    fn bar_of_a_letter() {
+        let is_bar = |strokes: bool, y: i32| {
+            let mut page = Drawing::staff();
+            let y = page.y(y);
+            page.line((500.0, y), (530.0, y - 1.0), 3.0);
+            if strokes {
+                for x in [500.0, 517.0] {
+                    page.line((x, y - 14.0), (x, y + 14.0), 4.0);
+                }
+            }
+            let view = &page.views()[0];
+            let points = (0..=30).map(|x| view.geometry.from_page(500.0 + x as f32, y));
+            is_crossbar(
+                view,
+                &Stroke {
+                    points: points.collect(),
+                },
+            )
+        };
+        assert!(is_bar(true, -11));
+        assert!(!is_bar(false, -11) && !is_bar(true, 1));
     }
 }
