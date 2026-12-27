@@ -2790,6 +2790,7 @@ fn is_tie_pair(a: &Found, b: &Found, s: f32) -> bool {
 
 /// Points at which the curve can end if a staff line hides its last part, beginning with the last visible one.
 fn hidden_ends(view: &CleanStaff, arc: &Stroke, side: f32) -> Vec<(f32, f32)> {
+    const HIDDEN: f32 = 4.0;
     let s = view.spacing;
     let end = if side < 0.0 { arc.first() } else { arc.last() };
     let mut out = vec![end];
@@ -2803,7 +2804,7 @@ fn hidden_ends(view: &CleanStaff, arc: &Stroke, side: f32) -> Vec<(f32, f32)> {
         .copied()
         .collect();
     let (c, _) = parabola(&near, end.0);
-    for d in 1..=(1.2 * s) as i32 {
+    for d in 1..=(HIDDEN * s) as i32 {
         let x = end.0 + side * d as f32;
         let y = value(&c, x - end.0);
         if !(0..LINES).any(|k| (view.geometry.line_y(k) - y).abs() <= 0.35 * s) {
@@ -5114,6 +5115,18 @@ mod tests {
         ];
         join_at_belly(&mut two, s);
         assert_eq!(two.len(), 2);
+    }
+
+    #[test]
+    fn end_of_a_curve_on_a_staff_line() {
+        let view = &Drawing::staff().views()[0];
+        let s = view.spacing;
+        let reach = |y: f32| {
+            let points = (0..=60).map(|k| (400.0 + 2.0 * k as f32, y)).collect();
+            hidden_ends(view, &Stroke { points }, 1.0).last().unwrap().0 - 520.0
+        };
+        let line = view.geometry.line_y(4);
+        assert!(reach(line) > 3.0 * s && reach(line - 0.5 * s) < 0.1);
     }
 
     #[test]
