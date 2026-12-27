@@ -752,6 +752,17 @@ impl Chunk {
         }
     }
 
+    /// Adds the rest of the same word.
+    fn append(&mut self, rest: Chunk) {
+        let (a, b) = (self.line.energy(), rest.line.energy());
+        self.score = (self.score * a + rest.score * b) / (a + b).max(1.0);
+        self.sure = self.sure.min(rest.sure);
+        self.text += &rest.text;
+        self.pieces.extend(rest.pieces);
+        (self.x1, self.hyphen, self.mark) = (rest.x1, rest.hyphen, rest.mark);
+        self.around.1 = rest.around.1;
+    }
+
     /// Writes the marks around the word. `first`: the marks in front of words of the page
     fn add_around(&mut self, first: &[char]) {
         if self.text.is_empty() {
@@ -877,6 +888,31 @@ struct Word {
     hyphen: bool,
     /// How much lower it stands than its line
     dy: f32,
+}
+
+/// Joins words that were divided because both parts stand below notes of their own, if the page has the whole word elsewhere,
+/// as "ye a" beside "yea". `x`: height of the small letters
+fn join_torn(rows: &mut [Row], x: f32) {
+    /// Largest gap, in x-heights
+    const NEAR: f32 = 0.45;
+    const SURE: f32 = 0.6;
+    let text = |c: &Chunk| bare(&c.text).to_lowercase();
+    let whole = rows.iter().flat_map(|r| &r.chunks).filter(|c| c.sure > SURE);
+    let whole: HashSet<String> = whole.map(text).collect();
+    for r in rows {
+        let mut out: Vec<Chunk> = Vec::new();
+        for c in std::mem::take(&mut r.chunks) {
+            let fits = |last: &&mut Chunk| {
+                let near = !last.hyphen && last.mark.is_none() && c.x0 - last.x1 < NEAR * x;
+                near && last.text.ends_with(char::is_alphabetic) && whole.contains(&(text(last) + &text(&c)))
+            };
+            match out.last_mut().filter(fits) {
+                Some(last) if c.text.starts_with(char::is_alphabetic) => last.append(c),
+                _ => out.push(c),
+            }
+        }
+        r.chunks = out;
+    }
 }
 
 /// Removes headings and names of voices among lyrics in a language that the lists cover: hardly any of their words is known,
@@ -1148,6 +1184,7 @@ pub(crate) fn read_text(
             });
         }
     }
+    join_torn(&mut rows, x);
     join_parts(&mut rows, x);
     agree_on_hyphens(&mut rows, x, |strip| {
         let staff = strips[strip].staff;
