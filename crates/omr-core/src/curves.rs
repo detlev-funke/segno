@@ -539,6 +539,18 @@ fn grace_slurs(view: &CleanStaff, taken: &Taken, staff: usize, chords: &[Chord],
         }
         // Below the notes, away from the stems of the grace notes
         let b = &chords[j];
+        if let Some((score, arc)) = a.tip.and_then(|tip| rising_slur(view, taken, tip, (b.x, b.top))) {
+            out.push(Found {
+                staff,
+                arc,
+                from: End::Chord(i),
+                to: End::Chord(j),
+                cost: 1.0 - score,
+                above: true,
+                dashed: false,
+            });
+            continue;
+        }
         if let Some((score, arc)) = slur_between(view, taken, (a.x, a.bottom), (b.x, b.bottom)) {
             // The same one, taken for a tie of the notes before and after
             if let Some(f) = known.iter_mut().find(|f| !f.above && overlap(&f.arc, &arc, s)) {
@@ -560,6 +572,64 @@ fn grace_slurs(view: &CleanStaff, taken: &Taken, staff: usize, chords: &[Chord],
         }
     }
     out
+}
+
+/// The best place for a slur that rises from the stem of a grace note to a much higher note close behind it, and how clear it
+/// is there. It is too steep to be followed from the left to the right.
+fn rising_slur(view: &CleanStaff, taken: &Taken, tip: (f32, f32), to: (f32, f32)) -> Option<(f32, Stroke)> {
+    /// Height of the note above the end of the stem, in staff spacings
+    const RISE: Range<f32> = 1.0..8.0;
+    /// See [`slur_between`]
+    const MIN_DARK: f32 = 0.85;
+    const MIN_SEEN: f32 = 0.45;
+    const MAX_BESIDE: f32 = 0.2;
+    let s = view.spacing;
+    let rise = tip.1 - to.1;
+    if !RISE.contains(&(rise / s)) || to.0 - tip.0 > rise.max(2.5 * s) {
+        return None;
+    }
+    let ink = |(x, y): (f32, f32)| {
+        let inside = x >= 0.0 && y >= 0.0 && x < view.cover.width() as f32 && y < view.cover.height() as f32;
+        let seen = inside && view.cover.known(y as usize) && !taken.contains((x, y));
+        seen.then(|| view.cover.at(x as usize, y as usize))
+    };
+    let mut best: Option<(f32, Stroke)> = None;
+    for k in 0..5 * 5 * 5 * 5 * 5 {
+        let pick = |i: u32, from: f32, step: f32| (from + step * (k / 5usize.pow(i) % 5) as f32) * s;
+        let a = (tip.0 + pick(0, -0.5, 0.2), tip.1 - pick(1, 0.2, 0.2));
+        let b = (to.0 - pick(2, 0.5, 0.2), to.1 + pick(3, -0.6, 0.2));
+        let length = (b.0 - a.0).hypot(b.1 - a.1);
+        if b.0 - a.0 < 0.3 * s || a.1 - b.1 < 0.8 * s {
+            continue;
+        }
+        // To the left of the straight line
+        let (across, bow) = (((b.1 - a.1) / length, (a.0 - b.0) / length), pick(4, 0.2, 0.12));
+        let n = length as usize;
+        let point = |i: usize, off: f32| {
+            let t = (i as f32 + 0.5) / n as f32;
+            let off = off + bow * 4.0 * t * (1.0 - t);
+            let line = (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1));
+            (line.0 + off * across.0, line.1 + off * across.1)
+        };
+        let (mut seen, mut dark, mut beside) = (0.0, 0.0, 0.0);
+        for i in 0..n {
+            let Some(c) = ink(point(i, 0.0)) else { continue };
+            seen += 1.0;
+            let near = [-1.0, 1.0].map(|d| ink(point(i, d)).unwrap_or(c));
+            dark += c.max(near[0].min(near[1]));
+            let clear = [-0.35 * s, 0.35 * s].map(|d| ink(point(i, d)).unwrap_or(0.0));
+            beside += clear[0].max(clear[1]);
+        }
+        if seen < MIN_SEEN * n as f32 || dark < MIN_DARK * seen || beside > MAX_BESIDE * seen {
+            continue;
+        }
+        let score = dark / seen - 0.5 * beside / seen + 0.1 * seen / n as f32;
+        if best.as_ref().is_none_or(|b| score > b.0) {
+            let points = (0..n).map(|i| point(i, 0.0)).collect();
+            best = Some((score, Stroke { points }));
+        }
+    }
+    best
 }
 
 /// The best place for a slur below two notes, and how clear it is there.
@@ -4420,6 +4490,30 @@ mod tests {
         };
         assert_eq!(over_group_below(&views, &chords, 0, &arc(315.0, 410.0)), Some((0, 2)));
         assert_eq!(over_group_below(&views, &chords, 0, &arc(315.0, 365.0)), None);
+    }
+
+    #[test]
+    fn slur_that_rises_from_a_grace_note() {
+        // `bow`: to the left of the straight way, or none
+        let read = |bow: Option<f32>, high: bool| {
+            let mut page = Drawing::staff();
+            let (tip, note) = ((500.0, page.y(-7)), (530.0, page.y(if high { 5 } else { -7 })));
+            let (a, b) = ((tip.0 - 2.0, tip.1 - 9.0), (note.0 - 17.0, note.1 - 4.0));
+            let point = |k: i32| {
+                let t = k as f32 / 40.0;
+                let off = bow.unwrap_or_default() * 4.0 * t * (1.0 - t);
+                (a.0 + t * (b.0 - a.0) - off, a.1 + t * (b.1 - a.1))
+            };
+            if bow.is_some() {
+                (0..40).for_each(|k| page.line(point(k), point(k + 1), 3.0));
+            }
+            let (views, _, taken) = chords_of(&page);
+            let at = |p: (f32, f32)| views[0].geometry.from_page(p.0, p.1);
+            rising_slur(&views[0], &taken, at(tip), at(note)).is_some()
+        };
+        assert!(read(Some(9.0), true));
+        // Not without ink, and the main note has to be much higher.
+        assert!(!read(None, true) && !read(Some(9.0), false));
     }
 
     #[test]
