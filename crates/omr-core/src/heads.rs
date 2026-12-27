@@ -1060,6 +1060,7 @@ impl<'a> StaffFinder<'a> {
         if self.coarse {
             self.without_letters(&mut chords);
         }
+        let mut small_voices = Vec::new();
         if !known.old {
             self.small_on_beam(&mut chords, StemDirection::Up);
             if !self.coarse {
@@ -1068,7 +1069,7 @@ impl<'a> StaffFinder<'a> {
             }
             self.without_double_bars(&mut chords, &strokes);
             if !self.coarse {
-                self.small_voice(&strokes, &mut chords);
+                small_voices = self.small_voice(&strokes, &mut chords);
                 self.small_on_beam(&mut chords, StemDirection::Down);
             }
         }
@@ -1348,17 +1349,7 @@ impl<'a> StaffFinder<'a> {
             .collect();
         let mut flags = flags.into_iter();
         found.retain(|_| flags.next() != Some(true));
-        let small: Vec<(f32, f32)> = found
-            .iter()
-            .filter(|h| h.size < 1.0 && !self.is_usual_size(h))
-            .map(|h| (h.x, h.y))
-            .collect();
-        for h in found.iter_mut().filter(|h| h.size < 1.0) {
-            let near = |&(x, y): &(f32, f32)| (h.x - x).abs() < 3.0 * self.s && (h.y - y).abs() < 1.5 * self.s;
-            if !small.iter().any(near) {
-                h.size = 1.0;
-            }
-        }
+        self.without_single_small(&mut found, &small_voices);
         for h in found.iter_mut().filter(|h| h.stem.is_some() && !h.cross) {
             h.step = self.step_on_line(h);
         }
@@ -1644,10 +1635,14 @@ impl<'a> StaffFinder<'a> {
     }
 
     /// A second voice in small notes stands right above or below the large ones. Its stems can touch their heads, and where
-    /// other notes prove the voice, blurred heads will do.
-    fn small_voice(&self, strokes: &[Stem], chords: &mut Vec<Chord>) {
+    /// other notes prove the voice, blurred heads will do. Returns the directions of the stems of such voices.
+    fn small_voice(&self, strokes: &[Stem], chords: &mut Vec<Chord>) -> Vec<StemDirection> {
         const MIN_NOTES: usize = 3;
+        /// Those that stand above or below a large note
+        const MIN_BESIDE: usize = 2;
         const MIN_CERTAIN: f32 = 0.9;
+        const MIN_BLURRED: f32 = 0.86;
+        const MIN_BETTER: f32 = 0.1;
         const CLEAR: f32 = 0.88;
         const MIN_BEST: f32 = 0.82;
         const MIN_OTHER: f32 = 0.75;
@@ -1662,6 +1657,7 @@ impl<'a> StaffFinder<'a> {
         let offset = 0.55 * t.size * s * self.staff.head_size;
         let tiny = Template::new(HEAD, TINY_SIZE, 22.0, s * self.staff.head_size);
         let filled = |h: &NoteHead| h.kind[0].value == HeadKind::Filled;
+        let mut out = Vec::new();
         for direction in [StemDirection::Up, StemDirection::Down] {
             let up = direction == StemDirection::Up;
             let heads: Vec<&NoteHead> = chords.iter().flat_map(|c| &c.1).collect();
@@ -1669,12 +1665,19 @@ impl<'a> StaffFinder<'a> {
                 .iter()
                 .filter(|h| h.size == 1.0 && h.stem.is_some_and(|d| d != direction));
             let main: Vec<(f32, f32)> = main.map(|h| (h.x, h.y)).collect();
-            let certain = |c: &&Chord| {
-                let own = |h: &NoteHead| h.size < 1.0 && h.stem == Some(direction) && h.score >= MIN_CERTAIN;
-                let beside = |h: &NoteHead| main.iter().any(|m| (m.0 - h.x).abs() < 0.7 * s);
-                c.1.iter().any(|h| own(h) && beside(h))
+            // In a blurred print, none fits exactly, but the usual shape fits much worse.
+            let is_small = |h: &NoteHead| {
+                let usual = || self.match_step(&self.normal, h.step, h.view.0, up).score;
+                h.score >= MIN_CERTAIN || h.score >= MIN_BLURRED && usual() <= h.score - MIN_BETTER
             };
-            if chords.iter().filter(certain).count() < MIN_NOTES {
+            // The main voice can have a rest there.
+            let beside = |h: &NoteHead| main.iter().any(|m| (m.0 - h.x).abs() < 0.7 * s);
+            let certain = |c: &Chord, all: bool| {
+                let own = |h: &NoteHead| h.size < 1.0 && h.stem == Some(direction) && is_small(h);
+                c.1.iter().any(|h| own(h) && (all || beside(h)))
+            };
+            let count = |all: bool| chords.iter().filter(|c| certain(c, all)).count();
+            if count(true) < MIN_NOTES || count(false) < MIN_BESIDE {
                 continue;
             }
             for stem in strokes.iter().filter(|m| m.bottom - m.top >= MIN_LENGTH * s) {
@@ -1748,7 +1751,16 @@ impl<'a> StaffFinder<'a> {
                     None => chords.push((*stem, notes)),
                 }
             }
+            // Without any clear large note in this voice, the blurred ones are small as well.
+            let usual = |h: &NoteHead| h.size == 1.0 && filled(h) && h.stem == Some(direction);
+            let all = || chords.iter().flat_map(|c| &c.1);
+            if !all().any(|h| usual(h) && h.score >= CLEAR) {
+                let blurred = chords.iter_mut().flat_map(|c| &mut c.1).filter(|h| usual(h));
+                blurred.for_each(|h| h.size = t.size);
+            }
+            out.push(direction);
         }
+        out
     }
 
     /// A head in the space beyond a ledger line ends there. One that stands on the line has its other half between the line and
@@ -1807,6 +1819,21 @@ impl<'a> StaffFinder<'a> {
                     tip: Some((stem.x, free(stem))),
                     ..self.note(&h, t, Some(direction))
                 });
+            }
+        }
+    }
+
+    /// Heads that could be large as well are only small beside others, or in a small voice with this direction of the stems.
+    fn without_single_small(&self, found: &mut [NoteHead], voices: &[StemDirection]) {
+        let small: Vec<(f32, f32)> = found
+            .iter()
+            .filter(|h| h.size < 1.0 && !self.is_usual_size(h))
+            .map(|h| (h.x, h.y))
+            .collect();
+        for h in found.iter_mut().filter(|h| h.size < 1.0) {
+            let near = |&(x, y): &(f32, f32)| (h.x - x).abs() < 3.0 * self.s && (h.y - y).abs() < 1.5 * self.s;
+            if !small.iter().any(near) && !h.stem.is_some_and(|d| voices.contains(&d)) {
+                h.size = 1.0;
             }
         }
     }
@@ -4212,7 +4239,6 @@ impl<'a> StaffFinder<'a> {
         paper.min(self.white(h, t)).max(0.0)
     }
 
-    /// Extra tolerance for blurred images, in staff spacings.
     /// Two long strokes side by side look like a hollow head on a stem, but are a double barline.
     fn without_double_bars(&self, chords: &mut [Chord], strokes: &[Stem]) {
         const MIN_COMMON: f32 = 3.0;
@@ -4326,6 +4352,7 @@ impl<'a> StaffFinder<'a> {
         stem.bottom - y >= MIN_LENGTH * s && left.min(right) <= MAX_DARK && left.max(right) <= MAX_SLUR
     }
 
+    /// Extra tolerance for blurred images, in staff spacings.
     fn play(&self) -> f32 {
         (0.6 * (self.staff.line_widths[0] / self.s - 0.25)).clamp(0.0, 0.12)
     }
@@ -8196,11 +8223,18 @@ mod tests {
 
     /// Three large quarter notes above a voice in small ones
     fn two_voices() -> Drawing {
+        voices_beside(3)
+    }
+
+    /// The last ones of the small notes can stand alone.
+    fn voices_beside(large: usize) -> Drawing {
         let mut page = Drawing::staff();
         for (k, step) in [2, 3, 1].into_iter().enumerate() {
             let x = 200.0 + 80.0 * k as f32;
-            page.head(x, step, 1.0);
-            page.stem(x, step, 1.0, page.y(step + 7));
+            if k < large {
+                page.head(x, step, 1.0);
+                page.stem(x, step, 1.0, page.y(step + 7));
+            }
             page.head(x, -4, CUE_SIZE);
             page.stem(x, -4, CUE_SIZE, page.y(-9));
         }
@@ -8221,6 +8255,91 @@ mod tests {
             let (up, down) = (StemDirection::Up, StemDirection::Down);
             assert_eq!(notes(&page, 650.0..750.0), [(2, 4, up), (step, 4, down)]);
         }
+    }
+
+    #[test]
+    fn small_voice_with_a_rest_above_it() {
+        let read = |large: usize| {
+            let mut page = voices_beside(large);
+            page.head(700.0, 2, 1.0);
+            page.stem(700.0, 2, 1.0, page.y(9));
+            // The first head has lost its edges.
+            page.head(700.0, -4, 0.57);
+            page.head(700.0, -7, CUE_SIZE);
+            page.stem(700.0, -4, 0.57, page.y(-12));
+            notes(&page, 650.0..750.0).iter().map(|n| n.0).collect::<Vec<_>>()
+        };
+        assert_eq!(read(2), [2, -4, -7]);
+        assert_eq!(read(1), [2]);
+    }
+
+    #[test]
+    fn blurred_heads_of_a_small_voice_are_not_large() {
+        let page = Drawing::staff();
+        let (views, known) = (page.views(), Known::default());
+        let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+        let (s, y) = (finder.s, |step: i32| views[0].step_y(step));
+        let chord = |x: f32, step: i32, size: f32, score: f32| {
+            let up = step > 0;
+            let direction = if up { StemDirection::Up } else { StemDirection::Down };
+            let hit = Hit {
+                step,
+                x,
+                y: y(step),
+                score,
+            };
+            let head = NoteHead {
+                size,
+                kind: vec![Candidate {
+                    value: HeadKind::Filled,
+                    p: 1.0,
+                }],
+                ..finder.note(&hit, &finder.normal, Some(direction))
+            };
+            let stem = Stem {
+                x: x + if up { 0.55 } else { -0.55 } * s,
+                top: if up { y(step + 7) } else { y(step) },
+                bottom: if up { y(step) } else { y(step - 7) },
+            };
+            (stem, vec![head])
+        };
+        let last = |small: f32, other: f32| {
+            let mut chords = Vec::new();
+            for (k, (size, score)) in [(CUE_SIZE, small); 3]
+                .into_iter()
+                .chain([(1.0, other), (1.0, 0.8)])
+                .enumerate()
+            {
+                let x = 300.0 + 80.0 * k as f32;
+                chords.push(chord(x, 3, 1.0, 1.0));
+                chords.push(chord(x, -3, size, score));
+            }
+            let voices = finder.small_voice(&[], &mut chords);
+            (voices.len(), chords[9].1[0].size)
+        };
+        assert_eq!(last(0.95, 0.8), (1, CUE_SIZE));
+        // Another large note of this voice is clear.
+        assert_eq!(last(0.95, 0.95), (1, 1.0));
+        // Nothing here fits the usual shape, so a bit less will do.
+        assert_eq!(last(0.88, 0.8), (1, CUE_SIZE));
+        assert_eq!(last(0.84, 0.8), (0, 1.0));
+    }
+
+    #[test]
+    fn heads_of_a_small_voice_stay_small() {
+        let mut page = Drawing::staff();
+        page.head(400.0, 1, 1.0);
+        page.stem(400.0, 1, 1.0, page.y(-6));
+        let (views, known) = (page.views(), Known::default());
+        let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+        let size = |voices: &[StemDirection]| {
+            let mut heads = finder.find();
+            (heads[0].x, heads[0].y, heads[0].size) = (heads[0].view.0, heads[0].view.1, CUE_SIZE);
+            finder.without_single_small(&mut heads, voices);
+            heads[0].size
+        };
+        assert_eq!((size(&[]), size(&[StemDirection::Up])), (1.0, 1.0));
+        assert_eq!(size(&[StemDirection::Down]), CUE_SIZE);
     }
 
     #[test]
