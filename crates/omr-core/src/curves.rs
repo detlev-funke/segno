@@ -2612,10 +2612,11 @@ fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke, old: 
     let mut from = nearest(a, 1.0)?;
     // After rests at the beginning, there is no curve from the line before.
     let left = view.geometry.left_edge();
-    if a.0 < first.x - 0.5 * s && a.0 > left + 2.0 * s && first.x < left + FIRST * s {
+    let mut to = nearest(b, -1.0)?;
+    let whole_arc = passes_over(chords, &arc, (from.1, to.1), above, s);
+    if a.0 < first.x - 0.5 * s && a.0 > left + 2.0 * s && first.x < left + FIRST * s && !whole_arc {
         from = (0.3, End::Open);
     }
-    let mut to = nearest(b, -1.0)?;
     if b.0 > last.x + 0.8 * s && b.0 > edge - 3.5 * s {
         to = (0.3, End::Open);
     }
@@ -2656,6 +2657,7 @@ fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke, old: 
         false if b.0 - a.0 < 1.5 * s => 0.6 * MAX_COST,
         false if old && b.0 - a.0 > 6.0 * s => MAX_COST + 1.0,
         false if !view.is_coarse() && spans_gap(chords, &arc, (from.1, to.1), s) => MAX_COST + 1.5,
+        false if passes_over(chords, &arc, (from.1, to.1), above, s) => MAX_COST + 2.0,
         false => MAX_COST,
     };
     (forward && cost <= max_cost).then_some(Found {
@@ -2667,6 +2669,29 @@ fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke, old: 
         above,
         dashed: false,
     })
+}
+
+/// Does a clear arc with its ends right above or below two notes just clear the notes between them? Then it is farther
+/// from the outer ones.
+fn passes_over(chords: &[Chord], arc: &Stroke, ends: (End, End), above: bool, s: f32) -> bool {
+    const MIN_ARCH: f32 = 1.0;
+    const MAX_BESIDE: f32 = 1.0;
+    /// From the middle of the closest head to the arc
+    const ROOM: std::ops::Range<f32> = 0.3..2.2;
+    let (End::Chord(i), End::Chord(j)) = ends else {
+        return false;
+    };
+    let over = |p: (f32, f32), c: &Chord| (p.0 - c.x).abs() <= MAX_BESIDE * s;
+    let room = |c: &Chord| {
+        let height = |a: &&(f32, f32), b: &&(f32, f32)| (a.0 - c.x).abs().total_cmp(&(b.0 - c.x).abs());
+        let y = arc.points.iter().min_by(height).map_or(0.0, |p| p.1);
+        if above { c.top - y } else { y - c.bottom }
+    };
+    let closest = chords[(i + 1).min(j)..j].iter().map(room).fold(f32::MAX, f32::min);
+    arc.arch().abs() >= MIN_ARCH * s
+        && over(arc.first(), &chords[i])
+        && over(arc.last(), &chords[j])
+        && ROOM.contains(&(closest / s))
 }
 
 /// Is it a clear arc over nearly the whole way from one long note to the next? Its thin ends can be lost.
@@ -3927,6 +3952,37 @@ mod tests {
         // Too far, or perhaps only a line
         assert!(!found(6.0, 1.2));
         assert!(!found(3.4, 0.3));
+    }
+
+    #[test]
+    fn arc_that_clears_a_higher_note() {
+        // Is an arc from the first to the last of three notes found? `middle`: step of the second one, `end`: step of both
+        // ends, `beside`: how far it begins before the first note, in staff spacings
+        let found = |middle: i32, end: i32, beside: f32| {
+            let mut page = Drawing::staff();
+            for (x, step) in [(300.0, 0), (400.0, middle), (500.0, 0)] {
+                page.head(x, step, 1.0);
+                page.stem(x, step, 1.0, page.y(step - 7));
+            }
+            let (views, chords, _) = chords_of(&page);
+            let (view, s) = (&views[0], views[0].spacing);
+            let (a, b) = (chords[0].x - beside * s, chords[2].x);
+            let y = view.step_y(end);
+            let points = (0..=40).map(|k| k as f32 / 40.0).map(|t| {
+                let bow = 4.0 * t * (1.0 - t) * 1.4 * s;
+                (a + (b - a) * t, y - bow)
+            });
+            let arc = Stroke {
+                points: points.collect(),
+            };
+            let found = connect(view, 0, &chords, arc, false, true);
+            found.map(|f| (f.from, f.to)) == Some((End::Chord(0), End::Chord(2)))
+        };
+        // Also a little before the first note of the line, where it could come from the line before
+        assert!(found(6, 7, 0.0) && found(6, 6, 0.6));
+        // It is too far from all of the notes, or from the outer ones.
+        assert!(!found(1, 7, 0.0));
+        assert!(!found(6, 5, 1.2));
     }
 
     #[test]
