@@ -329,6 +329,11 @@ impl Taken {
         let articulations = known.articulations.iter().filter(|a| near(a.staff));
         let articulations =
             articulations.map(|a| around(a.staff, a.x, a.y, a.half_width, a.half_height, a.half_height));
+        let clefs = known.clef_changes.iter().filter(|c| near(c.staff));
+        let clefs = clefs.map(|c| {
+            let [top, bottom] = c.rows;
+            around(c.staff, c.x, c.y, c.half_width, c.y - top, bottom - c.y)
+        });
         let hairpins = hairpins.iter().filter(|h| near(h.staff)).flat_map(|h| h.lines());
         let hairpins = hairpins.map(|[a, b]| {
             let (a, b) = (place(a.0, a.1), place(b.0, b.1));
@@ -347,6 +352,7 @@ impl Taken {
                 .chain(rests)
                 .chain(marks)
                 .chain(articulations)
+                .chain(clefs)
                 .chain(flags)
                 .collect(),
             ties: Vec::new(),
@@ -3581,6 +3587,7 @@ fn tied(
 mod tests {
     use super::*;
     use crate::drawing::{Drawing, SPACING};
+    use crate::signatures::{Clef, ClefKind};
     use crate::{detect_durations, detect_heads};
 
     #[test]
@@ -4413,5 +4420,30 @@ mod tests {
         };
         assert_eq!(over_group_below(&views, &chords, 0, &arc(315.0, 410.0)), Some((0, 2)));
         assert_eq!(over_group_below(&views, &chords, 0, &arc(315.0, 365.0)), None);
+    }
+
+    #[test]
+    fn clefs_within_the_line_are_no_curves() {
+        let views = Drawing::staff().views();
+        let (x, y) = (500.0, views[0].staff.y_at(0.0, 500.0));
+        let clef = Clef {
+            staff: 0,
+            kind: ClefKind::F,
+            step: 2,
+            x,
+            y,
+            half_width: 14.0,
+            score: 1.0,
+            old: false,
+            end: 0.0,
+            rows: [y - 10.0, y + 30.0],
+        };
+        let known = Known {
+            clef_changes: vec![clef],
+            ..Known::default()
+        };
+        let place = views[0].geometry.from_page(x, y + 20.0);
+        let covers = |known: &Known| Taken::new(&views, 0, &[], known, &[]).contains(place);
+        assert!(covers(&known) && !covers(&Known::default()));
     }
 }
