@@ -64,6 +64,8 @@ const MIN_LENGTH: f32 = 2.6;
 const MIN_CRESCENDO: f32 = 1.5;
 const MIN_SCORE: f32 = 0.6;
 const MIN_SHORT: f32 = 0.75;
+/// Two lines with this distance can be one stroke.
+const MERGED: f32 = 0.6;
 /// Steepest line.
 const MAX_SLOPE: f32 = 0.45;
 /// Largest distance of the points of a line from it, and the same in old prints and drawn by hand.
@@ -294,7 +296,14 @@ fn pairs(view: &CleanStaff, staff: usize, lines: &[Line]) -> Vec<Hairpin> {
             let common = a.x1().min(b.x1()) - a.x0().max(b.x0());
             // An accent can be joined with a slur at its tip.
             let opens = (a.at(x1) - b.at(x1)).abs() > (a.at(x0) - b.at(x0)).abs();
-            let min_common = if x1 - x0 < 5.0 * s && !opens { 0.8 } else { 0.55 };
+            // Where they meet, both are one stroke for a while, which is traced as one of them.
+            let start = a.x0().max(b.x0());
+            let merged = opens && (a.at(start) - b.at(start)).abs() < MERGED * s;
+            let min_common = match x1 - x0 < 5.0 * s {
+                true if !opens => 0.8,
+                _ if merged => 0.45,
+                _ => 0.55,
+            };
             if x1 - x0 < MIN_CRESCENDO * s || common < min_common * (x1 - x0) {
                 continue;
             }
@@ -445,5 +454,22 @@ mod tests {
         assert_eq!([count(2.4, true), count(4.0, true), count(4.0, false)], [1, 1, 1]);
         // An accent
         assert_eq!(count(2.4, false), 0);
+    }
+
+    #[test]
+    fn lines_of_a_crescendo_that_meet_early() {
+        // `open`: width at the open end, `gap`: where the lower line begins, both in staff spacings
+        let count = |opens: bool, open: f32, gap: f32| {
+            let mut page = Drawing::staff();
+            let (y, length) = (page.y(-10), 10.0);
+            let x = |d: f32| 500.0 + SPACING * if opens { d } else { length - d };
+            let at = |d: f32, side: f32| (x(d), y + side * open / 2.0 * SPACING * d / length);
+            page.line(at(0.0, -1.0), at(length, -1.0), 2.0);
+            page.line(at(gap, 1.0), at(length, 1.0), 2.0);
+            detect_hairpins(page.views().iter().enumerate(), false).len()
+        };
+        assert_eq!([count(true, 1.0, 1.0), count(true, 1.0, 5.0)], [1, 1]);
+        // Far from each other where the shorter one begins, or open to the left
+        assert_eq!([count(true, 1.6, 5.0), count(false, 1.0, 5.0)], [0, 0]);
     }
 }
