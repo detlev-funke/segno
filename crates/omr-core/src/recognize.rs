@@ -25,8 +25,8 @@ use crate::graces::mark_graces;
 use crate::hairpins::{Hairpin, assign_hairpins, detect_hairpins};
 use crate::heads::{
     HeadKind, Known, NoteHead, StemDirection, add_written_signs, has_crosses, heads_on_staff, is_open, merge_heads,
-    move_to_heads, wholes_in_empty_measures, without_chords, without_sign_stems, without_written_heads,
-    without_written_lyrics, without_written_meter, without_written_stems,
+    move_to_heads, wholes_in_empty_measures, without_chords, without_sign_stems, without_unread_keys,
+    without_written_heads, without_written_lyrics, without_written_meter, without_written_stems,
 };
 use crate::jumps::Jump;
 use crate::key_changes::{KeyChange, detect_key_changes, key_at, take_signs};
@@ -511,6 +511,7 @@ impl Recognizer {
         heads.retain(|h| !on_chord(h.x, h.y));
         // No notes stand between the clef and the key signature.
         heads.retain(|h| !key_signs.iter().any(|k| k.staff == h.staff && h.x < k.x));
+        without_unread_keys(&mut heads, &key_signs, views, &systems);
         let written = views.iter().any(|v| v.written);
         without_text_lines(&mut heads, &known.barlines, &clefs, written);
         without_written_lyrics(&mut heads, views, &systems);

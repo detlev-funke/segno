@@ -582,6 +582,31 @@ pub(crate) fn merge_heads(
     heads
 }
 
+/// Notes stand behind the key signature. On a staff where it was not found, it can look like a whole note, but the other
+/// staves of the system show where it is.
+pub(crate) fn without_unread_keys(
+    heads: &mut Vec<NoteHead>,
+    key_signs: &[Accidental],
+    staves: &[CleanStaff],
+    systems: &[System],
+) {
+    const MIN_STAVES: usize = 2;
+    const BEHIND: f32 = 0.5;
+    let end_on = |staff: usize| {
+        let own = key_signs.iter().filter(|k| k.staff == staff).map(|k| k.x);
+        own.max_by(f32::total_cmp).map(|x| x - staves[staff].staff.x0)
+    };
+    heads.retain(|h| {
+        let Some(system) = systems.iter().find(|s| s.staves.contains(&h.staff)) else {
+            return true;
+        };
+        let staff = &staves[h.staff].staff;
+        let within = |end: &f32| h.x - staff.x0 <= end + BEHIND * staff.spacing_at(h.x);
+        let ends: Vec<f32> = system.staves.clone().filter_map(end_on).collect();
+        h.stem.is_some() || end_on(h.staff).is_some() || ends.len() < MIN_STAVES || !ends.iter().all(within)
+    });
+}
+
 /// The touching rims of half notes in thirds look like black heads between them on the stem of the voice above.
 fn without_edges_of_halves(chords: &mut [Chord], s: f32) {
     const SURE: f32 = 0.9;
@@ -7215,6 +7240,7 @@ fn independent(hits: &[Option<Hit>]) -> Vec<Hit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::corrections::Joint;
     use crate::detect_durations;
     use crate::drawing::{Drawing, SPACING};
 
@@ -7503,6 +7529,40 @@ mod tests {
         assert_eq!(found(true), [(1, 4, up), (-4, 4, down)]);
         // Alone, it can be anything.
         assert_eq!(found(false), []);
+    }
+
+    #[test]
+    fn whole_note_in_the_key_signature_is_a_sign() {
+        let page = Drawing::staff();
+        let staves: Vec<CleanStaff> = (0..3).flat_map(|_| page.views()).collect();
+        let known = Known::default();
+        let finder = StaffFinder::new(&staves[2], 2, Vec::new(), &known);
+        let systems = System::from_joints(&[Joint::System, Joint::System]);
+        let sign = |staff: usize| Accidental {
+            staff,
+            ..sharp((250.0, page.y(4)), 1.0)
+        };
+        let left = |x: f32, stem: Option<StemDirection>, staves_with: &[usize]| {
+            let hit = Hit {
+                step: -2,
+                x: 300.0,
+                y: staves[2].step_y(-2),
+                score: 0.9,
+            };
+            let mut heads = vec![NoteHead {
+                x,
+                ..finder.note(&hit, &finder.normal, stem)
+            }];
+            let signs: Vec<Accidental> = staves_with.iter().map(|&i| sign(i)).collect();
+            without_unread_keys(&mut heads, &signs, &staves, &systems);
+            heads.len()
+        };
+        assert_eq!(left(252.0, None, &[0, 1]), 0);
+        assert_eq!(left(252.0, Some(StemDirection::Up), &[0, 1]), 1);
+        // Behind the signature
+        assert_eq!(left(252.0 + 1.5 * SPACING, None, &[0, 1]), 1);
+        // The other staves do not agree.
+        assert_eq!(left(252.0, None, &[0]), 1);
     }
 
     #[test]
