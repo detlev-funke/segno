@@ -1715,7 +1715,61 @@ fn ties(
         }
     }
     ties_of_shared_heads(view, taken, heads, &mut out);
+    ties_of_partners(view, chords, heads, &mut out);
     out
+}
+
+/// If one note of a chord is tied, the others are mostly tied as well, with an arc of the same shape, also those of another
+/// voice. A staff line can hide the greater part of it.
+fn ties_of_partners(view: &CleanStaff, chords: &[Chord], heads: &[NoteHead], found: &mut Vec<(Found, usize, usize)>) {
+    /// See [`same_arc`]
+    const MIN_SEEN: f32 = 0.15;
+    const BESIDE: f32 = 0.5;
+    if view.written || view.is_coarse() {
+        return;
+    }
+    let together = |i: usize| {
+        let near = move |c: &Chord| !c.grace && (c.x - chords[i].x).abs() < BESIDE * view.spacing;
+        (0..chords.len()).filter(move |&k| near(&chords[k]))
+    };
+    for k in 0..found.len() {
+        let (tie, from, _) = found[k].clone();
+        let (End::Chord(i), End::Chord(j)) = (tie.from, tie.to) else {
+            continue;
+        };
+        let y = heads[from].view.1;
+        let shape: Vec<(f32, f32)> = tie.arc.points.iter().map(|p| (p.0, p.1 - y)).collect();
+        for (first, last) in together(i).flat_map(|a| together(j).map(move |b| (a, b))) {
+            if chords[first].voice != chords[last].voice {
+                continue;
+            }
+            for &h in &chords[first].heads {
+                let same = |&&o: &&usize| heads[o].step == heads[h].step;
+                let Some(&o) = chords[last].heads.iter().find(same) else {
+                    continue;
+                };
+                if heads[h].step == heads[from].step || found.iter().any(|f| f.1 == h || f.2 == o) {
+                    continue;
+                }
+                let others: Vec<Vec<(f32, f32)>> = found.iter().map(|f| f.0.arc.points.clone()).collect();
+                if let Some((above, points)) = same_arc(view, &shape, heads[h].view.1, &others, MIN_SEEN) {
+                    let arc = Stroke { points };
+                    let (from, to) = (End::Chord(first), End::Chord(last));
+                    found.push((
+                        Found {
+                            arc,
+                            above,
+                            from,
+                            to,
+                            ..tie.clone()
+                        },
+                        h,
+                        o,
+                    ));
+                }
+            }
+        }
+    }
 }
 
 /// Short halves of ties at the beginning and at the end of a staff, each with its head. They are too short and too close to
@@ -3496,6 +3550,8 @@ fn one_tie_per_voice(curves: &mut Vec<Curve>, heads: &[NoteHead], spacing: &dyn 
 /// such a tie, so that its visible points are compared with the shape of the one that was found.
 fn partner_ties(views: &[CleanStaff], heads: &[NoteHead], chords: &[Vec<Chord>], curves: &mut Vec<Curve>) {
     const MIN_LENGTH: f32 = 2.5;
+    /// See [`same_arc`]
+    const MIN_SEEN: f32 = 0.3;
     let known: Vec<Curve> = curves.iter().filter(|c| c.kind == CurveKind::Tie).cloned().collect();
     for tie in known {
         let staves = [tie.from, tie.to].map(|h| heads[h].staff);
@@ -3528,7 +3584,7 @@ fn partner_ties(views: &[CleanStaff], heads: &[NoteHead], chords: &[Vec<Chord>],
                 .filter(|c| c.staff == staves[0])
                 .map(|c| c.parts[0].iter().map(|p| view.geometry.from_page(p.0, p.1)).collect())
                 .collect();
-            let Some((above, points)) = same_arc(view, &arc, heads[from].view.1, &others) else {
+            let Some((above, points)) = same_arc(view, &arc, heads[from].view.1, &others, MIN_SEEN) else {
                 continue;
             };
             let on_page = |view: &CleanStaff, points: &[(f32, f32)]| -> Vec<(f32, f32)> {
@@ -3557,18 +3613,18 @@ fn is_tied(curves: &[Curve], from: usize, to: usize) -> bool {
     ties.any(|c| c.from == from || c.to == to)
 }
 
-/// Finds an arc of this shape above or below the height `y`. `others`: arcs that are already known.
+/// Finds an arc of this shape above or below the height `y`. `others`: arcs that are already known. `min_seen`: so much of
+/// it is not on the height of a staff line.
 fn same_arc(
     view: &CleanStaff,
     shape: &[(f32, f32)],
     y: f32,
     others: &[Vec<(f32, f32)>],
+    min_seen: f32,
 ) -> Option<(bool, Vec<(f32, f32)>)> {
     /// Largest shift up or down, in staff spacings
     const REACH: f32 = 0.6;
     const MIN_DARK: f32 = 0.88;
-    /// So much of it is not on the height of a staff line.
-    const MIN_SEEN: f32 = 0.3;
     const MAX_BESIDE: f32 = 0.25;
     let s = view.spacing;
     let ink = |x: f32, y: f32| {
@@ -3606,7 +3662,7 @@ fn same_arc(
         }
         let length = shape[shape.len() - 1].0 - shape[0].0;
         let score = dark / f32::max(seen, 1.0) - 0.5 * beside / f32::max(seen, 1.0) + 0.1 * seen / length;
-        let clear = seen >= MIN_SEEN * length && dark >= MIN_DARK * seen && beside <= MAX_BESIDE * seen;
+        let clear = seen >= min_seen * length && dark >= MIN_DARK * seen && beside <= MAX_BESIDE * seen;
         if clear && best.as_ref().is_none_or(|b| score > b.0) && !others.iter().any(is_known) {
             best = Some((score, curved_up == (side > 0.0), Stroke { points }));
         }
@@ -3780,7 +3836,7 @@ mod tests {
         let view = &page.views()[0];
         let shift = view.geometry.from_page(600.0, page.y(0)).0 - 600.0;
         let shape: Vec<(f32, f32)> = shape.iter().map(|p| (p.0 + shift, p.1)).collect();
-        let at = |step: i32, others: &[Vec<(f32, f32)>]| same_arc(view, &shape, view.step_y(step), others);
+        let at = |step: i32, others: &[Vec<(f32, f32)>]| same_arc(view, &shape, view.step_y(step), others, 0.3);
         assert!(!at(-5, &[]).unwrap().0);
         let (above, found) = at(-1, &[]).unwrap();
         assert!(!above);
@@ -4583,6 +4639,35 @@ mod tests {
         };
         assert_eq!(sides(true), [true, false]);
         assert_eq!(sides(false), [false, false]);
+    }
+
+    #[test]
+    fn tie_of_a_chord_on_a_staff_line() {
+        let count = |both: bool| {
+            let mut page = Drawing::staff();
+            let (a, b) = (500.0, 640.0);
+            for x in [a, b] {
+                page.head(x, -4, 1.0);
+                page.head(x, -1, 1.0);
+                page.stem(x, -4, 1.0, page.y(-11));
+                page.stem(x, -1, 1.0, page.y(6));
+            }
+            // The upper one lies on a line apart from its ends.
+            for (y, bow) in [(page.y(-4) + 10.0, 1.0), (page.y(-1) - 6.0, -1.0)] {
+                if bow > 0.0 || both {
+                    let points = [(0.0, 0.0), (16.0, 4.0), (88.0, 4.0), (104.0, 0.0)];
+                    let points = points.map(|(x, d)| (a + 18.0 + x, y + bow * d));
+                    points.windows(2).for_each(|w| page.line(w[0], w[1], 3.0));
+                }
+            }
+            let (views, mut known) = (page.views(), Known::default());
+            let mut heads = detect_heads(&views, &known);
+            detect_durations(&views, &mut known, &mut heads);
+            let taken = Taken::new(&views, 0, &heads, &known, &[]);
+            let chords = chords(&views[0], 0, &heads, &[], WHOLE);
+            ties(&views[0], &taken, 0, &chords, &heads).len()
+        };
+        assert_eq!([count(true), count(false)], [2, 1]);
     }
 
     #[test]
