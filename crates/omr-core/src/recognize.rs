@@ -13,7 +13,7 @@ use crate::breaths::{BREATH, detect_breaths};
 use crate::chords::{ChordSymbol, detect_chords};
 use crate::corrections::{self, Change, Corrections, StaffFrame, Titles};
 use crate::cross_staff::{cross_staves, groups_between};
-use crate::curves::{Curve, CurveKind, OpenCurve, detect_curves};
+use crate::curves::{Curve, CurveKind, OpenCurve, detect_curves, is_inside};
 use crate::dewarp::DewarpOptions;
 use crate::directions::{Direction, detect_directions, without_marks, without_terms};
 use crate::durations::{detect_durations, dots_of_rests, join_beams};
@@ -720,7 +720,7 @@ impl Recognizer {
         found.retain(|a| !a.kind.is_articulation() || !hairpins.iter().any(|h| inside(a, h)));
         let marks = &mut known.articulations;
         corrections::articulations(marks, &by_hand.articulations, views, &heads, &known.rests);
-        let (mut curves, open_curves) = detect_curves(views, &systems, &heads, &known, &hairpins, &rhythm);
+        let (mut curves, mut open_curves) = detect_curves(views, &systems, &heads, &known, &hairpins, &rhythm);
         if !old {
             without_arcs(&mut known, &curves, staves);
         }
@@ -730,6 +730,13 @@ impl Recognizer {
             .get_or_insert_with(|| read_text(&self.level, views, &systems, &heads, &known, &curves, &labels));
         corrections::chords(&mut chords, &by_hand.chords, views);
         let lyrics = assign_lyrics(text, views, &systems, &heads, &curves, &by_hand.lyrics);
+        // The bow of a letter is no slur.
+        let on_letters = |points: &[(f32, f32)]| {
+            let mut certain = lyrics.iter().filter(|l| !l.added && l.is_certain());
+            certain.any(|l| is_inside(points, (l.x, l.y), (l.half_width, l.half_height)))
+        };
+        curves.retain(|c| c.manual || c.kind == CurveKind::Tie || !c.parts.iter().any(|p| on_letters(p)));
+        open_curves.retain(|c| !on_letters(&c.points));
         // The top of a letter is no staccato dot, and a short syllable is no "tr".
         let in_text = |a: &Articulation, l: &Syllable| {
             let (dx, dy) = ((a.x - l.x).abs(), (a.y - l.y).abs());

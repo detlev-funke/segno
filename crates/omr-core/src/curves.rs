@@ -2472,6 +2472,14 @@ pub fn detect_curves(
     (out, open)
 }
 
+/// Does nearly all of a curve lie in a box with this center?
+pub(crate) fn is_inside(points: &[(f32, f32)], center: (f32, f32), half: (f32, f32)) -> bool {
+    const MIN_SHARE: f32 = 0.8;
+    const PLAY: f32 = 1.1;
+    let inside = |p: &&(f32, f32)| (p.0 - center.0).abs() <= PLAY * half.0 && (p.1 - center.1).abs() <= PLAY * half.1;
+    points.iter().filter(inside).count() as f32 >= MIN_SHARE * points.len() as f32
+}
+
 /// Both ends on the page of the part of a beam between two notes
 struct Beam {
     tips: [(f32, f32); 2],
@@ -4752,5 +4760,14 @@ mod tests {
         };
         assert!(between(384, 500.0) && between(768, 680.0));
         assert!(!between(768, 500.0));
+    }
+
+    #[test]
+    fn bow_of_a_letter() {
+        let arc = |left: f32, y: f32| -> Vec<(f32, f32)> { (0..15).map(|x| (left + x as f32, y)).collect() };
+        let inside = |points: &[(f32, f32)]| is_inside(points, (300.0, 200.0), (25.0, 14.0));
+        assert!(inside(&arc(290.0, 190.0)));
+        // Above the letters, and far beyond them
+        assert!(!inside(&arc(290.0, 180.0)) && !inside(&arc(318.0, 190.0)));
     }
 }
