@@ -238,7 +238,7 @@ pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>
     let mut kept: Vec<Dynamic> = Vec::new();
     for d in all {
         // A letter m that touches a barline is only seen in one of the searches.
-        let whole = |k: &Dynamic| matches!((&d.mark[..], &k.mark[..]), ("mf", "f") | ("fp", "p"));
+        let whole = |k: &Dynamic| matches!((&d.mark[..], &k.mark[..]), ("mf" | "sf", "f") | ("fp", "p"));
         let longer = |k: &Dynamic| whole(k) && d.contains(k.x, k.y);
         match kept.iter_mut().find(|k| k.contains(d.x, d.y) || d.contains(k.x, k.y)) {
             Some(k) if longer(k) => *k = d,
@@ -1124,6 +1124,8 @@ fn best_mark(hits: &[Hit], blob: &Blob, s: f32, inside: bool) -> Option<(String,
     let slanted = is_slanted(blob, s, inside);
     let mut best: Option<(String, f32)> = None;
     let mut doubtful: Option<(String, f32)> = None;
+    // Marks of two letters with their quality and that of the letters
+    let mut pairs: Vec<(String, f32, [f32; 2])> = Vec::new();
     let mut groups: Vec<Vec<Hit>> = hits.iter().map(|h| vec![*h]).collect();
     for _ in 0..4 {
         for g in &groups {
@@ -1132,6 +1134,9 @@ fn best_mark(hits: &[Hit], blob: &Blob, s: f32, inside: bool) -> Option<(String,
             let allowed = !inside || g.len() == 1 || !g[0].text;
             if allowed && MARKS.contains(&mark.as_str()) {
                 let q = quality(g);
+                if g.len() == 2 {
+                    pairs.push((mark.clone(), q, [g[0].score, g[1].score]));
+                }
                 let min = match mark.as_str() {
                     // Nothing else is as tall and as slanted, so that other fonts are possible.
                     "f" if slanted && inside => MIN_INSIDE,
@@ -1168,7 +1173,32 @@ fn best_mark(hits: &[Hit], blob: &Blob, s: f32, inside: bool) -> Option<(String,
             .filter(|g| MARKS.iter().any(|m| m.starts_with(&text(g))))
             .collect();
     }
+    // The f is certain, but nothing explains all of the ink.
+    let only_f = best.as_ref().is_none_or(|b| b.0 == "f");
+    if let Some(q) = pale_sforzato(&pairs, blob, s).filter(|_| only_f && !inside) {
+        return Some(("sf".into(), q));
+    }
     best.or(doubtful)
+}
+
+/// Quality of an "sf" in the size of a mark whose s is so pale or torn that it is only a bit like one, but still more than
+/// like an m
+fn pale_sforzato(marks: &[(String, f32, [f32; 2])], blob: &Blob, s: f32) -> Option<f32> {
+    const WIDTH: std::ops::Range<f32> = 2.1..3.3;
+    const HEIGHT: std::ops::Range<f32> = 2.6..3.8;
+    const MIN_LETTERS: [f32; 2] = [0.45, 0.67];
+    const MIN_ALL: f32 = 0.42;
+    let (w, h) = ((blob.x1 - blob.x0) / s, (blob.y1 - blob.y0) / s);
+    if !WIDTH.contains(&w) || !HEIGHT.contains(&h) {
+        return None;
+    }
+    let best = |mark: &str| {
+        let own = marks.iter().filter(|m| m.0 == mark);
+        own.max_by(|a, b| a.1.total_cmp(&b.1))
+    };
+    let (_, q, letters) = best("sf")?;
+    let clear = letters.iter().zip(MIN_LETTERS).all(|(l, min)| *l >= min);
+    (clear && *q >= MIN_ALL && best("mf").is_none_or(|m| m.1 < *q)).then_some(*q)
 }
 
 #[cfg(test)]
@@ -1197,6 +1227,30 @@ mod tests {
         assert!(!can_be_notes("ff", 13.0, 0.8));
         assert!(!can_be_notes("f", 10.2, 0.8));
         assert!(can_be_notes("pp", 20.0, 0.6) && !can_be_notes("pp", 20.0, 0.7));
+    }
+
+    #[test]
+    fn pale_s_before_a_clear_f() {
+        // Quality with an s and with an m, for a mark of this size in staff spacings
+        let read = |(w, h): (f32, f32), sf: (f32, [f32; 2]), mf: f32| {
+            let blob = Blob {
+                x0: 100.0,
+                x1: 100.0 + w * SPACING,
+                y0: 50.0,
+                y1: 50.0 + h * SPACING,
+                pixels: Vec::new(),
+            };
+            let marks = [("sf".to_string(), sf.0, sf.1), ("mf".to_string(), mf, [0.6, 0.8])];
+            pale_sforzato(&marks, &blob, SPACING)
+        };
+        assert_eq!(read((2.6, 3.0), (0.5, [0.5, 0.75]), 0.4), Some(0.5));
+        // It is more like an m, or hardly like an s, or the f is unclear as well.
+        assert_eq!(read((2.6, 3.0), (0.5, [0.5, 0.75]), 0.55), None);
+        assert_eq!(read((2.6, 3.0), (0.5, [0.4, 0.85]), 0.4), None);
+        assert_eq!(read((2.6, 3.0), (0.5, [0.6, 0.6]), 0.4), None);
+        // A longer word, and a lower one
+        assert_eq!(read((3.6, 3.0), (0.5, [0.5, 0.75]), 0.4), None);
+        assert_eq!(read((2.6, 2.2), (0.5, [0.5, 0.75]), 0.4), None);
     }
 
     #[test]

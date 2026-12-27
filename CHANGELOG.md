@@ -5,6 +5,7 @@
 - **Notes:** whole notes of a third voice right beside a black head, the lower of two heads that touch each other, and torn whole
   notes behind an accidental. A head keeps its size if a sign or a ledger line touches it, and if two voices share it.
 - **Slurs and ties:** long ones between neighboring notes whose beginning is lost.
+- **Dynamics:** "sf" with a pale or torn s.
 - **Pedal:** "Ped." and the star where it is released are read, also in their old form and where they touch a note, and written to
   MusicXML. In the app, they can be set, moved and deleted like dynamics.
 
