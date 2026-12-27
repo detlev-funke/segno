@@ -1204,7 +1204,7 @@ fn is_slanted(blob: &Blob, s: f32, inside: bool) -> bool {
     let [top, middle, bottom] = [2.0, 1.0, 0.0].map(|k| place(2.0 - k));
     let lowest = if inside { 2.1 } else { 2.3 };
     (lowest..3.1).contains(&(h / s))
-        && (1.8..2.6).contains(&(w / s))
+        && (1.8..2.75).contains(&(w / s))
         && top - bottom > 0.35
         && (0.35..0.65).contains(&middle)
         && !has_head(blob, s)
@@ -1770,5 +1770,28 @@ mod tests {
         assert!(read(&glyphs::TRILL, 0.6));
         // A mark that is clearer, and another letter
         assert!(!read(&glyphs::TRILL, 1.1) && !read(&glyphs::F, 0.6));
+    }
+
+    #[test]
+    fn slanted_marks() {
+        // A stroke from the lower left to the upper right corner, with size in staff spacings
+        let slanted = |w: f32, h: f32| {
+            let s = 20.0;
+            let (w, h) = (w * s, h * s);
+            let row = |y: u32| {
+                let x = (w - 4.0) * (1.0 - y as f32 / h);
+                (0..4).map(move |k| (x as u32 + k, y))
+            };
+            let blob = Blob {
+                x0: 0.0,
+                y0: 0.0,
+                x1: w,
+                y1: h,
+                pixels: (0..h as u32).flat_map(row).collect(),
+            };
+            is_slanted(&blob, s, false)
+        };
+        assert!(slanted(2.2, 2.6) && slanted(2.7, 2.6));
+        assert!(!slanted(3.0, 2.6) && !slanted(2.2, 2.0));
     }
 }
