@@ -3538,6 +3538,14 @@ fn finish(
     }
     let mut halves = Vec::new();
     let mut out = Vec::new();
+    // The second part of a slur can begin far to the left of the first note of its line.
+    let begins_before = |b: &Found| {
+        let first = chords[b.staff].iter().position(|c| !c.grace);
+        let view = &views[b.staff];
+        !view.written
+            && !old
+            && first.is_some_and(|k| b.from == End::Chord(k) && chords[b.staff][k].x - b.arc.first().0 > view.spacing)
+    };
     let prints: Vec<(usize, bool, bool)> = starts.iter().map(|f| (f.staff, f.above, f.dashed)).collect();
     for a in starts {
         let Some(i) = systems.iter().position(|y| y.staves.contains(&a.staff)) else {
@@ -3554,6 +3562,18 @@ fn finish(
         let fitting = (0..ends.len()).filter(|&k| same(&ends[k]));
         if let Some(k) = fitting.min_by(|&k, &l| far(&ends[k]).total_cmp(&far(&ends[l]))) {
             pairs.push((a, Some(ends.swap_remove(k))));
+        } else if let Some(k) = pairs
+            .iter()
+            .position(|(b, rest)| rest.is_none() && same(b) && begins_before(b))
+        {
+            let rest = pairs.swap_remove(k).0;
+            pairs.push((
+                a,
+                Some(Found {
+                    from: End::Open,
+                    ..rest
+                }),
+            ));
         } else if let Some(k) = crossing.iter().position(|c| Some(c.0) == next && a.above)
             && let End::Chord(i) = a.from
             && let Some(&from) = chords[a.staff][i].heads.last()
@@ -3585,6 +3605,49 @@ fn finish(
         } else if i + 1 == systems.len() {
             halves.extend(half(&a, true));
         }
+    }
+    let tied_from_before = |b: &Found| {
+        const MAX_LENGTH: f32 = 4.0;
+        let (view, all) = (&views[b.staff], &chords[b.staff]);
+        let End::Chord(j) = b.to else { return None };
+        let i = systems.iter().position(|y| y.staves.contains(&b.staff))?;
+        let line = lines[i].iter().position(|&staff| staff == Some(b.staff))?;
+        let before = (*lines.get(i.checked_sub(1)?)?.get(line)?)?;
+        if view.written
+            || view.is_coarse()
+            || all[..j].iter().any(|c| !c.grace)
+            || b.arc.last().0 - b.arc.first().0 > MAX_LENGTH * view.spacing
+        {
+            return None;
+        }
+        let last = chords[before].iter().rfind(|c| !c.grace)?;
+        let y = b.arc.last().1;
+        let close = |h: usize| (y - view.step_y(heads[h].step)).abs();
+        let to = all[j]
+            .heads
+            .iter()
+            .copied()
+            .min_by(|&g, &h| close(g).total_cmp(&close(h)))?;
+        let from = last.heads.iter().copied().find(|&h| heads[h].step == heads[to].step)?;
+        Some((from, to))
+    };
+    // If the first half of a tie was not found, the last note of the line before tells where it comes from.
+    if !old {
+        ends.retain(|b| {
+            let from = tied_from_before(b);
+            out.extend(from.map(|(from, to)| Curve {
+                staff: heads[from].staff,
+                kind: CurveKind::Tie,
+                above: b.above,
+                from,
+                to,
+                parts: vec![on_page(&views[b.staff], &b.arc)],
+                score: 0.5,
+                manual: false,
+                dashed: false,
+            }));
+            from.is_none()
+        });
     }
     let can_begin = |f: &Found| {
         let i = systems.iter().position(|y| y.staves.contains(&f.staff));
@@ -4981,5 +5044,74 @@ mod tests {
         };
         assert_eq!(ends(0.0), Some(End::Chord(6)));
         assert_ne!(ends(s), Some(End::Chord(6)));
+    }
+
+    #[test]
+    fn curves_over_a_line_break_that_are_only_partly_clear() {
+        use crate::corrections::Joint;
+        // Curves between the notes of two lines with two notes each, `step`: of the first note of the second line
+        let joined = |step: i32, found: &dyn Fn(&CleanStaff) -> Vec<Found>| {
+            let views: Vec<CleanStaff> = [1, step]
+                .iter()
+                .flat_map(|&first| {
+                    let mut page = Drawing::staff();
+                    for (x, step) in [(300.0, first), (1200.0, 1)] {
+                        page.head(x, step, 1.0);
+                        page.stem(x, step, 1.0, page.y(step + 7));
+                    }
+                    page.views()
+                })
+                .collect();
+            // Each staff is a system, and both are at the same place, which does not matter here.
+            let of_staff = |staff: usize| {
+                let known = &mut Known::default();
+                let mut heads = detect_heads(&views[staff..=staff], known);
+                detect_durations(&views[staff..=staff], known, &mut heads);
+                heads.into_iter().map(move |h| NoteHead { staff, ..h })
+            };
+            let heads: Vec<NoteHead> = (0..2).flat_map(of_staff).collect();
+            let chords: Vec<Vec<Chord>> = (0..2).map(|k| chords(&views[k], k, &heads, &[], WHOLE)).collect();
+            let page = Lines {
+                systems: &System::from_joints(&[Joint::Separate]),
+                lines: &[vec![Some(0)], vec![Some(1)]],
+                barlines: &[],
+            };
+            let (out, _) = finish(&views, &page, &heads, &chords, (found(&views[0]), Vec::new()), false);
+            out.iter().map(|c| (c.kind, c.from, c.to)).collect::<Vec<_>>()
+        };
+        let curve = |view: &CleanStaff, staff: usize, (from, to): (End, End), (x0, x1): (f32, f32)| {
+            let y = view.step_y(1) + 0.8 * view.spacing;
+            Found {
+                staff,
+                arc: bow_between((x0, y), (x1, y), 0.5 * view.spacing),
+                from,
+                to,
+                cost: 0.1,
+                above: false,
+                dashed: false,
+            }
+        };
+        let place = |view: &CleanStaff, x: f32| view.geometry.from_page(x, view.staff.center_y(x)).0;
+        // The second part of a slur begins `before` the first note, by so many staff spacings.
+        let slur = |before: f32| {
+            joined(1, &|view| {
+                let (s, first, last) = (view.spacing, place(view, 300.0), place(view, 1200.0));
+                vec![
+                    curve(view, 0, (End::Chord(1), End::Open), (last, last + 3.0 * s)),
+                    curve(view, 1, (End::Chord(0), End::Chord(1)), (first - before * s, last)),
+                ]
+            })
+        };
+        assert_eq!(slur(2.0), [(CurveKind::Slur, 1, 3)]);
+        assert_ne!(slur(0.0), [(CurveKind::Slur, 1, 3)]);
+        // Only the second half of a tie was found.
+        let tie = |step: i32, length: f32| {
+            joined(step, &|view| {
+                let (s, first) = (view.spacing, place(view, 300.0));
+                vec![curve(view, 1, (End::Open, End::Chord(0)), (first - length * s, first))]
+            })
+        };
+        assert_eq!(tie(1, 2.0), [(CurveKind::Tie, 1, 2)]);
+        assert!(tie(3, 2.0).is_empty() && tie(1, 6.0).is_empty());
     }
 }
