@@ -184,7 +184,9 @@ impl Strip {
             for mut area in self.without_bars(area, &p, s) {
                 p = self.piece(&area);
                 self.cut_line(&mut area, &mut p, s);
-                for area in self.cut_lines_apart(area, &p, highest * s, s) {
+                let words = self.without_line_between(area, &p, s);
+                let parts = words.into_iter().flat_map(|a| self.cut_lines_apart(a, highest * s, s));
+                for area in parts.collect::<Vec<_>>() {
                     let p = self.piece(&area);
                     let covered = area.iter().filter(|&&i| hidden[i]).count() as f32 / area.len() as f32;
                     let (width, height) = (p.width() / s, p.height() / s);
@@ -298,9 +300,10 @@ impl Strip {
     }
 
     /// A `p` can touch a `k` in the text line below: cuts pieces that are too high at their thinnest row.
-    fn cut_lines_apart(&self, area: Vec<usize>, p: &Piece, highest: f32, s: f32) -> Vec<Vec<usize>> {
+    fn cut_lines_apart(&self, area: Vec<usize>, highest: f32, s: f32) -> Vec<Vec<usize>> {
         /// Ink in that row, in staff spacings.
         const THIN: f32 = 0.5;
+        let p = self.piece(&area);
         if !(highest..2.0 * highest).contains(&p.height()) {
             return vec![area];
         }
@@ -462,6 +465,71 @@ impl Strip {
         out
     }
 
+    /// Removes a short line on the baseline between two letters or in front of one: the last letter of a word and the first
+    /// one of the next can touch the line that shows how long the word is held.
+    fn without_line_between(&self, area: Vec<usize>, p: &Piece, s: f32) -> Vec<Vec<usize>> {
+        /// Largest height and smallest length, in staff spacings. The serifs of two letters that touch each other are
+        /// shorter.
+        const THIN: f32 = 0.3;
+        const LONG: f32 = 0.6;
+        /// Longer ones are something else, like slurs and staff lines.
+        const LONGEST: f32 = 4.0;
+        /// Smallest height of the letters
+        const HIGH: f32 = 0.7;
+        /// Smallest height and largest width of the stroke of an `L`
+        const CAPITAL: f32 = 1.2;
+        const STROKE: f32 = 0.5;
+        if p.width() < 1.2 * s || p.height() < HIGH * s {
+            return vec![area];
+        }
+        let mut rows = vec![(usize::MAX, 0); p.x1 - p.x0];
+        for &i in &area {
+            let (row, y) = (&mut rows[i % self.width - p.x0], i / self.width);
+            *row = (row.0.min(y), row.1.max(y + 1));
+        }
+        let level = |r: &(usize, usize)| r.1 > r.0 && (r.1 - r.0) as f32 <= THIN * s;
+        let runs: Vec<Range<usize>> = (0..rows.len())
+            .collect::<Vec<_>>()
+            .chunk_by(|a, b| level(&rows[*a]) == level(&rows[*b]))
+            .map(|r| r[0]..r[r.len() - 1] + 1)
+            .collect();
+        // Both letters stand on the line.
+        let stands = |r: &Range<usize>, line: &Range<usize>| {
+            let letter = &rows[r.clone()];
+            let top = letter.iter().map(|r| r.0).min().unwrap_or(0) as f32;
+            let bottom = letter.iter().map(|r| r.1).max().unwrap_or(0) as f32;
+            let end = rows[(line.start + line.end) / 2].1 as f32;
+            end - top > HIGH * s && (bottom - end).abs() < 0.2 * s
+        };
+        // A high stroke in front of it is an `L` with its foot.
+        let is_l = |r: &Range<usize>| {
+            let high = rows[r.clone()].iter().any(|r| (r.1 - r.0) as f32 > CAPITAL * s);
+            high && r.len() as f32 <= STROKE * s
+        };
+        let is_line =
+            |k: usize| level(&rows[runs[k].start]) && (LONG * s..LONGEST * s).contains(&(runs[k].len() as f32));
+        let cuts: Vec<&Range<usize>> = (0..runs.len() - 1)
+            .filter(|&k| {
+                is_line(k)
+                    && (k == 0 || stands(&runs[k - 1], &runs[k]) && !is_l(&runs[k - 1]))
+                    && stands(&runs[k + 1], &runs[k])
+            })
+            .map(|k| &runs[k])
+            .collect();
+        if cuts.is_empty() {
+            return vec![area];
+        }
+        let mut parts: Vec<Vec<usize>> = vec![Vec::new(); cuts.len() + 1];
+        for i in area {
+            let x = i % self.width - p.x0;
+            if !cuts.iter().any(|c| c.contains(&x)) {
+                parts[cuts.iter().filter(|c| c.end <= x).count()].push(i);
+            }
+        }
+        parts.retain(|p| !p.is_empty());
+        parts
+    }
+
     /// Removes a line at the end of a piece: the last letter of a word can touch the line that shows how long it is held.
     fn cut_line(&self, area: &mut Vec<usize>, p: &mut Piece, s: f32) {
         /// Largest height and smallest length, in staff spacings.
@@ -488,13 +556,20 @@ impl Strip {
         *p = self.piece(area);
     }
 
-    /// Where a hyphen begins that touches the letter before it, at the end of this piece
-    fn attached_hyphen(&self, p: &Piece, baseline: f32, x: f32) -> Option<usize> {
+    /// Where a hyphen begins that touches the letter before it, at the end of this piece, or a line that shows how long the
+    /// syllable is held. Tells also whether it is a hyphen.
+    fn attached_hyphen(&self, p: &Piece, baseline: f32, x: f32) -> Option<(usize, bool)> {
         /// Largest height, and between which lengths, in x-heights
         const THIN: f32 = 0.35;
-        const LENGTH: std::ops::Range<f32> = 0.35..0.9;
+        const LENGTH: Range<f32> = 0.35..0.9;
         /// Height of its middle above the baseline. The arm of an `r` is higher.
-        const MIDDLE: std::ops::Range<f32> = 0.3..0.8;
+        const MIDDLE: Range<f32> = 0.3..0.8;
+        /// The same for lines
+        const THIN_LINE: f32 = 0.22;
+        const MIN_LINE: f32 = 0.7;
+        const LOW: Range<f32> = -0.25..0.25;
+        /// Smallest width of what is left, which can be a period
+        const REST: f32 = 0.1;
         let row = |c: usize| {
             let own = |y: &usize| {
                 let i = y * self.width + c;
@@ -504,9 +579,19 @@ impl Strip {
             let (height, middle) = ((last + 1 - first) as f32, baseline - (first + last + 1) as f32 / 2.0);
             Some((height / x, middle / x))
         };
-        let flat = |c: &usize| row(*c).is_some_and(|(height, middle)| height <= THIN && MIDDLE.contains(&middle));
-        let length = (p.x0..p.x1).rev().take_while(flat).count();
-        (LENGTH.contains(&(length as f32 / x)) && length < p.width() as usize / 2 + 1).then(|| p.x1 - length)
+        let length = |most: f32, middles: Range<f32>| {
+            let flat = |c: &usize| row(*c).is_some_and(|(height, middle)| height <= most && middles.contains(&middle));
+            (p.x0..p.x1).rev().take_while(flat).count()
+        };
+        let hyphen = length(THIN, MIDDLE);
+        if LENGTH.contains(&(hyphen as f32 / x)) && hyphen < p.width() as usize / 2 + 1 {
+            return Some((p.x1 - hyphen, true));
+        }
+        let held = length(THIN_LINE, LOW);
+        let rest = p.width() - held as f32;
+        // The foot of an `L`
+        let foot = p.height() > 0.5 * x && rest < 0.5 * x;
+        (held as f32 > MIN_LINE * x && rest > REST * x && !foot).then(|| (p.x1 - held, false))
     }
 
     /// Some pieces of a text line, scaled so that the letters have the usual size.
@@ -2648,7 +2733,10 @@ fn chunks(
     };
     let hyphens: Vec<bool> = (0..pieces.len()).map(|i| flat(&pieces[i]) || stubby(i)).collect();
     // Lines at the baseline show how long the last syllable is held.
-    let extender = |p: &Piece| p.height() < 0.35 * x && p.width() > 1.2 * x;
+    let extender = |p: &Piece| {
+        let low = baseline - (p.y0 as f32) < 0.35 * x;
+        p.height() < 0.35 * x && p.width() > 1.2 * x || low && p.height() < 0.22 * x && p.width() > 0.6 * x
+    };
     let mut groups: Vec<(Vec<Piece>, bool)> = Vec::new();
     let mut end = f32::MIN;
     for (p, hyphen) in pieces.into_iter().zip(hyphens) {
@@ -2749,7 +2837,7 @@ fn chunks(
                 let pieces: Vec<u32> = g.iter().map(|p| p.id).collect();
                 let last = g.iter().max_by_key(|p| p.x1);
                 let attached = last.and_then(|p| strip.attached_hyphen(p, baseline, x));
-                let (x1, hyphen) = attached.map_or((x1, hyphen), |end| (end as f32, true));
+                let (x1, hyphen) = attached.map_or((x1, hyphen), |(end, own)| (end as f32, own));
                 let mut line = strip.line(&pieces, x0 - 0.25 * x, x1 + 0.25 * x, baseline, x);
                 if attached.is_some() {
                     let end = ((x1 - x0) / x + 0.25) * X_HEIGHT;
@@ -3231,11 +3319,14 @@ mod tests {
             };
             strip.attached_hyphen(&piece, baseline as f32, 20.0)
         };
-        assert_eq!(start(10, 4, 10), Some(20));
-        // The end of a letter, a line below the word, and something thick
+        assert_eq!(start(10, 4, 10), Some((20, true)));
+        // The end of a letter, and something thick
         assert_eq!(start(4, 4, 10), None);
-        assert_eq!(start(10, 4, 2), None);
         assert_eq!(start(10, 12, 10), None);
+        // A line below the word shows how long it is held, but the foot of a letter does not.
+        assert_eq!(start(24, 4, 2), Some((20, false)));
+        assert_eq!(start(10, 4, 2), None);
+        assert_eq!(start(24, 8, 4), None);
     }
 
     #[test]
@@ -3347,6 +3438,37 @@ mod tests {
         let mut stem = drawn(&[(200..203, 0..58), tail, line]);
         stem.uncover(&[50.0], 20.0);
         assert_eq!(stem.pieces.len(), 1);
+    }
+
+    #[test]
+    fn a_line_can_touch_the_words_on_both_sides() {
+        let ends = |s: Strip| s.pieces.iter().map(|p| (p.x0, p.x1)).collect::<Vec<_>>();
+        let words = |gap: usize, line: Range<usize>| {
+            let (left, right) = ((200..220, 30..50), (220 + gap..240 + gap, 30..50));
+            ends(drawn(&[left, right, (210..230 + gap, line)]))
+        };
+        assert_eq!(words(14, 47..50), [(200, 220), (234, 254)]);
+        // Serifs, the arch of an m, and something thick
+        assert_eq!(words(6, 47..50), [(200, 246)]);
+        assert_eq!(words(10, 47..50), [(200, 250)]);
+        assert_eq!(words(14, 30..33), [(200, 254)]);
+        assert_eq!(words(14, 40..50), [(200, 254)]);
+        // An L that touches the next letter
+        assert_eq!(
+            ends(drawn(&[(200..206, 20..50), (206..222, 47..50), (222..240, 30..50)])),
+            [(200, 240)]
+        );
+        // Only the next word
+        assert_eq!(ends(drawn(&[(180..200, 47..50), (200..220, 30..50)])), [(200, 220)]);
+        assert_eq!(ends(drawn(&[(190..200, 47..50), (200..220, 30..50)])), [(190, 220)]);
+        // Behind a word, but not touching it
+        let word = drawn(&[(200..220, 30..50), (225..240, 47..50)]);
+        let found = chunks(&word, (50.0, None), 20.0, 0.34, &[], 20.0);
+        let ends = |all: &[Chunk]| all.iter().map(|c| (c.x0, c.x1)).collect::<Vec<_>>();
+        assert_eq!(ends(&found), [(200.0, 220.0)]);
+        // The wide foot of an L
+        let l = drawn(&[(200..204, 20..50), (204..220, 47..50)]);
+        assert_eq!(ends(&chunks(&l, (50.0, None), 20.0, 0.34, &[], 20.0)), [(200.0, 220.0)]);
     }
 
     #[test]
