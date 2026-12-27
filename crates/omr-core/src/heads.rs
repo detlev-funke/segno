@@ -3121,6 +3121,25 @@ impl<'a> StaffFinder<'a> {
                     && chords[i].1.iter().any(|a| chords[k].1.iter().any(|b| shared(a, b)))
             });
             let Some(k) = other else { continue };
+            let twice = |a: usize, b: usize| {
+                let (own, all): (&[NoteHead], &[NoteHead]) = (&chords[a].1, &chords[b].1);
+                own.iter().all(|h| all.iter().any(|o| shared(h, o)))
+            };
+            let pencil = [(k, i), (i, k)].into_iter();
+            let mut pencil = pencil.filter(|&(a, b)| twice(a, b));
+            if let Some((line, _)) = pencil.find(|&(a, _)| self.is_pencil_line(&chords[a])) {
+                chords[line].1.clear();
+                continue;
+            }
+            if self.is_flag_below_mark(&chords[i]) {
+                for h in std::mem::take(&mut chords[i].1) {
+                    if !chords[k].1.iter().any(|b| shared(&h, b)) {
+                        let (stem, tip) = (chords[k].1[0].stem, chords[k].1[0].tip);
+                        chords[k].1.push(NoteHead { stem, tip, ..h });
+                    }
+                }
+                continue;
+            }
             let mut all = chords[i].1.clone();
             all.extend(
                 chords[k]
@@ -3201,6 +3220,46 @@ impl<'a> StaffFinder<'a> {
             let lower = if both { cut - 1 } else { cut };
             chords[k].1 = own(&all[lower..], StemDirection::Down, (down.x, down.bottom));
         }
+    }
+
+    /// The flag of the stem at the other side below the heads, and a mark or slur above them, look like a stem that goes up.
+    fn is_flag_below_mark(&self, (stem, heads): &Chord) -> bool {
+        const MAX_LENGTH: f32 = 2.2;
+        const MIN_GAPS: f32 = 0.2;
+        const MIN_FLAG: f32 = 2.0;
+        let s = self.s;
+        let first = heads.iter().map(|h| h.y).fold(f32::MAX, f32::min);
+        let last = heads.iter().map(|h| h.y).fold(f32::MIN, f32::max);
+        if first - stem.top > MAX_LENGTH * s || stem.bottom - last < MIN_FLAG * s {
+            return false;
+        }
+        self.gaps(stem.x, stem.top, first - 0.6 * s) > MIN_GAPS
+    }
+
+    /// A short pale line through a head, drawn with a pencil, is no stem of a second voice.
+    fn is_pencil_line(&self, (stem, heads): &Chord) -> bool {
+        const MAX_LENGTH: f32 = 2.2;
+        const MIN_GAPS: f32 = 0.8;
+        let s = self.s;
+        let up = heads.first().is_some_and(|h| h.stem == Some(StemDirection::Up));
+        let ys = heads.iter().map(|h| h.y);
+        let (from, to) = if up {
+            (stem.top, ys.fold(f32::MAX, f32::min) - 0.6 * s)
+        } else {
+            (ys.fold(f32::MIN, f32::max) + 0.6 * s, stem.bottom)
+        };
+        to - from <= (MAX_LENGTH - 0.6) * s && self.gaps(stem.x, from, to) > MIN_GAPS
+    }
+
+    /// Share of the rows without dark ink near a column.
+    fn gaps(&self, x: f32, from: f32, to: f32) -> f32 {
+        const MIN_INK: f32 = 0.35;
+        let cover = &self.staff.cover;
+        let rows = from.max(0.0) as usize..(to.max(0.0) as usize).min(cover.height());
+        let rows: Vec<usize> = rows.filter(|&y| cover.known(y)).collect();
+        let near = (x as usize).saturating_sub(3)..(x as usize + 4).min(cover.width());
+        let gaps = rows.iter().filter(|&&y| near.clone().all(|x| cover.at(x, y) < MIN_INK));
+        gaps.count() as f32 / rows.len().max(1) as f32
     }
 
     /// The stem of a chord can be broken between its heads.
@@ -8260,6 +8319,78 @@ mod tests {
         page.blot(700.0, page.y(0));
         let steps: Vec<i32> = small_notes_of(&page).iter().map(|n| n.0).collect();
         assert_eq!(steps, [6, 4]);
+    }
+
+    #[test]
+    fn flag_and_slur_at_a_chord_are_no_stem() {
+        let mut page = Drawing::staff();
+        let side = 0.55 * SPACING;
+        // A slur begins above the heads, and an accent touches the stroke. The second stroke has no gap.
+        for (x, parts) in [(300.0, vec![(8.4, 7.4), (6.3, 5.8)]), (700.0, vec![(8.4, 5.0)])] {
+            for (from, to) in parts {
+                page.line(
+                    (x + side, page.y(6) - (from - 6.0) * 0.5 * SPACING),
+                    (x + side, page.y(6) - (to - 6.0) * 0.5 * SPACING),
+                    2.0,
+                );
+            }
+        }
+        let (views, known) = (page.views(), Known::default());
+        let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+        let y = |step: i32| views[0].step_y(step);
+        let is_flag = |x: f32, bottom: i32| {
+            let x = views[0].geometry.from_page(x, page.y(5)).0;
+            let note = |step: i32| {
+                let hit = Hit {
+                    step,
+                    x,
+                    y: y(step),
+                    score: 0.95,
+                };
+                finder.note(&hit, &finder.normal, Some(StemDirection::Up))
+            };
+            let stem = Stem {
+                x: x + 0.55 * finder.s,
+                top: y(8) - 0.2 * finder.s,
+                bottom: y(bottom),
+            };
+            finder.is_flag_below_mark(&(stem, vec![note(5), note(3)]))
+        };
+        assert!(is_flag(300.0, -4));
+        assert!(!is_flag(700.0, -4));
+        // A pale stem that ends at the heads
+        assert!(!is_flag(300.0, 3));
+    }
+
+    #[test]
+    fn pencil_line_through_a_head_is_no_stem() {
+        let mut page = Drawing::staff();
+        let side = 0.55 * SPACING;
+        let y = |step: i32| page.y(-6) + (-6 - step) as f32 * 0.5 * SPACING;
+        let (from, to) = (y(-6), y(-10));
+        page.pale(190, |p| p.line((300.0 - side, from), (300.0 - side, to), 2.0));
+        page.line((700.0 - side, from), (700.0 - side, to), 2.0);
+        let (views, known) = (page.views(), Known::default());
+        let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+        let is_pencil = |x: f32, length: f32| {
+            let x = views[0].geometry.from_page(x, page.y(-6)).0;
+            let hit = Hit {
+                step: -6,
+                x,
+                y: views[0].step_y(-6),
+                score: 0.95,
+            };
+            let stem = Stem {
+                x: x - 0.55 * finder.s,
+                top: hit.y,
+                bottom: hit.y + length * finder.s,
+            };
+            finder.is_pencil_line(&(stem, vec![finder.note(&hit, &finder.normal, Some(StemDirection::Down))]))
+        };
+        assert!(is_pencil(300.0, 1.9));
+        assert!(!is_pencil(700.0, 1.9));
+        // All stems are pale in some photos.
+        assert!(!is_pencil(300.0, 3.5));
     }
 
     #[test]
