@@ -619,6 +619,39 @@ fn without_halves_of_next_stem(chords: &mut [Chord], s: f32) {
     }
 }
 
+/// Close together under a beam, the head of the next stem touches this one and looks like a second at its other side.
+fn without_heads_of_next_stem(chords: &mut [Chord], s: f32) {
+    const SAME_HEIGHT: f32 = 0.8;
+    const SAME_PLACE: f32 = 0.5;
+    // Heads are to the left of a stem that goes up.
+    let usual = |stem: &Stem, h: &NoteHead| (h.view.0 < stem.x) == (h.stem == Some(StemDirection::Up));
+    let heads = chords
+        .iter()
+        .flat_map(|(stem, heads)| heads.iter().map(move |h| (*stem, h)));
+    let own: Vec<(Stem, NoteHead)> = heads
+        .filter(|(m, h)| usual(m, h))
+        .map(|(m, h)| (m, h.clone()))
+        .collect();
+    for (stem, heads) in chords.iter_mut() {
+        let next = |h: &NoteHead| {
+            let end = |m: &Stem| {
+                if h.stem == Some(StemDirection::Up) {
+                    m.top
+                } else {
+                    m.bottom
+                }
+            };
+            own.iter().any(|(m, o)| {
+                let same = (o.stem, o.step) == (h.stem, h.step) && (o.view.0 - h.view.0).abs() < SAME_PLACE * s;
+                same && m.x != stem.x && (end(m) - end(stem)).abs() < SAME_HEIGHT * s
+            })
+        };
+        if heads.iter().any(|h| usual(stem, h)) {
+            heads.retain(|h| usual(stem, h) || !next(h));
+        }
+    }
+}
+
 /// The flag of a lower voice that ends at its head closes the space below it, so that a head on that stem seems to be one step
 /// off. But two voices never have heads of neighboring steps right above each other, so it is the clear one of the upper voice.
 fn share_head_above_flag(chords: &mut [Chord], s: f32) {
@@ -1019,6 +1052,7 @@ impl<'a> StaffFinder<'a> {
         if !known.old && !self.coarse {
             beside_signs = self.without_signs_as_seconds(&mut chords, &strokes);
             without_edges_of_halves(&mut chords, self.s);
+            without_heads_of_next_stem(&mut chords, self.s);
         }
         self.thirds_not_seconds(&mut chords);
         self.divide_voices(&mut chords);
@@ -7851,6 +7885,40 @@ mod tests {
             notes(&page, 650.0..750.0),
             [(1, 4, up), (-1, 4, up), (-3, 4, up), (2, 4, up)]
         );
+    }
+
+    /// Triplets in a narrow measure
+    #[test]
+    fn head_at_the_stem_before_it_is_no_second() {
+        let page = Drawing::staff();
+        let (views, known) = (page.views(), Known::default());
+        let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+        let s = finder.s;
+        let steps = |dx: f32, top: f32| {
+            let note = |x: f32, step: i32| {
+                let hit = Hit {
+                    step,
+                    x,
+                    y: views[0].step_y(step),
+                    score: 0.8,
+                };
+                finder.note(&hit, &finder.normal, Some(StemDirection::Up))
+            };
+            let stem = |x: f32, top: f32| Stem { x, top, bottom: 100.0 };
+            let x = 300.0;
+            let next = x + dx * s;
+            let mut chords: Vec<Chord> = vec![
+                (stem(x, 40.0), vec![note(x - 0.55 * s, 4), note(x + 0.6 * s, 5)]),
+                (stem(next, 40.0 + top * s), vec![note(next - 0.55 * s, 5)]),
+            ];
+            without_heads_of_next_stem(&mut chords, s);
+            chords[0].1.iter().map(|h| h.step).collect::<Vec<_>>()
+        };
+        assert_eq!(steps(1.5, 0.1), [4]);
+        // A chord with a second, and a note behind it
+        assert_eq!(steps(2.2, 0.1), [4, 5]);
+        // The end of another voice's stem
+        assert_eq!(steps(1.5, 1.5), [4, 5]);
     }
 
     #[test]
