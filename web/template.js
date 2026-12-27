@@ -44,7 +44,7 @@ main.drag{outline:4px dashed var(--hot);outline-offset:-10px}
 #engraved[data-tool]:not([data-tool=""]),#engraved[data-tool]:not([data-tool=""]) *{cursor:crosshair}
 #engraved .slur,#engraved .tie,#engraved .syl{cursor:pointer}
 #engraved .syl{pointer-events:bounding-box}
-#engraved .artic,#engraved .fermata,#engraved .arpeg,#engraved .trill,#engraved .fing,#engraved .dynam,#engraved .breath,#engraved .hairpin,#engraved .octave,#engraved .harm,#engraved .dir,#engraved .tempo,#engraved .reh,#engraved .repeatMark,#engraved .voltaBracket,#engraved .barLine,#engraved .clef,#engraved .keySig,#engraved .meterSig{cursor:pointer;pointer-events:bounding-box}
+#engraved .artic,#engraved .fermata,#engraved .arpeg,#engraved .trill,#engraved .fing,#engraved .dynam,#engraved .breath,#engraved .pedal,#engraved .hairpin,#engraved .octave,#engraved .harm,#engraved .dir,#engraved .tempo,#engraved .reh,#engraved .repeatMark,#engraved .voltaBracket,#engraved .barLine,#engraved .clef,#engraved .keySig,#engraved .meterSig{cursor:pointer;pointer-events:bounding-box}
 #engraved .on{touch-action:none;cursor:move}
 .sure #overlay [style*="--sure"]{stroke:var(--sure)}
 .sure #layer-notes>*,.sure #layer-rests>*,.sure #layer-signatures>*,.sure #layer-changes>*,.sure #layer-accidentals>*,.sure #layer-dynamics>*,.sure #layer-directions>*,.sure #layer-articulations>*,.sure #layer-fingerings>*,.sure #layer-lyrics>*,.sure #layer-texts>*,.sure #layer-chords>*,.sure #layer-jumps>*,.sure #layer-keychanges>*,.sure #layer-endings text{fill:var(--sure)}

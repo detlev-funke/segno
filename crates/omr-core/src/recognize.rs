@@ -35,6 +35,7 @@ use crate::margin::Margins;
 use crate::musicxml::{sounds, usual_meter};
 use crate::octaves::{OctaveLine, detect_octaves};
 use crate::ornaments::{detect_tremolos, detect_trills};
+use crate::pedals::is_pedal;
 use crate::prose::{TextLine, known, read_prose};
 use crate::repeats::Repeats;
 use crate::rests::{
@@ -459,6 +460,7 @@ impl Recognizer {
         corrections::rests(&mut rests, &by_hand.rests, views, &barlines);
         let breaths = detect_breaths(views, &rests, &signs, old);
         dynamics.extend(breaths.into_iter().filter(|b| !on_chord(b.x, b.y)));
+        dynamics.extend(repeats.pedals.iter().cloned());
         corrections::dynamics(&mut dynamics, &by_hand.dynamics, views);
 
         let mut known = Known {
@@ -799,7 +801,11 @@ impl Recognizer {
         let times = page.heads.iter().map(|h| (h.staff, h.x));
         let times: Vec<(usize, f32)> = times.chain(page.rests.iter().map(|r| (r.staff, r.x))).collect();
         let at = |staff: usize, place: (f32, f32)| staff_of_mark(staff, place, &page.staves, &page.systems, &times);
-        for d in page.dynamics.iter_mut().filter(|d| d.mark != BREATH) {
+        for d in page
+            .dynamics
+            .iter_mut()
+            .filter(|d| d.mark != BREATH && !is_pedal(&d.mark))
+        {
             d.staff = at(d.staff, (d.x, d.y));
         }
         for d in &mut page.directions {

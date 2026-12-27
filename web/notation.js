@@ -11,6 +11,9 @@ const SIGNS = { segno: 2.05, coda: 2.6 };
 /** The mark of a place to breathe. It is kept with the dynamics. */
 export const BREATH = ',';
 
+/** Marks for the pedal with their shape and its size in staff spacings. They are kept with the dynamics as well. */
+export const PEDALS = { 'Ped.': ['pedal', 2.05, 2.78], '*': ['release', 1.67, 1.72] };
+
 /** Outline of a breath mark that fills its box. */
 function comma({ x, y, w, h }) {
   const at = (dx, dy) => `${(x + dx * w).toFixed(1)} ${(y + dy * h).toFixed(1)}`;
@@ -271,7 +274,12 @@ export function notation(page, { inPlace = false, tint } = {}) {
   for (const d of page.dynamics) {
     own = d;
     if (d.mark === BREATH) put('dynamics', `<path d="${comma(d)}"><title>Breath mark</title></path>`);
-    else if (inPlace) {
+    else if (PEDALS[d.mark]) {
+      // The shape fills the box as far as its form allows.
+      const [name, high, wide] = PEDALS[d.mark];
+      const size = Math.min((2 * d.h) / high, (2 * d.w) / wide);
+      glyph('dynamics', name, d.x - (size * wide) / 2, d.y + (size * high) / 2, size, name === 'pedal' ? 'Pedal' : 'Pedal up');
+    } else if (inPlace) {
       // The box of a sign without an f has no part above the small letters.
       const [size, down] = d.mark.includes('f') ? [2.15, 0.45] : [2.9, 0.38];
       text('dynamics', d.x, d.y + down * d.h, size * d.h, d.mark, `text-anchor="middle" font-style="italic" font-weight="700" textLength="${(2 * d.w).toFixed(1)}" lengthAdjust="spacingAndGlyphs"`);

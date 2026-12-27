@@ -6,7 +6,7 @@ use omr_core::corrections::{
 };
 use omr_core::{
     AccidentalKind, ArticulationKind, BREATH, BarlineKind, ClefKind, CurveKind, Grace, HairpinKind, JumpKind,
-    MeterSymbol, StemDirection, TextKind,
+    MeterSymbol, PEDAL, RELEASE, StemDirection, TextKind,
 };
 use serde::Deserialize;
 
@@ -390,7 +390,9 @@ pub fn corrections(edits: Vec<Edit>) -> Corrections {
                 triplet: r.triplet,
             })),
             Edit::Dynamics { at, new } => {
-                let new = new.filter(|m| m.mark == BREATH || MARKS.contains(&m.mark.as_str()));
+                let new = new.filter(|m| {
+                    [BREATH, PEDAL, RELEASE].contains(&m.mark.as_str()) || MARKS.contains(&m.mark.as_str())
+                });
                 out.dynamics.push(change(at, new, |m| DynamicAt {
                     on: m.on,
                     y: m.y,

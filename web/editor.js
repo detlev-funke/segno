@@ -14,7 +14,7 @@ const TOOLS = [
   ['accidentals', 'Accidental'],
   ['curves', 'Tie or slur'],
   ['barlines', 'Barline'],
-  ['dynamics', 'Dynamics, breath'],
+  ['dynamics', 'Dynamics, breath, pedal'],
   ['directions', 'Tempo, expression'],
   ['articulations', 'Articulation'],
   ['fingerings', 'Finger'],

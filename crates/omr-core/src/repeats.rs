@@ -3,9 +3,11 @@
 use crate::barlines::Barline;
 use crate::chords::ChordSymbol;
 use crate::da_capo::detect_da_capo;
+use crate::dynamics::Dynamic;
 use crate::endings::{Ending, choose_brackets, find_brackets};
 use crate::jumps::{Jump, JumpKind, Until, detect_jumps};
-use crate::margin::Margins;
+use crate::margin::{Margin, Margins};
+use crate::pedals::detect_pedals;
 use crate::recognize::Page;
 use crate::rhythm::WHOLE;
 use crate::signatures::Clef;
@@ -17,6 +19,8 @@ use image::GrayImage;
 pub(crate) struct Repeats {
     pub endings: Vec<Ending>,
     pub jumps: Vec<Jump>,
+    /// Marks for the pedal
+    pub pedals: Vec<Dynamic>,
 }
 
 impl Repeats {
@@ -33,6 +37,7 @@ impl Repeats {
             let found = Self {
                 endings: Vec::new(),
                 jumps: detect_da_capo(level, views, systems),
+                pedals: Vec::new(),
             };
             return (found, None);
         }
@@ -40,6 +45,7 @@ impl Repeats {
         let found = Self {
             endings: find_brackets(&paper.above, views, clefs),
             jumps: detect_jumps(&paper.above, &paper.below, views, systems),
+            pedals: detect_pedals(&with_staff(&paper), views),
         };
         (found, Some(paper))
     }
@@ -81,13 +87,25 @@ impl Repeats {
             on: None,
             added: false,
         };
+        let pedals = self.pedals.iter();
+        let pedals = pedals.map(|d| (d.staff, [d.x, d.y, d.half_width, d.half_height]));
         let jumps = self
             .jumps
             .iter()
             .map(|j| (j.staff, [j.x, j.y, j.half_width, j.half_height]));
         let labels = self.endings.iter().map(|e| (e.staff, e.label));
-        jumps.chain(labels).map(|(staff, place)| text(staff, place)).collect()
+        jumps
+            .chain(labels)
+            .chain(pedals)
+            .map(|(staff, place)| text(staff, place))
+            .collect()
     }
+}
+
+/// The paper beside the staves with the staff above it. There is none above the first one.
+fn with_staff(paper: &Margins) -> Vec<(&Margin, usize)> {
+    let above = paper.above.iter().map(|m| (m, m.staff.saturating_sub(1)));
+    above.chain(paper.below.iter().map(|m| (m, m.staff))).collect()
 }
 
 /// An ending in MusicXML begins or stops at this measure.

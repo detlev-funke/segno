@@ -13,6 +13,7 @@ use crate::hairpins::{Hairpin, HairpinKind};
 use crate::heads::{NoteHead, StemDirection};
 use crate::lyrics::{Syllabic, Syllable};
 use crate::octaves::{AFTER, BEFORE, OctaveLine};
+use crate::pedals::{PEDAL, RELEASE};
 use crate::recognize::Page;
 use crate::repeats::{self, Bracket};
 use crate::rhythm::{Event, WHOLE, events, voices};
@@ -935,7 +936,17 @@ impl<'a> Writer<'a> {
             own(x, d.staff).then(|| mark(x, d.y, xml()))
         });
         let marks = page.dynamics.iter().filter(|d| d.mark != BREATH && own(d.x, d.staff));
-        let dynamics = marks.map(|d| mark(d.x, d.y, format!("<dynamics><{}/></dynamics>", d.mark)));
+        let dynamics = marks.map(|d| match d.mark.as_str() {
+            PEDAL => mark(d.x, d.y, "<pedal type=\"start\" line=\"no\" sign=\"yes\"/>".into()),
+            // It stands between the notes.
+            RELEASE => (
+                None,
+                d.x,
+                "<pedal type=\"stop\" line=\"no\" sign=\"yes\"/>".into(),
+                false,
+            ),
+            other => mark(d.x, d.y, format!("<dynamics><{other}/></dynamics>")),
+        });
         words.chain(dynamics).collect()
     }
 

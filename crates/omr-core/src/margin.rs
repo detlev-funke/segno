@@ -188,6 +188,30 @@ impl Margin {
         out
     }
 
+    /// Mean ink in a box
+    pub fn mean(&self, b: &Blob) -> f32 {
+        let row = |y: usize| -> f32 { self.ink[y * self.width..][b.x0..b.x1].iter().sum() };
+        (b.y0..b.y1).map(row).sum::<f32>() / (b.width() * b.height())
+    }
+
+    /// The same paper, `k` times smaller.
+    pub fn reduced(&self, k: usize) -> Margin {
+        let (width, height) = (self.width / k, self.height / k);
+        let mean = |i: usize| {
+            let rows = (i / width * k..).take(k);
+            let row = |y: usize| -> f32 { self.ink[y * self.width + i % width * k..][..k].iter().sum() };
+            rows.map(row).sum::<f32>() / (k * k) as f32
+        };
+        Margin {
+            top: self.top / k as f32,
+            width,
+            height,
+            ink: (0..width * height).map(mean).collect(),
+            spacing: self.spacing / k as f32,
+            ..*self
+        }
+    }
+
     /// What is in the box, stretched to the size of a [`Picture`].
     pub fn picture(&self, b: &Blob) -> Picture {
         Picture::new(b.width(), b.height(), |x, y| {

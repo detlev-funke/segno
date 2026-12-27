@@ -21,6 +21,7 @@ use crate::jumps::{Jump, JumpKind};
 use crate::key_changes::KeyChange;
 use crate::lyrics::{Syllabic, Syllable};
 use crate::octaves::OctaveLine;
+use crate::pedals::{PEDAL, RELEASE};
 use crate::prose::{TextKind, TextLine, creators};
 use crate::rests::Rest;
 use crate::signatures::{Clef, ClefKind, Meter, MeterSymbol};
@@ -648,6 +649,8 @@ pub(crate) fn dynamics(marks: &mut Vec<Dynamic>, changes: &[Change<DynamicAt>], 
         let kept = old.filter(|o| o.mark == new.mark);
         let usual = match new.mark.as_str() {
             BREATH => (0.35 * s, 0.65 * s),
+            PEDAL => (1.6 * s, 1.0 * s),
+            RELEASE => (0.85 * s, 0.85 * s),
             mark => (0.8 * mark.len() as f32 * s, s),
         };
         let size = kept.map_or(usual, |o| (o.half_width, o.half_height));

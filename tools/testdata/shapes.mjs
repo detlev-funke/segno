@@ -33,6 +33,8 @@ const SHAPES = {
   cut: ['E08B', layer('<rest dur="4"/>', 'clef.shape="G" clef.line="2" meter.sym="cut"')],
   segno: ['E047', layer('<rest dur="4"/>', undefined, '<repeatMark staff="1" tstamp="1" func="segno"/>')],
   coda: ['E048', layer('<rest dur="4"/>', undefined, '<repeatMark staff="1" tstamp="1" func="coda"/>')],
+  pedal: ['E650', layer('<rest dur="4"/>', undefined, '<pedal staff="1" tstamp="1" dir="down" form="pedstar"/>')],
+  release: ['E655', layer('<rest dur="4"/>', undefined, '<pedal staff="1" tstamp="1" dir="up" form="pedstar"/>')],
 };
 const out = Object.entries(SHAPES).map(([name, [code, mei]]) => {
   if (!tk.loadData(mei)) throw new Error(`Verovio could not load ${name}`);
