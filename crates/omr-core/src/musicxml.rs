@@ -18,6 +18,7 @@ use crate::recognize::Page;
 use crate::repeats::{self, Bracket};
 use crate::rhythm::{Event, WHOLE, events, voices};
 use crate::signatures::{Clef, ClefKind, Meter, MeterChange, MeterSymbol, key_letters};
+use crate::staff::Staff;
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::ops::Range;
@@ -378,7 +379,7 @@ impl<'a> Writer<'a> {
         let system = page.systems.iter().find(|y| y.staves.contains(&staff));
         for i in system.into_iter().flat_map(|y| y.staves.clone()) {
             let own = self.events(i, measure);
-            let placed = self.placed(i, &own).into_iter().flatten();
+            let placed = placed(&own, self.length, &page.staves[i]).into_iter().flatten();
             events.extend(placed.filter(|p| !own[p.1].full_rest).map(|(t, e, _)| (own[e].x, t)));
         }
         events.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -562,50 +563,12 @@ impl<'a> Writer<'a> {
             .clone()
             .flat_map(|s| {
                 let events = self.events(s, measure);
-                self.placed(s, &events)
+                placed(&events, self.length, &self.page.staves[s])
             })
             .flatten()
             .map(|(onset, _, duration)| onset + duration)
             .max()
             .unwrap_or(self.length)
-    }
-
-    /// Voices of a measure, each with onset, index and duration of its events.
-    fn placed(&self, staff: usize, events: &[Event]) -> Vec<Vec<(u32, usize, u32)>> {
-        if let [only] = events
-            && only.full_rest
-        {
-            return vec![vec![(0, 0, self.length)]];
-        }
-        let s = &self.page.staves[staff];
-        let mut out: Vec<Vec<(u32, usize, u32)>> = Vec::new();
-        for voice in voices(events, self.length, s) {
-            let complete = voice.iter().map(|&e| events[e].duration).sum::<u32>() >= self.length;
-            let mut t = 0;
-            let mut placed = Vec::new();
-            for e in voice {
-                // A voice with gaps follows the notes of the other one at the same place.
-                let beside = |o: &&(u32, usize, u32)| (events[o.1].x - events[e].x).abs() < s.spacing_at(events[e].x);
-                if !complete
-                    && !events[e].grace
-                    && let Some(o) = out.iter().flatten().find(beside)
-                {
-                    t = t.max(o.0);
-                }
-                placed.push((t, e, events[e].duration));
-                t += events[e].duration;
-            }
-            // Grace notes are written right before their main note.
-            for i in (1..placed.len())
-                .rev()
-                .filter(|&i| events[placed[i - 1].1].grace)
-                .collect::<Vec<_>>()
-            {
-                placed[i - 1].0 = placed[i].0;
-            }
-            out.push(placed);
-        }
-        out
     }
 
     /// The meter of the measures if it is not printed: 3/4 and 6/8 are as long, and only the notes tell which one it is.
@@ -628,7 +591,7 @@ impl<'a> Writer<'a> {
             for measure in self.measures(&system.staves) {
                 for staff in system.staves.clone() {
                     let events = self.events(staff, measure.index);
-                    for voice in self.placed(staff, &events) {
+                    for voice in placed(&events, self.length, &self.page.staves[staff]) {
                         for part in 0..self.length / SIX {
                             // Does a note begin at one of these eighths?
                             let at = |n: u32| voice.iter().any(|v| v.0 == part * SIX + n * SIX / 6);
@@ -753,7 +716,10 @@ impl<'a> Writer<'a> {
                 chords.push((self.time_of(staff, measure, *x).0, (xml, "direction")));
             }
             chords.sort_by_key(|c| c.0);
-            for (v, voice) in self.placed(staff, &events).into_iter().enumerate() {
+            for (v, voice) in placed(&events, self.length, &self.page.staves[staff])
+                .into_iter()
+                .enumerate()
+            {
                 let (mut beamed, mut small_beamed) = (false, false);
                 self.shift(&mut cursor, 0);
                 // Beams join notes shorter than a quarter.
@@ -1132,6 +1098,50 @@ impl<'a> Writer<'a> {
     }
 }
 
+/// Voices of a measure of usual length, each with onset, index and duration of its events.
+fn placed(events: &[Event], length: u32, s: &Staff) -> Vec<Vec<(u32, usize, u32)>> {
+    if let [only] = events
+        && only.full_rest
+    {
+        return vec![vec![(0, 0, length)]];
+    }
+    let mut out: Vec<Vec<(u32, usize, u32)>> = Vec::new();
+    for voice in voices(events, length, s) {
+        let complete = voice.iter().map(|&e| events[e].duration).sum::<u32>() >= length;
+        let mut t = 0;
+        let mut placed = Vec::new();
+        // A whole rest alone in its voice lasts the whole measure, whatever its length is.
+        if let [only] = voice[..]
+            && events[only].full_rest
+        {
+            out.push(vec![(0, only, length)]);
+            continue;
+        }
+        for e in voice {
+            // A voice with gaps follows the notes of the other one at the same place.
+            let beside = |o: &&(u32, usize, u32)| (events[o.1].x - events[e].x).abs() < s.spacing_at(events[e].x);
+            if !complete
+                && !events[e].grace
+                && let Some(o) = out.iter().flatten().find(beside)
+            {
+                t = t.max(o.0);
+            }
+            placed.push((t, e, events[e].duration));
+            t += events[e].duration;
+        }
+        // Grace notes are written right before their main note.
+        for i in (1..placed.len())
+            .rev()
+            .filter(|&i| events[placed[i - 1].1].grace)
+            .collect::<Vec<_>>()
+        {
+            placed[i - 1].0 = placed[i].0;
+        }
+        out.push(placed);
+    }
+    out
+}
+
 /// The fingers for a note
 fn fingerings(all: &[Fingering], head: usize) -> String {
     let one = |f: &Fingering| {
@@ -1416,6 +1426,9 @@ fn pitches(page: &Page, events: &[Event], key: i32) -> HashMap<usize, (i32, i32)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drawing::{Drawing, SPACING};
+    use crate::heads::{Known, detect_heads};
+    use crate::rests::Rest;
 
     #[test]
     fn hairpin_along_a_slur() {
@@ -1527,5 +1540,42 @@ mod tests {
             [meter(16), meter(12), meter(8), meter(6), meter(18)],
             [(4, 4), (3, 4), (2, 4), (3, 8), (9, 8)]
         );
+    }
+
+    #[test]
+    fn whole_rest_below_another_voice_lasts_the_measure() {
+        let mut page = Drawing::staff();
+        for x in [300.0, 500.0, 700.0] {
+            page.head(x, 3, 1.0);
+            page.stem(x, 3, 1.0, page.y(10));
+        }
+        let views = page.views();
+        let heads = detect_heads(&views, &Known::default());
+        let (x, y) = (500.0, page.y(-5));
+        let rest = Rest {
+            staff: 0,
+            measure: 0,
+            step: -5,
+            value: 1,
+            dots: 0,
+            triplet: false,
+            x,
+            y,
+            half_width: 0.6 * SPACING,
+            half_height: 0.25 * SPACING,
+            view: views[0].geometry.from_page(x, y),
+            view_half_width: 0.6 * SPACING,
+            score: 0.9,
+            doubtful: false,
+            cue: false,
+            manual: false,
+        };
+        let staff = &views[0].staff;
+        let voices = placed(&events(staff, 0, 0, &heads, &[rest]), 3 * WHOLE / 4, staff);
+        let ends: Vec<u32> = voices
+            .iter()
+            .map(|v| v.iter().map(|e| e.0 + e.2).max().unwrap())
+            .collect();
+        assert_eq!((heads.len(), ends), (3, vec![3 * WHOLE / 4; 2]));
     }
 }
