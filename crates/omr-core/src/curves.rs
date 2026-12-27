@@ -986,6 +986,26 @@ fn at_grace(a: &Stroke, taken: &Taken, s: f32) -> bool {
     a.arch() > 0.0 && taken.graces.iter().any(below)
 }
 
+/// Is this short stroke the lower end of a digit that stands free?
+fn is_foot(view: &CleanStaff, stroke: &Stroke) -> bool {
+    const LONGEST: f32 = 1.0;
+    let s = view.spacing;
+    let (from, to) = (stroke.first().0, stroke.last().0);
+    let foot = stroke.points.iter().map(|p| p.1).fold(f32::MAX, f32::min);
+    let dark = |columns: Range<f32>, above: f32| {
+        let y = (foot - above * s).max(0.0) as usize;
+        let columns = columns.start.max(0.0) as usize..(columns.end.max(0.0) as usize).min(view.cover.width());
+        view.cover.known(y) && columns.into_iter().any(|x| view.cover.at(x, y) >= INK)
+    };
+    let hidden = |above: f32| !view.cover.known((foot - above * s).max(0.0) as usize);
+    let rows = || (3..=8).map(|k| 0.1 * k as f32);
+    let digit = rows().all(|k| hidden(k) || dark(from..to + 1.0, k));
+    let beside = |k: f32| dark(from - 0.5 * s..from - 0.1 * s, k) || dark(to + 0.1 * s..to + 0.5 * s, k);
+    // Stems are longer.
+    let ends = (12..=18).any(|k| !hidden(0.1 * k as f32) && !dark(from..to + 1.0, 0.1 * k as f32));
+    to - from < LONGEST * s && digit && ends && !rows().any(beside) && !rows().all(hidden)
+}
+
 /// Cost of joining two strokes, or `None` if they are not one curve.
 fn joint(view: &CleanStaff, a: &Stroke, b: &Stroke, max_gap: f32, old: bool) -> Option<f32> {
     let s = view.spacing;
@@ -1007,6 +1027,9 @@ fn joint(view: &CleanStaff, a: &Stroke, b: &Stroke, max_gap: f32, old: bool) -> 
         !(y - 1..=y + 1).any(dark)
     };
     if gap > GAP * s {
+        if !old && (is_foot(view, a) || is_foot(view, b)) {
+            return None;
+        }
         // Only the top of a curve, or a very flat one, can run along a staff line for so long.
         let slope = |x: f32| (c[1] + 2.0 * c[2] * (x - end.0) / 20.0) / 20.0;
         let (before, after) = (slope(end.0), slope(start.0));
@@ -2090,6 +2113,9 @@ pub fn detect_curves(
             let all = own.clone();
             own.retain(|f| !(known.old && is_beam_beside_slur(f, &all, view, &beams)));
         }
+        if !view.written && !known.old && !view.is_coarse() {
+            own.retain(|f| !within_beam(&f.arc, view, &beams));
+        }
         if view.is_coarse() {
             own.retain(|f| {
                 !on_bracket(f, &all[staff], heads, view.spacing) && !among_stems(f, &all[staff], view.spacing)
@@ -2319,6 +2345,20 @@ fn on_bracket(f: &Found, chords: &[Chord], heads: &[NoteHead], s: f32) -> bool {
 /// Beams drawn by hand can be as thin as curves.
 fn on_beam(arc: &Stroke, view: &CleanStaff, beams: &[Beam]) -> bool {
     share_on_beam(arc, view, beams) > 0.7
+}
+
+/// Does the arc run inside of a beam for the most part? Slurs can only touch it from outside.
+fn within_beam(arc: &Stroke, view: &CleanStaff, beams: &[Beam]) -> bool {
+    let inside = |p: &&(f32, f32)| {
+        let (x, y) = view.geometry.to_page(p.0, p.1);
+        let s = view.staff.spacing_at(x);
+        beams.iter().any(|Beam { tips: [a, b], up }| {
+            let level = a.1 + (x - a.0) / (b.0 - a.0).max(1.0) * (b.1 - a.1);
+            let towards_heads = if *up { y - level } else { level - y };
+            (a.0 - 0.3 * s..b.0 + 0.3 * s).contains(&x) && (0.1 * s..0.6 * s).contains(&towards_heads)
+        })
+    };
+    arc.points.iter().filter(inside).count() as f32 > 0.6 * arc.points.len() as f32
 }
 
 /// The beam with the slur of the same notes beside it is none itself.
@@ -3563,6 +3603,43 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert!(found[0].last().0 - found[0].first().0 > 900.0);
         assert!(long_and_whole(&found[0], SPACING));
+    }
+
+    #[test]
+    fn curves_inside_of_a_beam() {
+        let view = &Drawing::staff().views()[0];
+        let s = view.spacing;
+        let ends = [300.0, 420.0];
+        let beam = |up: bool| {
+            let tips = ends.map(|x| view.geometry.to_page(x, 150.0));
+            [Beam { tips, up }]
+        };
+        // `below`: how far below the ends of the stems, in staff spacings
+        let arc = |below: f32| Stroke {
+            points: (290..=420).map(|x| (x as f32, 150.0 + below * s)).collect(),
+        };
+        assert!(within_beam(&arc(0.3), view, &beam(true)) && within_beam(&arc(-0.3), view, &beam(false)));
+        // Slurs right beside it
+        assert!(!within_beam(&arc(-0.3), view, &beam(true)) && !within_beam(&arc(0.0), view, &beam(true)));
+        assert!(!within_beam(&arc(0.9), view, &beam(true)));
+    }
+
+    #[test]
+    fn feet_of_digits_are_no_curves() {
+        // Stroke with a foot right above the highest line
+        let read = |height: f32, width: f32| {
+            let mut page = Drawing::staff();
+            let y = page.y(4) - 0.35 * SPACING;
+            page.line((393.0, y), (407.0, y), 3.0);
+            page.line((400.0, y), (400.0, y - height * SPACING), width);
+            let view = &page.views()[0];
+            let (from, to) = (view.geometry.from_page(393.0, y), view.geometry.from_page(407.0, y));
+            let points = (from.0 as i32..=to.0 as i32).map(|x| (x as f32, from.1)).collect();
+            is_foot(view, &Stroke { points })
+        };
+        assert!(read(1.2, 4.0));
+        // A stem, the end of a curve without anything above it, and something wide
+        assert!(!read(3.5, 4.0) && !read(0.1, 4.0) && !read(1.2, 24.0));
     }
 
     #[test]

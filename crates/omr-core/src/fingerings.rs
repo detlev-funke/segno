@@ -677,11 +677,17 @@ impl Paper {
     }
 }
 
+/// Does it look more like this digit than like any other one? `next`: likeness of the next best one. What hardly differs
+/// from the shape of the digit can be closer to another one.
+fn is_distinct(score: f32, next: f32) -> bool {
+    const SURE: f32 = 0.94;
+    score > next + if score >= SURE { 0.025 } else { 0.05 }
+}
+
 /// Is it certain enough? A 1 is hardly more than a stroke, so it has to be clearer than the others.
 fn is_clear(m: &Match, t: &Template, p: &Paper) -> bool {
-    const BETTER: f32 = 0.05;
     let (least, seen) = if t.digit == 1 { (0.9, 0.65) } else { (0.86, 0.4) };
-    m.score >= least && m.score > m.next + BETTER && t.seen(p, m.x, m.y) >= seen
+    m.score >= least && is_distinct(m.score, m.next) && t.seen(p, m.x, m.y) >= seen
 }
 
 /// A place in a [`Paper`] that looks like a digit
@@ -1015,6 +1021,12 @@ mod tests {
     }
 
     const ALL: [(u8, i32); 6] = [(3, 1), (5, 2), (1, 0), (4, 1), (2, -1), (5, -3)];
+
+    #[test]
+    fn sure_digits_can_look_like_another_one() {
+        assert!(is_distinct(0.945, 0.913) && !is_distinct(0.945, 0.93));
+        assert!(is_distinct(0.9, 0.84) && !is_distinct(0.9, 0.868));
+    }
 
     #[test]
     fn digits_of_one_style_belong_to_notes() {

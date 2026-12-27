@@ -213,9 +213,14 @@ pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>
                 let rest: Vec<Dynamic> = found.clone();
                 let completes =
                     |d: &Dynamic| d.mark == "mf" && rest.iter().any(|k| k.mark == "f" && d.contains(k.x, k.y));
+                // An f before a clear p can touch a barline.
+                let before_p = |d: &Dynamic| {
+                    let clear = |k: &Dynamic| k.mark == "p" && k.score >= MIN_SINGLE && d.contains(k.x, k.y);
+                    d.mark == "fp" && d.score >= MIN_MARK && rest.iter().any(clear)
+                };
                 found.extend(single.into_iter().filter(|d| {
                     let clear = d.mark.ends_with('f') && d.score >= MIN_TOUCHING;
-                    clear && (!staff.is_coarse() || completes(d))
+                    clear && (!staff.is_coarse() || completes(d)) || before_p(d)
                 }));
             }
             // The views that reach furthest are only there for what the others cut off.
@@ -233,7 +238,8 @@ pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>
     let mut kept: Vec<Dynamic> = Vec::new();
     for d in all {
         // A letter m that touches a barline is only seen in one of the searches.
-        let longer = |k: &Dynamic| d.mark == "mf" && k.mark == "f" && d.contains(k.x, k.y);
+        let whole = |k: &Dynamic| matches!((&d.mark[..], &k.mark[..]), ("mf", "f") | ("fp", "p"));
+        let longer = |k: &Dynamic| whole(k) && d.contains(k.x, k.y);
         match kept.iter_mut().find(|k| k.contains(d.x, d.y) || d.contains(k.x, k.y)) {
             Some(k) if longer(k) => *k = d,
             Some(_) => {}
@@ -1422,6 +1428,22 @@ mod tests {
         assert_eq!(marks(0.3), ["p"]);
         // The first letter of a word
         assert!(marks(0.7).is_empty());
+    }
+
+    #[test]
+    fn f_on_a_barline_before_a_clear_p() {
+        for (width, apart) in [(3.0, 1.3), (5.0, 1.5), (7.0, 1.7)] {
+            let mut page = Drawing::staff();
+            let y = page.y(-9);
+            page.letter(&glyphs::F, (400.0, y));
+            page.letter(&glyphs::P, (400.0 + apart * SPACING, y + 0.1 * SPACING));
+            let left = 400.0 - 0.7 * SPACING;
+            page.line((left, page.y(4)), (left, y + 4.0 * SPACING), width);
+            let views = page.views();
+            let found = detect_dynamics(views.iter().enumerate(), false);
+            let marks: Vec<&str> = found.iter().map(|d| &d.mark[..]).collect();
+            assert_eq!(marks, ["fp"]);
+        }
     }
 
     #[test]

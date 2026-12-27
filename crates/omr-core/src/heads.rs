@@ -964,6 +964,7 @@ impl<'a> StaffFinder<'a> {
             let long = |m: &&Stem| m.bottom - m.top > 3.2 * self.s && self.is_flagged_note(m, known);
             small.extend(strokes.iter().filter(long));
             small.extend(strokes.iter().filter(|m| self.is_small_note_above(m, &strokes)));
+            small.extend(strokes.iter().filter(|m| self.is_note_right_behind_a_sign(m, &strokes)));
         }
         stems.extend(small.iter().filter(|m| !stems.contains(m)).copied().collect::<Vec<_>>());
         stems.sort_by(|a, b| a.x.total_cmp(&b.x));
@@ -4607,6 +4608,19 @@ impl<'a> StaffFinder<'a> {
         self.is_small_note_of(stem, SURE)
     }
 
+    /// The stem of a note right behind a sign runs beside its strokes like another one.
+    fn is_note_right_behind_a_sign(&self, m: &Stem, strokes: &[Stem]) -> bool {
+        const MIN_SCORE: f32 = 0.9;
+        let s = self.s;
+        let sign = strokes.iter().any(|right| {
+            let left = |o: &Stem| o.x < right.x && o.top < right.bottom && right.top < o.bottom;
+            let near = |o: &Stem| (0.3 * s..0.8 * s).contains(&(right.x - o.x));
+            right.x < m.x && are_twins(m, right, s, false) && strokes.iter().any(|o| left(o) && near(o))
+        });
+        let own = |h: &NoteHead| h.stem == Some(StemDirection::Down) && h.score >= MIN_SCORE && h.view.0 > m.x;
+        sign && self.heads_on(m).iter().any(own)
+    }
+
     /// The same for a more blurred one right above a clear head of the other voice, whose stem points down.
     fn is_small_note_above(&self, stem: &Stem, strokes: &[Stem]) -> bool {
         const MIN_SCORE: f32 = 0.82;
@@ -4942,9 +4956,11 @@ impl<'a> StaffFinder<'a> {
                 .into_iter()
                 .any(|d| darkest(side * d, 6..=9).max(darkest(side * d, -9..=-6)) <= PALE);
             let ends = (0..6).any(|k| darkest(side * (1.0 + 0.08 * k as f32), -4..=4) <= PALE);
-            line && thin && ends
+            [line && thin && ends, line]
         };
-        end(-1.0) && end(1.0)
+        // Handwriting can run through one of the ends.
+        let (left, right) = (end(-1.0), end(1.0));
+        left[0] && right[1] || left[1] && right[0]
     }
 
     /// The strokes and bars of a sharp close to a chord look like heads a second away on the other side of its stem. But no
@@ -6765,16 +6781,19 @@ impl<'a> StaffFinder<'a> {
     }
 }
 
-/// Drops the strokes of sharps and naturals: two short ones close together.
+/// Two short strokes close together, as in sharps and naturals
+fn are_twins(a: &Stem, b: &Stem, s: f32, old: bool) -> bool {
+    let overlap = a.bottom.min(b.bottom) - a.top.max(b.top);
+    // A stem and its flag run side by side too, but are not equally long.
+    let shift = (a.top - b.top).abs().max((a.bottom - b.bottom).abs());
+    let longest = if shift < 0.35 * s && !old { 3.6 } else { 3.2 };
+    let short = |m: &Stem| m.bottom - m.top < longest * s;
+    (0.3 * s..0.8 * s).contains(&(a.x - b.x).abs()) && overlap > 1.2 * s && shift < 0.8 * s && short(a) && short(b)
+}
+
+/// Drops the strokes of sharps and naturals.
 fn without_accidentals(strokes: &[Stem], s: f32, old: bool) -> Vec<Stem> {
-    let twins = |a: &Stem, b: &Stem| {
-        let overlap = a.bottom.min(b.bottom) - a.top.max(b.top);
-        // A stem and its flag run side by side too, but are not equally long.
-        let shift = (a.top - b.top).abs().max((a.bottom - b.bottom).abs());
-        let longest = if shift < 0.35 * s && !old { 3.6 } else { 3.2 };
-        let short = |m: &Stem| m.bottom - m.top < longest * s;
-        (0.3 * s..0.8 * s).contains(&(a.x - b.x).abs()) && overlap > 1.2 * s && shift < 0.8 * s && short(a) && short(b)
-    };
+    let twins = |a: &Stem, b: &Stem| are_twins(a, b, s, old);
     strokes
         .iter()
         .filter(|a| !strokes.iter().any(|b| twins(a, b)))
@@ -7353,21 +7372,29 @@ mod tests {
 
     #[test]
     fn ledger_line_without_a_clear_head() {
-        let found = |top: f32| {
+        let found = |top: f32, covered: Option<f32>| {
             let mut page = Drawing::staff();
             for step in [3, 5] {
                 page.hollow_head(700.0, step);
             }
             page.ring(700.0, page.y(6) - top * SPACING);
             page.line((683.0, page.y(6)), (717.0, page.y(6)), 2.0);
+            if let Some(width) = covered {
+                // The bar of a sharp or some handwriting
+                page.line((666.0, page.y(6) + 4.0), (684.0, page.y(6) - 4.0), width);
+            }
             page.stem(700.0, 3, 1.0, page.y(14));
             let mut steps: Vec<i32> = notes(&page, 650.0..750.0).iter().map(|n| n.0).collect();
             steps.sort();
             steps
         };
         // The head above the line is a little too high.
-        assert_eq!(found(0.75), [3, 5, 7]);
-        assert_eq!(found(0.5), [3, 5, 7]);
+        assert_eq!(found(0.75, None), [3, 5, 7]);
+        assert_eq!(found(0.5, None), [3, 5, 7]);
+        // One end of the line is covered.
+        for (top, width) in [(0.4, 9.0), (0.7, 13.0), (0.8, 5.0)] {
+            assert_eq!(found(top, Some(width)), [3, 5, 7]);
+        }
     }
 
     #[test]
@@ -7514,6 +7541,30 @@ mod tests {
                 .collect();
             assert_eq!(found, expected);
             assert!(heads.iter().all(|h| h.tip.is_some()));
+        }
+    }
+
+    #[test]
+    fn stem_right_behind_the_strokes_of_a_sign() {
+        for (kind, apart, sign, hollow) in [
+            (AccidentalKind::Natural, 0.5, -5, true),
+            (AccidentalKind::Natural, 0.4, -6, false),
+            (AccidentalKind::Sharp, 0.4, -6, true),
+        ] {
+            let mut page = Drawing::staff();
+            if hollow {
+                page.hollow_head(400.0, -5);
+            } else {
+                page.head(400.0, -5, 1.0);
+            }
+            // About as long as the strokes
+            let (stem, end) = (400.0 - 0.55 * SPACING, if hollow { -9 } else { -10 });
+            page.line((stem, page.y(-5)), (stem, page.y(end)), 3.0);
+            page.sign(kind, stem - (0.33 + apart) * SPACING, sign, 1.0);
+            let found = detect_heads(&page.views(), &Known::default());
+            let found: Vec<_> = found.iter().map(|h| (h.step, h.kind[0].value, h.stem)).collect();
+            let value = if hollow { HeadKind::Hollow } else { HeadKind::Filled };
+            assert_eq!(found, [(-5, value, Some(StemDirection::Down))]);
         }
     }
 
