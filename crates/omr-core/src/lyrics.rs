@@ -810,7 +810,9 @@ impl Chunk {
     /// little to be worth a letter. `known`: is it a word or a syllable?
     fn add_apostrophe(&mut self, strip: &Strip, baseline: f32, x: f32, known: impl Fn(&str) -> bool) {
         let pieces = || self.pieces.iter().map(|&i| &strip.pieces[i as usize - 1]);
-        let alone = |p: &Piece| pieces().all(|o| o.id == p.id || o.x1 <= p.x0 + 1 || p.x1 <= o.x0 + 1);
+        // A period or a comma can stand below it, as in "goin’,".
+        let low = |p: &Piece| baseline - (p.y0 as f32) < 0.45 * x;
+        let alone = |p: &Piece| pieces().all(|o| o.id == p.id || low(o) || o.x1 <= p.x0 + 1 || p.x1 <= o.x0 + 1);
         let high = |p: &&Piece| {
             let (top, bottom) = (baseline - p.y0 as f32, baseline - p.y1 as f32);
             (1.1 * x..1.8 * x).contains(&top)
@@ -824,9 +826,10 @@ impl Chunk {
         let (&[mark], false) = (all.as_slice(), self.text.contains('’')) else {
             return;
         };
-        if pieces().all(|p| p.x1 <= mark.x0 + 1 || p.id == mark.id) {
-            if self.text.ends_with(char::is_alphabetic) {
-                self.text.push('’');
+        if pieces().all(|p| p.x1 <= mark.x0 + 1 || p.id == mark.id || low(p) && p.x0 >= mark.x0) {
+            let end = self.text.trim_end_matches([',', '.']).len();
+            if self.text[..end].ends_with(char::is_alphabetic) {
+                self.text.insert(end, '’');
             }
         } else if pieces().all(|p| p.x0 + 1 >= mark.x1 || p.id == mark.id) {
             // Specks stand beside whole words.
@@ -842,6 +845,8 @@ impl Chunk {
             let shortened = places().find(|&i| is_shortened(&self.text, i, share, &known));
             if let Some(i) = places().find(|&i| known(&with(i))).or(shortened) {
                 self.text = with(i);
+            } else if let Some(text) = instead_of_letter(&self.text, share, &known) {
+                self.text = text;
             }
         }
     }
@@ -858,6 +863,24 @@ fn is_shortened(text: &str, i: usize, share: f32, known: impl Fn(&str) -> bool) 
     let (before, behind) = (&text[..i], word.get(i..).unwrap_or_default());
     let place = before.chars().count() as f32 / word.chars().count().max(1) as f32;
     ENDS.contains(&behind) && (place - share).abs() < NEAR && known(before)
+}
+
+/// The text with an apostrophe in place of the thin letter that it was taken for, as in "lid" for "I’d". `share`: see
+/// [`is_shortened`]
+fn instead_of_letter(text: &str, share: f32, known: impl Fn(&str) -> bool) -> Option<String> {
+    let count = bare(text).chars().count();
+    let thin = |&(k, (_, c)): &(usize, (usize, char))| k > 0 && k + 1 < count && "iltj".contains(c);
+    text.char_indices().enumerate().filter(thin).find_map(|(k, (i, c))| {
+        let near = ((k as f32 + 0.5) / count as f32 - share).abs() < 0.5 / count as f32;
+        let (before, behind) = (&text[..i], &text[i + c.len_utf8()..]);
+        // The word "I" looks like an "l".
+        let before = if before == "l" { "I" } else { before };
+        let whole = format!("{before}{behind}");
+        let place = before.chars().count() as f32 / bare(&whole).chars().count() as f32;
+        let shortened = || is_shortened(&whole, before.len(), place, |t| t == "I" || known(t));
+        let with = format!("{before}’{behind}");
+        (near && (known(&with) || shortened())).then_some(with)
+    })
 }
 
 /// Text below the staves, not assigned to any notes yet.
@@ -2803,15 +2826,39 @@ mod tests {
         assert_eq!(words(&[9, 10, 8, 22, 9, 10]), 2);
     }
 
+    /// The word made of pieces with these edges, with an apostrophe if there is one
+    fn with_apostrophe(text: &str, edges: &[(i32, i32)]) -> String {
+        with_apostrophe_in(strip(edges), text)
+    }
+
+    fn with_apostrophe_in(strip: Strip, text: &str) -> String {
+        let mut chunk = chunk(text, 0.0, strip.width as f32);
+        chunk.pieces = strip.pieces.iter().map(|p| p.id).collect();
+        chunk.add_apostrophe(&strip, 50.0, 21.0, |t| t == "it’s");
+        chunk.text
+    }
+
+    #[test]
+    fn commas_can_stand_below_an_apostrophe() {
+        let (letter, mark, comma) = ((21, 0), (30, 18), (4, -6));
+        assert_eq!(with_apostrophe("an,", &[letter, letter, mark, comma]), "an’,");
+        assert_eq!(with_apostrophe("an,", &[letter, letter, comma]), "an,");
+        let mut near = strip(&[letter, letter, mark, comma]);
+        near.pieces[3].x0 -= 9;
+        assert_eq!(with_apostrophe_in(near, "an,"), "an’,");
+    }
+
+    #[test]
+    fn apostrophes_can_look_like_a_letter() {
+        let (tall, mark) = ((30, 0), (30, 18));
+        assert_eq!(with_apostrophe("lid", &[tall, mark, tall]), "I’d");
+        assert_eq!(with_apostrophe("lad", &[tall, mark, tall]), "lad");
+        assert_eq!(with_apostrophe("lid", &[tall, tall, tall]), "lid");
+    }
+
     #[test]
     fn apostrophe_is_a_small_high_piece_beside_the_letters() {
-        let read = |text: &str, edges: &[(i32, i32)]| {
-            let strip = strip(edges);
-            let mut chunk = chunk(text, 0.0, strip.width as f32);
-            chunk.pieces = strip.pieces.iter().map(|p| p.id).collect();
-            chunk.add_apostrophe(&strip, 50.0, 21.0, |t| t == "it’s");
-            chunk.text
-        };
+        let read = with_apostrophe;
         let (letter, tall, mark) = ((21, 0), (30, 0), (30, 18));
         assert_eq!(read("an", &[letter, letter, mark]), "an’");
         assert_eq!(read("Tis", &[mark, tall, tall, letter]), "’Tis");
