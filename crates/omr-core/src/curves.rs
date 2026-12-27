@@ -1047,6 +1047,46 @@ fn join_over_beams(all: &mut Vec<Stroke>, taken: &Taken, s: f32) {
     }
 }
 
+/// Joins two parts of one curve that something written across it interrupts. Two curves that meet at a note come close to it
+/// there, while a single one is farthest from the notes at this place.
+fn join_at_belly(all: &mut Vec<Stroke>, s: f32) {
+    const GAP: Range<f32> = -0.5..1.5;
+    const MIN_LENGTH: f32 = 2.0;
+    /// Least height of the belly over both ends, and largest height of the parts over it
+    const HEIGHT: f32 = 0.7;
+    const PLAY: f32 = 0.3;
+    let fits = |a: &Stroke, b: &Stroke| {
+        let (end, start) = (a.last(), b.first());
+        let long = |c: &Stroke| c.last().0 - c.first().0 >= MIN_LENGTH * s;
+        let bends = |c: &Stroke, side: f32| c.arch() * side > -0.1 * s;
+        let is_belly = |side: f32| {
+            let belly = side * (end.1 + start.1) / 2.0;
+            let far = |c: &Stroke| c.points.iter().map(|p| side * p.1).fold(f32::MIN, f32::max);
+            bends(a, side)
+                && bends(b, side)
+                && belly - side * a.first().1 >= HEIGHT * s
+                && belly - side * b.last().1 >= HEIGHT * s
+                && far(a).max(far(b)) <= belly + PLAY * s
+        };
+        GAP.contains(&((start.0 - end.0) / s))
+            && (start.1 - end.1).abs() < PLAY * s
+            && long(a)
+            && long(b)
+            && (is_belly(1.0) || is_belly(-1.0))
+    };
+    while let Some((i, j)) = (0..all.len())
+        .flat_map(|i| (0..all.len()).map(move |j| (i, j)))
+        .find(|&(i, j)| i != j && fits(&all[i], &all[j]))
+    {
+        let (a, b) = (all[i].clone(), all[j].clone());
+        let mut points = a.points;
+        points.retain(|p| p.0 < b.first().0);
+        points.extend(b.points);
+        all[i] = Stroke { points };
+        all.remove(j);
+    }
+}
+
 /// Long, smooth and without the gaps of a line through letters
 fn long_and_whole(a: &Stroke, s: f32) -> bool {
     let length = a.last().0 - a.first().0;
@@ -1342,6 +1382,9 @@ fn arcs(view: &CleanStaff, taken: &Taken) -> Vec<Stroke> {
         }
     }
     let mut all = kept;
+    if !taken.old && !view.written && !view.is_coarse() {
+        join_at_belly(&mut all, s);
+    }
     if taken.old {
         join_over_beams(&mut all, taken, s);
         // What is left of a staff line
@@ -5044,6 +5087,33 @@ mod tests {
         };
         assert_eq!(ends(0.0), Some(End::Chord(6)));
         assert_ne!(ends(s), Some(End::Chord(6)));
+    }
+
+    #[test]
+    fn curve_that_writing_cuts_in_two() {
+        let s = 20.0;
+        let whole = bow_between((100.0, 50.0), (400.0, 50.0), 30.0);
+        let part = |from: f32, to: f32| {
+            let points = whole
+                .points
+                .iter()
+                .filter(|p| (from..to).contains(&p.0))
+                .copied()
+                .collect();
+            Stroke { points }
+        };
+        let mut all = vec![part(0.0, 200.0), part(210.0, 500.0)];
+        join_at_belly(&mut all, s);
+        assert_eq!(all.len(), 1);
+        assert!(all[0].first().0 < 101.0 && all[0].last().0 > 399.0);
+        // Two slurs that meet at a note
+        let (first, second) = ((100.0, 50.0), (245.0, 50.0));
+        let mut two = vec![
+            bow_between(first, (240.0, 50.0), 20.0),
+            bow_between(second, (400.0, 50.0), 20.0),
+        ];
+        join_at_belly(&mut two, s);
+        assert_eq!(two.len(), 2);
     }
 
     #[test]
