@@ -1715,13 +1715,18 @@ fn ties(
         }
     }
     ties_of_shared_heads(view, taken, heads, &mut out);
-    ties_of_partners(view, chords, heads, &mut out);
     out
 }
 
 /// If one note of a chord is tied, the others are mostly tied as well, with an arc of the same shape, also those of another
-/// voice. A staff line can hide the greater part of it.
-fn ties_of_partners(view: &CleanStaff, chords: &[Chord], heads: &[NoteHead], found: &mut Vec<(Found, usize, usize)>) {
+/// voice. A staff line can hide the greater part of it. `arcs`: curves that were followed from end to end.
+fn ties_of_partners(
+    view: &CleanStaff,
+    chords: &[Chord],
+    heads: &[NoteHead],
+    arcs: &[Found],
+    found: &mut Vec<(Found, usize, usize)>,
+) {
     /// See [`same_arc`]
     const MIN_SEEN: f32 = 0.15;
     const BESIDE: f32 = 0.5;
@@ -1754,6 +1759,9 @@ fn ties_of_partners(view: &CleanStaff, chords: &[Chord], heads: &[NoteHead], fou
                 let others: Vec<Vec<(f32, f32)>> = found.iter().map(|f| f.0.arc.points.clone()).collect();
                 if let Some((above, points)) = same_arc(view, &shape, heads[h].view.1, &others, MIN_SEEN) {
                     let arc = Stroke { points };
+                    if arcs.iter().any(|f| overlap(&f.arc, &arc, view.spacing)) {
+                        continue;
+                    }
                     let (from, to) = (End::Chord(first), End::Chord(last));
                     found.push((
                         Found {
@@ -2349,6 +2357,10 @@ pub fn detect_curves(
                 f.to != End::Open || !closed.iter().any(|o| o.from == f.from && same(o))
             });
         }
+        let mut ties: Vec<_> = short.iter().filter(|t| t.0.staff == staff).cloned().collect();
+        let certain = ties.len();
+        ties_of_partners(view, &all[staff], heads, &own, &mut ties);
+        short.extend(ties.drain(certain..));
         let graces = grace_slurs(view, &taken, staff, &all[staff], &mut own);
         // A slur from a grace note to a main note of the same pitch as the note before is no tie between these two.
         let slurs = own.iter().chain(&graces);
@@ -4700,7 +4712,7 @@ mod tests {
 
     #[test]
     fn tie_of_a_chord_on_a_staff_line() {
-        let count = |both: bool| {
+        let count = |both: bool, followed: bool| {
             let mut page = Drawing::staff();
             let (a, b) = (500.0, 640.0);
             for x in [a, b] {
@@ -4722,9 +4734,17 @@ mod tests {
             detect_durations(&views, &mut known, &mut heads);
             let taken = Taken::new(&views, 0, &heads, &known, &[]);
             let chords = chords(&views[0], 0, &heads, &[], WHOLE);
-            ties(&views[0], &taken, 0, &chords, &heads).len()
+            let mut found = ties(&views[0], &taken, 0, &chords, &heads);
+            ties_of_partners(&views[0], &chords, &heads, &[], &mut found);
+            if followed {
+                let arcs: Vec<Found> = found.drain(1..).map(|t| t.0).collect();
+                ties_of_partners(&views[0], &chords, &heads, &arcs, &mut found);
+            }
+            found.len()
         };
-        assert_eq!([count(true), count(false)], [2, 1]);
+        assert_eq!([count(true, false), count(false, false)], [2, 1]);
+        // The arc itself was found, which can be longer than the one of the partner.
+        assert_eq!(count(true, true), 1);
     }
 
     #[test]
