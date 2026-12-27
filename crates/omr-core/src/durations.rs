@@ -1568,6 +1568,9 @@ impl Marks<'_> {
         if followed == Some(true) {
             return (1, Some(0));
         }
+        if count == 0 && self.is_pale_flag(stem) {
+            return (1, Some(0));
+        }
         if count == 0 && self.old && self.has_merged_flags(stem) {
             return (0, Some(2));
         }
@@ -1794,6 +1797,56 @@ impl Marks<'_> {
             away if away >= MIN_AWAY_EARLY && n as f32 >= MIN_ROWS_EARLY * s => Some(false),
             _ => None,
         }
+    }
+
+    /// The flags of small notes can be so thin that they are pale all over: a line that begins beside the free end of the stem
+    /// and goes away from it towards the head, on clean paper.
+    fn is_pale_flag(&self, stem: &Stem) -> bool {
+        const PAPER: f32 = 0.25;
+        const MIN_INK: f32 = 0.3;
+        const HEIGHT: std::ops::Range<f32> = 0.2..1.4;
+        const BEGIN: f32 = 1.3;
+        /// Way from the first to the last column
+        const MIN_WAY: f32 = 0.12;
+        if stem.size >= 1.0 || self.old || self.coarse || self.staff.written {
+            return false;
+        }
+        let cover = &self.staff.cover;
+        let s = self.staff.spacing * stem.size;
+        let length = ((stem.head - stem.tip).abs() - 0.7 * s) as i32;
+        let ink = |x: f32, d: i32| {
+            let y = stem.tip + stem.sign * d as f32;
+            let inside = x >= 0.0 && y >= 0.0 && (x as usize) < cover.width() && (y as usize) < cover.height();
+            if inside { cover.at(x as usize, y as usize) } else { 0.0 }
+        };
+        // The staff lines hide too much of such a line.
+        let lines =
+            self.staff.geometry.line_y(0) - 0.3 * s..self.staff.geometry.line_y(crate::staff::LINES - 1) + 0.3 * s;
+        let known = |d: i32| !lines.contains(&(stem.tip + stem.sign * d as f32));
+        if length < s as i32 || !(0..length).all(known) {
+            return false;
+        }
+        // Middle of the only line in a column
+        let place = |i: i32| {
+            let x = stem.x + (0.25 + 0.05 * i as f32) * s;
+            let peak = (0..length).max_by(|&a, &b| ink(x, a).total_cmp(&ink(x, b)))?;
+            let dark = |d: &i32| ink(x, *d) >= 0.5 * ink(x, peak);
+            let first = (0..=peak).rev().take_while(dark).last()?;
+            let last = (peak..length).take_while(dark).last()?;
+            let height = (last + 1 - first) as f32 / s;
+            let fits = ink(x, peak) >= MIN_INK && first as f32 <= BEGIN * s && HEIGHT.contains(&height);
+            fits.then_some((first + last) as f32 / 2.0)
+        };
+        // Further away it can run along the stem.
+        let goes_on = |i: i32| (0..length).any(|d| ink(stem.x + (0.25 + 0.05 * i as f32) * s, d) >= MIN_INK);
+        let Some(places) = (0..5).map(place).collect::<Option<Vec<f32>>>() else {
+            return false;
+        };
+        let clean = |i: i32| (0..length).all(|d| ink(stem.x - (0.4 + 0.1 * i as f32) * s, d) < PAPER);
+        places.windows(2).all(|p| p[1] >= p[0] - 0.5)
+            && places[4] - places[0] >= MIN_WAY * s
+            && (5..7).all(goes_on)
+            && (0..3).all(clean)
     }
 
     /// Is there a thin line that leaves the stem below its free end and goes on beside it?
@@ -2369,6 +2422,43 @@ mod tests {
     #[test]
     fn single_flag_that_bends_back_to_its_stem() {
         assert_eq!(value_with_small_flag(0.65, 2.0), 8);
+    }
+
+    #[test]
+    fn pale_flag_of_a_small_note() {
+        let s = SPACING;
+        let read = |flag: bool, gray: u8| {
+            let mut page = Drawing::staff();
+            page.head(400.0, 6, 0.75);
+            let y = page.y(12);
+            let x = page.stem(400.0, 6, 0.75, y);
+            // Without a flag, there is only a dash beside the tip.
+            let steps = if flag {
+                [(0.5, 0.9), (0.8, 1.5)]
+            } else {
+                [(0.5, 0.0), (0.8, 0.0)]
+            };
+            let mut at = (x, y + 0.3 * s);
+            for (right, down) in steps {
+                let next = (x + right * s, y + down * s);
+                page.pale(gray, |page| page.line(at, next, 0.3 * s));
+                at = next;
+            }
+            let (views, mut known) = (page.views(), Known::default());
+            let mut heads = detect_heads(&views, &known);
+            assert_eq!((heads.len(), heads[0].size), (1, 0.75));
+            let marks = Marks {
+                staff: &views[0],
+                bars: &[],
+                old: false,
+                coarse: false,
+            };
+            let found = marks.is_pale_flag(&stems(&views[0], 0, &heads)[0]);
+            detect_durations(&views, &mut known, &mut heads);
+            (found, heads[0].value)
+        };
+        assert_eq!(read(true, 130), (true, 8));
+        assert!(!read(false, 130).0);
     }
 
     #[test]

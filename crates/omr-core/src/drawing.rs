@@ -81,8 +81,13 @@ impl Drawing {
 
     /// Shape like `symbol` in gray
     pub fn pale_symbol(&mut self, shape: (f32, &[&str]), x: f32, step: i32, size: f32, gray: u8) {
+        self.pale(gray, |page| page.symbol(shape, x, step, size));
+    }
+
+    /// Everything that is drawn in it gets gray.
+    pub fn pale(&mut self, gray: u8, draw: impl Fn(&mut Self)) {
         let before = self.0.clone();
-        self.symbol(shape, x, step, size);
+        draw(self);
         for (new, old) in self.0.pixels_mut().zip(before.pixels()) {
             if new != old {
                 *new = Luma([gray]);
