@@ -957,10 +957,13 @@ fn drop_unknown(rows: &mut Vec<Row>, played: impl Fn(usize) -> bool) {
             .iter()
             .filter(|r| r.words().filter(is_known).count() >= least(r).max(2));
         let sung: HashSet<String> = sung.flat_map(|r| r.words().map(text)).collect();
-        let known = |r: &Row| r.words().filter(|c| is_known(c) || sung.contains(&text(c))).count();
+        let known = |r: &Row| r.words().filter(is_known).count();
+        // One of them alone can be there by chance.
+        let familiar =
+            |r: &Row| 2 * r.words().filter(|c| is_known(c) || sung.contains(&text(c))).count() > r.words().count();
         let clear = |r: &Row| 2 * r.words().filter(|c| c.sure >= 0.9).count() > r.words().count();
         let kept: Vec<bool> = (rows.iter())
-            .map(|r| r.words().count() < 3 || known(r) >= least(r) || clear(r))
+            .map(|r| r.words().count() < 3 || known(r) >= least(r) || clear(r) || familiar(r))
             .collect();
         let mut kept = kept.into_iter();
         rows.retain(|_| kept.next().unwrap_or(false));
@@ -3163,6 +3166,7 @@ mod tests {
         // It stands among known words elsewhere.
         let sotro = format!("{lyrics} sotro");
         assert_eq!(left(&[&sotro, "Sotro, sotro, vxoe."]), 2);
+        assert_eq!(left(&[&sotro, "Onuxus. sotro vxoe."]), 1);
     }
 
     #[test]
