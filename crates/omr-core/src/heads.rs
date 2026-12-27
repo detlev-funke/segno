@@ -1142,6 +1142,9 @@ impl<'a> StaffFinder<'a> {
             }
         }
         if !known.old {
+            if known.worn {
+                self.ragged_on_beam(&mut chords);
+            }
             self.head_beyond_a_gap(&mut chords);
         }
         if !known.old && !self.coarse {
@@ -1628,6 +1631,30 @@ impl<'a> StaffFinder<'a> {
                     tip: Some((stem.x, stem.top)),
                     ..self.note(&h, t, Some(StemDirection::Up))
                 });
+            }
+        }
+    }
+
+    /// In worn copies, two heads can be so ragged that only the beam proves them.
+    fn ragged_on_beam(&self, chords: &mut [Chord]) {
+        const MIN_SCORE: f32 = 0.64;
+        const MAX_WHITE: f32 = 0.32;
+        const MIN_LENGTH: f32 = 2.5;
+        let s = self.s;
+        let own = |c: &&Chord| !c.1.is_empty();
+        let with_heads: Vec<Chord> = chords.iter().filter(own).cloned().collect();
+        for (stem, heads) in chords.iter_mut().filter(|c| c.1.is_empty()) {
+            for direction in [StemDirection::Up, StemDirection::Down] {
+                let on_beam = |(m, heads): &Chord| {
+                    let near = (0.6 * s..4.0 * s).contains(&(m.x - stem.x).abs());
+                    near && heads[0].stem == Some(direction) && self.is_beam_between(stem, m, direction)
+                };
+                if stem.bottom - stem.top >= MIN_LENGTH * s && with_heads.iter().any(on_beam) {
+                    *heads = self.ragged_pair(stem, &[direction], MIN_SCORE, MAX_WHITE);
+                }
+                if !heads.is_empty() {
+                    break;
+                }
             }
         }
     }
@@ -5559,8 +5586,11 @@ impl<'a> StaffFinder<'a> {
 
     /// In worn copies, two ragged heads right at the end of a stem prove each other.
     fn ragged_third(&self, stem: &Stem) -> Vec<NoteHead> {
-        const MIN_SCORE: f32 = 0.8;
-        const MAX_WHITE: f32 = 0.15;
+        let both = [StemDirection::Up, StemDirection::Down];
+        self.ragged_pair(stem, &both, 0.8, 0.15)
+    }
+
+    fn ragged_pair(&self, stem: &Stem, ways: &[StemDirection], min_score: f32, max_white: f32) -> Vec<NoteHead> {
         /// One of them can be paler if it fits better.
         const MIN_PALE: f32 = 0.84;
         const MAX_PALE: f32 = 0.24;
@@ -5571,7 +5601,9 @@ impl<'a> StaffFinder<'a> {
         if self.coarse {
             return Vec::new();
         }
-        let ways = [(StemDirection::Up, -1.0), (StemDirection::Down, 1.0)];
+        let ways = ways
+            .iter()
+            .map(|&d| (d, if d == StemDirection::Up { -1.0 } else { 1.0 }));
         let pair = |(direction, side): (StemDirection, f32), step: i32| {
             let up = direction == StemDirection::Up;
             let (tip, end) = if up {
@@ -5585,8 +5617,12 @@ impl<'a> StaffFinder<'a> {
                     (self.match_step(t, step, x, up), t)
                 });
                 let fits = |(h, t): &(Hit, &Template)| {
-                    let max = if h.score >= MIN_PALE { MAX_PALE } else { MAX_WHITE };
-                    h.score >= MIN_SCORE && self.white(h, t) <= max && self.has_ledgers(h, t)
+                    let max = if h.score >= MIN_PALE {
+                        MAX_PALE.max(max_white)
+                    } else {
+                        max_white
+                    };
+                    h.score >= min_score && self.white(h, t) <= max && self.has_ledgers(h, t)
                 };
                 let hits = hits.into_iter().filter(fits);
                 hits.max_by(|a, b| a.0.score.total_cmp(&b.0.score))
@@ -5597,7 +5633,7 @@ impl<'a> StaffFinder<'a> {
                 return None;
             }
             let pair = [best(step)?, best(inner)?];
-            if pair.iter().all(|(h, t)| self.white(h, t) > MAX_WHITE) {
+            if pair.iter().all(|(h, t)| self.white(h, t) > max_white) {
                 return None;
             }
             let note = |(h, t): &(Hit, &Template)| NoteHead {
@@ -5611,7 +5647,6 @@ impl<'a> StaffFinder<'a> {
             Some((pair[0].0.score + pair[1].0.score, pair.iter().map(note).collect()))
         };
         let pairs = ways
-            .into_iter()
             .flat_map(|way| self.steps.clone().map(move |step| (way, step)))
             .filter_map(|(way, step)| pair(way, step));
         pairs
@@ -8195,6 +8230,51 @@ mod tests {
         };
         assert_eq!(completed(&[-5, -1]), [-5, -3, -1]);
         assert_eq!(completed(&[-1]), [-5, -1]);
+    }
+
+    /// The heads of the second stem hardly resemble any, but it is on the beam of the first one.
+    #[test]
+    fn ragged_heads_on_a_beam() {
+        let known = Known {
+            worn: true,
+            ..Known::default()
+        };
+        let read = |beam: bool| {
+            let mut page = Drawing::staff();
+            let end = page.y(-9);
+            page.head(640.0, 2, 1.0);
+            let from = page.stem(640.0, 2, 1.0, end);
+            for step in [2, 0] {
+                page.head(700.0, step, 0.74);
+            }
+            let to = page.stem(700.0, 2, 1.0, end);
+            if beam {
+                page.line((from, end), (to, end), 0.5 * SPACING);
+            }
+            let views = page.views();
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let stem = |x: f32| {
+                let at = |step: i32| finder.staff.geometry.from_page(x, page.y(step));
+                Stem {
+                    x: at(0).0,
+                    top: at(2).1,
+                    bottom: at(-9).1,
+                }
+            };
+            let hit = Hit {
+                step: 2,
+                x: stem(from).x + 0.55 * finder.s,
+                y: views[0].step_y(2),
+                score: 0.95,
+            };
+            let first = vec![finder.note(&hit, &finder.normal, Some(StemDirection::Down))];
+            let mut chords = vec![(stem(from), first), (stem(to), Vec::new())];
+            finder.ragged_on_beam(&mut chords);
+            chords[1].1.iter().map(|h| (h.step, h.stem)).collect::<Vec<_>>()
+        };
+        let down = Some(StemDirection::Down);
+        assert_eq!(read(true), [(2, down), (0, down)]);
+        assert_eq!(read(false), []);
     }
 
     #[test]
