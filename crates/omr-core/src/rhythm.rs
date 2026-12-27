@@ -589,6 +589,13 @@ pub fn check_rhythm(
                 mark_triplets(&m.events, &chosen, heads, rests);
                 Fit::Partial
             }
+            Some(n)
+                if m.open
+                    && let Some(chosen) = cut_off_triplets(&m.events, n) =>
+            {
+                mark_triplets(&m.events, &chosen, heads, rests);
+                Fit::Partial
+            }
             _ => Fit::Wrong,
         };
         MeasureCheck { fit, ..m.check }
@@ -1326,6 +1333,27 @@ fn printed_triplets(events: &[Event], length: u32) -> Option<Vec<(usize, u32)>> 
         voice(events, stem) > length && voice(&changed, stem) == length
     };
     (!groups.is_empty() && groups.iter().all(filled)).then_some(chosen)
+}
+
+/// All notes of a measure at the edge of a page that cuts off its end, if they are too long for it as normal notes, but only
+/// one or two are missing as triplets.
+fn cut_off_triplets(events: &[Event], length: u32) -> Option<Vec<(usize, u32)>> {
+    const MIN_NOTES: usize = 6;
+    let first = events.first()?;
+    let normal = first.duration;
+    let alike = |e: &Event| {
+        let note = e.rest.is_none() && e.stem == first.stem && !e.cue && !e.triplet && !e.together;
+        note && e.duration == normal
+    };
+    let count = events.len() as u32;
+    let short = normal <= WHOLE / 8 && normal.is_multiple_of(3);
+    if events.len() < MIN_NOTES || !short || !events.iter().all(alike) || count * normal <= length {
+        return None;
+    }
+    let one = normal * 2 / 3;
+    let all = length / one;
+    let missing = length.is_multiple_of(3 * one) && (1..3).contains(&all.checked_sub(count)?);
+    missing.then(|| (0..events.len()).map(|i| (i, normal)).collect())
 }
 
 /// `chosen`: indices of the events and their durations as normal notes
@@ -2341,6 +2369,21 @@ mod tests {
             &mut [],
             &mut []
         ));
+    }
+
+    #[test]
+    fn triplets_at_the_edge_of_a_page() {
+        let length = 6 * WHOLE / 8;
+        let events = |count: usize| beamed(&vec![16; count]);
+        assert_eq!(cut_off_triplets(&events(17), length).map(|c| c.len()), Some(17));
+        assert_eq!(cut_off_triplets(&events(16), length).map(|c| c.len()), Some(16));
+        // Complete, with too many missing, or not too long as they are
+        assert!(cut_off_triplets(&events(18), length).is_none());
+        assert!(cut_off_triplets(&events(14), length).is_none());
+        assert!(cut_off_triplets(&events(11), length).is_none());
+        let mut mixed = events(17);
+        mixed[3].duration = WHOLE / 8;
+        assert!(cut_off_triplets(&mixed, length).is_none());
     }
 
     #[test]

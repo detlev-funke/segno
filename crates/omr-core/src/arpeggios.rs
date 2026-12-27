@@ -3,6 +3,7 @@
 use crate::accidentals::Accidental;
 use crate::articulations::{Articulation, ArticulationKind};
 use crate::heads::NoteHead;
+use crate::rests::Rest;
 use crate::symbols::CleanStaff;
 use crate::systems::System;
 use std::f32::consts::TAU;
@@ -55,6 +56,8 @@ const BELOW_TIP: f32 = 1.2;
 /// An accidental at the same place and as high, up to this distance in staff spacings, and how good its match has to be
 const SAME: f32 = 0.2;
 const CLEAR_SIGN: f32 = 0.55;
+/// How much longer than a rest at the same place such a line is
+const LONGER: f32 = 0.5;
 /// The line can end so far above or below the outer heads.
 const BEYOND: f32 = 1.6;
 
@@ -76,6 +79,7 @@ pub(crate) fn detect_arpeggios(
     views: &[CleanStaff],
     heads: &[NoteHead],
     accidentals: &[Accidental],
+    rests: &[Rest],
 ) -> Vec<(Articulation, [f32; 4])> {
     let mut out = Vec::new();
     for (i, view) in views.iter().enumerate().filter(|(_, v)| !v.written) {
@@ -129,7 +133,14 @@ pub(crate) fn detect_arpeggios(
                     && near(a.y + a.below, bottom, 2.0 * SAME);
                 a.staff == i && a.score >= CLEAR_SIGN && same
             };
-            if accidentals.iter().any(sign) {
+            // A quarter rest swings to both sides as well.
+            let rest = |r: &Rest| {
+                let scale = view.staff.spacing_at(x);
+                let covers =
+                    r.y - r.half_height < top + LONGER * scale && r.y + r.half_height > bottom - LONGER * scale;
+                r.staff == i && r.value == 4 && !r.doubtful && (r.x - x).abs() < r.half_width && covers
+            };
+            if accidentals.iter().any(sign) || rests.iter().any(rest) {
                 continue;
             }
             let area = [
@@ -380,8 +391,29 @@ mod tests {
         page.stem(436.0, -2, 1.0, page.y(10));
         let views = page.views();
         let mut heads = detect_heads(&views, &Known::default());
-        let (mark, area) = detect_arpeggios(&views, &heads, &[]).remove(0);
+        let (mark, area) = detect_arpeggios(&views, &heads, &[], &[]).remove(0);
         assert_eq!((mark.kind, heads.len()), (ArticulationKind::Arpeggio, 2));
+        // Quarter rests swing as well. A line that goes on beyond one is an arpeggio.
+        let rest = |half_height: f32| Rest {
+            staff: 0,
+            measure: 0,
+            step: 0,
+            value: 4,
+            dots: 0,
+            triplet: false,
+            x: mark.x,
+            y: mark.y,
+            half_width: 0.5 * SPACING,
+            half_height,
+            view: (mark.x, mark.y),
+            view_half_width: 0.5 * SPACING,
+            score: 0.5,
+            doubtful: false,
+            cue: false,
+            manual: false,
+        };
+        let found = |half_height: f32| detect_arpeggios(&views, &heads, &[], &[rest(half_height)]).len();
+        assert_eq!([found(mark.half_height), found(0.6 * mark.half_height)], [0, 1]);
         // The same with the stem of a head further to the left right beside it
         let x = (area[0] + area[2]) / 2.0;
         heads.push(NoteHead {
@@ -389,7 +421,7 @@ mod tests {
             tip: Some((x - 0.3 * SPACING, area[1] - 0.5 * SPACING)),
             ..heads[0].clone()
         });
-        assert!(detect_arpeggios(&views, &heads, &[]).is_empty());
+        assert!(detect_arpeggios(&views, &heads, &[], &[]).is_empty());
     }
 
     #[test]

@@ -1370,6 +1370,28 @@ impl Marks<'_> {
         if self.old && stem.sign < 0.0 && stem.tip > self.staff.step_y(-7) && !(0..4).any(wide) {
             return (0, None);
         }
+        // A slur can begin at the tip, but it does not go on beside the stem like a flag.
+        // It goes away from the head instead.
+        let goes_away = || {
+            // Rows with ink beside the stem, from its tip towards the head
+            let ink = |side: f32, rows: std::ops::Range<i32>| {
+                let x = (stem.x + side * s) as usize;
+                rows.filter(move |&d| {
+                    let y = stem.tip + stem.sign * d as f32;
+                    let inside = y >= 0.0 && (y as usize) < cover.height() && x < cover.width();
+                    inside && cover.known(y as usize) && cover.at(x, y as usize) >= DARK_FLAG
+                })
+            };
+            let reach = (1.2 * s) as i32;
+            let Some(begin) = ink(0.3, 0..reach).next() else {
+                return false;
+            };
+            let near = begin - (0.3 * s) as i32;
+            ink(1.0, begin - reach..near).next().is_some() && ink(1.0, near..begin + reach).next().is_none()
+        };
+        if !self.old && count == 1 && other.is_none() && !(0..4).any(wide) && goes_away() {
+            return (count, Some(0));
+        }
         // Whatever goes on at the left is a dash or a hairpin.
         if counts_left[3] >= count {
             return (0, Some(count));
@@ -1999,6 +2021,27 @@ mod tests {
         // A common pattern, and one that says nothing
         assert!(odd(&[1, 2, 2]).is_empty());
         assert!(odd(&[2, 3, 3, 2]).is_empty());
+    }
+
+    #[test]
+    fn a_slur_that_begins_at_the_tip_is_a_doubtful_flag() {
+        let s = SPACING;
+        let read = |slur: bool| {
+            let mut page = Drawing::staff();
+            page.head(400.0, 0, 1.0);
+            let tip = page.y(8);
+            let x = page.stem(400.0, 0, 1.0, tip);
+            // Away from the head like a slur, or towards it like a flag
+            let end = if slur { tip - 1.1 * s } else { tip + 2.2 * s };
+            page.line((x, tip + 0.5 * s), (x + 1.3 * s, end), 0.3 * s);
+            let (views, mut known) = (page.views(), Known::default());
+            let mut heads = detect_heads(&views, &known);
+            detect_durations(&views, &mut known, &mut heads);
+            assert_eq!((heads.len(), heads[0].value), (1, 8));
+            heads[0].alternatives.iter().any(|a| a.value == 4 && a.cost == 1)
+        };
+        assert!(read(true));
+        assert!(!read(false));
     }
 
     #[test]
