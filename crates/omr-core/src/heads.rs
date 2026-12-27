@@ -545,11 +545,20 @@ pub(crate) fn without_chords(signs: &mut Vec<Accidental>, heads: &[NoteHead]) {
 /// Notes with a clear x as head that a page has to have.
 const MIN_CROSSES: usize = 3;
 const CLEAR_CROSS: f32 = 0.85;
+/// Two of them are enough if they leave no doubt.
+const SURE_CROSS: f32 = 0.95;
 
 /// A few vague ones are more likely parts of something else.
 pub(crate) fn has_crosses<'a>(heads: impl IntoIterator<Item = &'a NoteHead>) -> bool {
-    let clear = |h: &&NoteHead| h.cross && h.score >= CLEAR_CROSS;
-    heads.into_iter().filter(clear).count() >= MIN_CROSSES
+    let clear: Vec<&NoteHead> = heads
+        .into_iter()
+        .filter(|h| h.cross && h.score >= CLEAR_CROSS)
+        .collect();
+    let alike = |a: &NoteHead, b: &NoteHead| (a.staff, a.step, a.stem) == (b.staff, b.step, b.stem);
+    let sure = |h: &NoteHead| {
+        h.score >= SURE_CROSS && clear.iter().filter(|c| c.score >= SURE_CROSS && alike(c, h)).count() >= 2
+    };
+    clear.len() >= MIN_CROSSES || clear.iter().any(|h| sure(h))
 }
 
 pub(crate) fn merge_heads(
@@ -2531,6 +2540,9 @@ impl<'a> StaffFinder<'a> {
         const MIN_LENGTH: f32 = 2.0;
         const MIN_CONTRAST: f32 = 0.25;
         const MIN_CIRCLE: f32 = 0.27;
+        /// So close to the staff, those of claps are often written without ledger lines.
+        const FREE: i32 = 8;
+        const MIN_FREE: f32 = 0.55;
         let s = self.s;
         if stem.bottom - stem.top < MIN_LENGTH * s {
             return None;
@@ -2574,7 +2586,9 @@ impl<'a> StaffFinder<'a> {
                 }
             }
         }
-        let (hit, direction) = best.filter(|(h, _)| h.x >= self.first_x && self.has_ledgers(h, &self.normal))?;
+        let free = |h: &Hit| h.step.abs() <= FREE && h.score >= MIN_FREE;
+        let placed = |h: &Hit| free(h) || self.has_ledgers(h, &self.normal);
+        let (hit, direction) = best.filter(|(h, _)| h.x >= self.first_x && placed(h))?;
         let tip = if direction == StemDirection::Up {
             stem.top
         } else {
@@ -8192,6 +8206,47 @@ mod tests {
         assert_eq!(left(y(-8), &[4, 2, 0]), 0);
         // Nothing beside the stroke
         assert_eq!(left(y(-3), &[4]), 0);
+    }
+
+    #[test]
+    fn two_clear_crosses_are_enough() {
+        let page = Drawing::staff();
+        let (views, known) = (page.views(), Known::default());
+        let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+        let cross = |step: i32, score: f32| {
+            let hit = Hit {
+                step,
+                x: 300.0,
+                y: views[0].step_y(step),
+                score,
+            };
+            NoteHead {
+                cross: true,
+                ..finder.note(&hit, &finder.normal, Some(StemDirection::Up))
+            }
+        };
+        assert!(has_crosses(&[cross(7, 0.98), cross(7, 0.96)]));
+        assert!(!has_crosses(&[cross(7, 0.98), cross(7, 0.9)]));
+        assert!(!has_crosses(&[cross(7, 0.98), cross(-3, 0.98)]));
+        assert!(has_crosses(&[cross(7, 0.9), cross(3, 0.9), cross(-3, 0.9)]));
+    }
+
+    /// Claps above the staff
+    #[test]
+    fn crosses_without_ledger_lines() {
+        let crosses = |step: i32| {
+            let mut page = Drawing::staff();
+            for x in [300.0, 600.0] {
+                let (y, arm) = (page.y(step), 0.42 * SPACING);
+                page.line((x - arm, y - arm), (x + arm, y + arm), 3.0);
+                page.line((x - arm, y + arm), (x + arm, y - arm), 3.0);
+                page.line((x + arm, y - arm), (x + arm, y - 3.0 * SPACING), 2.0);
+            }
+            let heads = detect_heads(&page.views(), &Known::default());
+            heads.iter().filter(|h| h.cross).map(|h| h.step).collect::<Vec<_>>()
+        };
+        assert_eq!(crosses(7), [7, 7]);
+        assert_eq!(crosses(9), []);
     }
 
     #[test]
