@@ -688,6 +688,7 @@ fn learn(
     let rounds = if known.is_prose() { 2 } else { 3 };
     /// Share of the ink that a word at a wrong height explains at most
     const POOR: f32 = 0.2;
+    const POOR_LATER: f32 = 0.3;
     let mut known = known.clone();
     let mut font = Font::new(shapes.letters.clone());
     let mut equal = None;
@@ -721,12 +722,15 @@ fn learn(
             }
             let mut own = Fits::new(&c.line, &font, c.line.dy);
             let (mut gain, mut hits) = read(&c.line, &font, &own);
-            if round == 0
-                && gain < POOR * c.line.energy()
+            // With the letters of the page, more words fit that well at the right height.
+            let poor = if round == 0 { POOR } else { POOR_LATER };
+            if gain < poor * c.line.energy()
                 && let Some(far) = read_far(&c.line, &font)
             {
                 (gain, c.line.dy, hits) = far;
                 own = Fits::new(&c.line, &font, c.line.dy);
+                // Its print is compared at the new height.
+                equal = None;
             }
             c.set(gain, hits, &font);
             fits.push(own);

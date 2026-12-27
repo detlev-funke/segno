@@ -860,6 +860,19 @@ fn drop_unknown(rows: &mut Vec<Row>, played: impl Fn(usize) -> bool) {
     }
 }
 
+/// Where nobody sings, numbers of measures and trills can look like a syllable or two. If no line of the page has more, only
+/// clear words are sung.
+fn drop_lonely(lines: &mut Vec<TextLine>) {
+    const FEW: usize = 3;
+    let clear = |w: &Word| {
+        let word = bare(&w.text);
+        w.score >= 0.9 && word.chars().count() > 1 && (is_word(word) || is_word(&word.to_lowercase()))
+    };
+    if lines.iter().all(|l| l.words.len() < FEW) {
+        lines.retain(|l| l.words.iter().all(clear));
+    }
+}
+
 /// The strips between the two lowest staves of systems where others sing, like those of a piano below a choir, and whether
 /// the two staves are certainly one instrument. If not, nothing may be sung below the lowest one.
 fn accompaniment(rows: &[Row], strips: &[Strip], systems: &[System]) -> HashMap<usize, bool> {
@@ -1232,6 +1245,7 @@ pub(crate) fn read_text(
         verses[l.staff] += 1;
         lines.push(l);
     }
+    drop_lonely(&mut lines);
     Text { x_height: x, lines }
 }
 
@@ -3644,6 +3658,52 @@ mod tests {
         // One line can be an instruction, and other fonts are no other style.
         assert_eq!(groups([0, 0, 0, 3]), None);
         assert_eq!(groups([0, 1, 0, 1]), None);
+    }
+
+    #[test]
+    fn words_can_stand_lower_or_higher_than_their_line() {
+        let found = |word: &str, lower: i32| {
+            let page = typeset(&[
+                (TEXT, 20, 60, 0),
+                (TEXT, 20, 120, 0),
+                ("the night and the", 20, 180, 0),
+                (word, 420, (180 + lower) as usize, 0),
+            ]);
+            read_lines(page, &[(60.0, None), (120.0, None), (180.0, None)])
+                .remove(2)
+                .1
+        };
+        assert_eq!(found("his", 5), "the night and the his");
+        assert_eq!(found("sprichst", -4), "the night and the sprichst");
+    }
+
+    #[test]
+    fn single_unclear_syllables_are_no_lyrics_where_nobody_sings() {
+        let left = |lines: &[&[(&str, f32)]]| -> Vec<usize> {
+            let word = |&(text, score): &(&str, f32)| Word {
+                x0: 0.0,
+                x1: 10.0,
+                text: text.to_string(),
+                score,
+                hyphen: false,
+                dy: 0.0,
+            };
+            let line = |words: &&[(&str, f32)]| TextLine {
+                staff: 0,
+                verse: 0,
+                y: 0.0,
+                words: words.iter().map(word).collect(),
+            };
+            let mut lines: Vec<TextLine> = lines.iter().map(line).collect();
+            drop_lonely(&mut lines);
+            lines.iter().map(|l| l.words.len()).collect()
+        };
+        // Like the numbers 10 and 15 and a trill
+        let numbers: [&[(&str, f32)]; 2] = [&[("ro", 0.95), ("or", 0.3)], &[("o", 0.99)]];
+        assert!(left(&numbers).is_empty());
+        assert_eq!(left(&[numbers[0], &[("night,", 0.98)]]), [1]);
+        let lyrics: &[(&str, f32)] = &[("the", 0.9), ("ro", 0.4), ("night", 0.9)];
+        assert_eq!(left(&[numbers[0], numbers[1], lyrics]), [2, 1, 3]);
     }
 
     #[test]
