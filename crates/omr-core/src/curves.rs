@@ -3700,14 +3700,25 @@ fn tied(
     (i, j): (usize, usize),
     old: bool,
 ) -> Option<(usize, usize)> {
+    /// Distance of two heads that stand beside each other, in staff spacings
+    const BESIDE_END: f32 = 1.4;
     let (first, last) = (&chords[a.staff][i], &chords[b.staff][j]);
     let between = if a.staff == b.staff && sounds_on(&chords[a.staff], i, views[a.staff].spacing) {
         0
     } else if a.staff == b.staff {
-        chords[a.staff][i + 1..j]
+        let s = views[a.staff].spacing;
+        // Beside the second note, there can be one of another voice, and between two whole notes shorter ones.
+        let beside = |c: &Chord| c.stem != last.stem && last.x - c.x < BESIDE_END * s;
+        let own: Vec<&Chord> = chords[a.staff][i + 1..j]
             .iter()
-            .filter(|c| c.voice == first.voice)
-            .count()
+            .filter(|c| c.voice == first.voice && !beside(c))
+            .collect();
+        let whole = first.stem.is_none() && last.stem.is_none();
+        if whole && own.iter().map(|c| c.time).sum::<u32>() < first.time {
+            0
+        } else {
+            own.len()
+        }
     } else {
         let own = |c: &[Chord], voice: usize| c.iter().filter(|c| c.voice == voice).count();
         own(&chords[a.staff][i + 1..], first.voice) + own(&chords[b.staff][..j], last.voice)
@@ -4693,5 +4704,53 @@ mod tests {
         let place = views[0].geometry.from_page(x, y + 20.0);
         let covers = |known: &Known| Taken::new(&views, 0, &[], known, &[]).contains(place);
         assert!(covers(&known) && !covers(&Known::default()));
+    }
+
+    #[test]
+    fn whole_notes_tied_beside_other_notes() {
+        // Two whole notes with a half note in between, which has the same number of a voice, and one right before the second
+        let between = |time: u32, x: f32| {
+            let mut page = Drawing::staff();
+            for x in [300.0, 700.0] {
+                page.head(x, -1, 1.0);
+                page.stem(x, -1, 1.0, page.y(6));
+            }
+            let views = page.views();
+            let heads = detect_heads(&views, &Known::default());
+            assert_eq!(heads.len(), 2);
+            let chord = |head: usize, x: f32, stem: Option<StemDirection>, time: u32| Chord {
+                heads: vec![head],
+                x: views[0].geometry.from_page(x, 300.0).0,
+                top: 0.0,
+                bottom: 0.0,
+                tip: None,
+                stem,
+                voice: 0,
+                time,
+                beam: false,
+                grace: false,
+            };
+            let all = vec![
+                chord(0, 300.0, None, WHOLE),
+                chord(0, x, Some(StemDirection::Up), time),
+                chord(1, 700.0, None, WHOLE),
+            ];
+            let y = views[0].step_y(-1) + 14.0;
+            let arc = Stroke {
+                points: vec![(all[0].x + 20.0, y), (all[2].x - 20.0, y)],
+            };
+            let found = Found {
+                staff: 0,
+                arc,
+                from: End::Chord(0),
+                to: End::Chord(2),
+                cost: 0.0,
+                above: false,
+                dashed: false,
+            };
+            tied(&views, &heads, &[all], &found, &found, (0, 2), false).is_some()
+        };
+        assert!(between(384, 500.0) && between(768, 680.0));
+        assert!(!between(768, 500.0));
     }
 }
