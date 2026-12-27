@@ -55,6 +55,8 @@ const MIN_MARK: f32 = 0.55;
 const MIN_SINGLE: f32 = 0.675;
 /// A p counts from here on if another staff of the system confirms it, see [`settle_doubtful`].
 const MIN_DOUBTFUL: f32 = 0.6;
+/// Stands for the quality of an f that needs another staff in the same way.
+const DOUBTFUL_F: f32 = 0.5;
 /// The same for an f that also has the outline of one.
 const MIN_SLANTED: f32 = 0.56;
 /// The same for every mark that touches a stem.
@@ -252,7 +254,7 @@ pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>
 }
 
 fn is_doubtful(d: &Dynamic) -> bool {
-    d.mark == "p" && d.score < MIN_SINGLE
+    d.mark == "p" && d.score < MIN_SINGLE || d.mark == "f" && d.score <= DOUBTFUL_F
 }
 
 /// All voices often get the same mark at the same time: a doubtful p stays only if another staff of its system has a clear
@@ -264,8 +266,9 @@ pub(crate) fn settle_doubtful(dynamics: &mut Vec<Dynamic>, systems: &[System], v
     let certain: Vec<Dynamic> = dynamics.iter().filter(|d| is_certain(d)).cloned().collect();
     dynamics.retain(|d| {
         let reach = REACH * views[d.staff].staff.spacing_at(d.x);
+        let fits = |mark: &str| mark == d.mark || d.mark == "f" && mark == "sf";
         let same =
-            |o: &Dynamic| o.mark == d.mark && o.staff != d.staff && system(o) == system(d) && (o.x - d.x).abs() < reach;
+            |o: &Dynamic| fits(&o.mark) && o.staff != d.staff && system(o) == system(d) && (o.x - d.x).abs() < reach;
         is_certain(d) || certain.iter().any(same)
     });
 }
@@ -662,7 +665,8 @@ fn on_staff(
         }
         // The point of a hairpin can touch the last letter. Notes with a thin beam also fall into pieces that look like
         // letters, but not like several ones.
-        let cut = letters_at_lines(staff, ink);
+        let mut cut = letters_at_lines(staff, ink);
+        cut.extend(letters_at_beams(staff, ink));
         if !cut.is_empty() {
             let is_cut = |b: &&Blob| {
                 cut.iter()
@@ -671,7 +675,12 @@ fn on_staff(
             let mut more = parts.clone();
             more.extend(cut.iter().cloned());
             let sure = |d: &Dynamic| d.mark.len() > 1 && d.mark.contains('f') && d.score >= MIN_SINGLE;
-            found.extend(clusters(more, s).iter().filter(is_cut).filter_map(read).filter(sure));
+            let read = |b: &Blob| match read(b) {
+                // The f alone, whose upper end the beam hides
+                Some(d) if d.mark == "f" && d.score >= MIN_SLANTED => Some(Dynamic { score: DOUBTFUL_F, ..d }),
+                other => other.filter(sure),
+            };
+            found.extend(clusters(more, s).iter().filter(is_cut).filter_map(read));
         }
     }
     found
@@ -783,6 +792,65 @@ fn letters_at_lines(staff: &CleanStaff, img: &BinaryImage) -> Vec<Blob> {
     }
     let is_letter = |b: &Blob| LETTER.contains(&((b.x1 - b.x0) / s)) && LETTER.contains(&((b.y1 - b.y0) / s));
     pieces(&rest).into_iter().filter(is_letter).collect()
+}
+
+/// Letters that touch the end or the edge of a beam: what is left without all wide strokes, where it was connected with one
+fn letters_at_beams(staff: &CleanStaff, img: &BinaryImage) -> Vec<Blob> {
+    /// No stroke of a letter is that wide.
+    const MIN_WIDTH: f32 = 1.8;
+    const WIDTH: std::ops::Range<f32> = 0.8..3.0;
+    const HEIGHT: std::ops::Range<f32> = 1.6..3.4;
+    let s = staff.spacing;
+    let margin = 0.8 * s;
+    let (top, bottom) = (staff.step_y(4) - margin, staff.step_y(-4) + margin);
+    let mut out = Vec::new();
+    for blob in pieces(img).iter().filter(|b| b.x1 - b.x0 >= MIN_WIDTH * s) {
+        let size = ((blob.x1 - blob.x0) as usize, (blob.y1 - blob.y0) as usize);
+        let place = |p: &(u32, u32)| ((p.0 as f32 - blob.x0) as usize, (p.1 as f32 - blob.y0) as usize);
+        let mut rest = BinaryImage::from_fn(size.0, size.1, |_, _| false);
+        blob.pixels.iter().map(place).for_each(|(x, y)| rest.set(x, y, true));
+        let mut wide: Vec<(usize, usize, usize)> = Vec::new();
+        for y in 0..size.1 {
+            let mut x = 0;
+            while x < size.0 {
+                let start = x;
+                while x < size.0 && rest.get(x, y) {
+                    x += 1;
+                }
+                if (x - start) as f32 >= MIN_WIDTH * s {
+                    wide.push((y, start, x));
+                }
+                x += 1;
+            }
+        }
+        for &(y, from, to) in &wide {
+            (from..to).for_each(|x| rest.set(x, y, false));
+        }
+        let touches = |b: &Blob| {
+            wide.iter().any(|&(y, from, to)| {
+                let beside = y as f32 + 1.0 == b.y0 || y as f32 == b.y1;
+                beside && (from as f32) < b.x1 && to as f32 > b.x0
+            })
+        };
+        let letters = pieces(&rest)
+            .into_iter()
+            .filter(|b| WIDTH.contains(&((b.x1 - b.x0) / s)) && HEIGHT.contains(&((b.y1 - b.y0) / s)) && touches(b));
+        out.extend(letters.map(|b| {
+            Blob {
+                x0: b.x0 + blob.x0,
+                x1: b.x1 + blob.x0,
+                y0: b.y0 + blob.y0,
+                y1: b.y1 + blob.y0,
+                pixels: b
+                    .pixels
+                    .iter()
+                    .map(|p| (p.0 + blob.x0 as u32, p.1 + blob.y0 as u32))
+                    .collect(),
+            }
+        }));
+    }
+    out.retain(|b| !(top..=bottom).contains(&((b.y0 + b.y1) / 2.0)));
+    out
 }
 
 /// Connected ink with its bounding box, `x1` and `y1` exclusive.
@@ -1566,5 +1634,44 @@ mod tests {
         for (width, small) in [(3.0, false), (6.0, false), (3.0, true), (5.0, true)] {
             assert_eq!(read(width, small), ["mf"], "{width} {small}");
         }
+    }
+
+    #[test]
+    fn mark_below_a_beam() {
+        let marks = |beam: bool| {
+            let mut page = Drawing::staff();
+            let y = page.y(-10);
+            page.letter(&glyphs::M, (400.0, y + 0.1 * SPACING));
+            page.letter(&glyphs::F, (400.0 + 1.45 * SPACING, y));
+            if beam {
+                let top = y - glyphs::F.len() as f32 / glyphs::PER_SPACE * SPACING / 2.0;
+                page.line((425.0, top - 3.0), (600.0, top - 3.0), 10.0);
+                page.line((590.0, top - 3.0), (590.0, page.y(0)), 3.0);
+            }
+            let found = detect_dynamics(page.views().iter().enumerate(), false);
+            found.into_iter().map(|d| d.mark).collect::<Vec<_>>()
+        };
+        assert_eq!([marks(false), marks(true)], [["mf"], ["mf"]]);
+    }
+
+    #[test]
+    fn covered_f_needs_another_staff() {
+        let views = [Drawing::staff().views(), Drawing::staff().views()].concat();
+        let read = |score: f32, other: &str| {
+            let mark = |staff: usize, mark: &str, score: f32| Dynamic {
+                mark: mark.into(),
+                staff,
+                x: 500.0,
+                y: 100.0,
+                half_width: SPACING,
+                half_height: SPACING,
+                score,
+            };
+            let mut all = vec![mark(0, "f", score), mark(1, other, 0.9)];
+            settle_doubtful(&mut all, &System::from_joints(&[Joint::System]), &views);
+            all.len() == 2
+        };
+        assert!(read(DOUBTFUL_F, "sf") && read(DOUBTFUL_F, "f") && read(0.9, "p"));
+        assert!(!read(DOUBTFUL_F, "p"));
     }
 }
