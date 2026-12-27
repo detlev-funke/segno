@@ -84,6 +84,8 @@ struct Mark {
     edges: [f32; 4],
     /// For marks that are drawn differently above and below notes.
     above: Option<bool>,
+    /// A stem or a tie runs into it.
+    touched: bool,
 }
 
 impl Mark {
@@ -214,9 +216,17 @@ fn marks_of_staff(view: &CleanStaff, i: usize, heads: &[NoteHead], known: &Known
     let s = view.spacing;
     let all = all_components(view);
     let own: Vec<&NoteHead> = heads.iter().filter(|h| h.staff == i).collect();
-    let marks = marks(view, &with_torn_accents(all, s, known.old), i, &own, known);
+    let all = with_torn_accents(all, s, known.old);
+    let places = places(view, i, heads, &known.rests);
+    let mut marks = marks(view, &all, i, &own, known);
+    for m in touching_accents(view, &all, &places, known.old) {
+        let same = |o: &Mark| (o.center().0 - m.center().0).abs() < s && (o.center().1 - m.center().1).abs() < 0.5 * s;
+        if !marks.iter().any(same) {
+            marks.push(m);
+        }
+    }
     let mut used = vec![false; marks.len()];
-    for place in places(view, i, heads, &known.rests) {
+    for place in places {
         for above in [true, false] {
             for (k, distance) in stack(&place, &marks, above, s) {
                 if std::mem::replace(&mut used[k], true) {
@@ -281,6 +291,104 @@ fn with_torn_accents(mut all: Vec<Component>, s: f32, old: bool) -> Vec<Componen
     all
 }
 
+/// Accents that a stem or the beginning of a tie runs into. Their two strokes are straight and meet at the tip.
+fn touching_accents(view: &CleanStaff, all: &[Component], places: &[Place], old: bool) -> Vec<Mark> {
+    let s = view.spacing;
+    let mut out: Vec<Mark> = Vec::new();
+    for c in all.iter().filter(|c| c.width() >= s && kind(c, s, old).is_none()) {
+        for place in places.iter().filter(|p| p.rest.is_none()) {
+            for (above, end) in [(true, place.top), (false, place.bottom)] {
+                let side = if above { -1.0 } else { 1.0 };
+                let tip = place.tip.filter(|t| side * (t.1 - end) > 0.0);
+                let (x, inner) = tip.map_or((place.x, end + 0.5 * side * s), |t| (t.0, t.1 - 1.1 * side * s));
+                let outer = inner + 3.4 * side * s;
+                let (top, bottom) = (inner.min(outer), inner.max(outer));
+                if c.right < x || c.left > x + 0.5 * s || c.top > bottom || c.bottom < top {
+                    continue;
+                }
+                let area = [x - 1.6 * s, top, x + 2.4 * s, bottom];
+                let edges = wedge(view, c, area).filter(|e| {
+                    // Within the staff, the lines hide too much.
+                    e[3] < view.step_y(4) - 0.1 * s || e[1] > view.step_y(-4) + 0.1 * s
+                });
+                out.extend(edges.map(|edges| Mark {
+                    kind: ArticulationKind::Accent,
+                    edges,
+                    above: None,
+                    touched: true,
+                }));
+            }
+        }
+    }
+    out
+}
+
+/// Edges of the accent with which the ink of a component begins at the left side of an area.
+fn wedge(view: &CleanStaff, c: &Component, [left, top, right, bottom]: [f32; 4]) -> Option<[f32; 4]> {
+    let s = view.spacing;
+    let near = |r: &&(usize, usize, usize)| (top..bottom).contains(&(r.0 as f32)) && r.2 as f32 > left;
+    let rows: Vec<(usize, usize, usize)> = c.rows.iter().filter(near).copied().collect();
+    let first = rows.iter().map(|r| r.1).min()?;
+    if (first as f32) <= left || first as f32 > right - s {
+        return None;
+    }
+    // Upper and lower stroke in each column, as long as there is nothing else
+    let mut strokes: Vec<(f32, [f32; 2])> = Vec::new();
+    for x in first + (0.12 * s) as usize..right as usize {
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        for r in rows.iter().filter(|r| (r.1..r.2).contains(&x)) {
+            match runs.last_mut() {
+                Some(run) if run.1 == r.0 => run.1 += 1,
+                _ => runs.push((r.0, r.0 + 1)),
+            }
+        }
+        let thin = runs.iter().all(|r| ((r.1 - r.0) as f32) < 0.36 * s);
+        // One of them can begin a little later.
+        if runs.len() == 1 && strokes.is_empty() && ((x - first) as f32) < 0.4 * s {
+            continue;
+        }
+        let &[a, b] = &runs[..] else { break };
+        if !thin {
+            break;
+        }
+        strokes.push((x as f32 + 0.5, [a, b].map(|r| (r.0 + r.1) as f32 / 2.0)));
+    }
+    if (strokes.len() as f32) < 0.4 * s {
+        return None;
+    }
+    let n = strokes.len() as f32;
+    let middle = strokes.iter().map(|p| p.0).sum::<f32>() / n;
+    let spread: f32 = strokes.iter().map(|p| (p.0 - middle).powi(2)).sum();
+    let lines = [0, 1].map(|k| {
+        let y = strokes.iter().map(|p| p.1[k]).sum::<f32>() / n;
+        let slope = strokes.iter().map(|p| (p.0 - middle) * (p.1[k] - y)).sum::<f32>() / spread;
+        (y, slope)
+    });
+    let at = |k: usize, x: f32| lines[k].0 + lines[k].1 * (x - middle);
+    let straight = strokes
+        .iter()
+        .all(|p| [0, 1].iter().all(|&k| (p.1[k] - at(k, p.0)).abs() <= 0.09 * s));
+    let (down, up) = (lines[0].1, -lines[1].1);
+    if !straight || down.min(up) <= 0.08 * down.max(up) {
+        return None;
+    }
+    let first = first as f32;
+    let tip = middle + (lines[1].0 - lines[0].0) / (down + up);
+    let open = at(1, first) - at(0, first);
+    let inked = |k: usize| {
+        let columns = strokes[0].0 as usize..(tip - 0.2 * s) as usize;
+        let dark = |x: usize| {
+            let y = at(k, x as f32 + 0.5);
+            rows.iter()
+                .any(|r| (r.0 as f32 + 0.5 - y).abs() <= 0.12 * s && (r.1..r.2).contains(&x))
+        };
+        columns.clone().filter(|&x| dark(x)).count() as f32 >= 0.9 * columns.len() as f32
+    };
+    let size = (1.1..2.7).contains(&((tip - first) / s)) && (0.4..1.2).contains(&(open / s));
+    let half = 0.1 * s;
+    (size && inked(0) && inked(1)).then(|| [first, at(0, first) - half, tip, at(1, first) + half])
+}
+
 /// Marks that belong to a note, from the inside to the outside, with the distance to the note or its stem.
 fn stack(place: &Place, marks: &[Mark], above: bool, s: f32) -> Vec<(usize, f32)> {
     let side = if above { -1.0 } else { 1.0 };
@@ -336,7 +444,8 @@ fn stack(place: &Place, marks: &[Mark], above: bool, s: f32) -> Vec<(usize, f32)
                 let (x, y) = marks[k].center();
                 (t.0 - x).abs() >= 0.4 * s && side * (y - head) >= 1.5 * s
             });
-        if distance < 0.2 && !beside_tip {
+        let at_tip = marks[k].touched && out.is_empty() && toward_stem && distance > -0.9;
+        if distance < 0.2 && !beside_tip && !at_tip {
             continue;
         }
         let reach = match marks[k].kind {
@@ -422,6 +531,7 @@ fn marks(view: &CleanStaff, all: &[Component], staff: usize, heads: &[&NoteHead]
                 kind: ArticulationKind::Fermata,
                 edges: edges(c),
                 above: Some(above),
+                touched: false,
             });
         }
     }
@@ -522,6 +632,7 @@ fn marks(view: &CleanStaff, all: &[Component], staff: usize, heads: &[&NoteHead]
             kind,
             edges: edges(c),
             above,
+            touched: false,
         });
     }
     out
@@ -894,5 +1005,38 @@ mod tests {
         // Below it, there are letters that touch each other, or something farther away.
         assert!(is_text(&dot, &block(100, 113, 80, 20), staccato, &[], 20.0, false));
         assert!(!is_text(&dot, &block(100, 125, 80, 20), staccato, &[], 20.0, false));
+    }
+
+    #[test]
+    fn accents_that_touch_a_stem_or_a_tie() {
+        use crate::{detect_durations, detect_heads, drawing::Drawing};
+        /// `bend`: how far both strokes are bent. Its tip touches the next curve, or the stem its lower stroke.
+        fn read(stem: bool, bend: f32) -> usize {
+            let mut page = Drawing::staff();
+            let (x, step) = (600.0, if stem { 4 } else { 6 });
+            page.head(x, step, 1.0);
+            let y = if stem { page.y(11) } else { page.y(9) };
+            let (left, right) = (x - 14.0, x + 20.0);
+            for side in [-1.0, 1.0] {
+                let middle = ((left + right) / 2.0, y + side * (5.0 + bend));
+                page.line((left + 2.0 + 2.0 * side, y + side * 10.0), middle, 3.0);
+                page.line(middle, (right, y), 3.0);
+            }
+            if stem {
+                page.stem(x, step, 1.0, y + 4.0);
+            } else {
+                page.line((right, y), (right + 60.0, y - 2.0), 3.0);
+                page.line((right + 60.0, y - 2.0), (right + 90.0, y + 14.0), 3.0);
+                page.stem(x, step, 1.0, page.y(-1));
+            }
+            let (views, mut known) = (page.views(), Known::default());
+            let mut heads = detect_heads(&views, &known);
+            detect_durations(&views, &mut known, &mut heads);
+            let found = detect_articulations(&views, &page.level(), &heads, &known);
+            found.iter().filter(|a| a.kind == ArticulationKind::Accent).count()
+        }
+        assert_eq!([read(true, 0.0), read(false, 0.0)], [1, 1]);
+        // The opening of a curve
+        assert_eq!([read(true, 5.0), read(false, 5.0)], [0, 0]);
     }
 }
