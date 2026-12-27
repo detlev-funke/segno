@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.8
+
+- **Texts:** words that stand lower than the rest of their line, headings whose letters stand apart, and "J", "g" and "ß", which were
+  taken for "l", "e" and "B". Single unclear syllables are ignored on pages where nobody sings.
+- **Notes:** in blurred prints, a black head whose stem is lost up to the next line, and a head on a ledger line that looked like two.
+  A head on a ledger line is no longer taken for "ff".
+- **Values:** dots beside ledger lines that are printed far apart. A slur that begins at the tip of a stem is no longer taken for a
+  flag, and a steep slur no longer for a dot. Triplets that are cut off by the edge of the page keep their values.
+- **Rests:** a clear quarter rest is no longer taken for an arpeggio, and paler ones are found.
+
 ## 0.8.7
 
 - **Notes:** a head whose stem is torn over a whole space is found through the beam at the other end of the stem, and a clear head
