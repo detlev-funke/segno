@@ -106,7 +106,7 @@ fn find_alike(
     /// The same for eighth rests in small staves, whose shape is simpler
     const MIN_SMALL_EIGHTH: f32 = 0.8;
     /// Below that, down to this one, they count only if the measure needs them.
-    const MIN_DOUBTFUL_LIKENESS: f32 = 0.73;
+    const MIN_DOUBTFUL_LIKENESS: f32 = 0.7;
     /// In old prints, all of them reach 0.84, other symbols 0.73.
     const MIN_OLD: f32 = 0.8;
     const LEANING: [f32; 3] = [-0.12, 0.12, 0.24];

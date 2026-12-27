@@ -983,6 +983,9 @@ impl<'a> StaffFinder<'a> {
                 .unwrap_or_else(|| self.heads_on(stem))
         };
         let mut chords: Vec<Chord> = stems.iter().map(|&stem| (stem, on_stem(&stem))).collect();
+        if !known.old && !self.coarse {
+            self.complete_broken_stems(&mut chords);
+        }
         for (stem, heads) in chords.iter_mut().filter(|(_, heads)| heads.is_empty() && !known.old) {
             heads.extend(self.cross_on(stem));
         }
@@ -4524,6 +4527,51 @@ impl<'a> StaffFinder<'a> {
         }
     }
 
+    /// In a blurred print, the stem between a black head and the next staff line can be lost. Only heads without another stem
+    /// are considered.
+    fn complete_broken_stems(&self, chords: &mut [Chord]) {
+        const MAX_GAP: f32 = 1.25;
+        const LENGTH: std::ops::Range<f32> = 2.5..4.0;
+        const SURE: f32 = 0.85;
+        const MIN_STROKE: f32 = 1.6;
+        let (s, t) = (self.s, &self.normal);
+        let known: Vec<NoteHead> = chords.iter().flat_map(|c| &c.1).cloned().collect();
+        let offset = 0.55 * t.width * s * self.staff.head_size;
+        for (stem, heads) in chords.iter_mut().filter(|c| c.1.is_empty()) {
+            if stem.bottom - stem.top < MIN_STROKE * s {
+                continue;
+            }
+            let longer = |up: bool| {
+                let (end, free) = if up {
+                    (stem.bottom, stem.top)
+                } else {
+                    (stem.top, stem.bottom)
+                };
+                let x = if up { stem.x - offset } else { stem.x + offset };
+                let gap = |y: f32| if up { y - end } else { end - y } / s;
+                let near = |k: &i32| (0.0..MAX_GAP).contains(&gap(self.staff.step_y(*k)));
+                let fits = |h: &Hit| {
+                    let line = (end.min(h.y) as usize..end.max(h.y) as usize).any(|y| !self.staff.cover.known(y));
+                    let black = h.score >= SURE && self.white(h, t) <= 0.15 && self.has_ledgers(h, t);
+                    let other = |o: &NoteHead| (o.x - h.x).abs() < s && (o.step - h.step).abs() <= 1;
+                    line && black && LENGTH.contains(&((h.y - free).abs() / s)) && !known.iter().any(other)
+                };
+                let all = self.steps.clone().filter(near).map(|k| self.match_step(t, k, x, up));
+                let head = all.filter(fits).max_by(|a, b| a.score.total_cmp(&b.score))?;
+                Some(match up {
+                    true => Stem {
+                        bottom: head.y,
+                        ..*stem
+                    },
+                    false => Stem { top: head.y, ..*stem },
+                })
+            };
+            if let Some(whole) = longer(false).or_else(|| longer(true)) {
+                (*stem, *heads) = (whole, self.heads_on(&whole));
+            }
+        }
+    }
+
     fn heads_on(&self, stem: &Stem) -> Vec<NoteHead> {
         const SURE: f32 = 0.88;
         const VAGUE: f32 = 0.76;
@@ -5507,6 +5555,24 @@ impl<'a> StaffFinder<'a> {
             }
         }
         let mut main = independent(&candidates);
+        // A blurred head on a ledger line looks like two with the line between them, but fits better as a single one.
+        if !self.known.old && t.size == 1.0 && !wide {
+            const VAGUE: f32 = 0.8;
+            const BETTER: f32 = 0.08;
+            let single = |a: &Hit, b: &Hit| {
+                let middle = a.step.midpoint(b.step);
+                let h = at_stem(middle);
+                let on_ledger = (a.step - b.step).abs() == 2 && middle.abs() >= 6 && middle % 2 == 0;
+                let vague = a.score.min(b.score);
+                let better = vague < VAGUE && h.score >= vague + BETTER && self.has_ledgers(&h, t);
+                (on_ledger && better && black(a) && black(b) && black(&h)).then_some(h)
+            };
+            if let [a, b] = main.as_slice()
+                && let Some(h) = single(a, b)
+            {
+                main = vec![h];
+            }
+        }
         // Every normal head also contains a cue head.
         let normal = |h: &Hit| {
             let reach = (0.4 * s) as i32;
@@ -6728,6 +6794,43 @@ mod tests {
             let printed: Vec<_> = steps.iter().map(|&step| (step, HeadKind::Whole)).collect();
             assert_eq!(found, if steps.len() > 1 { printed } else { Vec::new() });
         }
+    }
+
+    #[test]
+    fn blurred_head_on_a_ledger_line_is_a_single_one() {
+        let steps = |up: f32, down: f32| {
+            let mut page = Drawing::staff();
+            let y = page.y(6);
+            for d in [-up, down] {
+                page.blot(400.0, y + d * SPACING);
+            }
+            page.line((400.0 - 0.9 * SPACING, y), (400.0 + 0.9 * SPACING, y), 0.15 * SPACING);
+            page.stem(400.0, 6, 1.0, page.y(-1));
+            let found = detect_heads(&page.views(), &Known::default());
+            found.iter().map(|h| h.step).collect::<Vec<_>>()
+        };
+        assert_eq!(steps(0.0, 0.0), [6]);
+        assert_eq!(steps(0.2, 0.35), [6]);
+        // Two of them
+        assert_eq!(steps(0.5, 0.5), [5, 7]);
+    }
+
+    #[test]
+    fn stem_that_is_lost_up_to_the_next_line() {
+        let read = |own_stem: bool| {
+            let mut page = Drawing::staff();
+            page.head(400.0, 1, 1.0);
+            let x = 400.0 - 0.52 * SPACING;
+            // It only begins at the line below the head.
+            page.line((x, page.y(-1) + 0.1 * SPACING), (x, page.y(-6)), 0.13 * SPACING);
+            if own_stem {
+                page.stem(400.0, 1, 1.0, page.y(8));
+            }
+            let found = detect_heads(&page.views(), &Known::default());
+            found.iter().map(|h| (h.step, h.stem)).collect::<Vec<_>>()
+        };
+        assert_eq!(read(false), [(1, Some(StemDirection::Down))]);
+        assert_eq!(read(true), [(1, Some(StemDirection::Up))]);
     }
 
     #[test]

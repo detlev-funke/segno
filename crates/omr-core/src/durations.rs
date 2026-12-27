@@ -258,9 +258,16 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                 false => DotShape::Clear,
             };
             h.dots = find(shape);
-            // Beside a note on a ledger line, there is no staff line that would keep the dot low.
-            if h.dots == 0 && !old && outside && h.step % 2 == 0 && s >= COARSE {
-                h.dots = marks.dots(&occupied, edge, y, &[-0.75], DotShape::Clear);
+            // Beside a note on a ledger line, there is no staff line that would keep the dot low. Ledger lines are often
+            // further apart than staff lines, so that the notes and dots are higher than expected.
+            if h.dots == 0 && !old && outside && s >= COARSE {
+                let shifts: &[f32] = match h.step % 2 {
+                    0 if h.step > 0 => &[-0.75, -0.25],
+                    0 => &[-0.75],
+                    _ if h.step >= 7 => &[-0.5],
+                    _ => &[],
+                };
+                h.dots = marks.dots(&occupied, edge, y, shifts, DotShape::Free);
             }
             if h.dots == 0 && !old {
                 // A pale spot must not push out a clear dot elsewhere in the measure.
@@ -538,6 +545,8 @@ enum DotShape {
     Clear,
     /// The same, behind the flag of the note.
     BehindFlag,
+    /// The same, where the ends of a digit could be mistaken for it.
+    Free,
     Usual,
     /// For small images, where flags end close to the head.
     Small,
@@ -1649,14 +1658,14 @@ impl Marks<'_> {
         // Ends of flags, digits and gaps between heads look like bad dots, or are further away.
         let (max_light, reach): (f32, (f32, f32)) = match shape {
             DotShape::Clear => (0.3, (0.25, 1.25)),
-            DotShape::BehindFlag => (0.3, (0.25, 1.6)),
+            DotShape::BehindFlag | DotShape::Free => (0.3, (0.25, 1.6)),
             DotShape::Pale => (0.15, (0.25, 1.25)),
             DotShape::Tiny => (0.08, (0.25, 1.25)),
             // Old prints leave more space, at the end of a measure most of all.
             _ if self.old => (0.35, (0.25, 1.9)),
             _ => (0.35, (0.25, 1.6)),
         };
-        let clear = matches!(shape, DotShape::Clear | DotShape::BehindFlag);
+        let clear = matches!(shape, DotShape::Clear | DotShape::BehindFlag | DotShape::Free);
         // Small dots are paler, but have nothing around them.
         const MIN_CONTRAST: f32 = 0.5;
         let s = self.staff.spacing;
@@ -1687,7 +1696,8 @@ impl Marks<'_> {
                 on || (left || right) && (x - b.u0).abs().min((x - b.u1).abs()) < 1.2 * s
             })
         };
-        let dot = |x: f32, y: f32| {
+        // `blurred`: a larger one will do.
+        let dot = |x: f32, y: f32, blurred: bool| {
             let j = (if self.old || shape == DotShape::Small {
                 0.12
             } else {
@@ -1719,13 +1729,13 @@ impl Marks<'_> {
                             _ if clear => 0.65,
                             _ => 0.7,
                         }
-                    && (sides[..1 + large as usize].iter().any(ring) || touches())
+                    && (sides[..1 + (large || blurred) as usize].iter().any(ring) || touches())
             })
         };
         // The end of a flag goes on upwards without a gap.
-        let flag_end = |x: f32, y: f32| {
-            ((0.2 * s) as i32..=(0.8 * s) as i32).all(|d| {
-                let row = y as i32 - d;
+        let goes_on = |x: f32, y: f32, down: bool, length: f32| {
+            ((0.2 * s) as i32..=(length * s) as i32).all(|d| {
+                let row = y as i32 + if down { d } else { -d };
                 let mut columns = (x - 0.3 * s) as i32..=(x + 0.3 * s) as i32;
                 row < 0
                     || !self.staff.cover.known(row as usize)
@@ -1736,6 +1746,9 @@ impl Marks<'_> {
                     })
             })
         };
+        let flag_end = |x: f32, y: f32| goes_on(x, y, false, 0.8);
+        // A digit goes on upwards or downwards, although a ledger line hides a part of it.
+        let digit = |x: f32, y: f32| flag_end(x, y) || goes_on(x, y, true, 0.7);
         // Below the note, dots of old prints are clear of the staff line, but a slur of a grace note ends there.
         let joins_line = |x: f32, y: f32| {
             let mut rows = (y as i32..=(y + 0.5 * s) as i32).filter(|&row| self.staff.cover.known(row.max(0) as usize));
@@ -1749,30 +1762,37 @@ impl Marks<'_> {
                 })
             })
         };
-        let find = |from: f32, to: f32, y: f32| {
+        let find = |from: f32, to: f32, y: f32, blurred: bool| {
             (from as i32..=to as i32).map(|x| x as f32).find(|&x| {
-                dot(x, y)
+                dot(x, y, blurred)
                     && !self.is_stroke_end(x, y)
                     && !repeat(x)
                     && !taken(x, y)
                     && !(shape == DotShape::BehindFlag && flag_end(x, y))
+                    && !(shape == DotShape::Free && digit(x, y))
             })
         };
         shifts
             .iter()
             .map(|d| {
                 let y = y + d * s;
-                match find(edge + reach.0 * s, edge + reach.1 * s, y) {
+                match find(edge + reach.0 * s, edge + reach.1 * s, y, false) {
                     None => 0,
                     Some(x) if self.old && d > &0.0 && joins_line(x, y) => 0,
                     Some(x) => {
                         // In small staves, the dots are as large as elsewhere, and so is the space between them.
                         let apart = match self.old {
                             true => 1.1,
-                            false if self.staff.is_small() => 1.6,
-                            false => 1.35,
+                            false if self.staff.is_small() || shape == DotShape::Free => 1.6,
+                            false => 1.5,
                         };
-                        let next = |x: f32| find(x + 0.45 * s, x + apart * s, y);
+                        // No staff line holds them at the same height.
+                        let free = shape == DotShape::Free;
+                        let aside: &[f32] = if free { &[0.0, 0.15, -0.15] } else { &[0.0] };
+                        let next = |x: f32| {
+                            let mut heights = aside.iter().map(|d| y + d * s);
+                            heights.find_map(|y| find(x + 0.45 * s, x + apart * s, y, free))
+                        };
                         let second = next(x);
                         // The lower ends of a digit 3 that stands partly in the staff
                         if !self.old && !self.staff.written && second.is_some_and(|x| flag_end(x, y)) {
@@ -1838,6 +1858,26 @@ impl Marks<'_> {
         dots.filter_map(head).collect()
     }
 
+    /// Is it a stroke from one staff line to the next, like a steep slur? A dot is lower and does not move to the side.
+    /// `area`: rows of this width that belong to it
+    fn runs_across(&self, area: &[bool], width: usize) -> bool {
+        const HEIGHT: f32 = 0.6;
+        const ASIDE: f32 = 0.35;
+        let s = self.staff.spacing;
+        let middles: Vec<f32> = area
+            .chunks(width)
+            .filter_map(|row| {
+                let first = row.iter().position(|&d| d)?;
+                let last = row.iter().rposition(|&d| d)?;
+                Some((first + last) as f32 / 2.0)
+            })
+            .collect();
+        let (Some(top), Some(bottom)) = (middles.first(), middles.last()) else {
+            return false;
+        };
+        middles.len() as f32 >= HEIGHT * s && (top - bottom).abs() >= ASIDE * s
+    }
+
     /// Is there more than a dot at this place? A tie or slur begins just where a dot could be.
     fn is_stroke_end(&self, x: f32, y: f32) -> bool {
         const RADIUS: f32 = 0.8;
@@ -1881,7 +1921,7 @@ impl Marks<'_> {
             seen[place] = true;
             next.extend([(dx - 1, dy), (dx + 1, dy), (dx, dy - 1), (dx, dy + 1)]);
         }
-        sides[0] != sides[1]
+        sides[0] != sides[1] || self.runs_across(&seen, width as usize)
     }
 }
 
@@ -2021,6 +2061,50 @@ mod tests {
         // A common pattern, and one that says nothing
         assert!(odd(&[1, 2, 2]).is_empty());
         assert!(odd(&[2, 3, 3, 2]).is_empty());
+    }
+
+    /// Dots of a half note at this step, drawn at these places in staff spacings from the middle of the head.
+    fn dots_beside(step: i32, draw: impl Fn(&mut Drawing, &dyn Fn(f32, f32) -> (f32, f32))) -> u32 {
+        let s = SPACING;
+        let mut page = Drawing::staff();
+        page.hollow_head(400.0, step);
+        page.stem(400.0, step, 1.0, page.y(step - 7));
+        for line in (6..=step).step_by(2) {
+            let y = page.y(line);
+            page.line((400.0 - 0.9 * s, y), (400.0 + 0.9 * s, y), 0.12 * s);
+        }
+        let middle = page.y(step);
+        draw(&mut page, &|x, y| (400.0 + x * s, middle + y * s));
+        let (views, mut known) = (page.views(), Known::default());
+        let mut heads = detect_heads(&views, &known);
+        detect_durations(&views, &mut known, &mut heads);
+        assert_eq!((heads.len(), heads[0].step), (1, step));
+        heads[0].dots
+    }
+
+    #[test]
+    fn dots_beside_ledger_lines_that_are_far_apart() {
+        let dot = |page: &mut Drawing, place: (f32, f32)| page.line(place, place, 0.35 * SPACING);
+        let two = |up: f32| {
+            dots_beside(9, |page, at| {
+                dot(page, at(1.3, up));
+                dot(page, at(2.6, up));
+            })
+        };
+        assert_eq!(two(-0.5), 2);
+        // The upper end of a digit 1 beside the note
+        let digit = dots_beside(10, |page, at| page.line(at(1.3, -0.4), at(1.3, 0.4), 0.28 * SPACING));
+        assert_eq!(digit, 0);
+    }
+
+    #[test]
+    fn steep_slur_between_two_lines_is_no_dot() {
+        let s = SPACING;
+        let stroke = |aside: f32| dots_beside(3, |page, at| page.line(at(1.0, -0.45), at(1.0 + aside, 0.45), 0.2 * s));
+        assert_eq!(stroke(0.65), 0);
+        assert_eq!(stroke(0.75), 0);
+        let dot = dots_beside(3, |page, at| page.line(at(1.3, 0.0), at(1.3, 0.0), 0.35 * s));
+        assert_eq!(dot, 1);
     }
 
     #[test]

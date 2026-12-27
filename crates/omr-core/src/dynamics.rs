@@ -34,10 +34,13 @@ impl Dynamic {
         (x - self.x).abs() <= self.half_width && (y - self.y).abs() <= self.half_height
     }
 
-    /// Two heads with their stems down look a little like "pp".
+    /// Two heads with their stems down look a little like "pp", and one on a ledger line, with the beginning of its stem, like
+    /// a small "ff" in one piece.
     pub(crate) fn can_be_notes(&self) -> bool {
         const MAX_SCORE: f32 = 0.65;
-        self.score < MAX_SCORE && self.mark.chars().all(|c| c == 'p')
+        const MAX_PIECE: f32 = 1.1;
+        let square = self.half_width.max(self.half_height) < MAX_PIECE * self.half_width.min(self.half_height);
+        self.score < MAX_SCORE && self.mark.chars().all(|c| c == 'p') || self.mark == "ff" && square
     }
 }
 
@@ -1145,6 +1148,26 @@ mod tests {
     use crate::drawing::{Drawing, SPACING};
     use crate::heads::Known;
     use crate::{detect_durations, detect_heads};
+
+    #[test]
+    fn a_head_on_a_ledger_line_looks_like_a_small_ff() {
+        let can_be_notes = |mark: &str, half_width: f32, score: f32| {
+            let mark = Dynamic {
+                mark: mark.to_string(),
+                staff: 0,
+                x: 100.0,
+                y: 50.0,
+                half_width,
+                half_height: 10.0,
+                score,
+            };
+            mark.can_be_notes()
+        };
+        assert!(can_be_notes("ff", 10.2, 0.8));
+        assert!(!can_be_notes("ff", 13.0, 0.8));
+        assert!(!can_be_notes("f", 10.2, 0.8));
+        assert!(can_be_notes("pp", 20.0, 0.6) && !can_be_notes("pp", 20.0, 0.7));
+    }
 
     #[test]
     fn two_letters_in_the_staff() {
