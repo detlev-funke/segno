@@ -15,6 +15,7 @@ use crate::articulations::Articulation;
 use crate::barlines::{Barline, measure_index};
 use crate::dewarp::DewarpOptions;
 use crate::dynamics::Dynamic;
+use crate::fingerings::Fingering;
 use crate::graces::Grace;
 use crate::rests::Rest;
 use crate::rhythm::sections;
@@ -232,6 +233,8 @@ pub struct Known {
     pub clef_changes: Vec<Clef>,
     /// Found when the heads are known.
     pub articulations: Vec<Articulation>,
+    /// Found after everything else.
+    pub(crate) fingerings: Vec<Fingering>,
     /// Old print, with other clefs and rests and often with broken stems.
     pub(crate) old: bool,
     /// Copy of a copy, whose black heads had pores before they were filled, and have ragged edges.
@@ -252,6 +255,7 @@ impl Known {
             clefs: self.clefs.iter().filter(|c| c.staff == staff).copied().collect(),
             clef_changes: self.clef_changes.iter().filter(|c| near(c.staff)).copied().collect(),
             articulations: Vec::new(),
+            fingerings: Vec::new(),
             old: self.old,
             worn: self.worn,
         }

@@ -1038,6 +1038,23 @@ mod tests {
     }
 
     #[test]
+    fn staccato_dots_right_above_digits() {
+        use crate::articulations::ArticulationKind;
+        let mut page = page();
+        // Below the staff
+        page.head(500.0, -2, 1.0);
+        page.stem(500.0, -2, 1.0, page.y(5));
+        let y = page.y(-4) + 8.0;
+        page.line((499.5, y), (500.5, y), 7.0);
+        print(&mut page, UPRIGHT, '2', 500.0, y + 20.0);
+        let read = Recognizer::new(page.image()).run(&Corrections::default());
+        assert_eq!(read.fingerings.len(), ALL.len() + 1);
+        let dots: Vec<_> = read.articulations.iter().collect();
+        assert!(dots.len() == 1 && dots[0].kind == ArticulationKind::Staccato && !dots[0].above);
+        assert_eq!(read.heads[dots[0].head.unwrap()].step, -2);
+    }
+
+    #[test]
     fn a_single_kind_of_digit_is_no_fingering() {
         let mut page = Drawing::staff();
         let above = page.y(4) - 25.0;

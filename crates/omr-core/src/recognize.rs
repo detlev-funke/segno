@@ -5,7 +5,7 @@ use crate::accidentals::{
     detect_accidentals, is_dotted_note, is_head_on_ledgers, join_flats,
 };
 use crate::arpeggios::detect_arpeggios;
-use crate::articulations::{Articulation, ArticulationKind, detect_articulations};
+use crate::articulations::{Articulation, ArticulationKind, detect_articulations, dots_at_fingerings};
 use crate::barlines::{Barline, detect_barlines};
 use crate::binarize::{Binarization, BinaryImage, fill_dots, fill_pores, keep_hole, level, pores};
 use crate::brackets::mark_brackets;
@@ -473,6 +473,7 @@ impl Recognizer {
             old,
             worn: self.solid.is_some(),
             articulations: Vec::new(),
+            fingerings: Vec::new(),
         };
         cache.heads.resize_with(views.len(), Memo::default);
         let found = cache.heads.iter_mut().enumerate();
@@ -779,6 +780,20 @@ impl Recognizer {
         let digits = &page.fingerings;
         let is_digit = |a: &Articulation| digits.iter().any(|f| f.contains(a.x, a.y) || a.contains(f.x, f.y));
         page.articulations.retain(|a| a.manual || !is_digit(a));
+        let known = Known {
+            dynamics: page.dynamics.clone(),
+            accidentals: page.accidentals.clone(),
+            rests: page.rests.clone(),
+            fingerings: page.fingerings.clone(),
+            old,
+            ..Known::default()
+        };
+        let mut dots = dots_at_fingerings(views, &page.heads, &page.articulations, &known);
+        dots.retain(|a| {
+            let reach = 0.7 * page.staves[a.staff].spacing_at(a.x);
+            !corrections::is_removed(&by_hand.articulations, (a.x, a.y), reach)
+        });
+        page.articulations.extend(dots);
         corrections::fingerings(&mut page.fingerings, &by_hand.fingerings, views, &page.heads);
         corrections::directions(&mut page.directions, &by_hand.directions, views);
         let times = page.heads.iter().map(|h| (h.staff, h.x));

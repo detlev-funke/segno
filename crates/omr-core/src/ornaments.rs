@@ -155,7 +155,8 @@ pub(crate) fn detect_trills(views: &[CleanStaff], heads: &[NoteHead]) -> Vec<Art
             let Some((edges, score)) = best_place(view, &glyphs::TRILL, &SIZES, area) else {
                 continue;
             };
-            if score < MIN_SCORE || is_word(view, edges, score >= CLEAR) || is_narrow(view, edges) {
+            let word = is_word(view, edges, score >= CLEAR) && !(score >= CLEAR && has_wavy_line(view, edges));
+            if score < MIN_SCORE || word || is_narrow(view, edges) {
                 continue;
             }
             // A quarter rest above the staff is much higher than wide, and goes on above or below the letters.
@@ -208,6 +209,46 @@ fn is_word(view: &CleanStaff, [left, top, right, bottom]: [f32; 4], clear: bool)
     ink(left - 0.9 * s, left - 0.15 * s, middle) > MIN_INK
         || ink(right + 0.15 * s, right + 0.9 * s, bottom) > MIN_INK
             && !(clear && ink(right + 0.15 * s, right + 0.9 * s, middle) <= MIN_INK)
+}
+
+/// Does a wavy line follow the letters of a trill? Nothing else looks like that.
+fn has_wavy_line(view: &CleanStaff, [_, top, right, bottom]: [f32; 4]) -> bool {
+    /// Part of the line that is looked at behind the letters, in staff spacings
+    const LENGTH: std::ops::Range<f32> = 0.3..3.3;
+    /// Largest thickness of the stroke, and the height of the waves
+    const THICK: f32 = 0.55;
+    const HEIGHT: std::ops::Range<f32> = 0.12..0.7;
+    /// Share of the columns with a single stroke, and how often it has to go up or down
+    const MIN_SHARE: f32 = 0.9;
+    const TURNS: usize = 4;
+    let s = view.spacing;
+    let columns = (right + LENGTH.start * s) as i32..(right + LENGTH.end * s) as i32;
+    if columns.end >= view.cover.width() as i32 {
+        return false;
+    }
+    let rows = (top - 0.3 * s) as i32..bottom as i32;
+    let middle = |x: i32| {
+        let ink: Vec<i32> = (rows.clone())
+            .filter(|&y| view.cover.mean_in(x..x + 1, y..y + 1) > 0.5)
+            .collect();
+        let (first, last) = (*ink.first()?, *ink.last()?);
+        ((last - first + 1) as f32 <= THICK * s).then_some((first + last) as f32 / 2.0)
+    };
+    let count = columns.len();
+    let line: Vec<f32> = columns.filter_map(middle).collect();
+    let (high, low) = line.iter().fold((f32::MAX, f32::MIN), |a, &y| (a.0.min(y), a.1.max(y)));
+    if (line.len() as f32) < MIN_SHARE * count as f32 || !HEIGHT.contains(&((low - high) / s)) {
+        return false;
+    }
+    // How often does it go from its upper part to its lower one or back?
+    let (middle, quarter) = ((high + low) / 2.0, (low - high) / 4.0);
+    let mut parts: Vec<bool> = line
+        .iter()
+        .filter(|&&y| (y - middle).abs() >= quarter)
+        .map(|&y| y > middle)
+        .collect();
+    parts.dedup();
+    parts.len() > TURNS
 }
 
 /// Is there white at one side of the box? Something smaller can fill most of one letter.

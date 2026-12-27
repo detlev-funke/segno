@@ -2,6 +2,7 @@
 
 use crate::accidentals::Accidental;
 use crate::components::{Component, all_components};
+use crate::fingerings::Fingering;
 use crate::heads::{Known, NoteHead, StemDirection};
 use crate::rests::Rest;
 use crate::symbols::{CleanStaff, TALLER};
@@ -139,6 +140,39 @@ pub(crate) fn detect_articulations(
     }
     kept.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
     kept
+}
+
+/// Staccato dots between a note and its fingering. Before the digits are known, they look like the dot of an i.
+pub(crate) fn dots_at_fingerings(
+    views: &[CleanStaff],
+    heads: &[NoteHead],
+    found: &[Articulation],
+    known: &Known,
+) -> Vec<Articulation> {
+    /// Largest distance of the dot from the digit, in staff spacings
+    const BESIDE: f32 = 0.6;
+    const REACH: f32 = 2.2;
+    let mut out = Vec::new();
+    for (i, view) in views.iter().enumerate().filter(|(_, v)| !v.written) {
+        let own: Vec<&Fingering> = known.fingerings.iter().filter(|f| f.staff == i).collect();
+        if own.is_empty() {
+            continue;
+        }
+        let marks = marks_of_staff(view, i, heads, known).into_iter().map(|m| m.1);
+        out.extend(marks.filter(|a| {
+            let s = view.staff.spacing_at(a.x);
+            let beyond = |f: &&&Fingering| {
+                let away = if a.above { a.y - f.y } else { f.y - a.y };
+                f.above == a.above && (f.x - a.x).abs() <= BESIDE * s && (0.0..REACH * s).contains(&away)
+            };
+            let known = |k: &Articulation| k.contains(a.x, a.y) || a.contains(k.x, k.y);
+            let finger = own.iter().find(beyond);
+            a.kind == ArticulationKind::Staccato
+                && finger.is_some_and(|f| !f.contains(a.x, a.y))
+                && !found.iter().any(known)
+        }));
+    }
+    out
 }
 
 /// Does a note on ledger lines or its stem end so close to the edge of the view that its marks are outside?
@@ -437,6 +471,10 @@ fn marks(view: &CleanStaff, all: &[Component], staff: usize, heads: &[&NoteHead]
             let near = |a: &&Accidental| a.staff.abs_diff(staff) <= 1;
             known.accidentals.iter().filter(near).any(|a| a.contains(x, y))
         };
+        let is_digit = |c: &Component| {
+            let (x, y) = view.geometry.to_page(c.center().0, c.center().1);
+            known.fingerings.iter().any(|f| f.contains(x, y))
+        };
         // The hook of a rest, or a small rest as a whole
         let is_rest = |c: &Component| {
             let (x, y) = view.geometry.to_page(c.center().0, c.center().1);
@@ -448,7 +486,7 @@ fn marks(view: &CleanStaff, all: &[Component], staff: usize, heads: &[&NoteHead]
         // Parts of letters at the edge of the view
         let cut = c.top < 0.2 * s || c.bottom > view.cover.height() as f32 - 0.2 * s;
         let text = |(j, o): (usize, &Component)| {
-            j != i && is_text(c, o, kind, heads, s, known.old) && !is_mark(o) && !is_sign(o)
+            j != i && is_text(c, o, kind, heads, s, known.old) && !is_mark(o) && !is_sign(o) && !is_digit(o)
         };
         if cut && kind != ArticulationKind::Accent || is_mark(c) || is_rest(c) || all.iter().enumerate().any(text) {
             continue;

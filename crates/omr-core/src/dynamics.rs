@@ -632,8 +632,17 @@ fn on_staff(
             read(&mark).filter(|d| clear(d) && sure(d))
         })
     };
+    // A staccato dot can stand close below an "sf".
+    let without_dot = |word: &Blob| {
+        let rest = without_each_dot(word, &parts, s);
+        let marks = rest.iter().filter_map(read).filter(|d| d.mark.contains(['s', 'z']));
+        marks.max_by(|a, b| a.score.total_cmp(&b.score))
+    };
     // A word or an accent can stand close behind a mark.
-    let find = |word: &Blob| read(word).or_else(|| if stemless { None } else { first_part(word, &parts) });
+    let find = |word: &Blob| {
+        let first = || if stemless { None } else { first_part(word, &parts) };
+        read(word).or_else(first).or_else(|| without_dot(word))
+    };
     let mut found: Vec<Dynamic> = clusters(parts.clone(), s).iter().filter_map(find).collect();
     if search == Search::Outside && !old {
         // Only what stands before the f makes it certain.
@@ -666,6 +675,21 @@ fn on_staff(
         }
     }
     found
+}
+
+/// What remains of a word without one of its dots, for each of them.
+fn without_each_dot(word: &Blob, parts: &[Blob], s: f32) -> Vec<Blob> {
+    const DOT: f32 = 0.45;
+    let inside = |b: &&Blob| b.x0 >= word.x0 && b.x1 <= word.x1 && b.y0 >= word.y0 && b.y1 <= word.y1;
+    let own: Vec<&Blob> = parts.iter().filter(inside).collect();
+    let dots = (0..own.len()).filter(|&k| (own[k].x1 - own[k].x0).max(own[k].y1 - own[k].y0) <= DOT * s);
+    let rest = dots.filter_map(|k| {
+        let mut others = own.iter().enumerate().filter(|(i, _)| *i != k).map(|(_, b)| *b);
+        let mut mark = others.next()?.clone();
+        others.for_each(|b| mark.add(b));
+        Some(mark)
+    });
+    rest.collect()
 }
 
 /// Is it a slur that begins right behind a mark? Letters have several strokes above one another.
@@ -1298,6 +1322,31 @@ mod tests {
         let found = detect_dynamics(views.iter().enumerate(), false);
         let marks: Vec<&str> = found.iter().map(|d| &*d.mark).collect();
         assert_eq!(marks, ["sf"]);
+    }
+
+    #[test]
+    fn marks_without_their_dots() {
+        let blob = |x: u32, y: u32, w: u32, h: u32| Blob {
+            x0: x as f32,
+            y0: y as f32,
+            x1: (x + w) as f32,
+            y1: (y + h) as f32,
+            pixels: (0..w * h).map(|k| (x + k % w, y + k / w)).collect(),
+        };
+        // Two letters, a dot below the first one, and one outside of the word
+        let parts = [
+            blob(100, 110, 14, 20),
+            blob(118, 95, 20, 44),
+            blob(102, 132, 7, 7),
+            blob(150, 132, 7, 7),
+        ];
+        let mut word = parts[0].clone();
+        parts[1..3].iter().for_each(|b| word.add(b));
+        let rest = without_each_dot(&word, &parts, 20.0);
+        assert_eq!(rest.len(), 1);
+        assert_eq!(rest[0].pixels.len(), 14 * 20 + 20 * 44);
+        assert_eq!((rest[0].x0, rest[0].y0, rest[0].y1), (100.0, 95.0, 139.0));
+        assert!(without_each_dot(&parts[2], &parts, 20.0).is_empty());
     }
 
     #[test]
