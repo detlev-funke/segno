@@ -574,6 +574,18 @@ fn has_stems(staff: &CleanStaff, blob: &Blob) -> bool {
     stems(up - LENGTH * s, up) >= 2 || stems(down, down + LENGTH * s) >= 2
 }
 
+/// The letters "tr" with a loop at the t are similar to an "fp" of this quality.
+fn is_trill(staff: &CleanStaff, [left, top, right, bottom]: [f32; 4], score: f32) -> bool {
+    const SIZES: [f32; 5] = [0.95, 1.05, 1.15, 1.28, 1.4];
+    const MIN_SCORE: f32 = 0.73;
+    /// An f is higher.
+    const MAX_HEIGHT: f32 = 2.1;
+    let (s, play) = (staff.spacing, 0.2 * staff.spacing);
+    let area = [left - play, top - play, right + play, bottom + play];
+    let trill = || best_place(staff, &glyphs::TRILL, &SIZES, area);
+    bottom - top < MAX_HEIGHT * s && trill().is_some_and(|t| t.1 >= MIN_SCORE && t.1 > score)
+}
+
 fn on_staff(
     staff: &CleanStaff,
     ink: &BinaryImage,
@@ -617,6 +629,9 @@ fn on_staff(
         // In the staff, only two letters are certain: flags and rests can look like one.
         let unclear = search == Search::Inside && score < CLEAR_P;
         if mark == "p" && (unclear || is_abbreviation(blob, &all, s)) {
+            return None;
+        }
+        if mark == "fp" && is_trill(staff, [blob.x0, blob.y0, blob.x1, blob.y1], score) {
             return None;
         }
         // The neighboring view may end right below the heads, so it has to know about them.
@@ -1740,5 +1755,20 @@ mod tests {
         };
         assert!(read(DOUBTFUL_F, "sf") && read(DOUBTFUL_F, "f") && read(0.9, "p"));
         assert!(!read(DOUBTFUL_F, "p"));
+    }
+
+    #[test]
+    fn trills_are_no_dynamics() {
+        let read = |rows: &[&str], score: f32| {
+            let mut page = Drawing::staff();
+            page.letter(rows, (500.0, page.y(9)));
+            let view = &page.views()[0];
+            let (x, y) = view.geometry.from_page(500.0, page.y(9));
+            let half = [rows[0].len(), rows.len()].map(|n| n as f32 / glyphs::PER_SPACE * view.spacing / 2.0);
+            is_trill(view, [x - half[0], y - half[1], x + half[0], y + half[1]], score)
+        };
+        assert!(read(&glyphs::TRILL, 0.6));
+        // A mark that is clearer, and another letter
+        assert!(!read(&glyphs::TRILL, 1.1) && !read(&glyphs::F, 0.6));
     }
 }
