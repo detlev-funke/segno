@@ -851,8 +851,11 @@ fn parts(reader: &Reader, m: &Margin, line: &[Words]) -> Vec<Part> {
     };
     /// Capital letters are all rather similar.
     const CAPITALS_LEAST: f32 = 0.3;
-    // Headings are larger.
-    let small = |w: &Words, r: &Reading| (0.6..1.4).contains(&(w.height() / s / r.size.capital));
+    // Headings are larger, and words beside small staves are smaller. These have to be clear.
+    let small = |w: &Words, r: &Reading| {
+        let least = if r.is_clear() && !r.is_small() { 0.5 } else { 0.6 };
+        (least..1.4).contains(&(w.height() / s / r.size.capital))
+    };
     let plain = |w: &Words| reader.read(m, w).filter(|r| small(w, r));
     // `voices`: can it also be one of those? Then all fonts are compared once more.
     let one = |w: &Words, voices: bool| {
@@ -1603,6 +1606,19 @@ mod tests {
             read_text(&print_with(&letters, &["Alto  (or  Bass)  Solo."])),
             ["Alto (or Bass) Solo."]
         );
+    }
+
+    #[test]
+    fn words_can_be_small_beside_the_staff() {
+        let read = |size: f32| {
+            let m = print(1, &["dolce"]);
+            read_text(&Margin {
+                spacing: m.spacing / size,
+                ..m
+            })
+        };
+        assert_eq!(read(0.55), ["dolce"]);
+        assert!(read(0.45).is_empty());
     }
 
     #[test]
