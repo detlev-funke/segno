@@ -3801,7 +3801,8 @@ mod tests {
     /// Prints lines of text with the built-in letters, `(text, left end, baseline, font)`.
     fn typeset(lines: &[(&str, usize, usize, usize)]) -> Strip {
         const SIZE: f32 = 1.5;
-        let fonts = crate::letters::fonts();
+        let mut fonts = crate::letters::fonts();
+        fonts.extend(crate::letters::prose_fonts().into_iter().skip(fonts.len()));
         let mut page = strip(&[]);
         (page.width, page.height) = (1400, 300);
         page.ink = vec![0.0; page.width * page.height];
@@ -3853,6 +3854,17 @@ mod tests {
     }
 
     const TEXT: &str = "the night and the day will come again for all of them";
+
+    #[test]
+    fn titles_can_be_bold() {
+        let bold = |font: usize| {
+            let page = typeset(&[("WINTER HILL", 20, 60, font)]);
+            let mut print = None;
+            super::read_lines(&[page], &[0], (60.0, 18.0), &mut print).unwrap();
+            print.unwrap().0 >= crate::letters::BOOK_FONTS
+        };
+        assert!(bold(crate::letters::BOOK_FONTS) && !bold(0) && !bold(4));
+    }
 
     #[test]
     fn two_songs_can_have_different_fonts() {

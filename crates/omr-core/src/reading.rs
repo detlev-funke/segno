@@ -4,12 +4,12 @@
 
 use crate::fitted::{Fitted, Lexicon, Look, Printer, Templates, atoms, read_fitted};
 use crate::letters::{
-    Fits, Font, HALO, Hit, LANGUAGES, Letter, Line, Shapes, Texts, X_HEIGHT, choose_capitals, explained, fonts,
-    has_tail, known_syllables, known_words, mark_behind, printed, prose_fonts, read, read_as, read_far, read_level,
-    rise, similar, stretched, with_narrow_capitals,
+    BOOK_FONTS, Fits, Font, HALO, Hit, LANGUAGES, Letter, Line, Shapes, Texts, X_HEIGHT, choose_capitals, explained,
+    fonts, has_tail, known_syllables, known_words, mark_behind, printed, prose_fonts, read, read_as, read_far,
+    read_level, rise, similar, stretched, with_narrow_capitals,
 };
 use crate::lyrics::{Chunk, Piece, Row, Strip, Sung, is_vowel, take_brackets};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, LazyLock};
 
 /// Paper beside a chunk, in x-heights.
@@ -127,19 +127,28 @@ pub(crate) fn read_prose_rows(
 ) -> Option<Typeset> {
     /// Less of the ink is explained in pictures.
     const PICTURE: f32 = 0.3;
+    /// More of it is explained if the font is about right.
+    const GOOD: f32 = 0.65;
+    /// Bold letters have to be so much better, because they are rare.
+    const BOLD: f32 = 0.04;
     static FONTS: LazyLock<Vec<Vec<Letter>>> = LazyLock::new(prose_fonts);
     let all = &*FONTS;
     let known = Known::prose();
     let system: Vec<usize> = (0..strips.len()).collect();
+    let usual = &all[..BOOK_FONTS];
     let (first, other) = match *print {
         Some((f, width, edge, bold, _)) => ((f, width, edge, bold, x), None),
-        None => find_print(strips, rows, x, all, false),
+        None => find_print(strips, rows, x, usual, false),
     };
+    let mut prints: VecDeque<Print> = [Some(first), other].into_iter().flatten().collect();
+    let mut bold_ones = print.is_none();
     let mut best: Option<(f32, Print, Vec<Row>, Font)> = None;
-    for now in [Some(first), other].into_iter().flatten() {
+    let mut poor = true;
+    while let Some(now) = prints.pop_front() {
         let (f, width, edge, bold, x) = now;
+        let own = if f < BOOK_FONTS { usual } else { all };
         let mut read = rows.clone();
-        let shapes = Shapes::new(all, f, |l| printed(&stretched(l, width), edge, bold));
+        let shapes = Shapes::new(own, f, |l| printed(&stretched(l, width), edge, bold));
         let mut level = printed(&stretched(&all[f], width), edge, bold);
         level.retain(is_small);
         let level = Font::new(level);
@@ -153,22 +162,31 @@ pub(crate) fn read_prose_rows(
         let explained = words().map(|c| c.gain).sum::<f32>() / words().map(|c| c.line.energy()).sum::<f32>().max(1.0);
         let sure = words().filter(|c| known.contains(&c.text)).map(letters).sum::<f32>();
         let worth = explained + 0.25 * sure / words().map(letters).sum::<f32>().max(1.0);
+        let worth = worth - if f < BOOK_FONTS { 0.0 } else { BOLD };
+        poor &= explained < GOOD;
         if best.as_ref().is_none_or(|b| worth > b.0) {
             best = Some((worth, now, read, font));
         }
         if explained < PICTURE {
             break;
         }
+        // The samples only show how small letters are printed, so that the bold ones are always learned and compared.
+        if prints.is_empty() && poor && std::mem::take(&mut bold_ones) {
+            let (f, width, edge, bold, x) = find_print(strips, rows, x, &all[BOOK_FONTS..], false).0;
+            prints.push_back((BOOK_FONTS + f, width, edge, bold, x));
+        }
     }
     let (_, now, read, font) = best?;
     *rows = read;
     *print = Some(now);
-    static TEMPLATES: LazyLock<Templates> = LazyLock::new(|| Templates::new(&prose_fonts()));
-    let (_, width, edge, bold, _) = now;
+    static USUAL: LazyLock<Templates> = LazyLock::new(|| Templates::new(&FONTS[..BOOK_FONTS]));
+    static ALL: LazyLock<Templates> = LazyLock::new(|| Templates::new(&FONTS));
+    let (f, width, edge, bold, _) = now;
+    let templates = if f < BOOK_FONTS { &*USUAL } else { &*ALL };
     Some(Typeset {
         print: now,
         font,
-        printer: Printer::new(&TEMPLATES, Look { edge, bold, width }),
+        printer: Printer::new(templates, Look { edge, bold, width }),
     })
 }
 
