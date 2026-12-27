@@ -4031,7 +4031,7 @@ impl<'a> StaffFinder<'a> {
     /// do, if the other voice has a note with the opposite stem at the same place.
     fn on_short_stems(&self, stems: &[Stem], found: &[NoteHead]) -> Vec<NoteHead> {
         const LENGTH: std::ops::Range<f32> = 1.6..2.6;
-        const MIN_SCORE: f32 = 0.93;
+        const MIN_SCORE: f32 = 0.9;
         const MAX_WHITE: f32 = 0.02;
         const MIN_FREE: f32 = 1.6;
         /// The black one touches its other side.
@@ -7554,6 +7554,34 @@ mod tests {
         assert!(closed(0.05, 1.8) && closed(0.05, -1.8));
         // The sign of the note itself, and one far below
         assert!(!closed(-1.3, 0.0) && !closed(0.0, 2.5));
+    }
+
+    #[test]
+    fn blurred_head_on_a_short_stem() {
+        let mut page = Drawing::staff();
+        page.head(700.0, 1, 1.0);
+        page.head(700.0, -4, 0.88);
+        let (views, known) = (page.views(), Known::default());
+        let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+        let (x, y) = finder.staff.geometry.from_page(700.0, page.y(-4));
+        let stem = Stem {
+            x: x - 0.55 * finder.s * finder.staff.head_size,
+            top: y,
+            bottom: y + 2.1 * finder.s,
+        };
+        let hit = |step: i32| Hit {
+            step,
+            x,
+            y: views[0].step_y(step),
+            score: 1.0,
+        };
+        let other = |direction| finder.note(&hit(1), &finder.normal, Some(direction));
+        let found = |direction| {
+            let heads = finder.on_short_stems(&[stem], &[other(direction)]);
+            heads.iter().map(|h| h.step).collect::<Vec<_>>()
+        };
+        assert_eq!(found(StemDirection::Up), [-4]);
+        assert_eq!(found(StemDirection::Down), []);
     }
 
     #[test]
