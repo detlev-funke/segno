@@ -1139,8 +1139,8 @@ fn by_height(line: &Line, font: &Font, hits: &[Hit]) -> Option<String> {
         let share = rise(line, font, h, false);
         let new = if i == 0 && SAME_SHAPE.contains(small) && share > 0.06 {
             small.to_ascii_uppercase()
-        } else if i == 0 && old == 'n' && share > 0.09 {
-            // Below its stem, an h looks like an n.
+        } else if old == 'n' && (i == 0 && share > 0.09 || share > 0.06 && rise(line, font, h, true) < 0.2 * share) {
+            // Below its stem, an h looks like an n. Other ink reaches over its right half as well.
             'h'
         } else if SAME_SHAPE.contains(small) && share < 0.03 {
             small
@@ -2056,6 +2056,40 @@ mod tests {
         // The word "I", and ink that does not reach the baseline
         assert!(!dotted(&line(0..0)));
         assert!(!dotted(&line(0..6)));
+    }
+
+    #[test]
+    fn stem_above_an_n_makes_it_an_h() {
+        const SANS: usize = 4;
+        let letters = printed(&crate::letters::fonts()[SANS], 0.35, 1.0);
+        let font = Font::without_prices(letters);
+        let place = |c: char| font.letters.iter().position(|l| l.char == c).unwrap();
+        let read = |print: [char; 2], read: [char; 2]| {
+            let (width, height, baseline) = (120, 80, 60);
+            let mut ink = vec![0.0; width * height];
+            let mut hits = Vec::new();
+            let mut x = 5;
+            for (c, own) in print.into_iter().zip(read) {
+                let l = &font.letters[place(c)];
+                for (i, &v) in l.ink.iter().enumerate() {
+                    ink[((baseline - l.top) as usize + i / l.width) * width + x + i % l.width] += v;
+                }
+                let letter = place(own);
+                hits.push(Hit { letter, x, gain: 0.0 });
+                x += l.width;
+            }
+            let line = Line {
+                width,
+                height,
+                baseline,
+                dy: 0,
+                faint: ink.clone(),
+                ink,
+            };
+            by_height(&line, &font, &hits)
+        };
+        assert_eq!(read(['U', 'h'], ['U', 'n']).as_deref(), Some("Uh"));
+        assert_eq!(read(['U', 'n'], ['U', 'n']), None);
     }
 
     #[test]
