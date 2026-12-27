@@ -45,16 +45,8 @@ pub struct TextLine {
 }
 
 impl TextLine {
-    /// Share of the letters in known words
     fn known(&self) -> f32 {
-        let words = self.text.split(|c: char| !(c.is_alphanumeric() || c == '’'));
-        let (mut known, mut all) = (0, 0);
-        for w in words {
-            let count = w.chars().count();
-            all += count;
-            known += if count > 1 && is_prose_word(w) { count } else { 0 };
-        }
-        known as f32 / all.max(1) as f32
+        known_share(&self.text, true)
     }
 
     /// Is the point within the line?
@@ -71,7 +63,8 @@ impl TextLine {
         let known = self.known();
         match self.letters() {
             0..2 => false,
-            2..6 => self.score > 0.6 && known > 0.5,
+            // A number alone can be one of a page or measure.
+            2..6 => self.score > 0.6 && known_share(&self.text, false) > 0.5,
             6..12 => self.score > 0.45 && self.score + 0.25 * known > 0.58,
             // Pictures and signs seldom look like so many letters side by side.
             _ => self.score > 0.42 && self.score + 0.25 * known > 0.53,
@@ -82,6 +75,39 @@ impl TextLine {
     fn worth(&self) -> f32 {
         self.score + 0.25 * self.known()
     }
+}
+
+/// Share of the letters in known words. `numbers`: do numbers count as known?
+fn known_share(text: &str, numbers: bool) -> f32 {
+    let is_known = |w: &str| w.chars().count() > 1 && is_prose_word(w);
+    let is_name = |w: &str| w.starts_with(char::is_uppercase) && w.contains(char::is_lowercase);
+    let (mut known, mut all) = (0, 0);
+    for word in text.split_whitespace() {
+        let number = numbers && is_number(word);
+        for group in word.split(|c: char| !(c.is_alphanumeric() || c == '’' || c == '-')) {
+            let parts: Vec<&str> = group.split('-').filter(|w| !w.is_empty()).collect();
+            // A name like "Ann-Mary" is known as a whole or not at all: part of it can look like another word.
+            let name = parts.len() > 1 && parts.iter().all(|w| is_name(w)) && !parts.iter().all(|w| is_known(w));
+            for w in parts {
+                let count = w.chars().count();
+                all += count;
+                known += if number || !name && is_known(w) { count } else { 0 };
+            }
+        }
+    }
+    known as f32 / all.max(1) as f32
+}
+
+/// One or two numbers of at most four figures, as in "(74)" or "1975–93"
+fn is_number(word: &str) -> bool {
+    let word = word.trim_matches(|c: char| "().,;:!?".contains(c));
+    let numbers: Vec<&str> = word.split(['-', '–']).collect();
+    // Several strokes look like as many 1, and one figure like many other signs.
+    let is_one = |n: &&str| n.len() <= 4 && n.chars().all(|c| c.is_ascii_digit()) && !n.starts_with('0');
+    numbers.len() <= 2
+        && numbers.iter().all(is_one)
+        && numbers.concat().len() > 1
+        && word.contains(|c| ('2'..='9').contains(&c))
 }
 
 /// Connected ink that can be a letter: left, top, right and bottom edge
@@ -479,6 +505,7 @@ pub fn read_prose(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]]) -> Ve
     }
     let mut reader = Reader {
         best: found.iter().map(|_| None).collect(),
+        others: vec![Vec::new(); found.len()],
         found: &found,
         strips: &strips,
     };
@@ -519,7 +546,7 @@ pub fn read_prose(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]]) -> Ve
         let head = g.iter().copied().filter(|&i| found[i].line[0] < first);
         reader.read_smaller(&head.collect::<Vec<usize>>(), print);
     }
-    let lines = reader.best.into_iter().flatten().map(|b| b.line);
+    let lines = reader.with_better_words().into_iter().map(|b| b.line);
     let mut out: Vec<TextLine> = lines.filter(TextLine::is_text).collect();
     out.iter_mut().for_each(|l| l.score = l.worth().min(1.0));
     out.sort_by(|a, b| a.y.total_cmp(&b.y));
@@ -850,11 +877,55 @@ fn share(c: &Chunk) -> f32 {
     c.gain / c.line.energy().max(1.0)
 }
 
+/// Words with the ones that are connected with them by hyphens
+fn groups_of(chunks: &[Chunk]) -> Vec<&[Chunk]> {
+    chunks.split_inclusive(|c| !c.hyphen).collect()
+}
+
+/// Do they consist of the same ink? `x`: height of the small letters
+fn is_same_place(a: &[Chunk], b: &[Chunk], x: f32) -> bool {
+    const NEAR: f32 = 0.2;
+    let ends = |g: &[Chunk]| (g[0].x0, g[g.len() - 1].x1);
+    let (a, b) = (ends(a), ends(b));
+    (a.0 - b.0).abs() < NEAR * x && (a.1 - b.1).abs() < NEAR * x
+}
+
+/// The same as [`TextLine::worth`] for some words. A single word can be known by chance, as part of a name or by its beginning.
+fn worth_of(words: &[Chunk]) -> f32 {
+    let ink: f32 = words.iter().map(|c| c.line.energy()).sum();
+    let gain: f32 = words.iter().map(|c| c.gain).sum();
+    let text: Vec<&str> = words.iter().map(|c| c.text.as_str()).collect();
+    gain / ink.max(1.0) + 0.1 * known_share(&text.join("-"), true)
+}
+
+/// The words of a line with those of another reading that are better, if there are any
+fn better_words(words: &[Chunk], other: &[Chunk], x: f32) -> Option<Vec<Chunk>> {
+    /// Smaller differences are by chance.
+    const MARGIN: f32 = 0.02;
+    // Without the signs that were seen, there is less to explain, but they are hardly there by chance.
+    let signs = |g: &[Chunk]| {
+        let all = g.iter().flat_map(|c| c.text.chars());
+        all.filter(|c| "():".contains(*c)).collect::<String>()
+    };
+    let others = groups_of(other);
+    let mut changed = false;
+    let mut all: Vec<Chunk> = Vec::new();
+    for own in groups_of(words) {
+        let same = others.iter().find(|o| is_same_place(own, o, x));
+        let better = same.filter(|o| signs(o) == signs(own) && worth_of(o) > worth_of(own) + MARGIN);
+        changed |= better.is_some();
+        all.extend_from_slice(better.unwrap_or(&own));
+    }
+    changed.then_some(all)
+}
+
 /// Reads the lines several times and keeps the best text of each.
 struct Reader<'a> {
     found: &'a [Found],
     strips: &'a [Strip],
     best: Vec<Option<Reading>>,
+    /// The other readings of each line
+    others: Vec<Vec<Row>>,
 }
 
 struct Reading {
@@ -882,15 +953,35 @@ impl Reader<'_> {
             return;
         };
         for mut row in rows {
+            let strip = row.strip;
             if !self.is_good(row.strip) {
                 self.fit(&mut row, &typeset);
             }
             let line = self.line(&row, x);
-            let best = &mut self.best[row.strip];
-            if best.as_ref().is_none_or(|b| line.worth() > b.line.worth()) {
-                *best = Some(Reading { line, row, x });
+            let mut other = Some(Reading { line, row, x });
+            let best = &mut self.best[strip];
+            let worth = |r: &Option<Reading>| r.as_ref().map(|r| r.line.worth());
+            if worth(&other) > worth(best) {
+                std::mem::swap(best, &mut other);
             }
+            self.others[strip].extend(other.map(|o| o.row));
         }
+    }
+
+    /// The readings with those words of the others that are better
+    fn with_better_words(mut self) -> Vec<Reading> {
+        let mut out: Vec<Reading> = Vec::new();
+        for (best, others) in std::mem::take(&mut self.best).into_iter().zip(&self.others) {
+            let Some(mut best) = best else { continue };
+            for other in others {
+                if let Some(chunks) = better_words(&best.row.chunks, &other.chunks, best.x) {
+                    best.row.chunks = chunks;
+                    best.line = self.line(&best.row, best.x);
+                }
+            }
+            out.push(best);
+        }
+        out
     }
 
     /// Part of a title can be printed in smaller letters. Words that are hardly explained are read again as such.
@@ -972,11 +1063,11 @@ fn corrected(text: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     for word in text.split(' ') {
         let digits = word.chars().filter(char::is_ascii_digit).count();
-        let number = |c: char| !c.is_alphabetic() || "IlO".contains(c);
+        let number = |c: char| !c.is_alphabetic() || "IliO".contains(c);
         let year = |w: &str| w.chars().take_while(char::is_ascii_digit).count() == 4;
         let word = if digits >= 2 && word.chars().all(number) {
             let one = |c: char| match c {
-                'I' | 'l' => '1',
+                'I' | 'l' | 'i' => '1',
                 'O' => '0',
                 c => c,
             };
@@ -1021,6 +1112,13 @@ fn capitals(word: &str) -> String {
     let first = all.iter().position(|c| c.is_alphabetic()).unwrap_or(0);
     if matches!(all[first..], ['A', 'A', c, ..] if c.is_alphabetic()) {
         all.splice(first..first + 2, ['M']);
+    }
+    // The halves of a W
+    if let Some(k) = all
+        .windows(3)
+        .position(|w| w[0] == 'V' && w[1] == 'V' && w[2].is_alphabetic() && w[2] != 'V')
+    {
+        all.splice(k..k + 2, ['W']);
     }
     // An I is no letter in the middle of a word, unless its beginning is one, as in "McIntosh".
     let vowel = |c: char| "aeiouyäöüAEIOUYÄÖÜ".contains(c);
@@ -1098,12 +1196,17 @@ fn tidy(text: &str) -> String {
 fn is_within_number(before: &str, after: &str, gap: f32) -> bool {
     const WIDEST: f32 = 0.5;
     // Letters that look like a "1" stand for one beside other figures.
+    let digits = |word: &str| word.chars().take_while(char::is_ascii_digit).count();
+    let last = before.rsplit(' ').next().unwrap_or_default();
+    // The first figure of a year
+    if matches!(last, "I" | "l" | "i" | "1") && digits(after) == 3 && after.starts_with(|c| c > '3') {
+        return gap < WIDEST;
+    }
     let digit = |word: &str, c: Option<char>| match c {
         Some('I' | 'l') if word.contains(|c: char| c.is_ascii_digit()) => Some('1'),
         c => c.filter(char::is_ascii_digit),
     };
-    let word = before.rsplit(' ').next().unwrap_or_default();
-    let ends = (digit(word, word.chars().last()), digit(after, after.chars().next()));
+    let ends = (digit(last, last.chars().last()), digit(after, after.chars().next()));
     matches!(ends, (Some(a), Some(b)) if a == '1' || b == '1') && gap < WIDEST
 }
 
@@ -1142,6 +1245,7 @@ fn line(f: &Found, r: &Row, x: f32) -> TextLine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::letters::Line;
 
     /// A line with its left edge at 100
     fn line(text: &str, y: f32) -> TextLine {
@@ -1167,6 +1271,9 @@ mod tests {
         assert_eq!(corrected("Copyright O Garden"), "Copyright O Garden");
         assert!(is_within_number("(1", "993)", 0.4));
         assert!(is_within_number("53", "173", 0.4));
+        assert!(is_within_number("Copyright O i", "936", 0.4));
+        assert!(!is_within_number("Copyright O i", "236", 0.4));
+        assert_eq!(corrected("Copyright O i936 by"), "Copyright © 1936 by");
         assert!(is_within_number("by A. Hill (1910–I", "989)", 0.4));
         assert!(!is_within_number("May I", "2", 0.4));
         assert!(!is_within_number("53", "273", 0.4));
@@ -1175,11 +1282,92 @@ mod tests {
     }
 
     #[test]
+    fn numbers_are_known() {
+        // Read as well as the letters of a line in bad print
+        let is_text = |text: &str| {
+            TextLine {
+                score: 0.5,
+                ..line(text, 0.0)
+            }
+            .is_text()
+        };
+        assert!(is_text("AB 5237–64"));
+        assert!(is_text("+ENDS (from p. 74)"));
+        assert!(!is_text("zq iiii–ii"));
+        assert!(!is_text("zq 1111–11"));
+        assert!(!is_text("AB 5237i64"));
+        // The number of a page
+        assert!(!line("l 26", 0.0).is_text());
+        assert!(line("Oh, 2", 0.0).is_text());
+    }
+
+    #[test]
+    fn names_are_known_as_a_whole() {
+        assert_eq!(known_share("Haus-Gritner", true), 0.0);
+        assert_eq!(known_share("Haus-Garten", true), 1.0);
+        assert_eq!(known_share("Haus Gritner", true), 4.0 / 11.0);
+    }
+
+    #[test]
+    fn the_better_words_of_two_readings_are_kept() {
+        let chunk = |(k, (text, share, hyphen)): (usize, &(&str, f32, bool))| Chunk {
+            text: text.to_string(),
+            x0: 100.0 * k as f32,
+            x1: 100.0 * k as f32 + 90.0,
+            line: Line {
+                width: 100,
+                height: 1,
+                baseline: 0,
+                dy: 0,
+                ink: vec![1.0; 100],
+                faint: Vec::new(),
+            },
+            gain: 100.0 * share,
+            hyphen: *hyphen,
+            pieces: Vec::new(),
+            hits: Vec::new(),
+            score: *share,
+            sure: 0.0,
+            part: false,
+            follows: None,
+            mark: None,
+            around: (None, None),
+            dy: 0.0,
+        };
+        let words = |all: &[(&str, f32, bool)]| all.iter().enumerate().map(chunk).collect::<Vec<_>>();
+        let first = words(&[
+            ("Haus", 0.7, true),
+            ("Gritner", 0.6, false),
+            ("Gardon", 0.6, false),
+            ("sang", 0.7, false),
+        ]);
+        let second = words(&[
+            ("Hans", 0.7, true),
+            ("Grinner", 0.65, false),
+            ("Garden", 0.6, false),
+            ("sung", 0.71, false),
+        ]);
+        let text = |all: &[Chunk]| all.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join(" ");
+        assert_eq!(
+            better_words(&first, &second, 20.0).map(|c| text(&c)).as_deref(),
+            Some("Hans Grinner Garden sang")
+        );
+        assert!(better_words(&second, &first, 20.0).is_none());
+        // A bracket is not lost.
+        let (own, other) = (words(&[("(ein", 0.6, false)]), words(&[("ein", 0.7, false)]));
+        assert!(better_words(&own, &other, 20.0).is_none());
+        // Other ink
+        let moved: Vec<Chunk> = second.into_iter().map(|c| Chunk { x1: c.x1 + 9.0, ..c }).collect();
+        assert!(better_words(&first, &moved, 20.0).is_none());
+    }
+
+    #[test]
     fn capitals_do_not_stand_beside_small_letters() {
         assert_eq!(corrected("0 GOI.DEN CHAIN. f"), "O GOLDEN CHAIN!");
         assert_eq!(corrected("GOLDEN CHAINl"), "GOLDEN CHAIN!");
         assert_eq!(corrected("GoLDEN CDs"), "GOLDEN CDs");
         assert_eq!(corrected("ELlZABETH I"), "ELIZABETH I");
+        assert_eq!(corrected("VVonder (VVV)"), "Wonder (VVV)");
         assert_eq!(corrected("Go there l"), "Go there l");
         assert_eq!(corrected("BIue FIsh by AIma McInn"), "Blue Fish by Alma McInn");
         assert_eq!(
