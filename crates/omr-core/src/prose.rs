@@ -541,15 +541,21 @@ pub(crate) fn creators(lines: &[TextLine], kind: TextKind) -> String {
         if l.kind != kind && !(l.kind == TextKind::Composer && both()) {
             continue;
         }
-        let mut text = l.text.split_once(": ").map_or(l.text.as_str(), |t| t.1).to_string();
-        for word in [" by ", " von "] {
-            if let Some((_, name)) = text.split_once(word) {
-                text = name.to_string();
-            }
+        // "by" can begin the next line.
+        let name = |text: &str| {
+            let behind = |t: &str| {
+                [" by ", " von "]
+                    .iter()
+                    .find_map(|w| t.split_once(w).map(|t| t.1.to_string()))
+            };
+            behind(&format!(" {text}")).unwrap_or_else(|| text.to_string())
+        };
+        let mut text = name(l.text.split_once(": ").map_or(l.text.as_str(), |t| t.1));
+        let next = name_of(lines, l).map(|n| &lines[n].text);
+        if is_open(&text) || next.is_some_and(|n| n.starts_with("by ")) {
+            text = next.map_or(String::new(), |n| name(n));
         }
-        if is_open(&text) {
-            text = name_of(lines, l).map_or(String::new(), |n| lines[n].text.clone());
-        }
+        text.truncate(text.trim_end_matches(',').len());
         if !out.contains(&text) {
             out.push(text);
         }
@@ -599,14 +605,32 @@ fn classify(lines: &mut [TextLine], staves: &[Staff]) {
     }
     let is_credit = |k: TextKind| matches!(k, TextKind::Composer | TextKind::Lyricist | TextKind::Arranger);
     for i in 0..lines.len() {
-        if is_credit(lines[i].kind)
-            && is_open(&lines[i].text)
-            && let Some(name) = name_of(lines, &lines[i])
-            && lines[name].kind == TextKind::Other
-        {
+        if !is_credit(lines[i].kind) {
+            continue;
+        }
+        let name = name_of(lines, &lines[i]).filter(|&n| {
+            // More names can stand below the first ones.
+            let below = lines[n].y - lines[i].y > lines[i].half_height;
+            let beside = |o: &TextLine| (o.y - lines[n].y).abs() < o.half_height && is_open(&o.text);
+            let more = below
+                && lines[i].text.ends_with(',')
+                && lines[n].half_height < 1.3 * lines[i].half_height
+                && !lines.iter().any(beside);
+            let open = is_open(&lines[i].text) || lines[n].text.starts_with("by ");
+            lines[n].kind == TextKind::Other && (open || more)
+        });
+        if let Some(name) = name {
             lines[name].kind = lines[i].kind;
         }
     }
+    // The sign has the size of the letters.
+    for l in lines.iter_mut().filter(|l| l.kind == TextKind::Rights) {
+        if let Some(rest) = ["O ", "0 ", "Q "].iter().find_map(|s| l.text.strip_prefix(s)) {
+            l.text = format!("© {rest}");
+        }
+    }
+    // No title stands in brackets, even if the first one was not found.
+    let bracket = |l: &TextLine| l.text.starts_with('(') || l.text.ends_with(')') && !l.text.contains('(');
     let head = |l: &TextLine| l.y < first && l.kind == TextKind::Other;
     let largest = lines.iter().filter(|l| head(l) && l.letters() > 2);
     let largest = largest.map(|l| l.half_height).fold(0.0, f32::max);
@@ -624,7 +648,7 @@ fn classify(lines: &mut [TextLine], staves: &[Staff]) {
         let begins = title.is_some() || l.x - l.half_width < (left + right) / 2.0;
         let large = begins && l.half_height > 0.85 * largest && l.letters() > 2;
         match title {
-            None if large => {
+            None if large && !bracket(l) => {
                 l.kind = TextKind::Title;
                 title = Some((l.y, l.half_height));
             }
@@ -958,7 +982,7 @@ fn corrected(text: &str) -> String {
             };
             word.chars().map(one).collect()
         } else {
-            word.to_string()
+            capitals(word)
         };
         if let [.., before, sign] = &mut out[..]
             && before.eq_ignore_ascii_case("copyright")
@@ -969,7 +993,66 @@ fn corrected(text: &str) -> String {
         }
         out.push(word);
     }
+    // As a word of its own behind capitals, a thin stroke is an exclamation mark, as in "GLORIA l".
+    if let [.., before, last] = &mut out[..]
+        && matches!(last.as_str(), "l" | "f" | "i")
+        && is_in_capitals(before)
+    {
+        *last = std::mem::take(before).trim_end_matches('.').to_string() + "!";
+        out.retain(|w| !w.is_empty());
+    }
+    if let [first, second, ..] = &mut out[..]
+        && matches!(first.as_str(), "0" | "o")
+        && is_in_capitals(second)
+    {
+        *first = "O".to_string();
+    }
     out.join(" ")
+}
+
+/// Several capital letters and no small ones
+fn is_in_capitals(word: &str) -> bool {
+    word.chars().filter(|c| c.is_uppercase()).count() > 2 && !word.contains(char::is_lowercase)
+}
+
+/// Combinations that no word has: an M with its middle down to the line looks like "AA", and the foot of an L like a period.
+fn capitals(word: &str) -> String {
+    let mut all: Vec<char> = word.chars().collect();
+    let first = all.iter().position(|c| c.is_alphabetic()).unwrap_or(0);
+    if matches!(all[first..], ['A', 'A', c, ..] if c.is_alphabetic()) {
+        all.splice(first..first + 2, ['M']);
+    }
+    // An I is no letter in the middle of a word, unless its beginning is one, as in "McIntosh".
+    let vowel = |c: char| "aeiouyäöüAEIOUYÄÖÜ".contains(c);
+    for k in 1..all.len().saturating_sub(1) {
+        let (before, next) = (all[k - 1], all[k + 1]);
+        if all[k] == 'I' && before.is_alphabetic() && before != 'c' && next.is_lowercase() {
+            all[k] = if vowel(before) || vowel(next) { 'l' } else { 'i' };
+        }
+    }
+    // Such letters have the same shape as capitals.
+    let large = all.iter().filter(|c| c.is_uppercase()).count();
+    let shape = |c: &char| !c.is_lowercase() || "cosvwxzlf".contains(*c);
+    if large > 2 && all.iter().all(shape) {
+        let mut k = 1;
+        while k + 2 < all.len() {
+            if all[k - 1].is_uppercase() && "Il".contains(all[k]) && all[k + 1] == '.' && all[k + 2].is_uppercase() {
+                all.splice(k..k + 2, ['L']);
+            }
+            k += 1;
+        }
+        let last = all.len() - 1;
+        for (i, c) in all.iter_mut().enumerate() {
+            if "cosvwxz".contains(*c) {
+                c.make_ascii_uppercase();
+            } else if i == last && "lf".contains(*c) {
+                *c = '!';
+            } else if *c == 'l' {
+                *c = 'I';
+            }
+        }
+    }
+    all.into_iter().collect()
 }
 
 /// A year in Roman numerals
@@ -1078,7 +1161,7 @@ mod tests {
 
     #[test]
     fn numbers_have_no_letters_and_few_gaps() {
-        assert_eq!(corrected("(19I0–l989) by OtIo Hill"), "(1910–1989) by OtIo Hill");
+        assert_eq!(corrected("(19I0–l989) by OtIo Hill"), "(1910–1989) by Otlo Hill");
         assert_eq!(corrected("Copyright O 2004 by A. Hill"), "Copyright © 2004 by A. Hill");
         assert_eq!(corrected("Copyright 0 MCMXC by"), "Copyright © MCMXC by");
         assert_eq!(corrected("Copyright O Garden"), "Copyright O Garden");
@@ -1089,6 +1172,20 @@ mod tests {
         assert!(!is_within_number("53", "273", 0.4));
         assert!(!is_within_number("No. 1", "1993", 0.8));
         assert!(!is_within_number("Suite 1", "in", 0.4));
+    }
+
+    #[test]
+    fn capitals_do_not_stand_beside_small_letters() {
+        assert_eq!(corrected("0 GOI.DEN CHAIN. f"), "O GOLDEN CHAIN!");
+        assert_eq!(corrected("GOLDEN CHAINl"), "GOLDEN CHAIN!");
+        assert_eq!(corrected("GoLDEN CDs"), "GOLDEN CDs");
+        assert_eq!(corrected("ELlZABETH I"), "ELIZABETH I");
+        assert_eq!(corrected("Go there l"), "Go there l");
+        assert_eq!(corrected("BIue FIsh by AIma McInn"), "Blue Fish by Alma McInn");
+        assert_eq!(
+            corrected("(AAusik: Aaron, J.I.K. AAARIA"),
+            "(Musik: Aaron, J.I.K. MARIA"
+        );
     }
 
     #[test]
@@ -1117,6 +1214,41 @@ mod tests {
         };
         let right = staff.x1 - 200.0;
         assert_eq!((title(0.0), title(right)), ("and all".to_string(), String::new()));
+    }
+
+    #[test]
+    fn more_names_can_follow_in_the_next_line() {
+        let staff = crate::drawing::Drawing::staff().views()[0].staff.clone();
+        // More names, and the word in front of them in the next line
+        let mut lines = vec![
+            line("Music: Ann Hill,", 10.0),
+            line("Otto Garden", 40.0),
+            line("Adapted and arranged", 70.0),
+            line("by Eve Stone", 100.0),
+            line("Slowly", 130.0),
+        ];
+        classify(&mut lines, std::slice::from_ref(&staff));
+        assert_eq!(creators(&lines, TextKind::Composer), "Ann Hill, Otto Garden");
+        assert_eq!(creators(&lines, TextKind::Arranger), "Eve Stone");
+        // The next one did something else.
+        let mut lines = vec![
+            line("Music: Ann Hill,", 10.0),
+            line("Arr.", 40.0),
+            line("Otto Garden", 41.0),
+        ];
+        lines[2].x += 60.0;
+        classify(&mut lines, std::slice::from_ref(&staff));
+        assert_eq!(creators(&lines, TextKind::Composer), "Ann Hill");
+    }
+
+    #[test]
+    fn no_title_stands_in_brackets() {
+        let staff = crate::drawing::Drawing::staff().views()[0].staff.clone();
+        // The end of words in brackets, whose sign has the size of the letters
+        let mut lines = vec![line("clap hands)", 10.0), line("O Garden Music Publishing", 2000.0)];
+        classify(&mut lines, std::slice::from_ref(&staff));
+        assert_eq!(creators(&lines, TextKind::Title), "");
+        assert_eq!(lines[1].text, "© Garden Music Publishing");
     }
 
     #[test]
