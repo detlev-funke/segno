@@ -961,6 +961,7 @@ impl<'a> StaffFinder<'a> {
             // So does the flag of the note before it.
             let long = |m: &&Stem| m.bottom - m.top > 3.2 * self.s && self.is_flagged_note(m, known);
             small.extend(strokes.iter().filter(long));
+            small.extend(strokes.iter().filter(|m| self.is_small_note_above(m, &strokes)));
         }
         stems.extend(small.iter().filter(|m| !stems.contains(m)).copied().collect::<Vec<_>>());
         stems.sort_by(|a, b| a.x.total_cmp(&b.x));
@@ -3813,7 +3814,6 @@ impl<'a> StaffFinder<'a> {
         let t = Template::new(HEAD, SIZE, 22.0, s * self.staff.head_size);
         // The barline on its left and its own rim look like a pale half note.
         let pale = |h: &NoteHead| h.kind[0].value == HeadKind::Hollow && h.score < 0.8 && !self.known.old;
-        let used = |m: &&Stem| found.iter().any(|h| self.is_on(m, h) && !pale(h));
         let alone = |m: &&Stem| LENGTH.contains(&((m.bottom - m.top) / s)) && !self.on_barline(m.x);
         let has_flag = |m: &&Stem| {
             let rows = (m.top + 0.3 * s) as usize..(m.top + 1.3 * s) as usize;
@@ -3822,23 +3822,44 @@ impl<'a> StaffFinder<'a> {
             let dark = |y: &&usize| columns.clone().any(|x| cover.at(x, **y) >= 0.5);
             rows.iter().filter(dark).count() as f32 >= MIN_FLAG * rows.len().max(1) as f32
         };
+        // Half notes have no flags, so the white between such a small head and its accidental is none.
+        let between = |m: &Stem, o: &NoteHead| {
+            const MIN_SMALL: f32 = 0.85;
+            let x = m.x - 0.55 * SIZE * s * self.staff.head_size;
+            let hollow = o.kind[0].value == HeadKind::Hollow && o.stem == Some(StemDirection::Up);
+            hollow && self.is_on(m, o) && has_flag(&m) && {
+                let h = self.match_step(&t, o.step, x, true);
+                (h.y - m.bottom).abs() <= 0.6 * s && h.score >= MIN_SMALL && self.white(&h, &t) <= MAX_WHITE
+            }
+        };
+        let used = |m: &&Stem| found.iter().any(|h| self.is_on(m, h) && !pale(h) && !between(m, h));
         let head = |m: &Stem, paired: bool| {
             let x = m.x - 0.55 * SIZE * s * self.staff.head_size;
             let near = |k: &i32| (self.staff.step_y(*k) - m.bottom).abs() <= 0.6 * s;
             let hits = self.steps.clone().filter(near).map(|k| self.match_step(&t, k, x, true));
+            let no_half = found.iter().any(|o| between(m, o));
             let clear = |h: &Hit| {
                 let (w, d) = (HEAD.0 * SIZE * s, HEAD.1 * SIZE * s);
                 let columns = (h.x - 0.8 * w).max(0.0) as i32..(h.x + 0.5 * w) as i32;
                 let below = cover.mean_in(columns, (h.y + 1.35 * d) as i32..(h.y + 2.1 * d) as i32);
                 h.score >= MIN_SCORE
                     && self.white(h, &t) <= MAX_WHITE
-                    && below <= if h.score >= CLEAR { MAX_SLUR } else { MAX_BELOW }
+                    && below
+                        <= if h.score >= CLEAR || no_half {
+                            MAX_SLUR
+                        } else {
+                            MAX_BELOW
+                        }
                     && h.x >= self.first_x
                     && self.has_ledgers(h, &t)
             };
             let free = |h: &Hit| {
                 let beside = |o: &NoteHead| {
-                    let better = if paired { o.score >= h.score } else { !pale(o) };
+                    let better = if paired {
+                        o.score >= h.score
+                    } else {
+                        !pale(o) && !between(m, o)
+                    };
                     better && (o.view.0 - h.x).abs() < 0.8 * s && (o.view.1 - h.y).abs() < 0.8 * s
                 };
                 let main = |o: &NoteHead| {
@@ -3846,7 +3867,9 @@ impl<'a> StaffFinder<'a> {
                     after && (o.view.1 - h.y).abs() < 3.0 * s && o.size == 1.0
                 };
                 let page = self.staff.geometry.to_page(h.x, h.y);
-                !found.iter().any(beside) && (paired || found.iter().any(main)) && !self.known.on_sign(page)
+                !found.iter().any(beside)
+                    && (paired || found.iter().any(|o| main(o) || between(m, o)))
+                    && !self.known.on_sign(page)
             };
             let hits = hits.filter(clear).filter(free);
             let hit = hits.max_by(|a, b| a.score.total_cmp(&b.score))?;
@@ -4511,6 +4534,26 @@ impl<'a> StaffFinder<'a> {
     /// Is there without doubt a small black head at the lower end of the stem, and no other one?
     fn is_small_note(&self, stem: &Stem) -> bool {
         const SURE: f32 = 0.88;
+        self.is_small_note_of(stem, SURE)
+    }
+
+    /// The same for a more blurred one right above a clear head of the other voice, whose stem points down.
+    fn is_small_note_above(&self, stem: &Stem, strokes: &[Stem]) -> bool {
+        const MIN_SCORE: f32 = 0.82;
+        const SURE: f32 = 0.9;
+        const BELOW: std::ops::Range<f32> = 1.4..4.5;
+        let s = self.s;
+        let near =
+            |o: &&Stem| (0.0..1.8 * s).contains(&(stem.x - o.x)) && BELOW.contains(&((o.top - stem.bottom) / s + 0.5));
+        let main = |o: &Stem| {
+            let clear = |h: &NoteHead| h.score >= SURE && h.size == 1.0 && h.stem == Some(StemDirection::Down);
+            let heads = self.heads_on(o);
+            !heads.is_empty() && heads.iter().all(clear)
+        };
+        !self.coarse && self.is_small_note_of(stem, MIN_SCORE) && strokes.iter().filter(near).any(main)
+    }
+
+    fn is_small_note_of(&self, stem: &Stem, min_score: f32) -> bool {
         const LENGTH: std::ops::Range<f32> = 1.7..2.9;
         if self.known.old {
             return false;
@@ -4521,7 +4564,7 @@ impl<'a> StaffFinder<'a> {
                 // In small photos, accidentals look similar.
                 let own = || LENGTH.contains(&((h.view.1 - stem.top) / self.s)) && !self.in_sign(stem, self.known);
                 let small = if self.coarse { h.small && own() } else { h.size < 1.0 };
-                small && filled && h.score >= SURE && h.stem == Some(StemDirection::Up)
+                small && filled && h.score >= min_score && h.stem == Some(StemDirection::Up)
             }
             _ => false,
         }
@@ -7078,7 +7121,28 @@ mod tests {
             });
             finder.tiny_graces(&strokes, &found).len()
         };
-        assert_eq!([0.7, 0.9].map(found), [1, 0]);
+        // Half notes have no flags, so even a clear one is none.
+        assert_eq!([0.7, 0.9].map(found), [1, 1]);
+    }
+
+    #[test]
+    fn half_note_beside_a_stroke_is_no_grace_note() {
+        for step in [-1, 0, 1, 2] {
+            let mut page = Drawing::staff();
+            page.head(740.0, 1, 1.0);
+            page.stem(740.0, 1, 1.0, page.y(-6));
+            page.hollow_head(700.0, step);
+            let top = page.y(step) - 2.8 * SPACING;
+            let x = page.stem(700.0, step, 1.0, top);
+            // It looks like a flag.
+            let ends = [(0.0, 0.0), (0.5, 0.8), (0.4, 1.6)].map(|(dx, dy)| (x + dx * SPACING, top + dy * SPACING));
+            page.line(ends[0], ends[1], 4.0);
+            page.line(ends[1], ends[2], 3.0);
+            let heads = detect_heads(&page.views(), &Known::default());
+            let near = heads.iter().filter(|h| (680.0..715.0).contains(&h.x));
+            let found: Vec<_> = near.map(|h| (h.step, h.size, h.kind[0].value)).collect();
+            assert_eq!(found, [(step, 1.0, HeadKind::Hollow)]);
+        }
     }
 
     #[test]
@@ -7678,6 +7742,51 @@ mod tests {
             let _ = finder.pairs.set(vec![[stem(-1.0, 1, -8), stem(1.0, 6, -3)]]);
             let beside = [true, false].map(|left| finder.beside_stem(x, views[0].step_y(-1), left));
             assert_eq!(beside, [!hollow; 2]);
+        }
+    }
+
+    #[test]
+    fn blurred_small_note_above_a_clear_head() {
+        let steps = |main: bool| {
+            let mut page = two_voices();
+            if main {
+                page.head(700.0, -4, 1.0);
+                page.stem(700.0, -4, 1.0, page.y(-11));
+            }
+            page.small_blot(700.0, page.y(0) + 0.05 * SPACING, 0.64);
+            // Its flag runs beside the stem like the second stroke of an accidental.
+            let top = page.y(5);
+            let x = page.stem(700.0, 0, 0.64, top);
+            let bend = (x + 0.3 * SPACING, top + 0.6 * SPACING);
+            page.line((x, top), bend, 4.0);
+            page.line(bend, (bend.0, top + 1.9 * SPACING), 3.0);
+            let heads = detect_heads(&page.views(), &Known::default());
+            let near = heads.iter().filter(|h| (650.0..750.0).contains(&h.x));
+            near.map(|h| (h.step, h.size < 1.0)).collect::<Vec<_>>()
+        };
+        assert_eq!(steps(true), [(-4, false), (0, true)]);
+        assert_eq!(steps(false), []);
+    }
+
+    #[test]
+    fn grace_note_right_behind_its_sharp_is_no_half_note() {
+        for step in [-7, -1, 1] {
+            let mut page = Drawing::staff();
+            page.head(735.0, 1, 1.0);
+            page.stem(735.0, 1, 1.0, page.y(8));
+            page.head(700.0, step, 0.6);
+            let top = page.y(step) - 2.5 * SPACING;
+            let x = page.stem(700.0, step, 0.6, top);
+            let bend = (x + 0.5 * SPACING, top + 0.8 * SPACING);
+            page.line((x, top), bend, 4.0);
+            page.line(bend, (x + 0.4 * SPACING, top + 1.6 * SPACING), 3.0);
+            // The right stroke of the sharp
+            let (left, y, half) = (x - SPACING, page.y(step), 0.6 * SPACING);
+            page.line((left, y - half), (left, y + half), 7.0);
+            let heads = detect_heads(&page.views(), &Known::default());
+            let near = heads.iter().filter(|h| (650.0..715.0).contains(&h.x));
+            let found: Vec<_> = near.map(|h| (h.step, h.size < 1.0, h.kind[0].value)).collect();
+            assert_eq!(found, [(step, true, HeadKind::Filled)]);
         }
     }
 

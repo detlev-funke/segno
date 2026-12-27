@@ -1317,6 +1317,8 @@ impl Marks<'_> {
         // Ink in the columns next to the stem, from the tip towards the head.
         let runs = |x: usize, length: f32| {
             let (mut runs, mut run, mut last) = (0, 0.0, 0.0);
+            // A flag can begin on a staff line, but beside other ink and at the left, the line alone does not count.
+            let mut lines = 0;
             // Thick staff lines of old prints alone are no flag.
             let mut beyond_lines = 0.0;
             let is_flag = |run: f32, beyond: f32| {
@@ -1334,7 +1336,11 @@ impl Marks<'_> {
                     beyond_lines += if cover.known(y as usize) { 1.0 } else { 0.0 };
                 } else {
                     if is_flag(run, beyond_lines) {
-                        runs += 1;
+                        if beyond_lines > 0.0 {
+                            runs += 1;
+                        } else {
+                            lines = 1;
+                        }
                         last = d as f32;
                     }
                     (run, beyond_lines) = (0.0, 0.0);
@@ -1343,7 +1349,12 @@ impl Marks<'_> {
                     }
                 }
             }
-            runs + is_flag(run, beyond_lines) as u32
+            let runs = runs + is_flag(run, beyond_lines) as u32;
+            if self.old || x as f32 > stem.x {
+                lines.max(runs)
+            } else {
+                runs
+            }
         };
         // Blurred flags merge in some of the columns, so two agreeing columns are enough.
         let counts = |side: f32, length: f32| {
@@ -1356,7 +1367,14 @@ impl Marks<'_> {
         let near_tip = if self.old { length.min(s) } else { length };
         let counts_left = counts(-1.0, near_tip);
         let counts = counts(1.0, length);
-        let count = if counts[3] == 0 { 0 } else { counts[1] };
+        // The end of a single one that bends back to the stem is seen twice, but only further away from it.
+        let near_stem = |i: i32| runs((stem.x + (0.2 + 0.05 * i as f32) * s) as usize, length);
+        let bends_back = !self.old && counts[1] == 2 && (0..3).all(|i| near_stem(i) == 1);
+        let count = match counts[1] {
+            _ if counts[3] == 0 => 0,
+            2 if bends_back => 1,
+            n => n,
+        };
         let other = counts.iter().copied().find(|&n| n > 0 && n != count);
         let followed = if count == 0 && !self.old {
             self.follows_flag(stem)
@@ -2095,6 +2113,37 @@ mod tests {
         // The upper end of a digit 1 beside the note
         let digit = dots_beside(10, |page, at| page.line(at(1.3, -0.4), at(1.3, 0.4), 0.28 * SPACING));
         assert_eq!(digit, 0);
+    }
+
+    /// Value of a small note whose stem begins at a line of the staff, with one flag that begins right below it.
+    fn value_with_small_flag(size: f32, line: f32) -> u32 {
+        let s = SPACING;
+        let mut page = Drawing::staff();
+        for step in [-4, -2, 0, 2, 4] {
+            let y = page.y(step);
+            page.line((150.0, y), (1250.0, y), line);
+        }
+        page.head(400.0, -1, size);
+        let y = page.y(4);
+        let x = page.stem(400.0, -1, size, y);
+        let (low, right) = (y + 0.18 * s, x + 0.7 * size * s);
+        page.line((x, low), (right, low + 0.5 * s), 3.0);
+        page.line((right, low + 0.5 * s), (right - 0.05 * size * s, low + 1.2 * s), 3.0);
+        let (views, mut known) = (page.views(), Known::default());
+        let mut heads = detect_heads(&views, &known);
+        detect_durations(&views, &mut known, &mut heads);
+        assert_eq!((heads.len(), heads[0].step), (1, -1));
+        heads[0].value
+    }
+
+    #[test]
+    fn single_flag_that_bends_back_to_its_stem() {
+        assert_eq!(value_with_small_flag(0.65, 2.0), 8);
+    }
+
+    #[test]
+    fn thick_staff_lines_are_no_flags_of_small_notes() {
+        assert_eq!(value_with_small_flag(0.7, 5.0), 8);
     }
 
     #[test]

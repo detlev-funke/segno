@@ -21,7 +21,8 @@ pub(crate) fn wholes_in_empty_measures(
         for (measure, bar) in around.barlines.iter().enumerate() {
             let (left, right) = (from, bar.u0);
             from = bar.u1;
-            let own = |h: &&NoteHead| h.staff == i && h.measure == measure;
+            // Small notes before it do not count.
+            let own = |h: &&NoteHead| h.staff == i && h.measure == measure && h.size == 1.0;
             let others: Vec<&NoteHead> = heads.iter().filter(own).collect();
             let only_wholes = others.iter().all(|h| h.kind[0].value == HeadKind::Whole);
             if !only_wholes || !is_empty(i, measure) {
@@ -149,6 +150,11 @@ mod tests {
     }
 
     fn read(page: &Drawing, head: Option<HeadKind>) -> Vec<i32> {
+        read_beside(page, head, 1.0)
+    }
+
+    /// The same with a head of this size in the measure
+    fn read_beside(page: &Drawing, head: Option<HeadKind>, size: f32) -> Vec<i32> {
         let views = page.views();
         let bar = |x: f32| {
             let u = views[0].geometry.from_page(x, page.y(0)).0;
@@ -176,7 +182,7 @@ mod tests {
         let heads: Vec<NoteHead> = head
             .map(|kind| {
                 let mut head = finder.note(&hit, &finder.whole, None);
-                head.measure = 1;
+                (head.measure, head.size) = (1, size);
                 head.kind[0].value = kind;
                 head
             })
@@ -194,6 +200,8 @@ mod tests {
             torn(&mut page, 800.0, step);
             assert_eq!(read(&page, None), [step]);
             assert_eq!(read(&page, Some(HeadKind::Filled)), []);
+            // A grace note
+            assert_eq!(read_beside(&page, Some(HeadKind::Filled), 0.6), [step]);
         }
     }
 
