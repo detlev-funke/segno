@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.9
+
+- **Notes:** half notes right below a black head of the other voice, notes right behind a natural or a sharp, blurred small notes above
+  the other voice, and heads whose ledger line is touched by handwriting or a sign. Whole notes behind grace notes are found.
+- **Grace notes:** tiny ones right behind their accidental.
+- **Values:** beams between the two staves of a piano part, and flags that lie on a staff line.
+- **Marks:** trills with a wavy line, staccato dots right above a fingering, and "sf" and "fp" that touch a barline or a dot.
+- **Slurs:** what runs inside of a beam is none, and they no longer begin at the foot of a fingering.
+- **Fingerings:** digits that are certain, although they look a little like another one.
+
 ## 0.8.8
 
 - **Texts:** words that stand lower than the rest of their line, headings whose letters stand apart, and "J", "g" and "ß", which were
