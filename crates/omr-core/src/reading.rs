@@ -857,6 +857,8 @@ impl Known {
     const CAPITAL: f32 = 1.8;
     /// Price of r and n in a syllable that is not known
     const RN: f32 = 0.9;
+    /// Price of a capital at the last syllable of a word
+    const INSIDE: f32 = 1.5;
     /// Price of a syllable that no word has.
     const IMPOSSIBLE: f32 = 3.0;
     /// Price of each mark behind another one: the line that shows how long a syllable is held looks like several periods.
@@ -1055,6 +1057,8 @@ impl Known {
             Some(_) => Known::PART,
             // An m looks almost like that.
             None if possible(text) && text.contains("rn") => -Known::RN,
+            // Words end with small letters.
+            None if possible(text) && last && has_one_capital(word) => -Known::INSIDE,
             None if possible(text) => 0.0,
             None => -Known::IMPOSSIBLE,
         }
@@ -1112,6 +1116,12 @@ fn look_alikes(text: &str, part: bool, known: &Known) -> Vec<String> {
     }
     all.retain(|t| known.contains(t) && (!is_part || is_word(t)));
     all
+}
+
+/// Does it begin with a capital in front of small letters?
+fn has_one_capital(word: &str) -> bool {
+    let mut chars = word.chars();
+    chars.next().is_some_and(char::is_uppercase) && chars.next().is_some_and(char::is_lowercase)
 }
 
 /// Can a syllable begin like that in German, English or Latin?
@@ -2172,6 +2182,13 @@ mod tests {
         assert!(pair("lu", "ia") && pair("weih", "nacht"));
         // The other way round, and across two words
         assert!(!pair("ia", "lu") && !pair("the", "night"));
+        // Unknown ones, of which only the first one can have a capital
+        let last = |t: &str| known.bonus(t, (true, true));
+        assert!(last("Tolth") < last("folth") && last("TOLTH") == last("folth"));
+        assert!(known.bonus("Tolth", (true, false)) == last("folth"));
+        // No colon stands within a word.
+        assert!(known.bonus("Lo:", (true, false)) < known.bonus("Lo", (true, false)));
+        assert_eq!(known.bonus("Lo:", (false, false)), known.bonus("Lo!", (false, false)));
         // An apostrophe stands for the vowel.
         assert!(pair("ev", "’ry") && !pair("ev", "’ty"));
         assert_eq!(known.bonus("’ry", (true, false)), Known::BONUS);
