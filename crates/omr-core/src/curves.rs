@@ -2955,7 +2955,7 @@ fn over_all(chords: &[Chord], arc: &Stroke, open: [bool; 2], above: bool, s: f32
     const MIN_ARCH: f32 = 1.0;
     const MIN_NOTES: usize = 3;
     const BESIDE: f32 = 1.3;
-    /// From the heads to the arc: of all of them, and of the closest one
+    /// From the heads to the arc: of all of them, and of the closest one between the outer notes
     const ROOM: (f32, f32) = (0.3, 2.2);
     let (a, b) = (arc.first(), arc.last());
     let below: Vec<usize> = (0..chords.len())
@@ -2971,12 +2971,14 @@ fn over_all(chords: &[Chord], arc: &Stroke, open: [bool; 2], above: bool, s: f32
             .map_or(0.0, |p| p.1);
         (if above { c.top - y } else { y - c.bottom }) / s
     };
-    let closest = below.iter().map(room).fold(f32::MAX, f32::min);
+    let closest = |notes: &[usize]| notes.iter().map(room).fold(f32::MAX, f32::min);
     let (&i, &j) = (below.first()?, below.last()?);
     let ends = [(chords[i].x - a.0, open[0]), (chords[j].x - b.0, open[1])];
+    // An arc that keeps away from the notes between its ends is the tie of a note that was not found.
     let fits = below.len() >= MIN_NOTES
         && arc.arch().abs() >= MIN_ARCH * s
-        && (ROOM.0..ROOM.1).contains(&closest)
+        && closest(&below) >= ROOM.0
+        && closest(&below[1..below.len() - 1]) < ROOM.1
         && ends.iter().all(|&(dx, open)| open || dx.abs() <= BESIDE * s);
     let end = |open: bool, i: usize| if open { End::Open } else { End::Chord(i) };
     fits.then(|| (end(open[0], i), end(open[1], j)))
@@ -5069,6 +5071,15 @@ mod tests {
         assert!(connect(view, 0, &chords[1..6], arc(0.0), false, false).is_none());
         let high = bare_chords(view, &[(400.0, -4), (400.0 + 6.0 * s, 9), (400.0 + 12.0 * s, -4)]);
         assert!(over_all(&high, &arc(0.0), [false; 2], true, s).is_none());
+        // The tie of a low note whose head was not found, below other notes
+        let tie = bow_between((405.0, view.step_y(-6)), (395.0 + 12.0 * s, view.step_y(-6)), 1.2 * s);
+        let upper = [
+            (400.0, 5),
+            (400.0 + 4.0 * s, 4),
+            (400.0 + 8.0 * s, 5),
+            (400.0 + 12.0 * s, -4),
+        ];
+        assert!(over_all(&bare_chords(view, &upper), &tie, [false; 2], false, s).is_none());
     }
 
     #[test]
