@@ -1368,7 +1368,9 @@ pub(crate) fn name_strokes(strips: &[Strip], rows: &mut [Row], sung: &[Vec<Sung>
                 continue;
             }
             if own(i) && c.text != "!" && !dotted(&c.line) {
-                c.text.replace_range(..1, "I");
+                // Specks in front of it look like signs.
+                let end = c.text.find(char::is_alphabetic).map_or(1, |k| k + 1);
+                c.text.replace_range(..end, "I");
                 chunks.push(c);
                 continue;
             }
