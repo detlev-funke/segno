@@ -3343,6 +3343,7 @@ fn filled(view: &CleanStaff, arc: &Stroke) -> Vec<(f32, f32)> {
         });
         up / across.max(1.0)
     };
+    let dashed = points.windows(2).filter(|w| w[1].0 - w[0].0 > GAP * s).count() > 1;
     let mut out: Vec<(f32, f32)> = Vec::new();
     for (i, &b) in points.iter().enumerate() {
         let a = if i > 0 { points[i - 1] } else { b };
@@ -3370,7 +3371,20 @@ fn filled(view: &CleanStaff, arc: &Stroke) -> Vec<(f32, f32)> {
                     best = (dark(*share), *share);
                 }
             }
-            out.extend(columns.map(|k| place(k, best.1)));
+            // A small piece behind the only gap, where none is hidden, belongs to something else, as to a letter.
+            let empty = !dashed
+                && best.0 < 0.45
+                && columns.clone().all(|k| {
+                    let y = place(k, best.1).1;
+                    y >= 0.0 && (y as usize) < view.cover.height() && view.cover.known(y as usize)
+                });
+            if empty && a.0 - points[0].0 < 0.5 * gap {
+                out.clear();
+            } else if empty && points[points.len() - 1].0 - b.0 < 0.5 * gap {
+                break;
+            } else {
+                out.extend(columns.map(|k| place(k, best.1)));
+            }
         }
         out.push(b);
     }
@@ -5840,6 +5854,32 @@ mod tests {
         };
         assert_eq!(read(1), End::Chord(0));
         assert_eq!(read(2), End::Chord(1));
+    }
+
+    #[test]
+    fn small_piece_behind_a_visible_gap_is_not_drawn() {
+        // Pieces of an arc above the staff as shares of its length
+        let read = |pieces: &[(f32, f32)]| {
+            let mut page = Drawing::staff();
+            let y = page.y(-12);
+            let ink = bow_between((400.0, y), (500.0, y), 0.8 * SPACING).points;
+            let part = |x: f32| pieces.iter().any(|p| (p.0..=p.1).contains(&((x - 400.0) / 100.0)));
+            let seen = ink.windows(2).filter(|w| part(w[0].0) && part(w[1].0));
+            seen.for_each(|w| page.line(w[0], w[1], 3.0));
+            let views = page.views();
+            let view = &views[0];
+            let arc = ink.iter().filter(|p| part(p.0));
+            let points = arc.map(|p| view.geometry.from_page(p.0, p.1)).collect();
+            let all = filled(view, &Stroke { points });
+            let share = |p: &(f32, f32)| (view.geometry.to_page(p.0, p.1).0 - 400.0) / 100.0;
+            (share(&all[0]), share(&all[all.len() - 1]))
+        };
+        let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 0.03 && (a.1 - b.1).abs() < 0.03;
+        assert!(near(read(&[(0.0, 0.07), (0.35, 1.0)]), (0.35, 1.0)));
+        assert!(near(read(&[(0.0, 0.65), (0.93, 1.0)]), (0.0, 0.65)));
+        // Long pieces and dashed slurs
+        assert!(near(read(&[(0.0, 0.3), (0.6, 1.0)]), (0.0, 1.0)));
+        assert!(near(read(&[(0.0, 0.07), (0.35, 0.6), (0.85, 1.0)]), (0.0, 1.0)));
     }
 
     #[test]
