@@ -3083,6 +3083,20 @@ mod tests {
     }
 
     #[test]
+    fn hyphens_are_found_beside_specks() {
+        let word = [(30..45, 30..50), (50..65, 30..50)];
+        let read = |others: &[(Range<usize>, Range<usize>)]| {
+            let strip = drawn(&[&word, others, &[(110..125, 30..50)]].concat());
+            let found = chunks(&strip, (50.0, None), 20.0, 0.34, &[], 20.0);
+            found.iter().map(|c| (c.pieces.len(), c.hyphen)).collect::<Vec<_>>()
+        };
+        let (blot, speck) = ((80..92, 37..45), (95..97, 32..34));
+        assert_eq!(read(&[]), [(2, false), (1, false)]);
+        assert_eq!(read(std::slice::from_ref(&blot)), [(2, true), (1, false)]);
+        assert_eq!(read(&[blot, speck]), [(2, true), (1, false)]);
+    }
+
+    #[test]
     fn specks_do_not_count_as_words() {
         let row = |speck: f32| Row {
             strip: 0,
@@ -3645,9 +3659,10 @@ mod tests {
     #[test]
     fn syllables_of_one_word_get_a_hyphen() {
         // A hyphen in the line stands for one that was seen.
-        let read = |line: &str| {
+        let divided = |line: &str, gap: f32| {
             let word = |(i, text): (usize, &str)| {
-                let mut c = chunk(text.trim_end_matches('-'), 100.0 * i as f32, 100.0 * i as f32 + 50.0);
+                let x = (50.0 + gap) * i as f32;
+                let mut c = chunk(text.trim_end_matches('-'), x, x + 50.0);
                 c.hyphen = text.ends_with('-');
                 c
             };
@@ -3661,6 +3676,7 @@ mod tests {
             let shown = |c: &Chunk| c.text.clone() + if c.hyphen { "-" } else { "" };
             row.chunks.iter().map(shown).collect::<Vec<_>>().join(" ")
         };
+        let read = |line: &str| divided(line, 50.0);
         assert_eq!(read("vom Him mel hoch"), "vom Him- mel hoch");
         // More than one syllable
         assert_eq!(read("al ready"), "al- ready");
@@ -3672,6 +3688,10 @@ mod tests {
         // Two words
         assert_eq!(read("to re- joice"), "to re- joice");
         assert_eq!(read("be fore a way"), "be- fore a way");
+        // Too close for two words, if one of them is only known as a part
+        assert_eq!(divided("vi our", 2.0), "vi- our");
+        assert_eq!(divided("vi our", 10.0), "vi our");
+        assert_eq!(divided("the our", 2.0), "the our");
     }
 
     #[test]

@@ -1897,6 +1897,71 @@ fn narrow_capitals(rows: &[Row], font: &Font, good: f32) -> Option<Font> {
     (new > old).then_some(narrow)
 }
 
+/// Has the ink of a letter white inside that is closed all around? `least`: so dark is ink
+fn is_closed(line: &Line, letter: &Letter, x: usize, least: f32) -> bool {
+    // With a white margin
+    let (width, height) = (letter.width as i32 + 2, letter.height as i32 + 2);
+    let is_ink = |x0: i32, y0: i32| {
+        let inside = (1..width - 1).contains(&x0) && (1..height - 1).contains(&y0);
+        let (column, row) = (x as i32 + x0 - 1, line.baseline + line.dy - letter.top + y0 - 1);
+        let inside = inside && (0..line.width as i32).contains(&column) && (0..line.height as i32).contains(&row);
+        inside && line.ink[row as usize * line.width + column as usize] > least
+    };
+    let mut seen = vec![false; (width * height) as usize];
+    // All white that is connected with the place
+    let mut size = |from: (i32, i32)| {
+        let mut open = vec![from];
+        let mut count = 0;
+        while let Some((x, y)) = open.pop() {
+            let inside = (0..width).contains(&x) && (0..height).contains(&y);
+            if !inside || is_ink(x, y) || std::mem::replace(&mut seen[(y * width + x) as usize], true) {
+                continue;
+            }
+            count += 1;
+            open.extend([(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]);
+        }
+        count
+    };
+    size((0, 0));
+    // A single white point is by chance.
+    (0..width * height).any(|i| size((i % width, i / width)) > 1)
+}
+
+/// The result that differs from the best one in one letter if only that agrees with the print about being closed or open, like
+/// "O" and "G", and explains about as much ink
+fn better_closed(line: &Line, font: &Font, known: &Known, results: &[(f32, f32, &str, Vec<Hit>)]) -> Option<usize> {
+    /// Letters that look alike apart from that, the closed one first. An `e` is often broken, which says little.
+    const PAIRS: [(char, char); 3] = [('b', 'h'), ('O', 'C'), ('O', 'G')];
+    /// Difference of the ink that the texts explain if the best one is no known word
+    const NEAR: f32 = 2.5;
+    /// White that is closed even by dark ink only, or open even with the palest ink
+    const DARK: f32 = 0.2;
+    const PALE: f32 = 0.0;
+    let (first, others) = results.split_first()?;
+    let letter = |h: &Hit| &font.letters[h.letter];
+    let closed = |h: &Hit, least: f32| is_closed(line, letter(h), h.x, least);
+    let is_known = known.contains(first.2);
+    let least = first.1 - if is_known { 0.0 } else { NEAR };
+    let better = |(_, gain, text, hits): &&(f32, f32, &str, Vec<Hit>)| {
+        if hits.len() != first.3.len() || *gain < least || is_known && !known.contains(text) {
+            return false;
+        }
+        let mut pairs = first
+            .3
+            .iter()
+            .zip(hits)
+            .filter(|(a, b)| letter(a).char != letter(b).char);
+        let Some((a, b)) = pairs.next().filter(|_| pairs.next().is_none()) else {
+            return false;
+        };
+        let (own, other) = (letter(a).char, letter(b).char);
+        PAIRS.contains(&(other, own)) && closed(b, DARK)
+            || PAIRS.contains(&(own, other)) && !closed(a, PALE) && !closed(b, PALE)
+    };
+    let found = others.iter().enumerate().filter(|(_, r)| better(r));
+    found.max_by(|a, b| a.1.1.total_cmp(&b.1.1)).map(|r| r.0 + 1)
+}
+
 /// Letters in words of the page that were read with certainty. One print of a letter looks more like the others than like their
 /// mean, which misread words have changed as well.
 struct Seen {
@@ -2155,6 +2220,13 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
             results.swap(0, i);
         }
         if last_round
+            && !known.is_prose()
+            && let Some(k) = better_closed(&chunks[i].line, font, known, &results)
+        {
+            results[k].0 = results[0].0 + TIE;
+            results.swap(0, k);
+        }
+        if last_round
             && let Some(k) = seen.better(&chunks[i].line, font, known, &results, |j| {
                 equal.iter().any(|v| v.chunk == j)
             })
@@ -2305,6 +2377,27 @@ mod tests {
         // A known word does not become an unknown one, and short ones have too few letters.
         assert_eq!(read("ene", ["one", "ene"], 9), "one");
         assert_eq!(read("te", ["to", "te"], 9), "to");
+    }
+
+    #[test]
+    fn closed_letters_are_told_from_open_ones() {
+        let font = Font::without_prices(printed(&crate::letters::fonts()[0], 0.35, 1.0));
+        let read = |print: &str, texts: [&'static str; 2], gain: f32| {
+            let mut line = drawn(&font, print, print).0;
+            // Dark print
+            line.ink.iter_mut().for_each(|v| *v *= 3.0);
+            let results =
+                [(1.0, 10.0, texts[0]), (0.0, gain, texts[1])].map(|r| (r.0, r.1, r.2, drawn(&font, print, r.2).1));
+            texts[better_closed(&line, &font, &Known::new(), &results).unwrap_or(0)]
+        };
+        assert_eq!(read("Gax", ["Oax", "Gax"], 9.0), "Gax");
+        assert_eq!(read("Oax", ["Gax", "Oax"], 9.0), "Oax");
+        assert_eq!(read("Oax", ["Oax", "Gax"], 9.0), "Oax");
+        assert_eq!(read("Gax", ["Oax", "Gax"], 5.0), "Oax");
+        // Between known words, the ink decides, and none becomes an unknown one.
+        assert_eq!(read("be", ["he", "be"], 10.5), "be");
+        assert_eq!(read("be", ["he", "be"], 9.5), "he");
+        assert_eq!(read("Gone", ["One", "Gne"], 10.5), "One");
     }
 
     #[test]
