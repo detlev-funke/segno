@@ -61,12 +61,9 @@ pub(crate) fn detect_pedal_lines(
     systems: &[System],
 ) -> Vec<PedalLine> {
     const MIN_LENGTH: f32 = 4.0;
-    /// Without a tip, it could be any other bracket, and without a hook the ledger lines of two notes with a stem between them,
-    /// unless it goes on from the system before.
+    /// Without a tip, it could be any other bracket.
     const MIN_PLAIN: f32 = 12.0;
     let mut out: Vec<PedalLine> = Vec::new();
-    // Staves with a short line without a hook
-    let mut short: Vec<usize> = Vec::new();
     for &(m, staff) in margins {
         // The first margin of a page is above the staff.
         let below = m.staff != staff || m.top > views[staff].step_y(0);
@@ -94,9 +91,6 @@ pub(crate) fn detect_pedal_lines(
             if out.iter().any(twin) {
                 continue;
             }
-            if !line.opens && !line.closes && length < MIN_PLAIN {
-                short.push(staff);
-            }
             out.push(PedalLine {
                 staff,
                 from: new[0],
@@ -108,11 +102,32 @@ pub(crate) fn detect_pedal_lines(
         }
     }
     out.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.from.0.total_cmp(&b.from.0)));
-    let system = |staff: usize| systems.iter().position(|s| s.staves.contains(&staff));
-    let last = |o: &&PedalLine, staff: usize| system(o.staff).map(|k| k + 1) == system(staff);
-    let goes_on = |staff: usize| out.iter().rev().find(|o| last(o, staff)).is_some_and(|o| !o.closes);
-    short.retain(|&staff| !goes_on(staff));
-    out.retain(|l| l.opens || l.closes || !short.contains(&l.staff));
+    let system = |staff: usize| systems.iter().position(|s| s.staves.contains(&staff)).unwrap_or(0);
+    let places = out
+        .iter()
+        .map(|l| (system(l.staff), l.opens, l.closes))
+        .collect::<Vec<_>>();
+    let mut begun = begun(&places).into_iter();
+    out.retain(|_| begun.next() == Some(true));
+    out
+}
+
+/// Which lines have a beginning? Ledger lines in a row and the single line of a drum can look like one, but without its hook.
+/// `lines`: the system of each and whether it opens and closes, in the order of the music
+fn begun(lines: &[(usize, bool, bool)]) -> Vec<bool> {
+    // The system of the last line, if that is still open
+    let mut open: Option<usize> = None;
+    let mut out = Vec::new();
+    for &(system, opens, closes) in lines {
+        let goes_on = open.is_some_and(|o| system <= o + 1);
+        // It can come from the page before.
+        let from_before = system == 0 && out.is_empty() && closes;
+        let keep = opens || goes_on || from_before;
+        if keep {
+            open = (!closes).then_some(system);
+        }
+        out.push(keep);
+    }
     out
 }
 
@@ -488,6 +503,20 @@ mod tests {
     }
 
     #[test]
+    fn line_for_the_pedal_goes_on_only_from_an_open_one() {
+        let (first, middle, last, single) = ((true, false), (false, false), (false, true), (true, true));
+        let read = |lines: &[(usize, (bool, bool))]| {
+            let lines: Vec<_> = lines.iter().map(|&(k, (opens, closes))| (k, opens, closes)).collect();
+            begun(&lines)
+        };
+        assert_eq!(read(&[(1, first), (2, middle), (3, middle), (4, last)]), [true; 4]);
+        assert_eq!(read(&[(0, middle), (1, middle), (1, last)]), [false; 3]);
+        assert_eq!(read(&[(0, single), (1, middle), (2, last)]), [true, false, false]);
+        // A system without a line is between them.
+        assert_eq!(read(&[(0, first), (2, middle)]), [true, false]);
+    }
+
+    #[test]
     fn brackets_below_the_staff() {
         // `ends`: hooks at both ends, `tips`: places where the pedal is released for a moment
         let read = |ends: [bool; 2], tips: &[f32], to: f32, down: bool| {
@@ -533,6 +562,9 @@ mod tests {
         assert!(page.pedal_lines.len() == 1 && !page.pedal_lines[0].closes);
         assert_eq!(read([false, false], &[], 1100.0, false).pedal_lines, []);
         assert_eq!(read([true, true], &[], 1100.0, true).pedal_lines, []);
+        // From the page before, and the line of a drum
+        assert_eq!(read([false, true], &[600.0], 1100.0, false).pedal_lines.len(), 1);
+        assert_eq!(read([false, false], &[600.0, 1000.0], 1100.0, false).pedal_lines, []);
         // Two ledger lines
         assert_eq!(read([true, false], &[440.0], 500.0, false).pedal_lines.len(), 1);
         assert_eq!(read([false, false], &[440.0], 500.0, false).pedal_lines, []);
