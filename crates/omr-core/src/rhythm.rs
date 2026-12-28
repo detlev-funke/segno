@@ -1842,7 +1842,16 @@ fn uneven_split(events: &[Event], length: u32, near: impl Fn(&Event, &Event) -> 
         let same = voices.filter(|&(i, j)| second(*set, i) == second(*set, j));
         same.map(|(i, j)| unlike(&events[i], &events[j])).sum::<usize>()
     };
-    let best = (0..1u32 << n).filter(divided).filter(fits).min_by_key(mixed)?;
+    // So do notes with a common beam.
+    let torn = |set: &u32| {
+        let next = |i: usize| (i + 1..n).find(|&j| events[j].stem == events[i].stem);
+        let joined = (0..n).filter(|&i| events[i].joined);
+        joined
+            .filter(|&i| next(i).is_some_and(|j| second(*set, i) != second(*set, j)))
+            .count()
+    };
+    let all = (0..1u32 << n).filter(divided).filter(fits);
+    let best = all.min_by_key(|set| (torn(set), mixed(set)))?;
     Some((0..n).map(|i| second(best, i)).collect())
 }
 
@@ -2237,6 +2246,25 @@ mod tests {
         );
         events.pop();
         assert!(!pauses_below_small(&events, WHOLE));
+    }
+
+    #[test]
+    fn beamed_notes_stay_in_one_voice() {
+        let (up, down) = (Some(StemDirection::Up), Some(StemDirection::Down));
+        let mut notes = vec![
+            (0.0, down, 8, 0),
+            (50.0, down, 8, 0),
+            (100.0, down, 8, 0),
+            (150.0, down, 8, 0),
+        ];
+        // The upper voice joins in for a quarter.
+        notes.extend([(200.0, up, 4, 0), (200.1, down, 8, 0), (250.0, down, 8, 0)]);
+        notes.extend([(300.0, up, 8, 0), (350.0, up, 8, 0)]);
+        let (mut events, staff) = placed(&notes);
+        for i in [0, 1, 2, 5, 7] {
+            events[i].joined = true;
+        }
+        assert_eq!(voices(&events, WHOLE, &staff), [vec![0, 1, 2, 3, 5, 6, 7, 8], vec![4]]);
     }
 
     #[test]
