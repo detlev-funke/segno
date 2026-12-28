@@ -6629,17 +6629,19 @@ impl<'a> StaffFinder<'a> {
         const MIN_SHARE: f32 = 0.75;
         /// Thin lines are pale in blurred photos; this much ink counts as a complete line.
         const FULL: f32 = 0.4;
+        const CLEAR: f32 = 0.84;
+        const PALE: f32 = 0.7;
         let size = t.size * t.width;
         let half = (0.75 * size * self.s) as i32;
         let sign = h.step.signum();
         // In old prints one side is enough if the head leaves no doubt.
         let sure = self.known.old && t.width > 1.0 && h.score >= 0.9 && h.step % 2 == 0;
+        let black = || self.white(h, t) <= MIN_HOLE;
         (6..=h.step.abs()).step_by(2).all(|k| {
             let y = self.staff.step_y(k * sign);
             let on_head = k == h.step.abs();
             // The hole of a whole note of normal size below a small one leaves a gap.
             let behind = !self.known.old && t.size < 1.0 && t.width == 1.0 && k + 3 < h.step.abs();
-            let min_share = if sure && on_head || behind { 0.45 } else { MIN_SHARE };
             let covered = (-half..=half)
                 // If the head is on the line, only the protruding ends count.
                 .filter(|dx| !on_head || dx.abs() as f32 > 0.62 * size * self.s)
@@ -6653,6 +6655,15 @@ impl<'a> StaffFinder<'a> {
                         .min(1.0)
                 })
                 .collect::<Vec<_>>();
+            // The ends of short pale lines fade.
+            let clear = !self.known.old && t.size == 1.0 && t.width == 1.0 && h.score >= CLEAR && black();
+            let pale = || clear && covered.iter().all(|&c| c < PALE);
+            let min_share = match (on_head, behind) {
+                (true, _) if sure => 0.45,
+                (_, true) => 0.45,
+                (true, _) if pale() => 0.6,
+                _ => MIN_SHARE,
+            };
             covered.iter().map(|c| (c / FULL).min(1.0)).sum::<f32>() >= min_share * covered.len() as f32
         }) && !self.hangs_below_ledger(h, t)
     }
@@ -9789,5 +9800,36 @@ mod tests {
         // It ends at the line.
         assert_eq!(at_last_line(6, [0.5, 0.5]), [5]);
         assert_eq!(at_last_line(-10, [0.5, 0.5]), [-9]);
+    }
+
+    #[test]
+    fn faded_end_of_a_ledger_line() {
+        let fits = |end: f32, hollow: bool, gray: u8| {
+            let mut page = Drawing::staff();
+            let (y, s) = (page.y(-8), SPACING);
+            for step in [-6, -8] {
+                let ends = ((200.0 - 0.8 * s, page.y(step)), (200.0 + end * s, page.y(step)));
+                page.pale(gray, |page| page.line(ends.0, ends.1, 2.0));
+            }
+            if hollow {
+                page.ring(200.0, y);
+            } else {
+                page.blot(200.0, y);
+            }
+            let (views, known) = (page.views(), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let (x, y) = finder.staff.geometry.from_page(200.0, y);
+            let hit = Hit {
+                step: -8,
+                x,
+                y,
+                score: 0.85,
+            };
+            finder.has_ledgers(&hit, &finder.normal)
+        };
+        assert!(fits(0.75, false, 120) && fits(0.75, true, 120));
+        assert!(fits(0.64, false, 120));
+        // Other heads and darker lines prove less, and one end is not enough.
+        assert!(!fits(0.64, true, 120) && !fits(0.64, false, 0) && !fits(0.55, false, 120));
     }
 }
