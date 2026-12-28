@@ -1427,6 +1427,11 @@ impl<'a> StaffFinder<'a> {
         for h in found.iter_mut().filter(|h| h.stem.is_some() && !h.cross) {
             h.step = self.step_on_line(h);
         }
+        for k in 0..found.len() {
+            if let Some(step) = self.step_across_line(&found[k], &found) {
+                (found[k].step, found[k].size) = (step, found[k].size.max(1.0));
+            }
+        }
         // Map back to the page only at the end; up to here the coordinates belong to the staff image.
         for h in &mut found {
             (h.x, h.y) = self.staff.geometry.to_page(h.x, h.y);
@@ -6570,6 +6575,53 @@ impl<'a> StaffFinder<'a> {
             .all(|&side| end(last, side) >= MIN_LINE && end(h.step, side) <= MAX_BLUR)
     }
 
+    /// Half notes on a line lose a part of their rim, and what is left fits the space beside the line, too. But no head in a
+    /// space goes on beyond the line.
+    fn step_across_line(&self, h: &NoteHead, all: &[NoteHead]) -> Option<i32> {
+        /// How far the ink goes on beyond the line, in staff spacings
+        const PART: std::ops::Range<f32> = 0.2..0.55;
+        const GAP: f32 = 0.15;
+        /// The columns beside the middle, without those of the stem
+        const COLUMNS: (f32, f32) = (-0.45, 0.25);
+        let (s, cover) = (self.s, &self.staff.cover);
+        let hollow = h.kind[0].value == HeadKind::Hollow;
+        if !hollow || h.cross || h.stem.is_none() || h.step % 2 == 0 || h.step.abs() > 5 {
+            return None;
+        }
+        let up = h.stem == Some(StemDirection::Up);
+        let (a, b) = if up { COLUMNS } else { (-COLUMNS.1, -COLUMNS.0) };
+        let columns = (h.view.0 + a * s) as i32..(h.view.0 + b * s) as i32;
+        let is_dark = |y: i32| {
+            let inside = |x: &i32| (0..cover.width() as i32).contains(x);
+            columns
+                .clone()
+                .filter(inside)
+                .any(|x| cover.at(x as usize, y as usize) > 0.5)
+        };
+        // Beyond the rows of the next line: the ink and whether it ends there
+        let beyond = |direction: i32| {
+            let rows = (0..(1.3 * s) as i32).map(|d| h.view.1 as i32 + direction * d);
+            let rows = rows.filter(|y| (0..cover.height() as i32).contains(y));
+            let known = |y: &i32| cover.known(*y as usize);
+            let dark: Vec<bool> = rows.skip_while(known).skip_while(|y| !known(y)).map(is_dark).collect();
+            let ink = dark.iter().take_while(|&&d| d).count();
+            let gap = dark.get(ink..ink + (GAP * s) as usize);
+            let ends = gap.is_some_and(|gap| !gap.contains(&true));
+            (ink as f32 / s, ends)
+        };
+        let (above, below) = (beyond(-1), beyond(1));
+        let direction = match (above, below) {
+            ((ink, true), (0.0, true)) if PART.contains(&ink) => 1,
+            ((0.0, true), (ink, true)) if PART.contains(&ink) => -1,
+            _ => return None,
+        };
+        // The ink of another head of the chord says nothing.
+        let taken = all
+            .iter()
+            .any(|o| (o.view.0 - h.view.0).abs() < 1.6 * s && (1..=3).contains(&((o.step - h.step) * direction)));
+        (!taken).then_some(h.step + direction)
+    }
+
     /// Ledger lines are not always printed at the right distance. If one goes through the middle of a head between two
     /// line positions, the head is on that line.
     fn step_on_line(&self, h: &NoteHead) -> i32 {
@@ -7526,6 +7578,38 @@ mod tests {
             assert_eq!(step(true, hollow), 6);
             assert_eq!(step(false, hollow), 7);
         }
+    }
+
+    #[test]
+    fn broken_half_note_across_a_line() {
+        let step = |across: f32| {
+            let mut page = Drawing::staff();
+            let (x, line) = (700.0, page.y(-2));
+            // The upper half of the rim and a piece of its lower half
+            let rim = [(-0.6, 0.0), (-0.45, -0.35), (0.0, -0.5), (0.45, -0.45)];
+            for pair in rim.windows(2) {
+                let at = |p: (f32, f32)| (x + p.0 * SPACING, line + p.1 * SPACING);
+                page.line(at(pair[0]), at(pair[1]), 4.0);
+            }
+            page.line((x + 5.0, line), (x - 3.0, line + across * SPACING), 4.0);
+            page.stem(x + 0.55 * SPACING, -2, 0.0, page.y(5));
+            let (views, known) = (page.views(), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let (x, y) = views[0].geometry.from_page(x, page.y(-1));
+            let hit = Hit {
+                step: -1,
+                x,
+                y,
+                score: 0.8,
+            };
+            let mut head = finder.note(&hit, &finder.normal, Some(StemDirection::Up));
+            head.kind[0].value = HeadKind::Hollow;
+            finder.step_across_line(&head, &[])
+        };
+        assert_eq!(step(0.4), Some(-2));
+        assert_eq!(step(0.0), None);
+        // What goes on is no head.
+        assert_eq!(step(1.2), None);
     }
 
     #[test]
