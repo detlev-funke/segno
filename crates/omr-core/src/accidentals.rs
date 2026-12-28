@@ -147,7 +147,7 @@ pub(crate) fn add_expected(
         (AccidentalKind::Natural, 0.24, 0.55),
         (AccidentalKind::Sharp, 0.24, 0.55),
     ];
-    const MIN_SHARP: (AccidentalKind, f32, f32) = (AccidentalKind::Sharp, 0.33, 0.4);
+    const MIN_SHARP: (AccidentalKind, f32, f32) = (AccidentalKind::Sharp, 0.28, 0.38);
     /// The same without a look at the ends of the strokes, for signs that touch something above or below.
     const MIN_TOUCHED: [(AccidentalKind, f32); 2] = [(AccidentalKind::Sharp, 0.4), (AccidentalKind::Natural, 0.55)];
     let mut whole = shapes();
@@ -168,7 +168,7 @@ pub(crate) fn add_expected(
             let best = whole.best_above(min, staff, symbol, h.step, columns.clone());
             best.filter(|m| old || m.score >= relative * m.ink)
         };
-        let blurred = (!old && h.stem.is_some()).then_some(MIN_SHARP);
+        let blurred = (!old).then_some(MIN_SHARP);
         let own = MIN
             .into_iter()
             .chain(blurred)
@@ -1088,6 +1088,30 @@ mod tests {
         assert_eq!(kind([1.4, 0.5], [0.4, 0.9]), AccidentalKind::Natural);
         assert_eq!(kind([1.4, 0.5], [0.4, 0.5]), AccidentalKind::Sharp);
         assert_eq!(kind([1.4, 0.9], [1.4, 0.9]), AccidentalKind::Sharp);
+    }
+
+    #[test]
+    fn blurred_sharp_before_its_note() {
+        use crate::Known;
+        let expected = |gray: u8, stem: bool| {
+            let mut page = Drawing::staff();
+            let y = page.y(-3);
+            page.pale(150, |page| page.line((505.0, y - 30.0), (505.0, y + 30.0), 26.0));
+            page.pale_symbol(drawing(AccidentalKind::Sharp), 505.0, -3, 1.0, gray);
+            page.head(540.0, -3, 1.0);
+            page.stem(540.0, -3, 1.0, page.y(4));
+            let views = page.views();
+            let mut heads = crate::heads::detect_heads(&views, &Known::default());
+            assert_eq!(heads.len(), 1);
+            heads[0].stem = heads[0].stem.filter(|_| stem);
+            let mut signs = Vec::new();
+            add_expected(&heads, &views, &[], &mut signs, false);
+            signs.iter().map(|a| (a.kind, a.step)).collect::<Vec<_>>()
+        };
+        for stem in [true, false] {
+            assert_eq!(expected(40, stem), [(AccidentalKind::Sharp, -3)]);
+            assert_eq!(expected(100, stem), []);
+        }
     }
 
     #[test]
