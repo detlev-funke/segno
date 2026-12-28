@@ -335,8 +335,8 @@ fn pairs(view: &CleanStaff, staff: usize, lines: &[Line]) -> Vec<Hairpin> {
             // Where they meet, both are one stroke for a while, which is traced as one of them.
             let start = a.x0().max(b.x0());
             let merged = opens && (a.at(start) - b.at(start)).abs() < MERGED * s;
-            // A slur that touches one of two lines that meet exactly makes it too thick to be traced to its end.
-            let meet = opens && !view.written && (a.at(x0) - b.at(x0)).abs() < PERFECT * s;
+            // A slur that touches one of two long lines that meet exactly makes it too thick to be traced to its end.
+            let meet = opens && !view.written && (a.at(x0) - b.at(x0)).abs() < PERFECT * s && x1 - x0 >= LONG * s;
             let [ea, eb] = [a, b].map(|l| {
                 if meet {
                     follow(view, l, (x0, x1))
@@ -524,12 +524,12 @@ mod tests {
     #[test]
     fn slur_that_touches_a_hairpin() {
         // Where a slur lies on the lower line, from its start on, in staff spacings, and whether the line is there
-        let count = |from: f32, to: f32, line: bool| {
+        let count_of = |length: f32, from: f32, to: f32, line: bool| {
             let mut page = Drawing::staff();
             let (x, y) = (500.0, page.y(9));
             let at = |d: f32, side: f32| (x + d * SPACING, y + side * 0.1 * d * SPACING);
-            page.line(at(0.0, -1.0), at(12.0, -1.0), 2.0);
-            for (a, b) in [(0.0, from), (to, 12.0)] {
+            page.line(at(0.0, -1.0), at(length, -1.0), 2.0);
+            for (a, b) in [(0.0, from), (to, length)] {
                 page.line(at(a, 1.0), at(b, 1.0), 2.0);
             }
             if line {
@@ -539,9 +539,12 @@ mod tests {
             }
             detect_hairpins(page.views().iter().enumerate(), false).len()
         };
+        let count = |from: f32, to: f32, line: bool| count_of(12.0, from, to, line);
         // In the middle, or at its end
         assert_eq!([count(3.9, 8.25, true), count(9.5, 12.0, true)], [1, 1]);
         assert_eq!(count(3.8, 8.3, false), 0);
+        // The end of a short one is too uncertain.
+        assert_eq!(count_of(4.8, 2.4, 4.8, true), 0);
     }
 
     #[test]
