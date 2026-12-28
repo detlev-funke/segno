@@ -86,6 +86,8 @@ struct Mark {
     above: Option<bool>,
     /// A stem or a tie runs into it.
     touched: bool,
+    /// A dot that is only a remnant of one
+    faint: bool,
 }
 
 impl Mark {
@@ -116,6 +118,8 @@ struct Place {
     bottom: f32,
     stem: Option<StemDirection>,
     tip: Option<(f32, f32)>,
+    /// The stem ends at a beam.
+    beam: bool,
 }
 
 /// Searches all staves. Pages written by hand are left out.
@@ -212,7 +216,6 @@ fn marks_beyond_edge(
 
 /// Marks of the notes and rests of a staff, each with its distance to the note.
 fn marks_of_staff(view: &CleanStaff, i: usize, heads: &[NoteHead], known: &Known) -> Vec<(f32, Articulation)> {
-    let mut out: Vec<(f32, Articulation)> = Vec::new();
     let s = view.spacing;
     let all = all_components(view);
     let own: Vec<&NoteHead> = heads.iter().filter(|h| h.staff == i).collect();
@@ -225,10 +228,32 @@ fn marks_of_staff(view: &CleanStaff, i: usize, heads: &[NoteHead], known: &Known
             marks.push(m);
         }
     }
+    let (faint, clear): (Vec<Mark>, Vec<Mark>) = marks.into_iter().partition(|m| m.faint);
+    let mut out = placed(view, i, &places, &clear);
+    // A remnant of a dot can also be dirt, unless a note beside it has a clear one.
+    let faint = placed(view, i, &places, &faint).into_iter().filter(|(_, a)| {
+        let s = view.staff.spacing_at(a.x);
+        let same_side = |k: &&(f32, Articulation)| k.1.above == a.above;
+        let beside = |k: &(f32, Articulation)| {
+            k.1.kind == ArticulationKind::Staccato && (0.8 * s..8.0 * s).contains(&(k.1.x - a.x).abs())
+        };
+        a.score >= 0.6
+            && out.iter().filter(same_side).any(beside)
+            && !out.iter().filter(same_side).any(|k| k.1.head == a.head)
+    });
+    let faint: Vec<_> = faint.collect();
+    out.extend(faint);
+    out
+}
+
+/// The marks at the notes and rests that they belong to, with the distance.
+fn placed(view: &CleanStaff, staff: usize, places: &[Place], marks: &[Mark]) -> Vec<(f32, Articulation)> {
+    let s = view.spacing;
+    let mut out = Vec::new();
     let mut used = vec![false; marks.len()];
     for place in places {
         for above in [true, false] {
-            for (k, distance) in stack(&place, &marks, above, s) {
+            for (k, distance) in stack(place, marks, above, s) {
                 if std::mem::replace(&mut used[k], true) {
                     continue;
                 }
@@ -239,7 +264,7 @@ fn marks_of_staff(view: &CleanStaff, i: usize, heads: &[NoteHead], known: &Known
                 let middles = [Some(place.x), place.tip.map(|t| t.0)].into_iter().flatten();
                 let off = middles.map(|m| (marks[k].center().0 - m).abs() / (BESIDE * s));
                 let found = Articulation {
-                    staff: i,
+                    staff,
                     kind: marks[k].kind,
                     x,
                     y,
@@ -316,6 +341,7 @@ fn touching_accents(view: &CleanStaff, all: &[Component], places: &[Place], old:
                     edges,
                     above: None,
                     touched: true,
+                    faint: false,
                 }));
             }
         }
@@ -402,10 +428,16 @@ fn stack(place: &Place, marks: &[Mark], above: bool, s: f32) -> Vec<(usize, f32)
         Some(tip) if toward_stem => tip.1,
         _ => head,
     };
-    // A stem can seem to go on through a line right behind its end.
+    // A stem can seem to go on through a line or a dot right behind its end.
     let through = |m: &&Mark| {
-        let ([left, top, right, bottom], near) = (m.edges, 0.1 * s);
-        let tip = place.tip.filter(|_| toward_stem && m.kind == ArticulationKind::Tenuto);
+        let near = match m.kind {
+            ArticulationKind::Tenuto => 0.1 * s,
+            // Behind the beam
+            ArticulationKind::Staccato if place.beam => 0.3 * s,
+            _ => return false,
+        };
+        let [left, top, right, bottom] = m.edges;
+        let tip = place.tip.filter(|_| toward_stem);
         let inside =
             |(x, y): (f32, f32)| (left - near..right + near).contains(&x) && (top - near..bottom + near).contains(&y);
         side * (m.center().1 - head) >= 2.0 * s && tip.is_some_and(inside)
@@ -467,6 +499,12 @@ fn stack(place: &Place, marks: &[Mark], above: bool, s: f32) -> Vec<(usize, f32)
 fn places(view: &CleanStaff, staff: usize, heads: &[NoteHead], rests: &[Rest]) -> Vec<Place> {
     let s = view.spacing;
     let mut out: Vec<Place> = Vec::new();
+    // The last note of a beam: the one before it tells that the beam goes on.
+    let ends_beam = |h: &NoteHead| {
+        let before = |o: &&NoteHead| o.staff == staff && o.stem == h.stem && o.view.0 < h.view.0 - 0.8 * s;
+        let last = heads.iter().filter(before).max_by(|a, b| a.view.0.total_cmp(&b.view.0));
+        last.is_some_and(|o| o.beam)
+    };
     for (i, h) in heads.iter().enumerate().filter(|(_, h)| h.staff == staff) {
         let (x, y) = h.view;
         let same = |p: &&mut Place| {
@@ -490,6 +528,7 @@ fn places(view: &CleanStaff, staff: usize, heads: &[NoteHead], rests: &[Rest]) -
                 bottom: y,
                 stem: h.stem,
                 tip: h.tip,
+                beam: h.beam || ends_beam(h),
             }),
         }
     }
@@ -504,6 +543,7 @@ fn places(view: &CleanStaff, staff: usize, heads: &[NoteHead], rests: &[Rest]) -
             bottom: y,
             stem: None,
             tip: None,
+            beam: false,
         }
     }));
     out
@@ -532,6 +572,7 @@ fn marks(view: &CleanStaff, all: &[Component], staff: usize, heads: &[&NoteHead]
                 edges: edges(c),
                 above: Some(above),
                 touched: false,
+                faint: false,
             });
         }
     }
@@ -546,6 +587,7 @@ fn marks(view: &CleanStaff, all: &[Component], staff: usize, heads: &[&NoteHead]
             } else {
                 kind(c, s, known.old)
                     .or((known.old && is_heavy_line(c, view)).then_some((ArticulationKind::Tenuto, None)))
+                    .or(is_faint_dot(c, s).then_some((ArticulationKind::Staccato, None)))
             }
         })
         .collect();
@@ -633,6 +675,7 @@ fn marks(view: &CleanStaff, all: &[Component], staff: usize, heads: &[&NoteHead]
             edges: edges(c),
             above,
             touched: false,
+            faint: kind == ArticulationKind::Staccato && !is_dot(c, s),
         });
     }
     out
@@ -673,6 +716,13 @@ fn is_text(c: &Component, o: &Component, kind: ArticulationKind, heads: &[&NoteH
 fn is_dot(c: &Component, s: f32) -> bool {
     let (w, h) = (c.width() / s, c.height() / s);
     (0.24..0.62).contains(&w) && (0.24..0.62).contains(&h) && (0.65..1.55).contains(&(w / h)) && c.filled() >= 0.62
+}
+
+/// What a scan or a worn print can leave of a dot
+fn is_faint_dot(c: &Component, s: f32) -> bool {
+    let (w, h) = (c.width() / s, c.height() / s);
+    let size = (0.26..0.62).contains(&w) && (0.18..0.62).contains(&h);
+    size && (0.8..2.2).contains(&(w / h)) && c.filled() >= 0.55 && !is_dot(c, s)
 }
 
 /// Old prints have tenuto lines that are as thick as beams, but outside of the staff.
@@ -811,6 +861,7 @@ fn arch(c: &Component, s: f32) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drawing::SPACING;
 
     /// Lower or upper half of a ring, as in a fermata or a slur
     fn half_ring(width: f32, height: f32, line: f32, above: bool) -> Component {
@@ -1038,5 +1089,48 @@ mod tests {
         assert_eq!([read(true, 0.0), read(false, 0.0)], [1, 1]);
         // The opening of a curve
         assert_eq!([read(true, 5.0), read(false, 5.0)], [0, 0]);
+    }
+
+    /// Number of staccato dots found above notes with a common beam or with stems that point down, each dot with its width
+    /// and height in staff spacings
+    fn dots_above(beam: bool, dots: &[Option<(f32, f32)>], y: i32) -> usize {
+        use crate::{detect_durations, detect_heads, drawing::Drawing};
+        let mut page = Drawing::staff();
+        let end = page.y(if beam { 5 } else { -9 });
+        let place = |k: usize| 500.0 + 60.0 * k as f32;
+        let mut stems = Vec::new();
+        for k in 0..dots.len() {
+            page.head(place(k), -2, 1.0);
+            stems.push(page.stem(place(k), -2, 1.0, end));
+        }
+        if beam {
+            page.line((stems[0], end), (stems[dots.len() - 1], end), 9.0);
+        }
+        for (k, dot) in dots.iter().enumerate() {
+            if let Some((w, h)) = dot {
+                let (x, y) = (if beam { stems[k] } else { place(k) }, page.y(y));
+                let half = (w - h) / 2.0 * SPACING;
+                page.line((x - half.max(0.1), y), (x + half.max(0.1), y), h * SPACING);
+            }
+        }
+        let (views, mut known) = (page.views(), Known::default());
+        let mut heads = detect_heads(&views, &known);
+        detect_durations(&views, &mut known, &mut heads);
+        let found = detect_articulations(&views, &page.level(), &heads, &known);
+        found.iter().filter(|a| a.kind == ArticulationKind::Staccato).count()
+    }
+
+    #[test]
+    fn faint_dots_beside_a_clear_one() {
+        let (clear, faint) = (Some((0.4, 0.4)), Some((0.42, 0.2)));
+        assert_eq!(dots_above(false, &[clear, clear, faint], 1), 3);
+        // Dirt
+        assert_eq!(dots_above(false, &[None, None, faint], 1), 0);
+    }
+
+    #[test]
+    fn dots_right_behind_a_beam() {
+        let dot = Some((0.4, 0.4));
+        assert_eq!(dots_above(true, &[dot, dot, dot], 6), 3);
     }
 }
