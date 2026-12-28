@@ -1831,7 +1831,10 @@ fn uneven_split(events: &[Event], length: u32, near: impl Fn(&Event, &Event) -> 
         own.map(|i| events[i].duration).sum()
     };
     let divided = |&set: &u32| pairs.iter().all(|&(i, j)| second(set, i) != second(set, j));
-    let fits = |&set: &u32| sum(set, false) == length && sum(set, true) < length;
+    // The measure begins with the voice that fills it.
+    let first = |set: u32| (0..n).find(|&i| !second(set, i));
+    let begins = |set: u32| first(set).is_some_and(|k| (0..k).all(|i| together(i, k)));
+    let fits = |&set: &u32| begins(set) && sum(set, false) == length && sum(set, true) < length;
     // Stems of the same direction and notes of the same size belong together.
     let mixed = |set: &u32| {
         let unlike = |a: &Event, b: &Event| (a.stem != b.stem) as usize + 2 * (a.cue != b.cue) as usize;
@@ -2234,6 +2237,20 @@ mod tests {
         );
         events.pop();
         assert!(!pauses_below_small(&events, WHOLE));
+    }
+
+    #[test]
+    fn full_voice_begins_with_the_measure() {
+        let (up, down) = (Some(StemDirection::Up), Some(StemDirection::Down));
+        // The notes from the second one on would fill the measure as well.
+        let (events, staff) = placed(&[
+            (5.0, up, 4, 0),
+            (12.0, down, 4, 0),
+            (20.0, up, 4, 0),
+            (20.1, down, 2, 0),
+            (30.0, up, 4, 0),
+        ]);
+        assert_eq!(voices(&events, WHOLE, &staff), [vec![0, 1, 3], vec![2, 4]]);
     }
 
     #[test]
