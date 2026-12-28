@@ -2667,9 +2667,10 @@ fn share_on_beam(arc: &Stroke, view: &CleanStaff, beams: &[Beam]) -> f32 {
 }
 
 /// Of two voices, the upper one has its curves above and the lower one below. Costs more if it is not that one.
-fn other_voice(chords: &[Chord], i: usize, above: bool, s: f32) -> f32 {
+/// `apart`: distance between them
+fn other_voice(chords: &[Chord], i: usize, above: bool, apart: std::ops::Range<f32>) -> f32 {
     let own = if above { StemDirection::Up } else { StemDirection::Down };
-    let beside = |c: &Chord| (c.x - chords[i].x).abs() < 1.4 * s && c.grace == chords[i].grace;
+    let beside = |c: &Chord| apart.contains(&(c.x - chords[i].x).abs()) && c.grace == chords[i].grace;
     let better = |c: &Chord| beside(c) && c.stem == Some(own);
     if chords[i].stem != Some(own) && chords.iter().any(better) {
         0.5
@@ -2743,7 +2744,7 @@ fn short_slurs(view: &CleanStaff, taken: &Taken, staff: usize, chords: &[Chord])
             if from.0 < a.x || to.0 > b.x + 0.2 * s || b.x - a.x > 7.0 * s {
                 continue;
             }
-            let other = other_voice(chords, i, above, s) + other_voice(chords, j, above, s);
+            let other = other_voice(chords, i, above, 0.0..1.4 * s) + other_voice(chords, j, above, 0.0..1.4 * s);
             let cost = distance(a, from, above, 1.0, s) + distance(b, to, above, -1.0, s) + other;
             if best.is_none_or(|b| cost < b.0) {
                 best = Some((cost, i, j));
@@ -2849,9 +2850,9 @@ fn hidden_ends(view: &CleanStaff, arc: &Stroke, side: f32) -> Vec<(f32, f32)> {
 fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke, old: bool, whole: bool) -> Option<Found> {
     let s = view.spacing;
     let above = arc.arch() < 0.0;
-    // Printed curves are more exact.
-    let weight = if view.written { 1.0 } else { 0.5 };
-    let other = |i: usize| weight * other_voice(chords, i, above, s);
+    // Printed curves are more exact, and the ties of chords can bend to both sides.
+    let (weight, apart) = if view.written { (1.0, 0.0) } else { (0.5, 0.6 * s) };
+    let other = |i: usize| weight * other_voice(chords, i, above, apart..1.4 * s);
     let nearest = |p: (f32, f32), side: f32| {
         let ends = if whole { vec![p] } else { hidden_ends(view, &arc, -side) };
         let cost = |c: &Chord| {
@@ -5442,7 +5443,7 @@ mod tests {
     #[test]
     fn slur_above_belongs_to_the_upper_voice() {
         // The first notes of two voices beside each other, with the slur right above the second one
-        let from = |stem: StemDirection| {
+        let from = |stem: StemDirection, apart: f32, behind: f32| {
             let mut page = Drawing::staff();
             for x in [400.0, 440.0, 500.0] {
                 page.head(x, 0, 1.0);
@@ -5450,14 +5451,16 @@ mod tests {
             }
             let (views, mut chords, _) = chords_of(&page);
             let (view, s) = (&views[0], views[0].spacing);
-            chords[0].x = chords[1].x - 1.3 * s;
+            chords[0].x = chords[1].x - apart * s;
             chords[1].stem = Some(stem);
-            let (a, b) = (chords[1].x, chords[2].x - 0.3 * s);
+            let (a, b) = (chords[1].x + behind * s, chords[2].x - 0.3 * s);
             let y = view.step_y(0) - 1.6 * s;
             let arc = bow_between((a, y), (b, y), -0.5 * s);
             connect(view, 0, &chords, arc, false, true).map(|f| f.from)
         };
-        assert_eq!(from(StemDirection::Down), Some(End::Chord(0)));
-        assert_eq!(from(StemDirection::Up), Some(End::Chord(1)));
+        assert_eq!(from(StemDirection::Down, 1.3, 0.0), Some(End::Chord(0)));
+        assert_eq!(from(StemDirection::Up, 1.3, 0.0), Some(End::Chord(1)));
+        // Not if they are the two parts of one chord
+        assert_eq!(from(StemDirection::Down, 0.5, 0.8), Some(End::Chord(1)));
     }
 }
