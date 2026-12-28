@@ -1447,13 +1447,15 @@ fn is_part_of_a_circle(view: &CleanStaff, chords: &[Chord], arc: &Stroke) -> boo
     /// Largest change of the direction from step to step, and right at the end of the arc, whose last points are uncertain
     const TURN: (f32, f32) = (0.12, 0.4);
     /// So far does it go on at least, and so much does it bend there.
-    const LENGTH: f32 = 1.2;
+    const LENGTH: f32 = 1.8;
     const BEND: f32 = 0.35;
     const UPRIGHT: f32 = 1.2;
     const MAX_LENGTH: f32 = 4.0;
     /// Only the short top of a circle looks like a slur, and it is steep at its end.
     const WIDEST: f32 = 7.0;
     const STEEP: f32 = 0.6;
+    /// So much of it has nothing beside it: the rest are notes and staff lines.
+    const CLEAR: f32 = 0.57;
     /// Other signs can cross it, and staff lines
     const MAX_MISSED: f32 = 0.4;
     let s = view.spacing;
@@ -1478,7 +1480,13 @@ fn is_part_of_a_circle(view: &CleanStaff, chords: &[Chord], arc: &Stroke) -> boo
         // The angle to the horizontal, upwards or downwards as the arc bends
         let (across, side) = (if right { 1.0 } else { -1.0 }, if down { 1.0 } else { -1.0 });
         let first = ((end.1 - before.1) * side).atan2((end.0 - before.0) * across);
-        if first < STEEP {
+        // A slur that ends at a stem goes on in that.
+        let stands_at_stem = |c: &Chord| {
+            let near =
+                |t: (f32, f32)| (t.0 - end.0).abs() < 0.55 * s && (-0.3..1.0).contains(&((t.1 - end.1) * side / s));
+            c.tip.is_some_and(near)
+        };
+        if first < STEEP || chords.iter().any(stands_at_stem) {
             return false;
         }
         let (mut angle, mut at, mut length, mut missed) = (first, end, 0.0, 0.0);
@@ -1518,7 +1526,7 @@ fn is_part_of_a_circle(view: &CleanStaff, chords: &[Chord], arc: &Stroke) -> boo
                 upright = length;
             }
         }
-        upright >= LENGTH && angle - first >= BEND && 5 * clear > 2 * steps
+        upright >= LENGTH && angle - first >= BEND && clear as f32 > CLEAR * steps as f32
     })
 }
 
@@ -5858,8 +5866,8 @@ mod tests {
 
     #[test]
     fn circle_around_notes_is_no_slur() {
-        // `whole`: how much of a circle is drawn, `stem`: does a stem begin at the end?
-        let read = |whole: f32, stem: bool| {
+        // `whole`: how much of a circle is drawn, `stem`: does a stem begin at the end?, `tip`: is it that of a note?
+        let read = |whole: f32, stem: bool, tip: bool| {
             let mut page = Drawing::staff();
             let (middle, r) = ((500.0, page.y(6)), 3.0 * SPACING);
             let at = |a: f32| (middle.0 + r * a.sin(), middle.1 - r * a.cos());
@@ -5872,10 +5880,24 @@ mod tests {
             let view = &views[0];
             let points = (0..=60).map(|k| at((k as f32 / 30.0 - 1.0) * 0.9));
             let points = points.map(|p| view.geometry.from_page(p.0, p.1)).collect();
-            is_part_of_a_circle(view, &[], &Stroke { points })
+            let ends = [at(-0.9), at(0.9)].map(|p| view.geometry.from_page(p.0, p.1));
+            let chords = ends.map(|end| Chord {
+                heads: vec![0],
+                x: end.0,
+                top: end.1 + 3.5 * view.spacing,
+                bottom: end.1 + 3.5 * view.spacing,
+                tip: tip.then_some((end.0 + 4.0, end.1 + 4.0)),
+                stem: Some(StemDirection::Up),
+                voice: 0,
+                time: 96,
+                beam: false,
+                grace: false,
+            });
+            is_part_of_a_circle(view, &chords, &Stroke { points })
         };
-        assert!(read(2.5, false));
-        assert!(!read(0.9, false) && !read(0.9, true) && !read(1.1, false));
+        assert!(read(2.5, false, false));
+        assert!(!read(0.9, false, false) && !read(0.9, true, false) && !read(1.1, false, false));
+        assert!(!read(2.5, false, true), "the slur ends at a stem");
     }
 
     #[test]
