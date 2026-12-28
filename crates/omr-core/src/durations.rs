@@ -2043,7 +2043,8 @@ impl Marks<'_> {
                         };
                         // No staff line holds them at the same height.
                         let free = shape == DotShape::Free;
-                        let aside: &[f32] = if free { &[0.0, 0.15, -0.15] } else { &[0.0] };
+                        let outside = y < self.staff.step_y(5) || y > self.staff.step_y(-5);
+                        let aside: &[f32] = if free || outside { &[0.0, 0.15, -0.15] } else { &[0.0] };
                         let next = |x: f32| {
                             let mut heights = aside.iter().map(|d| y + d * s);
                             heights.find_map(|y| find(x + 0.45 * s, x + apart * s, y, free))
@@ -2541,6 +2542,20 @@ mod tests {
         assert_eq!(values(1), [Some((8, 0)), Some((4, 1))]);
         // A sixteenth completes the dotted eighth.
         assert_eq!(values(2), [Some((8, 1)), Some((4, 1))]);
+    }
+
+    #[test]
+    fn second_dot_a_little_higher_beside_a_ledger_line() {
+        let s = SPACING;
+        let dots = |higher: f32| {
+            dots_beside(8, |page, at| {
+                for (x, y) in [(1.4, -0.4), (2.6, -0.4 - higher)] {
+                    let place = at(x, y);
+                    page.line(place, place, 0.35 * s);
+                }
+            })
+        };
+        assert_eq!((dots(0.0), dots(0.3)), (2, 2));
     }
 
     #[test]
