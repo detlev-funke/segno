@@ -1193,6 +1193,10 @@ fn add_hyphens(rows: &mut [Row]) {
         *divided.entry((text(&p[0]), text(&p[1]))).or_default() += if p[0].hyphen { 1 } else { -1 };
     }
     for r in rows {
+        // Behind the end of a sentence, it is only the line that shows how long the last syllable is held.
+        if let Some(last) = r.chunks.last_mut() {
+            last.hyphen &= last.mark.is_none_or(|m| m.0 != '.') && !last.text.ends_with('.');
+        }
         for k in 1..r.chunks.len() {
             let (a, b) = (&r.chunks[k - 1], &r.chunks[k]);
             if a.hyphen || a.mark.is_some() || !a.text.ends_with(char::is_alphabetic) {
@@ -2765,7 +2769,8 @@ fn chunks(
     // Lines at the baseline show how long the last syllable is held.
     let extender = |p: &Piece| {
         let low = baseline - (p.y0 as f32) < 0.35 * x;
-        p.height() < 0.35 * x && p.width() > 1.2 * x || low && p.height() < 0.22 * x && p.width() > 0.6 * x
+        let short = p.height() < 0.22 * x || p.width() > 2.2 * p.height();
+        p.height() < 0.35 * x && (p.width() > 1.2 * x || low && short && p.width() > 0.6 * x)
     };
     let mut groups: Vec<(Vec<Piece>, bool)> = Vec::new();
     let mut end = f32::MIN;
@@ -3502,6 +3507,10 @@ mod tests {
         let found = chunks(&word, (50.0, None), 20.0, 0.34, &[], 20.0);
         let ends = |all: &[Chunk]| all.iter().map(|c| (c.x0, c.x1)).collect::<Vec<_>>();
         assert_eq!(ends(&found), [(200.0, 220.0)]);
+        // A blurred one is thicker, and too wide for a period.
+        let word = drawn(&[(200..220, 30..50), (225..240, 45..51)]);
+        let found = chunks(&word, (50.0, None), 20.0, 0.34, &[], 20.0);
+        assert!(found.len() == 1 && found[0].x1 == 220.0 && found[0].mark.is_none());
         // The wide foot of an L
         let l = drawn(&[(200..204, 20..50), (204..220, 47..50)]);
         assert_eq!(ends(&chunks(&l, (50.0, None), 20.0, 0.34, &[], 20.0)), [(200.0, 220.0)]);
@@ -3625,6 +3634,7 @@ mod tests {
         assert_eq!(read("bla blub bla- blub bla- blub"), "bla- blub bla- blub bla- blub");
         assert_eq!(read("bla bla bla- bla"), "bla bla bla- bla");
         assert_eq!(read("Him, mel"), "Him, mel");
+        assert_eq!(read("ding dong.-"), "ding dong.");
         // Two words
         assert_eq!(read("to re- joice"), "to re- joice");
         assert_eq!(read("be fore a way"), "be- fore a way");
