@@ -1105,41 +1105,101 @@ fn placed(events: &[Event], length: u32, s: &Staff) -> Vec<Vec<(u32, usize, u32)
     {
         return vec![vec![(0, 0, length)]];
     }
-    let mut out: Vec<Vec<(u32, usize, u32)>> = Vec::new();
-    for voice in voices(events, length, s) {
-        let complete = voice.iter().map(|&e| events[e].duration).sum::<u32>() >= length;
-        let mut t = 0;
-        let mut placed = Vec::new();
+    let voices = voices(events, length, s);
+    let onsets = onsets(events, &voices, length, s);
+    let one = |voice: Vec<usize>| {
         // A whole rest alone in its voice lasts the whole measure, whatever its length is.
         if let [only] = voice[..]
             && events[only].full_rest
         {
-            out.push(vec![(0, only, length)]);
-            continue;
+            return vec![(0, only, length)];
         }
-        for e in voice {
-            // A voice with gaps follows the notes of the other one at the same place.
-            let beside = |o: &&(u32, usize, u32)| (events[o.1].x - events[e].x).abs() < s.spacing_at(events[e].x);
-            if !complete
-                && !events[e].grace
-                && let Some(o) = out.iter().flatten().find(beside)
-            {
-                t = t.max(o.0);
-            }
-            placed.push((t, e, events[e].duration));
-            t += events[e].duration;
+        let mut placed: Vec<_> = voice.iter().map(|&e| (onsets[e], e, events[e].duration)).collect();
+        for i in 1..placed.len() {
+            placed[i].0 = placed[i].0.max(placed[i - 1].0);
         }
         // Grace notes are written right before their main note.
-        for i in (1..placed.len())
-            .rev()
-            .filter(|&i| events[placed[i - 1].1].grace)
-            .collect::<Vec<_>>()
-        {
+        for i in (1..placed.len()).rev().filter(|&i| events[voice[i - 1]].grace) {
             placed[i - 1].0 = placed[i].0;
         }
-        out.push(placed);
+        placed
+    };
+    voices.into_iter().map(one).collect()
+}
+
+/// When does each event begin? Pauses without rests leave gaps in a voice, which follow from the places of the other notes.
+fn onsets(events: &[Event], voices: &[Vec<usize>], length: u32, staff: &Staff) -> Vec<u32> {
+    /// Largest distance of notes that begin together, in staff spacings
+    const TOGETHER: f32 = 1.6;
+    let mut out = vec![0; events.len()];
+    for voice in voices {
+        let mut t = 0;
+        for &e in voice {
+            out[e] = t;
+            t += events[e].duration;
+        }
     }
-    out
+    let usual = out.clone();
+    let sum = |v: &Vec<usize>| v.iter().map(|&e| events[e].duration).sum::<u32>();
+    let complete: Vec<bool> = voices.iter().map(|v| sum(v) >= length).collect();
+    if voices.len() < 2 || complete.iter().all(|c| *c) {
+        return out;
+    }
+    let of = |e: usize| voices.iter().position(|v| v.contains(&e));
+    let counts = |e: &usize| !events[*e].grace && !events[*e].full_rest && of(*e).is_some();
+    let all: Vec<usize> = (0..events.len()).filter(counts).collect();
+    // The nearest note of another voice, if none is nearer to that one
+    let distance = |a: usize, b: usize| (events[a].x - events[b].x).abs() / staff.spacing_at(events[a].x);
+    let nearest = |a: usize, voice: Option<usize>| {
+        let others = all.iter().copied().filter(|&b| of(b) == voice);
+        others.min_by(|&b, &c| distance(a, b).total_cmp(&distance(a, c)))
+    };
+    let partners = |a: usize| {
+        let voices = (0..voices.len()).filter(move |&v| Some(v) != of(a));
+        let near = voices.filter_map(move |v| nearest(a, Some(v)));
+        near.filter(move |&b| distance(a, b) <= TOGETHER && nearest(b, of(a)) == Some(a))
+    };
+    let mut done: Vec<usize> = Vec::new();
+    let mut now = None;
+    for &e in &all {
+        if done.contains(&e) {
+            continue;
+        }
+        let column: Vec<usize> = std::iter::once(e)
+            .chain(partners(e))
+            .filter(|n| !done.contains(n))
+            .collect();
+        let end = |e: &usize| out[*e] + events[*e].duration;
+        // Not before the end of the last note of the same voice
+        let begin = |&e: &usize| match of(e) {
+            Some(v) if complete[v] => out[e],
+            v => done.iter().filter(|&&d| of(d) == v).map(end).max().unwrap_or(0),
+        };
+        let fixed = column.iter().any(|&e| of(e).is_some_and(|v| complete[v]));
+        let mut time = column.iter().map(begin).max().unwrap_or(0);
+        // Notes further to the right begin later, when another one ends.
+        if !fixed && let Some(before) = now.filter(|&t| time <= t) {
+            time = done.iter().map(end).filter(|&t| t > before).min().unwrap_or(time);
+            // The last note ends with the measure.
+            let longest = column.iter().map(|&e| events[e].duration).max().unwrap_or(0);
+            let latest = length.saturating_sub(longest);
+            if time > latest && latest > before {
+                time = latest;
+            }
+        }
+        for &e in column.iter().filter(|&&e| of(e).is_some_and(|v| !complete[v])) {
+            out[e] = time;
+        }
+        now = Some(now.unwrap_or(0).max(time));
+        done.extend(column);
+    }
+    // Where the values are wrong, gaps would only make the measure longer.
+    let last = |onsets: &[u32]| all.iter().map(|&e| onsets[e] + events[e].duration).max();
+    if !complete.contains(&true) && last(&out) > last(&usual).max(Some(length)) {
+        usual
+    } else {
+        out
+    }
 }
 
 /// The fingers for a note
@@ -1540,6 +1600,45 @@ mod tests {
             [meter(16), meter(12), meter(8), meter(6), meter(18)],
             [(4, 4), (3, 4), (2, 4), (3, 8), (9, 8)]
         );
+    }
+
+    /// (place, begin in quarters) of the notes of each voice
+    fn begins(notes: &[(f32, i32)], quarters: u32) -> Vec<Vec<(f32, u32)>> {
+        let mut page = Drawing::staff();
+        for &(x, step) in notes {
+            page.head(x, step, 1.0);
+            page.stem(x, step, 1.0, page.y(if step > 0 { 9 } else { -9 }));
+        }
+        let views = page.views();
+        let heads = detect_heads(&views, &Known::default());
+        assert_eq!(heads.len(), notes.len());
+        let staff = &views[0].staff;
+        let events = events(staff, 0, 0, &heads, &[]);
+        let at = |x: f32| {
+            notes
+                .iter()
+                .map(|n| n.0)
+                .min_by(|a, b| (a - x).abs().total_cmp(&(b - x).abs()))
+        };
+        let one = |v: Vec<(u32, usize, u32)>| {
+            v.iter()
+                .map(|p| (at(events[p.1].x).unwrap(), 4 * p.0 / WHOLE))
+                .collect()
+        };
+        let length = quarters * WHOLE / 4;
+        placed(&events, length, staff).into_iter().map(one).collect()
+    }
+
+    #[test]
+    fn voices_with_gaps() {
+        // Both of them pause.
+        let voices = begins(&[(300.0, 2), (450.0, -2), (600.0, 2), (600.0, -3), (750.0, 2)], 5);
+        assert_eq!(voices[0], [(300.0, 0), (600.0, 2), (750.0, 3)]);
+        assert_eq!(voices[1], [(450.0, 1), (600.0, 2)]);
+        // The first voice begins later than the complete second one.
+        let voices = begins(&[(300.0, -2), (450.0, -2), (600.0, -2), (618.0, 2), (750.0, -2)], 4);
+        assert_eq!(voices[0], [(618.0, 2)]);
+        assert_eq!(voices[1].iter().map(|n| n.1).collect::<Vec<_>>(), [0, 1, 2, 3]);
     }
 
     #[test]
