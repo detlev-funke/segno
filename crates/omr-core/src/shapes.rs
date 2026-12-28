@@ -184,7 +184,7 @@ pub(crate) fn find(
             let mut scores = vec![0.0f32; columns.len()];
             // A block that hangs from a staff line can begin at the upper edge of it. Then it has to be clear, because the
             // middle of a short tie looks similar.
-            let hangs = !floats && coarse.above < 0.1 * s && step.abs() <= 4;
+            let hangs = !floats && coarse.above < 0.1 * s && (-3..=4).contains(&step);
             let mut usual = Vec::new();
             let offsets = || [0, -3].into_iter().take(1 + (floats || hangs) as usize);
             let coarse = std::iter::once(coarse).chain(shapes.second.get(symbol));
