@@ -1912,8 +1912,64 @@ fn voices_with_graces(events: &[Event], length: u32, staff: &Staff) -> Vec<Vec<u
     out
 }
 
+/// Divides a voice that is longer than the measure and has two notes at the same place, which only different voices can,
+/// or a rest for the whole measure.
+fn overfull(events: &[Event], voice: &[usize], length: u32, staff: &Staff) -> Option<[Vec<usize>; 2]> {
+    const MAX_EVENTS: usize = 12;
+    let n = voice.len();
+    let near = near(staff);
+    let sum = |v: &[usize]| v.iter().map(|&i| events[i].duration).sum::<u32>();
+    let pairs = (0..n).flat_map(|i| (i + 1..n).map(move |j| (i, j)));
+    let together = |&(i, j): &(usize, usize)| near(&events[voice[i]], &events[voice[j]]);
+    let pairs: Vec<(usize, usize)> = pairs.filter(together).collect();
+    let pauses = |k: &usize| events[voice[*k]].full_rest;
+    let rests = (0..n).filter(pauses).count();
+    if sum(voice) <= length || pairs.is_empty() && rests != 1 || n < 2 {
+        return None;
+    }
+    let divide = |second: &dyn Fn(usize) -> bool| {
+        let of = |v: bool| (0..n).filter(|&k| second(k) == v).map(|k| voice[k]).collect::<Vec<_>>();
+        [of(false), of(true)]
+    };
+    if rests == 1 {
+        return Some(divide(&|k| pauses(&k)));
+    }
+    let short = |v: &[Vec<usize>; 2]| v.iter().all(|v| !v.is_empty() && sum(v) <= length);
+    let by_size = divide(&|k| events[voice[k]].cue);
+    if short(&by_size) || n > MAX_EVENTS {
+        return Some(by_size).filter(|v| v.iter().all(|v| !v.is_empty()));
+    }
+    // Stems of the same direction belong together.
+    let mixed = |v: &[Vec<usize>; 2]| {
+        let count = |v: &Vec<usize>, d: StemDirection| v.iter().filter(|&&i| events[i].stem == Some(d)).count();
+        let less = |v| count(v, StemDirection::Up).min(count(v, StemDirection::Down));
+        v.iter().map(less).sum::<usize>()
+    };
+    let apart = |set: &u32| pairs.iter().all(|&(i, j)| set >> i & 1 != set >> j & 1);
+    let sets = (1..1u32 << n).filter(apart).map(|set| divide(&|k| set >> k & 1 == 1));
+    sets.filter(short).min_by_key(mixed)
+}
+
 /// Divides the events of a measure into voices, as indices from left to right.
 pub(crate) fn voices(events: &[Event], length: u32, staff: &Staff) -> Vec<Vec<usize>> {
+    const MAX_VOICES: usize = 4;
+    let mut out = usual_voices(events, length, staff);
+    let mut k = 0;
+    while k < out.len() {
+        let divided = overfull(events, &out[k], length, staff).filter(|_| out.len() < MAX_VOICES);
+        match divided {
+            Some([first, second]) => {
+                out[k] = first;
+                out.push(second);
+            }
+            None => k += 1,
+        }
+    }
+    out
+}
+
+/// A single voice, two voices or two with a third one that can be told from them
+fn usual_voices(events: &[Event], length: u32, staff: &Staff) -> Vec<Vec<usize>> {
     if events.iter().any(|e| e.grace) {
         return voices_with_graces(events, length, staff);
     }
@@ -2178,6 +2234,27 @@ mod tests {
         );
         events.pop();
         assert!(!pauses_below_small(&events, WHOLE));
+    }
+
+    #[test]
+    fn third_voice_with_the_same_stems() {
+        let (up, down) = (Some(StemDirection::Up), Some(StemDirection::Down));
+        let length = 3 * WHOLE / 4;
+        let (events, staff) = placed(&[
+            (5.0, down, 4, 0),
+            (5.4, down, 4, 1),
+            (15.0, down, 8, 0),
+            (20.0, up, 4, 1),
+            (20.3, down, 4, 1),
+        ]);
+        assert_eq!(voices(&events, length, &staff), [vec![3], vec![0, 2, 4], vec![1]]);
+        // A whole rest never is a part of a longer voice.
+        let (mut events, staff) = placed(&[(5.0, up, 4, 1), (12.0, None, 1, 0), (20.0, up, 4, 0)]);
+        (events[1].full_rest, events[1].rest) = (true, Some(0));
+        assert_eq!(voices(&events, length, &staff).len(), 2);
+        // Without two notes at the same place, the length is wrong and not the voice.
+        let (events, staff) = placed(&[(5.0, down, 2, 0), (15.0, down, 2, 0)]);
+        assert_eq!(voices(&events, length, &staff).len(), 1);
     }
 
     #[test]
