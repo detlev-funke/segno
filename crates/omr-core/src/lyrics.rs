@@ -564,7 +564,7 @@ impl Strip {
         const THIN: f32 = 0.35;
         const LENGTH: Range<f32> = 0.35..0.9;
         /// Height of its middle above the baseline. The arm of an `r` is higher.
-        const MIDDLE: Range<f32> = 0.3..0.8;
+        const MIDDLE: Range<f32> = 0.25..0.8;
         /// The same for lines
         const THIN_LINE: f32 = 0.22;
         const MIN_LINE: f32 = 0.7;
@@ -1177,8 +1177,10 @@ fn with_sharp_s(before: &str, text: &str) -> String {
 }
 
 /// A hyphen can be missing in print, or touch a letter. Two syllables of a known word, or of one that mostly has its hyphen on
-/// the page, belong together unless both are words themselves.
-fn add_hyphens(rows: &mut [Row]) {
+/// the page, belong together unless both are words themselves. So do those of one word that was divided at its notes.
+fn add_hyphens(rows: &mut [Row], x: f32) {
+    /// Between two words there is a wider gap, in x-heights.
+    const NEAR: f32 = 0.22;
     let text = |c: &Chunk| bare(&c.text).replace('’', "'").to_lowercase();
     // How often each pair has one, compared with those without
     let mut divided: HashMap<(String, String), i32> = HashMap::new();
@@ -1198,7 +1200,10 @@ fn add_hyphens(rows: &mut [Row]) {
             let pair = (text(a), text(b));
             // Behind a word, a syllable with a hyphen begins the next one, as in "to re-joice".
             let words = is_word(&pair.0) && (b.hyphen || is_word(&pair.1));
-            r.chunks[k - 1].hyphen = !words && (known_pairs().contains(&pair) || divided[&pair] > 0);
+            let part = |t: &str| is_known(t) && !is_word(t);
+            let whole =
+                b.x0 - a.x1 < NEAR * x && is_known(&pair.0) && is_known(&pair.1) && (part(&pair.0) || part(&pair.1));
+            r.chunks[k - 1].hyphen = !words && (known_pairs().contains(&pair) || divided[&pair] > 0 || whole);
         }
     }
 }
@@ -1335,7 +1340,7 @@ pub(crate) fn read_text(
     }
     join_torn(&mut rows, x);
     join_parts(&mut rows, x);
-    add_hyphens(&mut rows);
+    add_hyphens(&mut rows, x);
     agree_on_hyphens(&mut rows, x, |strip| {
         let staff = strips[strip].staff;
         (staff, system[staff])
@@ -2726,9 +2731,8 @@ fn is_number(first: &[Piece], next: &Piece, baseline: f32, x: f32) -> bool {
 /// stand on the baseline, and those of an i are higher.
 fn is_stubby(p: &Piece, baseline: f32, x: f32) -> bool {
     let middle = (baseline - (p.y0 + p.y1) as f32 / 2.0) / x;
-    let size = 0.25 * x..=0.6 * x;
-    size.contains(&p.height())
-        && size.contains(&p.width())
+    (0.25 * x..=0.6 * x).contains(&p.height())
+        && (0.25 * x..=0.7 * x).contains(&p.width())
         && p.width() > 0.95 * p.height()
         && (0.33..0.7).contains(&middle)
 }
@@ -2765,15 +2769,19 @@ fn chunks(
     /// Smallest gap if the words belong to different notes, in x-heights, and how close they have to be to these, in staff spacings.
     const SMALL_GAP: f32 = 0.22;
     const NEAR: f32 = 0.6;
+    /// Smaller than any dot
+    const SPECK: f32 = 0.2;
     let pieces = on_line(strip, baseline, x, own);
     let flat = |p: &Piece| {
         let middle = baseline - (p.y0 + p.y1) as f32 / 2.0;
         p.height() < 0.4 * x && p.width() > 1.4 * p.height() && (0.2 * x..0.8 * x).contains(&middle)
     };
+    let speck = |p: &Piece| p.height() < SPECK * x && p.width() < SPECK * x;
     let stubby = |i: usize| {
         let apart =
             |o: &Piece| o.x1 as f32 + gap * x < pieces[i].x0 as f32 || o.x0 as f32 > pieces[i].x1 as f32 + gap * x;
-        is_stubby(&pieces[i], baseline, x) && (0..pieces.len()).all(|k| k == i || apart(&pieces[k]))
+        let others = pieces.iter().enumerate().filter(|(k, o)| *k != i && !speck(o));
+        is_stubby(&pieces[i], baseline, x) && { others }.all(|(_, o)| apart(o))
     };
     let hyphens: Vec<bool> = (0..pieces.len()).map(|i| flat(&pieces[i]) || stubby(i)).collect();
     // Lines at the baseline show how long the last syllable is held.
@@ -2785,11 +2793,12 @@ fn chunks(
     let mut groups: Vec<(Vec<Piece>, bool)> = Vec::new();
     let mut end = f32::MIN;
     for (p, hyphen) in pieces.into_iter().zip(hyphens) {
-        let above = |o: &Piece| o.x0 < p.x1 && p.x0 < o.x1;
+        let above = |o: &Piece| o.x0 < p.x1 && p.x0 < o.x1 && !speck(o);
         if hyphen || extender(&p) {
             let covered = groups.last().is_some_and(|g| g.0.iter().any(above));
             if !covered {
-                if let Some(last) = groups.last_mut().filter(|_| hyphen && p.width() < 1.6 * x) {
+                let mut words = groups.iter_mut().rev().filter(|g| !g.0.iter().all(speck));
+                if let Some(last) = words.next().filter(|_| hyphen && p.width() < 1.6 * x) {
                     last.1 = true;
                 }
                 end = f32::MIN;
@@ -3648,7 +3657,7 @@ mod tests {
                 own: None,
                 chunks: line.split(' ').enumerate().map(word).collect(),
             };
-            add_hyphens(std::slice::from_mut(&mut row));
+            add_hyphens(std::slice::from_mut(&mut row), 20.0);
             let shown = |c: &Chunk| c.text.clone() + if c.hyphen { "-" } else { "" };
             row.chunks.iter().map(shown).collect::<Vec<_>>().join(" ")
         };
