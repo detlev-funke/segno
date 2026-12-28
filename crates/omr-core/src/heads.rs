@@ -6897,6 +6897,7 @@ impl<'a> StaffFinder<'a> {
     /// Places where a whole note fits, away from the strokes. Score with and without the ink above and below, which
     /// can belong to another whole note.
     fn whole_hits(&self, t: &Template, strokes: &[Stem]) -> Vec<(Hit, f32)> {
+        const MIN_STROKE: f32 = 3.0;
         let s = self.s;
         let min_whole = if self.known.old { MIN_OLD_WHOLE } else { MIN_WHOLE };
         // A whole note of the other voice can be right below the stem of a chord.
@@ -7035,7 +7036,18 @@ impl<'a> StaffFinder<'a> {
                     let down = m.bottom > y + 0.8 * s && black(m.x - 0.55 * s, m.bottom - 0.1 * s);
                     !self.known.old && !self.coarse && alone >= 0.8 && (m.x - x).abs() >= 0.85 * s && (up || down)
                 };
-                let blocks = |m: &Stem| on_stroke(m) && !touches(m) && !other(m) && !voice(m);
+                // A stem goes up at the right side of its head and down at the left one. The stroke of a flat is shorter,
+                // and between stem and beam there is less white.
+                let wrong_side = |m: &Stem| {
+                    let (up, down) = (y - m.top, m.bottom - y);
+                    let beside = if up > down { x - m.x } else { m.x - x };
+                    clear
+                        && white >= 0.5
+                        && beside >= 0.35 * s
+                        && up.min(down) < 0.7 * s
+                        && up.max(down) >= MIN_STROKE * s
+                };
+                let blocks = |m: &Stem| on_stroke(m) && !touches(m) && !other(m) && !wrong_side(m) && !voice(m);
                 if !strokes.iter().any(blocks) && self.has_ledgers(&h, t) {
                     hits.push((h, alone));
                 }
@@ -8129,6 +8141,34 @@ mod tests {
         assert_eq!(size(1.0, 0.9), CUE_SIZE);
         // It is really small.
         assert_eq!(size(CUE_SIZE, 0.0), CUE_SIZE);
+    }
+
+    #[test]
+    fn stroke_at_the_wrong_side_of_a_whole_note() {
+        let is_whole = |side: f32, up: f32, length: f32, thick: f32| {
+            let mut page = Drawing::staff();
+            // Its rim is thicker than usual.
+            for x in [700.0 - thick, 700.0 + thick] {
+                page.open_whole(x, 1);
+            }
+            for y in [-9.0, 9.0].map(|d| page.y(1) + d) {
+                page.line((691.0, y), (709.0, y), 2.0);
+            }
+            let x = 700.0 + side * 0.55 * SPACING;
+            page.line(
+                (x, page.y(1) + 0.3 * up * SPACING),
+                (x, page.y(1) - length * up * SPACING),
+                3.0,
+            );
+            let heads = detect_heads(&page.views(), &Known::default());
+            heads.iter().any(|h| h.step == 1 && h.stem.is_none())
+        };
+        assert!(is_whole(-1.0, 1.0, 3.5, 1.5) && is_whole(1.0, -1.0, 3.5, 1.5));
+        assert!(!is_whole(1.0, 1.0, 3.5, 1.5) && !is_whole(-1.0, -1.0, 3.5, 1.5));
+        // A flat
+        assert!(!is_whole(-1.0, 1.0, 2.2, 1.5));
+        // The little white between a stem and its beam
+        assert!(!is_whole(-1.0, 1.0, 3.5, 4.0));
     }
 
     #[test]

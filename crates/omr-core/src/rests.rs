@@ -615,7 +615,9 @@ pub(crate) fn free_doubtful(
         let near_head = own.clone().any(|h| {
             let half = 0.65 * h.size * s;
             let height = r.half_height * r.view_half_width / r.half_width;
-            !beside(h.view.0 - half, h.view.0 + half) && (h.view.1 - y).abs() < height + 0.5 * s
+            // A whole note of the other voice can touch it.
+            let margin = if h.stem.is_none() { 0.0 } else { 0.5 * s };
+            !beside(h.view.0 - half, h.view.0 + half) && (h.view.1 - y).abs() < height + margin
         });
         let stem = |h: &NoteHead| {
             h.tip
@@ -1049,6 +1051,29 @@ mod tests {
         let own = columns.map(shape);
         assert!(most_usual(&views, &own).unwrap().1.x > own[0].1.x);
         assert!(most_usual(&views, &own[..2]).is_none());
+    }
+
+    #[test]
+    fn whole_note_right_below_a_rest() {
+        let mut page = Drawing::staff();
+        let (origin, rows) = glyphs::REST_QUARTER;
+        page.symbol((origin, &rows), 700.0, 4, 1.0);
+        let views = page.views();
+        let rests = detect_rests(&views, &[], false);
+        assert_eq!(rests.len(), 1);
+        let free = |stem: Option<StemDirection>, below: f32| {
+            let mut page = Drawing::staff();
+            page.head(700.0, 0, 1.0);
+            page.stem(700.0, 0, 1.0, page.y(7));
+            let mut head = detect_heads(&page.views(), &Known::default()).remove(0);
+            head.stem = stem;
+            head.tip = None;
+            head.view = (rests[0].view.0, rests[0].view.1 + below * views[0].spacing);
+            free_doubtful(rests.clone(), &[head], &Known::default(), &views).len() == 1
+        };
+        assert!(free(None, 1.6));
+        assert!(!free(None, 1.0));
+        assert!(!free(Some(StemDirection::Up), 1.6));
     }
 
     #[test]
