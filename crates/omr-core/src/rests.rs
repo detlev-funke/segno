@@ -1196,6 +1196,14 @@ mod tests {
         };
         assert_eq!(found(4), [(1, 4)]);
         assert_eq!(found(2), [(1, 2)]);
+        // The middle of a short tie, which ends less abruptly
+        let mut page = Drawing::staff();
+        let top = page.y(0) - 2.0;
+        for x in -14..=14 {
+            let height = 8.0 * (1.0 - (x as f32 / 14.0).powi(4));
+            page.line((700.0 + x as f32, top), (700.0 + x as f32, top + height), 1.0);
+        }
+        assert!(detect_rests(&page.views(), &[], false).is_empty());
         // Less clear, like the middle of a short tie
         let mut page = Drawing::staff();
         let y = page.y(2) + 2.0;

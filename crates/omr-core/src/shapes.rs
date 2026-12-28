@@ -163,6 +163,21 @@ impl Shapes {
     }
 }
 
+/// Does the ink right below a line end as abruptly as a block? A short tie gets thinner over nearly its whole length.
+fn has_steep_sides(staff: &CleanStaff, x: f32, y: f32) -> bool {
+    const REACH: f32 = 0.95;
+    const HEIGHT: f32 = 0.45;
+    /// Least share of the columns with some ink that have nearly all of it
+    const MIN_FULL: f32 = 0.62;
+    let s = staff.spacing;
+    let rows = y as i32 - 1..(y + HEIGHT * s) as i32 + 1;
+    let columns = (x - REACH * s) as i32..=(x + REACH * s) as i32;
+    let ink: Vec<f32> = columns.map(|x| staff.cover.mean_in(x..x + 1, rows.clone())).collect();
+    let most = ink.iter().copied().fold(0.0, f32::max);
+    let count = |share: f32| ink.iter().filter(|&&v| v > share * most).count() as f32;
+    count(0.85) >= MIN_FULL * count(0.2)
+}
+
 /// Best places of the symbols at the given steps, without overlaps and away from the barlines.
 pub(crate) fn find(
     staff: &CleanStaff,
@@ -238,7 +253,7 @@ pub(crate) fn find(
                         }
                     }
                 }
-                hits.extend(best);
+                hits.extend(best.filter(|b| !high || has_steep_sides(staff, b.x, b.y)));
             }
         }
     }
