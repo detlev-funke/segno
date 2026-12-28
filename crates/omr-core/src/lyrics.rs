@@ -2984,6 +2984,8 @@ fn chunks(
     const NEAR: f32 = 0.6;
     /// Smaller than any dot
     const SPECK: f32 = 0.2;
+    /// Largest width of a period or a comma. Even short lines behind held syllables are longer.
+    const MARK: f32 = 0.4;
     let pieces = on_line(strip, baseline, x, own);
     let flat = |p: &Piece| {
         let middle = baseline - (p.y0 + p.y1) as f32 / 2.0;
@@ -3049,7 +3051,9 @@ fn chunks(
             let (a, b) = (nearest(g[0].x0, end), nearest(g[k].x0, next));
             // The words after the next one do not belong to the note any more.
             let b = b.or_else(|| nearest(g[k].x0, g[k].x0 + s as usize));
-            gap(k) > SMALL_GAP * x && a.is_some() && b.is_some() && a != b
+            // A period belongs to the word in front of it, even if that is held until the next note.
+            let mark = g[k..].iter().all(|p| p.width() < MARK * x && is_low(p, baseline, x));
+            !mark && gap(k) > SMALL_GAP * x && a.is_some() && b.is_some() && a != b
         };
         let all = (1..g.len()).filter(apart);
         all.max_by(|&a, &b| gap(a).total_cmp(&gap(b)).then(b.cmp(&a)))
@@ -3357,6 +3361,25 @@ mod tests {
         let is_sung = |speck: f32| row(speck).is_sung(&[None, Some(1), Some(2)], &events, 0.8);
         // Two of three single letters would be fingerings.
         assert!(is_sung(0.05) && !is_sung(0.7));
+    }
+
+    #[test]
+    fn periods_belong_to_held_words() {
+        // The word is held until the note above its period.
+        let sung = |x: f32| Sung {
+            x,
+            head: 0,
+            held: false,
+        };
+        let events = [15.0, 45.0].map(sung);
+        let end = |block: (Range<usize>, Range<usize>)| {
+            let strip = drawn(&[(10..23, 30..50), (24..37, 30..50), block]);
+            chunks(&strip, (50.0, None), 20.0, 0.34, &events, 20.0)[0].x1
+        };
+        assert_eq!(end((42..47, 45..50)), 47.0);
+        // The line behind it, and the next word
+        assert_eq!(end((42..53, 45..50)), 37.0);
+        assert_eq!(end((42..55, 30..50)), 37.0);
     }
 
     #[test]
