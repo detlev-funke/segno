@@ -21,7 +21,7 @@ use crate::dynamics::{Dynamic, detect_dynamics, detect_inside, is_flag, settle_d
 use crate::endings::Ending;
 use crate::faint::find_staves;
 use crate::fingerings::{Digit, Fingering, assign_digits, detect_digits};
-use crate::graces::mark_graces;
+use crate::graces::{mark_graces, slashed_graces};
 use crate::hairpins::{Hairpin, assign_hairpins, detect_hairpins};
 use crate::heads::{
     HeadKind, Known, NoteHead, StemDirection, add_written_signs, has_crosses, heads_on_staff, is_open, merge_heads,
@@ -547,6 +547,8 @@ impl Recognizer {
                 }
             }
             heads.extend(torn);
+            let graces = slashed_graces(views, &heads, &known);
+            heads.extend(graces);
         }
         corrections::notes(&mut heads, &by_hand.notes, views, &known.barlines);
         let arpeggios = if old {

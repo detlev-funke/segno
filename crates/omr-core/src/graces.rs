@@ -1,9 +1,11 @@
 //! Grace notes: small notes right before a main note, alone or in a group under a beam. They take no time in the measure.
 
 use crate::accidentals::Accidental;
-use crate::heads::{NoteHead, StemDirection};
+use crate::barlines::Barline;
+use crate::heads::{CUE_SIZE, Candidate, HeadKind, Known, NoteHead, StemDirection, Template};
 use crate::symbols::CleanStaff;
 use serde::{Deserialize, Serialize};
+use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Grace {
@@ -70,7 +72,8 @@ pub(crate) fn mark_graces(views: &[CleanStaff], heads: &mut [NoteHead], accident
             rest = after;
             let slash = count == 1 && (has_slash(view, first) || old && has_stub(view, first));
             // Without its flag, the stroke is still there in old prints.
-            let timeless = |&k: &usize| (heads[k].value >= 8 || old && slash) && heads[k].stem.is_some();
+            let sure = |k: usize| heads[k].value >= 8 || old && slash || heads[k].grace.is_some();
+            let timeless = |&k: &usize| sure(k) && heads[k].stem.is_some();
             if !group.iter().all(timeless) || count > MAX_NOTES || voices.contains(&first.measure) {
                 continue;
             }
@@ -118,6 +121,172 @@ pub(crate) fn mark_graces(views: &[CleanStaff], heads: &mut [NoteHead], accident
                 heads[k].beam &= leads_on;
             }
         }
+    }
+}
+
+/// Single grace notes right before a whole note, with a flag and a stroke through the stem. Their heads can be so small that
+/// only all of this together tells what they are.
+pub(crate) fn slashed_graces(views: &[CleanStaff], heads: &[NoteHead], known: &Known) -> Vec<NoteHead> {
+    /// Size of the heads
+    const SIZE: f32 = 0.55;
+    /// Between both notes
+    const APART: Range<f32> = 1.2..MAX_GAP;
+    const MAX_STEPS: i32 = 12;
+    /// From the head to the end of the stem
+    const LENGTH: Range<f32> = 1.7..3.2;
+    const MIN_INSIDE: f32 = 0.7;
+    const MAX_BESIDE: f32 = 0.35;
+    const MAX_BELOW: f32 = 0.25;
+    const MIN_FLAG: f32 = 0.7;
+    let mut out = Vec::new();
+    for (i, view) in views.iter().enumerate().filter(|(_, v)| !v.written && !v.is_coarse()) {
+        let (s, cover) = (view.spacing, &view.cover);
+        let own: Vec<&NoteHead> = heads.iter().filter(|h| h.staff == i).collect();
+        let bars: Vec<&Barline> = known.barlines.iter().filter(|b| b.staff == i).collect();
+        let t = Template::normal(SIZE * s * view.head_size);
+        // The free end of a stem that goes up from this height
+        let stem = |x: f32, y: f32| {
+            const MAX_GAP: f32 = 0.15;
+            let ink = |y: usize| (-1..=1).any(|d| cover.at((x as i32 + d) as usize, y) >= 0.5);
+            let (mut end, mut gap) = (y as usize, 0.0);
+            for y in (0..y as usize).rev().filter(|&y| cover.known(y)) {
+                if ink(y) {
+                    (end, gap) = (y, 0.0);
+                } else {
+                    gap += 1.0;
+                    if gap > MAX_GAP * s {
+                        break;
+                    }
+                }
+            }
+            end as f32
+        };
+        let has_flag = |x: f32, tip: f32| {
+            let rows = (tip + 0.3 * s) as usize..(tip + 1.3 * s) as usize;
+            let rows: Vec<usize> = rows.filter(|&y| cover.known(y)).collect();
+            let columns = (x + 0.15 * s) as usize..((x + 0.75 * s) as usize).min(cover.width());
+            let dark = |y: &&usize| columns.clone().any(|x| cover.at(x, **y) >= 0.5);
+            rows.iter().filter(dark).count() as f32 >= MIN_FLAG * rows.len().max(1) as f32
+        };
+        for main in own.iter().filter(|h| h.stem.is_none() && h.size == 1.0) {
+            let is_free = |x: f32, y: f32| {
+                let near = |h: &&NoteHead| (h.view.0 - x).abs() < s && (h.view.1 - y).abs() < s;
+                let between = |b: &&Barline| b.u1 > x - 0.5 * s && b.u0 < main.view.0;
+                let page = view.geometry.to_page(x, y);
+                let on_sign = known.accidentals.iter().any(|a| a.contains(page.0, page.1));
+                let on_mark = known.dynamics.iter().any(|d| d.contains(page.0, page.1));
+                !own.iter().any(near) && !bars.iter().any(between) && !on_sign && !on_mark
+            };
+            let columns = (main.view.0 - APART.end * s).max(s) as i32..(main.view.0 - APART.start * s) as i32;
+            let mut best: Option<NoteHead> = None;
+            for step in main.step - MAX_STEPS..=main.step + MAX_STEPS {
+                let middle = view.step_y(step);
+                if middle < 2.0 * s || middle > cover.height() as f32 - s {
+                    continue;
+                }
+                for (x, dy) in columns
+                    .clone()
+                    .flat_map(|x| (-2..=2).map(move |dy| (x as f32, dy as f32)))
+                {
+                    let y = middle + dy;
+                    let inside = view.cover_solid.mean(x, y, &t.inside);
+                    if inside < MIN_INSIDE || cover.mean(x, y, &t.left) > MAX_BESIDE {
+                        continue;
+                    }
+                    let score = inside - 0.35 * cover.mean(x, y, &t.left_corners);
+                    if best.as_ref().is_some_and(|b| b.score >= score) || !is_free(x, y) {
+                        continue;
+                    }
+                    let page = view.geometry.to_page(x, y);
+                    let with_stem = |side: f32| {
+                        let tip = stem(side, y);
+                        // The strokes of a sharp go on below it.
+                        let below = (y + 0.45 * s) as i32..(y + 0.85 * s) as i32;
+                        let above = (y - 1.6 * s) as i32..(y - 0.4 * s) as i32;
+                        let second = |x: i32| cover.mean_in(x - 1..x + 1, above.clone()) > 0.8;
+                        let left = (side - 0.8 * s) as i32..(side - 0.3 * s) as i32;
+                        if cover.mean_in(side as i32 - 2..side as i32 + 3, below) > MAX_BELOW
+                            || left.into_iter().any(second)
+                            || !has_ledgers(view, (side, y), step)
+                        {
+                            return None;
+                        }
+                        let whole = LENGTH.contains(&((y - tip) / s)) && has_flag(side, tip);
+                        let head = whole.then(|| NoteHead {
+                            step: step_on_ledger(view, (side, y), step),
+                            x: page.0,
+                            y: page.1,
+                            view: (x, y),
+                            size: CUE_SIZE,
+                            kind: vec![Candidate {
+                                value: HeadKind::Filled,
+                                p: 1.0,
+                            }],
+                            stem: Some(StemDirection::Up),
+                            tip: Some((side, tip)),
+                            stem_end: Some(view.geometry.to_page(side, tip)),
+                            score,
+                            grace: Some(Grace::Slash),
+                            ..(*main).clone()
+                        });
+                        head.filter(|h| has_slash(view, h))
+                    };
+                    let side = x + 0.55 * SIZE * s * view.head_size;
+                    let found = (-2..=2).find_map(|d| with_stem(side + d as f32));
+                    best = found.or(best);
+                }
+            }
+            out.extend(best);
+        }
+    }
+    out
+}
+
+/// Ink in a row right behind the stem at `x`, where ledger lines end
+fn beside_stem(view: &CleanStaff, x: f32, y: i32) -> f32 {
+    let (s, cover) = (view.spacing, &view.cover);
+    // The middle of the stem
+    let rows = (y as f32 - 1.6 * s) as i32..(y as f32 - 0.6 * s) as i32;
+    let ink = |d: &i32| cover.mean_in(x as i32 + d..x as i32 + d + 1, rows.clone());
+    let darkest = (-3..=3).map(|d| ink(&d)).fold(0.0, f32::max);
+    let dark: Vec<i32> = (-3..=3).filter(|d| ink(d) >= 0.8 * darkest).collect();
+    let x = x + dark[dark.len() / 2] as f32;
+    let columns = (x + 0.2 * s) as usize..(x + 0.3 * s) as usize + 1;
+    if y < 0 || y as usize >= cover.height() || columns.end > cover.width() {
+        return 0.0;
+    }
+    let count = columns.len() as f32;
+    columns.map(|x| cover.at(x, y as usize)).sum::<f32>() / count
+}
+
+/// Are there ledger lines from the staff to this step? They go on to the right of the stem at `x`.
+fn has_ledgers(view: &CleanStaff, (x, y): (f32, f32), step: i32) -> bool {
+    const MIN_INK: f32 = 0.5;
+    let s = view.spacing;
+    let row = |y: i32| beside_stem(view, x, y);
+    (3..=step.abs() / 2).all(|k| {
+        // Those of small notes can be closer together. The last one is within the reach of the head.
+        let line = view.step_y(2 * k * step.signum());
+        let line = if step.abs() / 2 == k { (line + y) / 2.0 } else { line };
+        ((line - 0.6 * s) as i32..=(line + 0.6 * s) as i32).any(|y| row(y) >= MIN_INK)
+    })
+}
+
+/// The step of a small head on an upward stem at `x`. Ledger lines of grace notes can be closer together than the staff lines, so
+/// that a head below the line seems to be on it.
+fn step_on_ledger(view: &CleanStaff, (x, y): (f32, f32), step: i32) -> i32 {
+    const MIN_INK: f32 = 0.6;
+    if step.abs() < 6 || step % 2 != 0 {
+        return step;
+    }
+    let s = view.spacing;
+    let row = |d: i32| beside_stem(view, x, y as i32 + d);
+    let reach = (0.6 * s) as i32;
+    let line = (-reach..=reach).max_by(|a, b| row(*a).total_cmp(&row(*b)));
+    match line.filter(|&d| row(d) >= MIN_INK) {
+        Some(d) if (d as f32) < -0.25 * s => step - 1,
+        Some(d) if d as f32 > 0.25 * s => step + 1,
+        _ => step,
     }
 }
 
@@ -204,7 +373,7 @@ mod tests {
     use super::*;
     use crate::drawing::{Drawing, SPACING};
     use crate::durations::detect_durations;
-    use crate::heads::{Known, detect_heads};
+    use crate::heads::detect_heads;
 
     #[test]
     fn end_of_a_beam_in_a_small_photo_is_no_grace_note() {
@@ -236,5 +405,43 @@ mod tests {
         };
         assert_eq!(graces(true), [false; 4]);
         assert_eq!(graces(false), [false, false, true, false]);
+    }
+
+    #[test]
+    fn slashed_grace_note_before_a_whole_note() {
+        let found = |step: i32, ledger: bool, slash: bool, sharp: bool| {
+            let mut page = Drawing::staff();
+            page.head(545.0, 1, 1.0);
+            page.stem(545.0, 1, 1.0, page.y(8));
+            page.small_blot(500.0, page.y(step), 0.5);
+            let (y, tip) = (page.y(step), page.y(step) - 2.4 * SPACING);
+            let x = page.stem(500.0, step, 0.5, tip);
+            page.line((x, tip), (x + 11.0, tip + 14.0), 4.0);
+            page.line((x + 11.0, tip + 14.0), (x + 9.0, tip + 28.0), 3.0);
+            if slash {
+                page.line((x - 8.0, y - 20.0), (x + 15.0, y - 38.0), 3.0);
+            }
+            if ledger {
+                page.line((488.0, page.y(-6)), (514.0, page.y(-6)), 3.0);
+            }
+            if sharp {
+                page.line((x, tip), (x, y + 20.0), 3.0);
+            }
+            let views = page.views();
+            let known = Known::default();
+            let mut heads = detect_heads(&views, &known);
+            heads.retain(|h| h.x > 530.0);
+            // As if it was a whole note
+            heads.iter_mut().for_each(|h| h.stem = None);
+            assert_eq!(heads.len(), 1);
+            let graces = slashed_graces(&views, &heads, &known);
+            graces.iter().map(|h| h.step).collect::<Vec<_>>()
+        };
+        assert_eq!(found(-1, false, true, false), [-1]);
+        assert_eq!(found(-1, false, false, false), []);
+        assert_eq!(found(-1, false, true, true), []);
+        // Below the staff, there has to be a ledger line.
+        assert_eq!(found(-7, true, true, false), [-7]);
+        assert_eq!(found(-7, false, true, false), []);
     }
 }
