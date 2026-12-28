@@ -917,6 +917,8 @@ impl Chunk {
             // It can touch the arm of an "r".
             let end = self.text.trim_end_matches([',', '.']).len();
             let last = own.iter().filter(|p| !low(p)).max_by_key(|p| p.x1);
+            // The first part of a divided word has the pieces of the others as well.
+            let last = last.filter(|p| p.x1 as f32 <= self.x1 + 0.2 * x);
             if self.text[..end].ends_with('r') && last.is_some_and(|p| strip.has_mark_on_its_end(p, baseline, x)) {
                 self.text.insert(end, '’');
             }
@@ -3066,6 +3068,12 @@ mod tests {
         assert_eq!(read("or", (40..44, 21..30)), "or");
         assert_eq!(read("od", (48..51, 21..30)), "od");
         assert_eq!(read("or", (48..51, 5..30)), "or");
+        // The "d" of "ordered" at the end of a divided word
+        let strip = drawn(&[(20..35, 30..50), (40..51, 30..50), (80..95, 30..50), (92..95, 20..50)]);
+        let mut first = chunk("or", 20.0, 51.0);
+        first.pieces = strip.pieces.iter().map(|p| p.id).collect();
+        first.add_apostrophe(&strip, 50.0, 21.0, |_| false);
+        assert_eq!(first.text, "or");
     }
 
     #[test]
