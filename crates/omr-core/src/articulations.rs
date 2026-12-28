@@ -2,9 +2,11 @@
 
 use crate::accidentals::Accidental;
 use crate::components::{Component, all_components};
+use crate::curves::Curve;
 use crate::fingerings::Fingering;
 use crate::heads::{Known, NoteHead, StemDirection};
 use crate::rests::Rest;
+use crate::staff::Staff;
 use crate::symbols::{CleanStaff, TALLER};
 use image::GrayImage;
 use serde::{Deserialize, Serialize};
@@ -179,6 +181,27 @@ pub(crate) fn dots_at_fingerings(
         }));
     }
     out
+}
+
+/// The tip of a slur that a staff line cuts off looks like a staccato dot, but it is smaller.
+pub(crate) fn without_tips(marks: &mut Vec<Articulation>, curves: &[Curve], staves: &[Staff]) {
+    /// Largest half width and height, in staff spacings
+    const TIP: f32 = 0.15;
+    let is_tip = |a: &Articulation, end: (f32, f32), beyond: f32| {
+        let (staff, s) = (&staves[a.staff], staves[a.staff].spacing_at(a.x));
+        let (dx, dy) = ((end.0 - a.x) / s, (end.1 - a.y) / s);
+        let (low, high) = (a.y.min(end.1), a.y.max(end.1));
+        let line = (-2..=2).any(|k| (low..high).contains(&staff.y_at(k as f32, a.x)));
+        a.half_width.max(a.half_height) < TIP * s && (-0.2..0.7).contains(&(dx * beyond)) && dy.abs() < 0.8 && line
+    };
+    marks.retain(|a| {
+        let mut ends = curves
+            .iter()
+            .flat_map(|c| &c.parts)
+            .filter_map(|p| p.first().zip(p.last()));
+        let on_tip = |(from, to): (&(f32, f32), &(f32, f32))| is_tip(a, *from, 1.0) || is_tip(a, *to, -1.0);
+        a.manual || a.kind != ArticulationKind::Staccato || !ends.any(on_tip)
+    });
 }
 
 /// Does a note on ledger lines or its stem end so close to the edge of the view that its marks are outside?
@@ -1132,5 +1155,54 @@ mod tests {
     fn dots_right_behind_a_beam() {
         let dot = Some((0.4, 0.4));
         assert_eq!(dots_above(true, &[dot, dot, dot], 6), 3);
+    }
+
+    #[test]
+    fn tip_of_a_slur_behind_a_staff_line_is_no_dot() {
+        use crate::drawing::Drawing;
+        let mut page = Drawing::staff();
+        page.head(400.0, 0, 1.0);
+        page.head(480.0, 0, 1.0);
+        let views = page.views();
+        let staves: Vec<Staff> = views.iter().map(|v| v.staff.clone()).collect();
+        // The slur ends right below the lowest line, the dot stands above it.
+        let (x, y) = (400.0, page.y(-4));
+        let curve = Curve {
+            staff: 0,
+            kind: crate::CurveKind::Slur,
+            above: false,
+            from: 0,
+            to: 1,
+            parts: vec![vec![
+                (x, y + 0.2 * SPACING),
+                (440.0, y + 0.8 * SPACING),
+                (480.0, y + 0.2 * SPACING),
+            ]],
+            score: 1.0,
+            manual: false,
+            dashed: false,
+        };
+        let count = |half: f32, end: f32| {
+            let dot = Articulation {
+                staff: 0,
+                kind: ArticulationKind::Staccato,
+                x: if end > 0.0 { 484.0 } else { 396.0 },
+                y: y - 0.4 * SPACING,
+                half_width: half * SPACING,
+                half_height: half * SPACING,
+                above: false,
+                head: Some(0),
+                to: None,
+                strokes: 0,
+                rest: None,
+                score: 1.0,
+                manual: false,
+            };
+            let mut marks = vec![dot];
+            without_tips(&mut marks, std::slice::from_ref(&curve), &staves);
+            marks.len()
+        };
+        assert_eq!([count(0.13, -1.0), count(0.13, 1.0)], [0, 0], "both ends");
+        assert_eq!([count(0.2, -1.0), count(0.2, 1.0)], [1, 1], "real dots");
     }
 }

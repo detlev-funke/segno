@@ -5,7 +5,7 @@ use crate::accidentals::{
     detect_accidentals, is_dotted_note, is_head_on_ledgers, join_flats, without_rests,
 };
 use crate::arpeggios::detect_arpeggios;
-use crate::articulations::{Articulation, ArticulationKind, detect_articulations, dots_at_fingerings};
+use crate::articulations::{Articulation, ArticulationKind, detect_articulations, dots_at_fingerings, without_tips};
 use crate::barlines::{Barline, detect_barlines};
 use crate::binarize::{Binarization, BinaryImage, fill_dots, fill_pores, keep_hole, level, pores};
 use crate::brackets::mark_brackets;
@@ -735,6 +735,7 @@ impl Recognizer {
         if !old {
             without_arcs(&mut known, &curves, staves);
         }
+        without_tips(&mut known.articulations, &curves, staves);
         corrections::curves(&mut curves, &by_hand.curves, views, &systems, &heads);
         let text = &*cache
             .text
