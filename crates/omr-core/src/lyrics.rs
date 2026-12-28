@@ -557,6 +557,18 @@ impl Strip {
         *p = self.piece(area);
     }
 
+    /// Does only the end of this piece reach above small letters, but not as far as a stem or a curve would?
+    fn has_mark_on_its_end(&self, p: &Piece, baseline: f32, x: f32) -> bool {
+        /// Largest width of the mark, in x-heights, and how high its top is
+        const WIDTH: f32 = 0.35;
+        const TOP: Range<f32> = 1.15..1.8;
+        let top = (baseline - p.y0 as f32) / x;
+        let above = p.y0..(baseline - 1.1 * x).max(0.0) as usize;
+        let is_high = |c: &usize| above.clone().any(|y| self.owner[y * self.width + c] == p.id);
+        let start = (p.x0..p.x1).find(is_high);
+        TOP.contains(&top) && start.is_some_and(|c| ((p.x1 - c) as f32) < WIDTH * x && (c - p.x0) as f32 > 0.2 * x)
+    }
+
     /// Where a hyphen begins that touches the letter before it, at the end of this piece, or a line that shows how long the
     /// syllable is held. Tells also whether it is a hyphen.
     fn attached_hyphen(&self, p: &Piece, baseline: f32, x: f32) -> Option<(usize, bool)> {
@@ -901,6 +913,14 @@ impl Chunk {
         let low = |p: &Piece| is_low(p, baseline, x);
         let own: Vec<Piece> = pieces().copied().collect();
         let all = apostrophes(&own, baseline, x);
+        if all.is_empty() && !self.text.contains('’') {
+            // It can touch the arm of an "r".
+            let end = self.text.trim_end_matches([',', '.']).len();
+            let last = own.iter().filter(|p| !low(p)).max_by_key(|p| p.x1);
+            if self.text[..end].ends_with('r') && last.is_some_and(|p| strip.has_mark_on_its_end(p, baseline, x)) {
+                self.text.insert(end, '’');
+            }
+        }
         // Two of them are quotation marks.
         let (&[mark], false) = (all.as_slice(), self.text.contains('’')) else {
             return;
@@ -3029,6 +3049,23 @@ mod tests {
         let mut near = strip(&[letter, letter, mark, comma]);
         near.pieces[3].x0 -= 9;
         assert_eq!(with_apostrophe_in(near, "an,"), "an’,");
+    }
+
+    #[test]
+    fn apostrophes_can_touch_an_r() {
+        let read = |text: &str, mark: (Range<usize>, Range<usize>)| {
+            with_apostrophe_in(
+                drawn(&[(20..35, 30..50), (40..44, 30..50), (44..51, 30..34), mark]),
+                text,
+            )
+        };
+        assert_eq!(read("or", (48..51, 21..30)), "or’");
+        assert_eq!(read("or,", (48..51, 21..30)), "or’,");
+        assert_eq!(read("or", (48..51, 29..30)), "or");
+        // The stem of a "d", another letter, and a curve
+        assert_eq!(read("or", (40..44, 21..30)), "or");
+        assert_eq!(read("od", (48..51, 21..30)), "od");
+        assert_eq!(read("or", (48..51, 5..30)), "or");
     }
 
     #[test]
