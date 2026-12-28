@@ -521,7 +521,8 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             let other = |value: u32, dots: u32, cost: u32| Alternative { value, dots, cost };
             h.alternatives = others.iter().map(|&(v, cost)| other(v, dots, cost)).collect();
             if dots > 1 {
-                h.alternatives.push(other(value, dots - 1, 1));
+                // Less likely than a pale flag of the short note behind it
+                h.alternatives.push(other(value, dots - 1, 2));
             }
             let twin = |d: &&(f32, u32, u32, Option<StemDirection>)| {
                 (d.0 - h.view.0).abs() < 0.6 * staff.spacing && d.1 == value && d.3 != h.stem
@@ -2556,6 +2557,22 @@ mod tests {
             })
         };
         assert_eq!((dots(0.0), dots(0.3)), (2, 2));
+    }
+
+    #[test]
+    fn pale_flag_is_more_likely_than_a_second_dot_too_many() {
+        let mut page = Drawing::staff();
+        let y = page.y(-1);
+        page.hollow_head(400.0, -1);
+        page.stem(400.0, -1, 1.0, page.y(6));
+        for x in [426.0, 442.0] {
+            page.line((x, y), (x, y), 7.0);
+        }
+        let (views, mut known) = (page.views(), Known::default());
+        let mut heads = detect_heads(&views, &known);
+        detect_durations(&views, &mut known, &mut heads);
+        let less = heads[0].alternatives.iter().find(|a| (a.value, a.dots) == (2, 1));
+        assert_eq!((heads[0].dots, less.map(|a| a.cost)), (2, Some(2)));
     }
 
     #[test]
