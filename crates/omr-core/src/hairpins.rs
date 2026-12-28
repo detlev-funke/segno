@@ -85,6 +85,8 @@ const WIDE_OPEN: f32 = 3.4;
 /// Less is enough for long lines.
 const MIN_VISIBLE: (f32, f32) = (0.75, 0.65);
 const LONG: f32 = 5.0;
+/// Length from which the open ends can be further apart.
+const LONG_ENDS: f32 = 15.0;
 
 /// Straight piece of a line: y = y0 + slope * (x - x0), with the sums that are needed to add points.
 #[derive(Clone, Debug)]
@@ -397,16 +399,18 @@ fn pairs(view: &CleanStaff, staff: usize, lines: &[Line]) -> Vec<Hairpin> {
                 continue;
             }
             let max_tilt = if perfect { 1.4 } else { 0.5 * loose };
+            // One line of a long hairpin can fade away earlier.
+            let fading = s.max((x1 - x0) / LONG_ENDS);
             let turned = tilt > max_tilt * spread && tilt / 2.0 * (x1 - x0) > 0.25 * s;
             if !(-0.35..max_closed).contains(&closed)
                 || !(OPEN.start..if view.written { WIDE_OPEN } else { OPEN.end }).contains(&open)
-                || ends > 0.6 * loose * s
+                || ends > 0.6 * loose * fading
                 || turned
             {
                 continue;
             }
             let tilted = if perfect { 0.15 } else { 0.3 } * tilt / spread;
-            let score = 1.0 - 2.0 * off - 0.3 * ends / s - tilted - 0.3 * (1.0 - common / (x1 - x0));
+            let score = 1.0 - 2.0 * off - 0.3 * ends / fading - tilted - 0.3 * (1.0 - common / (x1 - x0));
             if score < if short { MIN_SHORT } else { MIN_SCORE } {
                 continue;
             }
@@ -538,5 +542,20 @@ mod tests {
         // In the middle, or at its end
         assert_eq!([count(3.9, 8.25, true), count(9.5, 12.0, true)], [1, 1]);
         assert_eq!(count(3.8, 8.3, false), 0);
+    }
+
+    #[test]
+    fn one_line_of_a_long_hairpin_fades_away() {
+        // Lines of a length in staff spacings, the upper one a little shorter
+        let count = |length: f32| {
+            let mut page = Drawing::staff();
+            let (x, y) = (300.0, page.y(10));
+            for (side, end) in [(-1.0, length - 0.8), (1.0, length)] {
+                let at = |d: f32| (x + d * SPACING, y + side * 0.5 * d / length * SPACING);
+                page.line(at(0.0), at(end), 2.0);
+            }
+            detect_hairpins(page.views().iter().enumerate(), false).len()
+        };
+        assert_eq!([count(25.0), count(10.0)], [1, 0]);
     }
 }
