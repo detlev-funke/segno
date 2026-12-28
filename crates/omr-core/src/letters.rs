@@ -1608,17 +1608,22 @@ pub fn mark_behind(line: &Line, font: &Font, word: &[Hit], mark: Option<&Hit>) -
     const MARK: f32 = 4.0;
     const UNREAD: f32 = 5.0;
     const NONE: f32 = 1.2;
+    const PALE: f32 = 2.5;
     /// Share of the ink that is below the baseline, measured on scans and photos: up to 0.07 for periods and at least
     /// 0.1 for commas, except for photos of curved paper.
     const COMMA: f32 = 0.13;
     const PERIOD: f32 = 0.08;
     /// Paper is not quite white.
     const PAPER: f32 = 0.04;
+    /// Ink in the gap between a letter and a colon compared with them
+    const GAPS: f32 = 0.5;
     /// Largest gap within a mark, in columns, and how much darker its columns are than those of a line
     const GAP: usize = 2;
     const LINE: f32 = 1.25;
     /// How close to its end a letter has ink below the baseline, like a "g" but unlike a "y"
     const HOOK: usize = 3;
+    /// The arm of a letter reaches over at least so many columns.
+    const ARM: usize = 2;
     let last = word.last()?;
     let shape = &font.letters[last.letter];
     let end = last.x + shape.width - HALO;
@@ -1639,6 +1644,10 @@ pub fn mark_behind(line: &Line, font: &Font, word: &[Hit], mark: Option<&Hit>) -
     };
     let dark = |x: &usize| (base - 4..base + 6).filter_map(row).any(|r| r[*x] > 0.3);
     let mut columns: Vec<usize> = (0..line.width - begin).filter(dark).collect();
+    // Below the arm of a capital, its foot can be wider than usual.
+    if begin + ARM < end && mark.is_none() && shape.char.is_uppercase() && columns.first() == Some(&0) {
+        return None;
+    }
     // The line behind long syllables follows after a gap and goes on.
     let mut stop = line.width - begin;
     if columns.last() == Some(&(stop - 1))
@@ -1699,6 +1708,19 @@ pub fn mark_behind(line: &Line, font: &Font, word: &[Hit], mark: Option<&Hit>) -
     };
     let own = (base - 4..base + 1).filter_map(own).flatten().any(|v| *v > 0.3);
     let share = below / (low + below).max(0.01);
+    // Is there a gap between the letter and the mark?
+    let column = |x: usize| {
+        let all = (base - 12..base + 1).filter_map(|y| line.faint.get(y as usize * line.width + x));
+        all.map(|v| (v - PAPER).max(0.0)).sum::<f32>()
+    };
+    let most = |all: std::ops::Range<usize>| all.map(column).fold(0.0, f32::max);
+    let apart = (begin.saturating_sub(HALO)..(begin + 2).min(line.width)).any(|x| {
+        let (letter, mark) = (
+            most(x.saturating_sub(HALO)..x),
+            most(x + 1..line.width.min(x + 1 + HALO)),
+        );
+        column(x) < GAPS * letter.min(mark)
+    });
     match low {
         ..NONE if below < NONE => Some(None),
         // Small ones are darkest in their middle, while the end of a letter gets paler from the beginning.
@@ -1706,6 +1728,8 @@ pub fn mark_behind(line: &Line, font: &Font, word: &[Hit], mark: Option<&Hit>) -
         // Dots can be too pale to belong to the word.
         MARK.. if !own && columns.len() as f32 > 0.5 * X_HEIGHT => None,
         MARK.. if share > COMMA => Some(Some(if two { ';' } else { ',' })),
+        // Of the two dots, one can be pale.
+        PALE.. if two && apart && high > MARK => Some(Some(if share > COMMA { ';' } else { ':' })),
         // The end of a letter that is wider than usual has ink at all heights.
         MARK.. if two && mark.is_none() && columns.first() == Some(&0) => None,
         // Periods are more frequent.
@@ -2218,6 +2242,8 @@ mod tests {
         // The pale end of the letter in front of a period, and a letter that is wider than usual
         assert_eq!(mark(&[(8..9, 5..12), (11..14, 0..3)]), Some(Some('.')));
         assert_eq!(mark(&[(8..10, 0..3), (8..10, 8..11)]), None);
+        // The lower dot of a colon can be pale.
+        assert_eq!(mark(&[(11..13, 0..2), (11..14, 8..11)]), Some(Some(':')));
         assert_eq!(mark(&[(8..9, 0..3), (9..10, 0..2)]), None);
         assert_eq!(mark(&[(10..11, 0..1), (11..12, 0..3), (12..13, 0..1)]), Some(Some('.')));
     }
@@ -2251,6 +2277,15 @@ mod tests {
             mark(&[(9..12, 0..3), (10..12, -3..0), (17..WIDTH, 0..2)]),
             Some(Some(','))
         );
+        // A capital can have a wide foot instead.
+        assert_eq!(mark(&[(6..10, 0..3)]), Some(Some('.')));
+        let y = Letter {
+            char: 'Y',
+            ..font.letters[0].clone()
+        };
+        let font = Font::without_prices(vec![y]);
+        let word = line(&[&word[..], &[(6..10, 0..3)]].concat());
+        assert_eq!(mark_behind(&word, &font, &[hit], None), None);
     }
 
     #[test]

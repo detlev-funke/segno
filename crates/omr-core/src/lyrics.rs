@@ -895,6 +895,8 @@ impl Chunk {
     /// Its text with the mark that was found behind it
     pub(crate) fn with_mark(&self) -> String {
         match self.mark {
+            // As in "Arr.:"
+            Some((':', _)) if self.text.ends_with('.') => format!("{}:", self.text),
             Some((mark, _)) => format!("{}{mark}", self.text.trim_end_matches(|c: char| ",.!;:?".contains(c))),
             None => self.text.clone(),
         }
@@ -4808,6 +4810,11 @@ mod tests {
             ..chunk("day,", 0.0, 1.0)
         };
         assert_eq!(marked.with_mark(), "day;");
+        let short = Chunk {
+            mark: Some((':', 5.0)),
+            ..chunk("Arr.", 0.0, 1.0)
+        };
+        assert_eq!(short.with_mark(), "Arr.:");
     }
 
     #[test]
