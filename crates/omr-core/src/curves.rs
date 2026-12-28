@@ -2875,6 +2875,21 @@ fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke, old: 
         to = (0.3, End::Open);
     }
     let printed = !old && !view.written && !view.is_coarse();
+    // Between two notes, a curve belongs to the one that it nearly reaches.
+    if printed {
+        if let End::Chord(i) = from.1
+            && let Some(next) = chords.get(i + 1)
+            && between_heads(&chords[i], next, a, above, 1.0, s)
+        {
+            from.1 = End::Chord(i + 1);
+        }
+        if let End::Chord(j) = to.1
+            && let Some(before) = j.checked_sub(1).map(|j| &chords[j])
+            && between_heads(&chords[j], before, b, above, -1.0, s)
+        {
+            to.1 = End::Chord(j - 1);
+        }
+    }
     // A slur from a grace note leads to its main note, even if it ends beside the stem of that note.
     if let End::Chord(i) = from.1
         && let Some(main) = chords[i]
@@ -2947,6 +2962,19 @@ fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke, old: 
 fn arch_of_quarters(f: &Found, chords: &[Chord], s: f32) -> bool {
     let quarter = |c: &Chord| !c.beam && c.time >= WHOLE / 4;
     f.arc.arch().abs() > 0.45 * s && matches!(f.from, End::Chord(i) if quarter(&chords[i]))
+}
+
+/// Is an end of a curve far away from one head and right outside of the next one? `side`: see [`distance`].
+fn between_heads(from: &Chord, next: &Chord, (x, y): (f32, f32), above: bool, side: f32, s: f32) -> bool {
+    const FAR: f32 = 1.3;
+    const NEAR: f32 = 0.75;
+    /// Over or under the head
+    const ROOM: Range<f32> = 0.3..1.3;
+    let stem = if above { StemDirection::Up } else { StemDirection::Down };
+    let room = if above { next.top - y } else { y - next.bottom } / s;
+    let (away, ahead) = (side * (x - from.x) / s, side * (next.x - x) / s);
+    let heads = from.stem != Some(stem) && next.stem != Some(stem) && !from.grace && !next.grace;
+    heads && away > FAR && (0.0..NEAR).contains(&ahead) && ROOM.contains(&room)
 }
 
 /// Does a clear arc with its ends right above or below two notes just clear the notes between them? Then it is farther
@@ -5355,5 +5383,25 @@ mod tests {
         };
         assert!(clear(true, 0.6));
         assert!(!clear(true, 0.3) && !clear(false, 0.6));
+    }
+
+    #[test]
+    fn slur_that_begins_right_before_a_note() {
+        // Notes that the slur connects if it begins so far behind the first one, in staff spacings
+        let from = |behind: f32| {
+            let mut page = Drawing::staff();
+            for (x, step) in [(400.0, 4), (440.0, 5), (480.0, 3)] {
+                page.head(x, step, 1.0);
+                page.stem(x, step, 1.0, page.y(step + 7));
+            }
+            let (views, chords, _) = chords_of(&page);
+            let (view, s) = (&views[0], views[0].spacing);
+            let (a, b) = (chords[0].x + behind * s, chords[2].x - 0.3 * s);
+            let y = |step: i32, down: f32| view.step_y(step) + down * s;
+            let arc = bow_between((a, y(5, 0.8)), (b, y(3, 0.8)), 0.4 * s);
+            connect(view, 0, &chords, arc, false, true).map(|f| (f.from, f.to))
+        };
+        assert_eq!(from(1.5), Some((End::Chord(1), End::Chord(2))));
+        assert_eq!(from(0.6), Some((End::Chord(0), End::Chord(2))));
     }
 }
