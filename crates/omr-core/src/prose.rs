@@ -1136,7 +1136,7 @@ fn corrected(text: &str) -> String {
     }
     // As a word of its own behind capitals, a thin stroke is an exclamation mark, as in "GLORIA l".
     if let [.., before, last] = &mut out[..]
-        && matches!(last.as_str(), "l" | "f" | "i")
+        && matches!(last.as_str(), "l" | "f" | "i" | "I-")
         && is_in_capitals(before)
     {
         *last = std::mem::take(before).trim_end_matches('.').to_string() + "!";
@@ -1166,6 +1166,12 @@ fn capitals(word: &str) -> String {
     }
     if matches!(all[first..], ['I' | 'l', '-', 'I' | 'l', c, ..] if c.is_lowercase()) {
         all.splice(first..first + 3, ['H']);
+    }
+    // No word begins with a "ß".
+    for k in first..all.len().saturating_sub(1) {
+        if all[k] == 'ß' && (k == 0 || !all[k - 1].is_alphabetic()) && all[k + 1].is_alphabetic() {
+            all[k] = 'B';
+        }
     }
     // The halves of a W
     if let Some(k) = all
@@ -1443,12 +1449,14 @@ mod tests {
         assert_eq!(corrected("ELlZABETH I"), "ELIZABETH I");
         assert_eq!(corrected("VVonder (VVV)"), "Wonder (VVV)");
         assert_eq!(corrected("Go there l"), "Go there l");
+        assert_eq!(corrected("GOLDEN CHAIN I-"), "GOLDEN CHAIN!");
         assert_eq!(corrected("Anna I-lill, (l-Iill) I-II"), "Anna Hill, (Hill) I-II");
         assert_eq!(corrected("BIue FIsh by AIma McInn"), "Blue Fish by Alma McInn");
         assert_eq!(
             corrected("(AAusik: Aaron, J.I.K. AAARIA"),
             "(Musik: Aaron, J.I.K. MARIA"
         );
+        assert_eq!(corrected("ßay-ßells im Fluß ß"), "Bay-Bells im Fluß ß");
     }
 
     #[test]

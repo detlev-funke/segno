@@ -223,7 +223,7 @@ pub(crate) fn fit_letters(strip: &Strip, baseline: f32, c: &mut Chunk, typeset: 
     let unclear = (0.75 - c.score).clamp(0.0, 0.25);
     // The longer a word, the less likely it is a known one by chance.
     let bonus = |text: &str| {
-        let word = |t: &&str| t.chars().count() > SHORT && known.all.get(*t).is_some_and(|k| k.word);
+        let word = |t: &&str| t.chars().count() > SHORT && known.kind(t).is_some_and(|k| k.word);
         let words = text.split(|c: char| !(c.is_alphabetic() || c == '’')).filter(word);
         let more: usize = words.map(|t| t.chars().count() - SHORT).sum();
         known.bonus(text, (false, false)) + LONGER * unclear * more as f32
@@ -998,14 +998,27 @@ impl Known {
         self.page = (0..counts.len()).filter(has).map(|i| 1 << i).sum();
     }
 
+    /// What is known about a word. Titles and names can be printed in capitals.
+    fn kind(&self, word: &str) -> Option<&Kind> {
+        const LETTERS: usize = 3;
+        let capitals = || word.chars().count() >= LETTERS && word.chars().all(|c| c.is_uppercase() || c == '’');
+        let known = self.all.get(word);
+        let other = || self.all.get(&word.to_lowercase());
+        // Less common ones look like abbreviations.
+        known.or_else(|| {
+            let kind = (self.is_prose() && capitals()).then(other)?;
+            kind.filter(|k| k.common || word.chars().count() > LETTERS)
+        })
+    }
+
     /// Is it known in a language of the page?
     fn fits_page(&self, text: &str) -> bool {
-        let kind = self.all.get(text.trim_end_matches(|c| MARKS.contains(c)));
+        let kind = self.kind(text.trim_end_matches(|c| MARKS.contains(c)));
         kind.is_some_and(|k| self.page == 0 || self.page & k.languages != 0)
     }
 
     fn contains(&self, text: &str) -> bool {
-        self.all.contains_key(text.trim_end_matches(|c| MARKS.contains(c)))
+        self.kind(text.trim_end_matches(|c| MARKS.contains(c))).is_some()
     }
 
     /// Is it a known word with an apostrophe?
@@ -1079,7 +1092,7 @@ impl Known {
             kinds.find(|k| k.part)
         };
         let compound = || self.is_compound(word).then_some(&COMPOUND);
-        let kind = self.all.get(word).or_else(shortened).or_else(compound);
+        let kind = self.kind(word).or_else(shortened).or_else(compound);
         // Such a word begins with no "l".
         let capital = word.len() > 1 && word.starts_with('I') && kind.is_some_and(|k| k.common);
         let more = mark + if capital { Known::CAPITAL } else { 0.0 };
@@ -2537,6 +2550,15 @@ mod tests {
         assert_eq!(known.bonus("him", (false, false)), Known::BONUS);
         // As in "Weih-nacht"
         assert_eq!(known.bonus("nacht", (true, false)), Known::BONUS);
+    }
+
+    #[test]
+    fn words_of_titles_are_known_in_capitals() {
+        let (words, sung) = (Known::prose(), Known::new());
+        let place = (false, false);
+        assert!(words.bonus("NIGHT!", place) > words.bonus("NIOHT!", place) + 2.0);
+        assert!(words.contains("NIGHT") && !words.contains("NIgHT") && !words.contains("IN"));
+        assert!(sung.contains("Night") && !sung.contains("NIGHT"));
     }
 
     #[test]
