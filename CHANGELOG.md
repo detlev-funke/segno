@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.8.13
+
+- **Notes:** more grace notes with a stroke are found before whole notes, and the end of a beam in a small photo is no longer taken for
+  one. Ledger lines are drawn through the heads, also where handwriting does not put these exactly in their place.
+- **Signs:** more blurred sharps are found, also before whole notes and below the staff. Blurred and small sharps, naturals and flats are
+  told apart more reliably, and a blurred quarter rest is no longer taken for a sharp.
+- **Rhythm:** blurred whole rests below the staff, triplets before two half notes in different voices, and a repeat right after a time
+  signature.
+- **Slurs and ties:** slurs of grace notes begin at the grace note. A tie of the upper of two voices that stand beside each other is no
+  longer read as a slur.
+- **Marks:** the brackets for the pedal and the word "ped." are read, shown and written to MusicXML. Dynamic marks are found right before
+  a hairpin and before connected letters.
+- **Lyrics:** syllables that are spoiled by a blot or a slur are read with the help of the other staves of a choir, the same words
+  elsewhere on the page and the word they belong to. A word that is held over two notes is no longer divided between its letters.
+- **Texts:** an H with a thin or broken middle in titles and names.
+
 ## 0.8.12
 
 - **Notes:** half notes with a broken rim are read on the right line, whole notes right below a rest are found, and small chords below
