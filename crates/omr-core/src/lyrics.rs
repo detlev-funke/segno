@@ -973,6 +973,31 @@ impl Chunk {
         sign && self.sure < READ && (self.x0 + self.x1) / 2.0 < left + CLEF * s
     }
 
+    /// Finds a period or comma that was not read, but has a piece of its own behind a known word.
+    fn add_low_mark(&mut self, strip: &Strip, baseline: f32, x: f32, known: impl Fn(&str) -> bool) {
+        /// Commas reach farther below the line, and letters over a mark, in x-heights. Narrower ones belong to a letter.
+        const COMMA: f32 = 0.05;
+        const OVER: f32 = 0.15;
+        const NARROW: f32 = 0.15;
+        if self.mark.is_some() || self.hyphen || self.around.1.is_some() || !known(&self.text) {
+            return;
+        }
+        let pieces = self.pieces.iter().map(|&i| strip.pieces[i as usize - 1]);
+        let Some(last) = pieces.clone().max_by_key(|p| p.x1) else {
+            return;
+        };
+        let apart = |p: Piece| p.id == last.id || p.x1 as f32 <= last.x0 as f32 + OVER * x && p.x0 < last.x0;
+        let wide = last.width() > NARROW * x;
+        if wide && is_low_mark(&last, baseline, x) && pieces.clone().count() > 1 && pieces.clone().all(apart) {
+            let mark = if last.y1 as f32 - baseline > COMMA * x {
+                ','
+            } else {
+                '.'
+            };
+            self.mark = Some((mark, last.x1 as f32));
+        }
+    }
+
     /// Writes the mark that its shape tells behind the letters.
     fn add_mark(&mut self) {
         self.text = self.with_mark();
@@ -1687,6 +1712,13 @@ pub(crate) fn read_text(
     for r in &mut rows {
         for c in &mut r.chunks {
             c.add_apostrophe(&strips[r.strip], r.baseline, x, |t| {
+                is_known(&t.replace('’', "'").to_lowercase())
+            });
+        }
+    }
+    for r in &mut rows {
+        for c in &mut r.chunks {
+            c.add_low_mark(&strips[r.strip], r.baseline, x, |t| {
                 is_known(&t.replace('’', "'").to_lowercase())
             });
         }
@@ -3180,7 +3212,7 @@ fn is_low(p: &Piece, baseline: f32, x: f32) -> bool {
 fn is_low_mark(p: &Piece, baseline: f32, x: f32) -> bool {
     let above = |y: usize| (baseline - y as f32) / x;
     let size = p.width() < 0.45 * x && p.height() > 0.15 * x;
-    size && (0.12..0.45).contains(&above(p.y0)) && (-0.6..0.15).contains(&above(p.y1))
+    size && (0.12..0.5).contains(&above(p.y0)) && (-0.6..0.15).contains(&above(p.y1))
 }
 
 /// The marks of a word that have the size and the place of an apostrophe
@@ -4841,6 +4873,25 @@ mod tests {
         // Two notes one after another
         assert!(!is_second((up, 2), (down, 1), 2.0) && !is_second((up, 2), (up, 1), 1.2));
         assert!(!is_second((up, 2), (down, 0), 1.2));
+    }
+
+    #[test]
+    fn periods_with_a_piece_of_their_own_are_not_lost() {
+        let mark = |mark: (Range<usize>, Range<usize>), text: &str| {
+            let strip = drawn(&[(10..25, 30..50), (28..43, 30..50), mark]);
+            let mut c = Chunk {
+                pieces: strip.pieces.iter().map(|p| p.id).collect(),
+                ..chunk(text, 10.0, 51.0)
+            };
+            c.add_low_mark(&strip, 50.0, 20.0, |t| t == "he");
+            c.with_mark()
+        };
+        assert_eq!(mark((46..51, 45..50), "he"), "he.");
+        assert_eq!(mark((46..51, 45..54), "he"), "he,");
+        // A sliver of the last letter, another letter, and the foot of one that is torn
+        assert_eq!(mark((44..46, 45..50), "he"), "he");
+        assert_eq!(mark((46..60, 30..50), "he"), "he");
+        assert_eq!(mark((46..51, 45..50), "hr"), "hr");
     }
 
     #[test]
