@@ -155,6 +155,21 @@ const middle = (numbers) => [...numbers].sort((a, b) => a - b)[numbers.length >>
 const escaped = (text) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
 
 /**
+ * Heights of the ledger lines up to a step. They go through the heads, which in handwriting are often not where equal
+ * spaces would put them. `edge`: step and height of the outer staff line, `heads`: the same of all heads of the chord
+ */
+function ledgers(edge, heads, last) {
+  const known = [edge, ...heads.filter(([step]) => step > edge[0]).sort((a, b) => a[0] - b[0])];
+  const all = [];
+  for (let step = edge[0] + 2; step <= last; step += 2) {
+    const i = known.findIndex((k) => k[0] >= step);
+    const [[a, from], [b, to]] = [known[i - 1], known[i]];
+    all.push(from + ((to - from) * (step - a)) / (b - a));
+  }
+  return all;
+}
+
+/**
  * SVG markup of a page, in groups by layer. `inPlace`: words are drawn where they were printed, not beside the print, and
  * staves are joined. `tint(item)`: a color for each symbol, as the custom property `--sure`.
  */
@@ -395,10 +410,10 @@ export function notation(page, { inPlace = false, tint } = {}) {
       } else glyph('notes', head, c.x - (WIDTH[head] * c.s) / 2, c.y, c.s, `${c.name ?? ''} 1/${c.value}${'.'.repeat(c.dots)}`);
       dots('notes', c.dots, c.x + 1.1 * c.s, c.step % 2 ? c.y : c.y - 0.5 * c.s, c.s);
       if (Math.abs(c.step) >= 6) {
-        const staff = page.staves[c.staff];
-        const middle = staff.lines[2].reduce((a, b) => (Math.abs(b[0] - c.x) < Math.abs(a[0] - c.x) ? b : a))[1];
-        for (let k = 6; k <= Math.abs(c.step); k += 2) {
-          const y = middle - (Math.sign(c.step) * k * spacing(c.staff, c.x)) / 2;
+        const middle = page.staves[c.staff].lines[2].reduce((a, b) => (Math.abs(b[0] - c.x) < Math.abs(a[0] - c.x) ? b : a))[1];
+        const side = Math.sign(c.step);
+        const edge = [4, middle - side * 2 * spacing(c.staff, c.x)];
+        for (const y of ledgers(edge, chord.filter((o) => o.staff === c.staff).map((o) => [side * o.step, o.y]), side * c.step)) {
           line('notes', c.x - 0.95 * c.s, y, c.x + 0.95 * c.s, y, 0.1 * c.s);
         }
       }
