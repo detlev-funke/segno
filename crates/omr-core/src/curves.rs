@@ -2405,6 +2405,8 @@ pub fn detect_curves(
                 a.grace && !b.grace && f.above && a.stem == Some(StemDirection::Up)
             };
             own.retain(|f| !along_beam(f));
+            let tied: Vec<&Found> = short.iter().map(|t| &t.0).filter(|t| t.staff == staff).collect();
+            own.retain(|f| !tied.iter().any(|t| is_beam_before_tie(f, t, view, &beams)));
             // An open curve below the slur of the same notes is their beam, too.
             let closed: Vec<Found> = own.iter().filter(|f| f.to != End::Open).cloned().collect();
             let middle = |f: &Found| f.arc.middle().1;
@@ -2631,6 +2633,15 @@ fn is_beam_beside_slur(f: &Found, all: &[Found], view: &CleanStaff, beams: &[Bea
         (over_it || other_side) && share_on_beam(&o.arc, view, beams) < 0.2
     };
     share_on_beam(&f.arc, view, beams) >= 0.4 && all.iter().any(slur)
+}
+
+/// Is it a tie, joined with the end of the beam before it?
+fn is_beam_before_tie(f: &Found, tie: &Found, view: &CleanStaff, beams: &[Beam]) -> bool {
+    let s = view.spacing;
+    let inner = tie.above == f.above && tie.to == f.to && tie.from != f.from;
+    let before = |p: &&(f32, f32)| p.0 < tie.arc.first().0;
+    let points: Vec<(f32, f32)> = f.arc.points.iter().filter(before).copied().collect();
+    inner && f.arc.arch().abs() < 0.5 * s && points.len() > 1 && share_on_beam(&Stroke { points }, view, beams) > 0.8
 }
 
 fn share_on_beam(arc: &Stroke, view: &CleanStaff, beams: &[Beam]) -> f32 {
@@ -5403,5 +5414,31 @@ mod tests {
         };
         assert_eq!(from(1.5), Some((End::Chord(1), End::Chord(2))));
         assert_eq!(from(0.6), Some((End::Chord(0), End::Chord(2))));
+    }
+
+    #[test]
+    fn end_of_a_beam_that_touches_a_tie() {
+        let view = &Drawing::staff().views()[0];
+        let s = view.spacing;
+        let found = |points: Vec<(f32, f32)>, from: usize| Found {
+            staff: 0,
+            arc: Stroke { points },
+            from: End::Chord(from),
+            to: End::Chord(2),
+            cost: 0.5,
+            above: true,
+            dashed: false,
+        };
+        let tie = found((342..=380).map(|x| (x as f32, 150.0)).collect(), 1);
+        // From the first note of the beam on, some spacings above it
+        let along = |up: f32| found((300..=380).map(|x| (x as f32, 150.0 - up * s)).collect(), 0);
+        let tip = |x: f32| view.geometry.to_page(x, 150.0);
+        let beams = [Beam {
+            tips: [tip(300.0), tip(340.0)],
+            up: true,
+        }];
+        assert!(is_beam_before_tie(&along(0.0), &tie, view, &beams));
+        assert!(!is_beam_before_tie(&along(0.8), &tie, view, &beams));
+        assert!(!is_beam_before_tie(&tie, &tie, view, &beams));
     }
 }
