@@ -930,13 +930,15 @@ impl<'a> Words<'a> {
         // Without the signs that were seen, there is less to explain, but they are hardly there by chance. Periods are.
         let signs = |w: &Words| w.text.chars().filter(|c| "():".contains(*c)).collect::<String>();
         let period = |c: char| c == '.';
+        // Several figures look like many words, one of them like few others.
         let digit = |c: char| c.is_ascii_digit();
+        let is_single = |w: &Words| w.count(char::is_alphanumeric) == 1;
         // These are also the shapes of capitals.
         let small = |c: char| c.is_lowercase() && !"cosvwxzl".contains(c);
         signs(self) == signs(own)
             && self.count(period) <= own.count(period)
             && self.known >= own.known.min(0.99)
-            && (own.count(digit) > 0 || self.count(digit) == 0)
+            && (own.count(digit) > 0 || self.count(digit) == 0 || is_single(self) && is_single(own))
             && !(capitals && self.count(small) > own.count(small))
     }
 }
@@ -1417,6 +1419,7 @@ mod tests {
         assert!(!replaced("GARDEN", "GARDEN.", "HILL"));
         assert!(!replaced("garden", "gardeu", "hill"));
         assert!(!replaced("SOO", "500", "HILL"));
+        assert!(replaced("S", "5", "HILL"));
         assert!(replaced("19I", "191", "HILL"));
         let (own, other) = (words(&[("Bn", 0.6, false)]), words(&[("An", 0.62, false)]));
         assert!(better_words(&own, &other, 20.0).is_none());
