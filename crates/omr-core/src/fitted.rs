@@ -3,6 +3,7 @@
 //! all fonts, stretched to its own box. The best row of letters is then searched among all these possibilities.
 
 use crate::letters::{Fits, Font, HALO, Hit, Letter, Line, OVERLAP, dot, pair_price, print_one, shared};
+use crate::reading::is_mixed;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -318,12 +319,22 @@ fn arcs(line: &Line, atoms: &[Atom], printer: &Printer) -> Vec<Arc> {
                 rows: (top, bottom),
                 printer,
             };
+            // Many others look like an "I", which stands in words of capitals, and the first comparison says little about
+            // plain strokes.
+            let stroke = |t: &(f32, usize)| printer.templates.0[t.1].letter.char == 'I';
+            let capital = tried
+                .iter()
+                .position(stroke)
+                .filter(|i| *i >= TRIED || tried[*i].0 <= least);
+            let capital = capital.map(|i| tried[i]);
             // The first try of each letter, and then the best ones with other sizes
             let tried = tried.into_iter().take(TRIED).take_while(|t| t.0 > least);
+            let tried = tried.chain(capital);
             let mut first: Vec<(f32, usize)> = tried.map(|(_, t)| (shape.first(t).0, t)).collect();
             first.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let capital = first.iter().skip(FITTED).copied().find(stroke);
             let mut found: Vec<Arc> = Vec::new();
-            for (_, t) in first.into_iter().take(FITTED) {
+            for (_, t) in first.into_iter().take(FITTED).chain(capital) {
                 let (gain, letter, x) = shape.fitted(t);
                 match found.iter_mut().find(|a| a.letter.char == letter.char) {
                     Some(a) if a.gain >= gain => (),
@@ -523,6 +534,8 @@ fn search(width: usize, arcs: &[Arc], words: Option<&Lexicon>) -> Vec<Fitted> {
     const TEXTS: usize = 8;
     /// Price of a letter that is stretched, because many small ones can explain anything
     const STRETCHED: f32 = 1.0;
+    /// Price of a small letter behind several capitals
+    const MIXED: f32 = 3.0;
     struct Node {
         total: f32,
         text: String,
@@ -568,7 +581,9 @@ fn search(width: usize, arcs: &[Arc], words: Option<&Lexicon>) -> Vec<Fitted> {
                         continue;
                     };
                     let last = arcs[before.arc].letter.char;
-                    new.push((before.total + own - twice - price(Some(last), Some(c)), Some(k), state));
+                    let mixed = if is_mixed(&before.text, c) { MIXED } else { 0.0 };
+                    let total = before.total + own - twice - mixed - price(Some(last), Some(c));
+                    new.push((total, Some(k), state));
                 }
             }
             new.retain(|n| n.0 > 0.0);
@@ -707,6 +722,58 @@ mod tests {
             let atoms = atoms(pieces, line.width);
             assert_eq!(texts(&line, &atoms).first().map(String::as_str), Some(text));
         }
+    }
+
+    #[test]
+    fn words_go_on_in_capitals() {
+        // A lamp over narrow letters without serifs: the arms of the last one are hardly seen.
+        let bold = &prose_fonts()[crate::letters::fonts().len()];
+        let read = |text: &str, narrow: usize| {
+            let size = |c: char| {
+                let l = bold.iter().find(|l| l.char == c).unwrap();
+                (c, l.width - narrow.min(l.width / 3), l.height)
+            };
+            let (line, pieces) = word_of(bold, &text.chars().map(size).collect::<Vec<_>>());
+            texts(&line, &atoms(pieces, line.width))
+                .first()
+                .cloned()
+                .unwrap_or_default()
+        };
+        for text in ["SHILLING", "SATB", "WINDMILL"] {
+            for narrow in 0..4 {
+                assert_eq!(read(text, narrow), text, "{narrow}");
+            }
+        }
+    }
+
+    #[test]
+    fn small_letters_behind_capitals_have_to_fit_better() {
+        let font = &prose_fonts()[0];
+        // The last letter can be a "B", or a "b" that fits better.
+        let text = |start: &str, better: f32| {
+            let mut x = 0;
+            let mut arcs: Vec<Arc> = Vec::new();
+            for (char, gain) in start
+                .chars()
+                .map(|c| (c, 10.0))
+                .chain([('B', 10.0), ('b', 10.0 + better)])
+            {
+                let letter = font.iter().find(|l| l.char == char).unwrap().clone();
+                let width = letter.width;
+                let stretched = false;
+                arcs.push(Arc {
+                    letter,
+                    x,
+                    gain,
+                    stretched,
+                });
+                x += if char == 'B' { 0 } else { width };
+            }
+            arcs.sort_by_key(|a| a.x + a.letter.width);
+            search(80, &arcs, None)[0].text.clone()
+        };
+        assert_eq!((text("SAT", 2.0), text("SAT", 5.0)), ("SATB".into(), "SATb".into()));
+        assert_eq!(text("Sat", 2.0), "Satb");
     }
 
     #[test]

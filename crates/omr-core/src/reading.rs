@@ -1147,6 +1147,7 @@ impl Known {
             Some(kind) if kind.common => Known::BONUS,
             Some(kind) if kind.word && !part => Known::VOCABULARY,
             Some(_) => Known::PART,
+            None if !part && text.char_indices().any(|(i, c)| is_mixed(&text[..i], c)) => -Known::IMPOSSIBLE,
             // An m looks almost like that.
             None if possible(text) && text.contains("rn") => -Known::RN,
             // Words end with small letters.
@@ -1214,6 +1215,14 @@ fn look_alikes(text: &str, part: bool, known: &Known) -> Vec<String> {
 fn has_one_capital(word: &str) -> bool {
     let mut chars = word.chars();
     chars.next().is_some_and(char::is_uppercase) && chars.next().is_some_and(char::is_lowercase)
+}
+
+/// Words do not go on in small letters after two capitals, as "SAlt", and no word begins with "ß". `before`: the word in front
+/// of the letter
+pub(crate) fn is_mixed(before: &str, c: char) -> bool {
+    let mut last = before.chars().rev();
+    let capitals = last.next().is_some_and(char::is_uppercase) && last.next().is_some_and(char::is_uppercase);
+    c == 'ß' && !before.ends_with(char::is_alphabetic) || c.is_lowercase() && capitals
 }
 
 /// Can a syllable begin like that in German, English or Latin?
@@ -2349,6 +2358,16 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capitals_are_not_followed_by_small_letters() {
+        let known = Known::prose();
+        let price = |text: &str| known.bonus(text, (false, false));
+        for (wrong, right) in [("AXuq", "AXUQ"), ("(ßuxoq)", "(Buxoq)")] {
+            assert_eq!((price(wrong), price(right)), (-Known::IMPOSSIBLE, 0.0), "{wrong}");
+        }
+        assert!(!is_mixed("D", 'i') && is_mixed("DI", 'e') && !is_mixed("wei", 'ß') && is_mixed("(", 'ß'));
+    }
 
     #[test]
     fn strokes_of_an_h_are_no_other_word() {
