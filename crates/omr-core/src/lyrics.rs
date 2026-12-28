@@ -910,6 +910,12 @@ impl Chunk {
         matches!(self.text.trim_matches(|c: char| !c.is_alphabetic()), "l" | "I")
     }
 
+    /// The text that explains the most ink, whether it is known or not
+    fn clearest(&self) -> Option<&str> {
+        let best = self.others.iter().min_by(|a, b| a.1.total_cmp(&b.1))?;
+        self.near(f32::MAX).next().is_some().then_some(best.0.as_str())
+    }
+
     /// The other texts that explain at most so much less ink, unless something was changed after reading
     fn near(&self, least: f32) -> impl Iterator<Item = &(String, f32)> {
         let same = self.others.first().is_some_and(|o| o.0 == self.text);
@@ -1043,6 +1049,11 @@ fn join_torn(rows: &mut [Row], x: f32) {
     /// Largest gap, in x-heights
     const NEAR: f32 = 0.45;
     const SURE: f32 = 0.6;
+    /// Smaller than between two words
+    const TIGHT: f32 = 0.3;
+    /// So sure are the beginning of a word and what is none
+    const CERTAIN: f32 = 0.8;
+    const GUESS: f32 = 0.3;
     /// A word can fall into so many parts.
     const PARTS: usize = 3;
     let text = |c: &Chunk| bare(&c.text).to_lowercase();
@@ -1055,6 +1066,14 @@ fn join_torn(rows: &mut [Row], x: f32) {
     for r in rows {
         let mut k = 0;
         while k < r.chunks.len() {
+            // Letters without any gap are one word at two notes. What was read there alone is a guess.
+            let gap = |p: &[Chunk]| p[1].x0 - p[0].x1;
+            let torn = |p: &&[Chunk]| near(p) && gap(p) < TIGHT * x && p[0].sure > CERTAIN && p[1].sure < GUESS;
+            if let Some(clearest) = r.chunks.get(k..k + 2).filter(torn).and_then(|p| p[1].clearest()) {
+                r.chunks[k + 1].text = clearest.to_string();
+                let rest = r.chunks.remove(k + 1);
+                r.chunks[k].append(rest);
+            }
             let fits = |&n: &usize| {
                 let parts = r.chunks.get(k..k + n);
                 parts.is_some_and(|p| p.windows(2).all(near) && whole.contains(&p.iter().map(text).collect::<String>()))
@@ -3957,6 +3976,26 @@ mod tests {
         // One that was known as it is, and a short one
         assert_eq!(read(&[("moth-", &[("math", 1.0)]), ("er", &[])], false), "moth er");
         assert_eq!(read(&[("o-", &[("a", 1.0)]), ("go", &[])], false), "o go");
+    }
+
+    #[test]
+    fn letters_without_a_gap_are_one_word() {
+        let read = |first: &str, x0: f32, sure: f32| {
+            let mut rows = vec![row_with_others(0, &[(first, &[]), ("li", &[("ll", -3.0)])])];
+            (rows[0].chunks[1].x0, rows[0].chunks[1].sure) = (x0, sure);
+            join_torn(&mut rows, 20.0);
+            rows[0]
+                .chunks
+                .iter()
+                .map(|c| c.text.clone())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert_eq!(read("Fa", 44.0, 0.1), "Fall");
+        assert_eq!(read("Fa", 44.0, 0.9), "Fa li");
+        assert_eq!(read("Fa", 48.0, 0.1), "Fa li");
+        // Both are guesses, as in signs that are no text.
+        assert_eq!(read("Fa?", 44.0, 0.1), "Fa li");
     }
 
     #[test]
