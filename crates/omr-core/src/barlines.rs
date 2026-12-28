@@ -628,7 +628,13 @@ impl<'a> Finder<'a> {
             let line = |step: i32| ink(step) > max;
             // Two dots are about equally dark, unlike parts of flags and heads.
             let alike = !self.small || ink(1).min(ink(-1)) >= 0.7 * ink(1).max(ink(-1));
-            alike && (-1..=1).any(|shift| dot(x, 1) && dot(x + shift as f32, -1)) && !(line(3) && line(-3))
+            // The digits of a time signature have ink in only one of these spaces.
+            let goes_on = if self.small {
+                line(3) && line(-3)
+            } else {
+                line(3) || line(-3)
+            };
+            alike && !goes_on && (-1..=1).any(|shift| dot(x, 1) && dot(x + shift as f32, -1))
         })
     }
 }
@@ -723,6 +729,26 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The bowls of a 3 above a 2 lie like repeat dots, but there is one more of them.
+    #[test]
+    fn digits_before_a_repeat_are_no_dots() {
+        use crate::drawing::SPACING;
+        let kind = |before: &[i32]| {
+            let mut page = Drawing::staff();
+            let x = 500.0;
+            page.line((x, page.y(4)), (x, page.y(-4)), 0.5 * SPACING);
+            page.line((x + 0.8 * SPACING, page.y(4)), (x + 0.8 * SPACING, page.y(-4)), 3.0);
+            let mut dot = |x: f32, step: i32| page.line((x, page.y(step)), (x, page.y(step)), 0.45 * SPACING);
+            before.iter().for_each(|&step| dot(x - SPACING, step));
+            [1, -1].into_iter().for_each(|step| dot(x + 1.4 * SPACING, step));
+            let bars = detect_barlines(&page.views());
+            bars.iter().find(|b| b.x > 490.0).map(|b| b.kind)
+        };
+        assert_eq!(kind(&[1, -1]), Some(BarlineKind::RepeatBoth));
+        assert_eq!(kind(&[3, 1, -1]), Some(BarlineKind::RepeatStart));
+        assert_eq!(kind(&[1, -1, -3]), Some(BarlineKind::RepeatStart));
     }
 
     /// The stroke ends within the last space, as in worn prints.
