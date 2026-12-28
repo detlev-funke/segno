@@ -56,7 +56,7 @@ const SKIP: f32 = 0.4;
 /// Longest gap between two pieces of a line.
 const GAP: f32 = 2.5;
 /// The same between two pieces that lie on exactly the same line. A slur can run so close to it that both are one.
-const LONG_GAP: f32 = 3.5;
+const LONG_GAP: f32 = 4.5;
 const MIN_PIECE: f32 = 0.7;
 /// Accents have the same shape, but are shorter.
 const MIN_LENGTH: f32 = 2.6;
@@ -76,6 +76,8 @@ const CLOSED: f32 = 0.4;
 const LINE_CLOSED: f32 = 0.6;
 /// The same, drawn by hand with a thick pen.
 const WIDE_CLOSED: f32 = 0.7;
+/// They meet exactly.
+const PERFECT: f32 = 0.12;
 const OPEN: std::ops::Range<f32> = 0.45..2.6;
 /// The same, drawn by hand.
 const WIDE_OPEN: f32 = 3.4;
@@ -239,7 +241,22 @@ fn lines(view: &CleanStaff, rows: std::ops::Range<usize>, loose: bool) -> Vec<Li
             let same = off < 0.12 * s && turn < 0.05 && a.off.max(b.off) < 0.05 * s;
             let max_gap = if same { LONG_GAP } else { GAP };
             let fits = (-0.3 * s..max_gap * s).contains(&gap) && off < 0.3 * s && turn < 0.12;
-            let joined = || Line::new(a.points.iter().chain(&b.points).copied().collect());
+            let joined = || {
+                // A slur right beside it makes it too thick to be traced.
+                let steps = (1..gap.max(1.0) as i32).map(|d| a.x1() + d as f32);
+                let thick = steps.filter(|_| same && gap > GAP * s).map(|x| (x, a.at(x)));
+                let between: Vec<(f32, f32)> = thick.collect();
+                let whole = between.iter().all(|&p| ink_at(view, p));
+                let between = between.into_iter().filter(|_| whole);
+                Line::new(
+                    a.points
+                        .iter()
+                        .copied()
+                        .chain(between)
+                        .chain(b.points.iter().copied())
+                        .collect(),
+                )
+            };
             fits.then(joined).filter(|l| l.off <= max_off).map(|l| (k, l))
         });
         match next {
@@ -286,6 +303,24 @@ fn straight(points: Vec<(f32, f32)>, s: f32, max_off: f32) -> Vec<Line> {
     out
 }
 
+/// Is there ink within a pixel above or below a point?
+fn ink_at(view: &CleanStaff, (x, y): (f32, f32)) -> bool {
+    let rows = (y as i32 - 1).max(0)..=(y as i32 + 1).min(view.cover.height() as i32 - 1);
+    x >= 0.0 && rows.into_iter().any(|y| view.cover.at(x as usize, y as usize) >= INK)
+}
+
+/// How far there is ink along a line beyond its ends, within some columns
+fn follow(view: &CleanStaff, line: &Line, (from, to): (f32, f32)) -> (f32, f32) {
+    const REACH: f32 = 3.0;
+    let reach = (REACH * view.spacing) as i32;
+    let ink = |x: f32| (from..=to).contains(&x) && ink_at(view, (x, line.at(x)));
+    let end = |x: f32, side: f32| {
+        let steps = (1..=reach).map(|d| x + side * d as f32);
+        steps.take_while(|&x| ink(x)).last().unwrap_or(x)
+    };
+    (end(line.x0(), -1.0), end(line.x1(), 1.0))
+}
+
 /// Two lines that meet at one end.
 fn pairs(view: &CleanStaff, staff: usize, lines: &[Line]) -> Vec<Hairpin> {
     let s = view.spacing;
@@ -293,12 +328,21 @@ fn pairs(view: &CleanStaff, staff: usize, lines: &[Line]) -> Vec<Hairpin> {
     for (i, a) in lines.iter().enumerate() {
         for (k, b) in lines.iter().enumerate().skip(i + 1) {
             let (x0, x1) = (a.x0().min(b.x0()), a.x1().max(b.x1()));
-            let common = a.x1().min(b.x1()) - a.x0().max(b.x0());
             // An accent can be joined with a slur at its tip.
             let opens = (a.at(x1) - b.at(x1)).abs() > (a.at(x0) - b.at(x0)).abs();
             // Where they meet, both are one stroke for a while, which is traced as one of them.
             let start = a.x0().max(b.x0());
             let merged = opens && (a.at(start) - b.at(start)).abs() < MERGED * s;
+            // A slur that touches one of two lines that meet exactly makes it too thick to be traced to its end.
+            let meet = opens && !view.written && (a.at(x0) - b.at(x0)).abs() < PERFECT * s;
+            let [ea, eb] = [a, b].map(|l| {
+                if meet {
+                    follow(view, l, (x0, x1))
+                } else {
+                    (l.x0(), l.x1())
+                }
+            });
+            let common = ea.1.min(eb.1) - ea.0.max(eb.0);
             let min_common = match x1 - x0 < 5.0 * s {
                 true if !opens => 0.8,
                 _ if merged => 0.45,
@@ -319,7 +363,7 @@ fn pairs(view: &CleanStaff, staff: usize, lines: &[Line]) -> Vec<Hairpin> {
                 HairpinKind::Diminuendo
             };
             let (closed, open, ends) = match kind {
-                HairpinKind::Crescendo => (width(x0), width(x1), (a.x1() - b.x1()).abs()),
+                HairpinKind::Crescendo => (width(x0), width(x1), (ea.1 - eb.1).abs()),
                 HairpinKind::Diminuendo => (width(x1), width(x0), (a.x0() - b.x0()).abs()),
             };
             let (tilt, spread) = ((up.slope + down.slope).abs(), (up.slope - down.slope).abs());
@@ -347,7 +391,7 @@ fn pairs(view: &CleanStaff, staff: usize, lines: &[Line]) -> Vec<Hairpin> {
             };
             // A long hairpin can be turned a little, and one with two perfect lines a little more.
             let off = up.off.max(down.off) / s;
-            let perfect = closed.abs() < 0.12 && ends < 0.25 * s && off < 0.05;
+            let perfect = closed.abs() < PERFECT && ends < 0.25 * s && off < 0.05;
             let short = x1 - x0 < MIN_LENGTH * s;
             if short && (kind == HairpinKind::Diminuendo || ends > 0.25 * s || view.written || view.is_coarse()) {
                 continue;
@@ -471,5 +515,28 @@ mod tests {
         assert_eq!([count(true, 1.0, 1.0), count(true, 1.0, 5.0)], [1, 1]);
         // Far from each other where the shorter one begins, or open to the left
         assert_eq!([count(true, 1.6, 5.0), count(false, 1.0, 5.0)], [0, 0]);
+    }
+
+    #[test]
+    fn slur_that_touches_a_hairpin() {
+        // Where a slur lies on the lower line, from its start on, in staff spacings, and whether the line is there
+        let count = |from: f32, to: f32, line: bool| {
+            let mut page = Drawing::staff();
+            let (x, y) = (500.0, page.y(9));
+            let at = |d: f32, side: f32| (x + d * SPACING, y + side * 0.1 * d * SPACING);
+            page.line(at(0.0, -1.0), at(12.0, -1.0), 2.0);
+            for (a, b) in [(0.0, from), (to, 12.0)] {
+                page.line(at(a, 1.0), at(b, 1.0), 2.0);
+            }
+            if line {
+                page.line(at(from, 1.0), at(to, 1.0), 2.0);
+                let below = |(x, y): (f32, f32)| (x, y + 3.0);
+                page.line(below(at(from + 0.2, 1.0)), below(at(to - 0.2, 1.0)), 8.0);
+            }
+            detect_hairpins(page.views().iter().enumerate(), false).len()
+        };
+        // In the middle, or at its end
+        assert_eq!([count(3.9, 8.25, true), count(9.5, 12.0, true)], [1, 1]);
+        assert_eq!(count(3.8, 8.3, false), 0);
     }
 }
