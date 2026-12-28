@@ -2669,7 +2669,8 @@ fn share_on_beam(arc: &Stroke, view: &CleanStaff, beams: &[Beam]) -> f32 {
 /// Of two voices, the upper one has its curves above and the lower one below. Costs more if it is not that one.
 fn other_voice(chords: &[Chord], i: usize, above: bool, s: f32) -> f32 {
     let own = if above { StemDirection::Up } else { StemDirection::Down };
-    let better = |c: &Chord| (c.x - chords[i].x).abs() < 1.2 * s && c.stem == Some(own);
+    let beside = |c: &Chord| (c.x - chords[i].x).abs() < 1.4 * s && c.grace == chords[i].grace;
+    let better = |c: &Chord| beside(c) && c.stem == Some(own);
     if chords[i].stem != Some(own) && chords.iter().any(better) {
         0.5
     } else {
@@ -2848,13 +2849,9 @@ fn hidden_ends(view: &CleanStaff, arc: &Stroke, side: f32) -> Vec<(f32, f32)> {
 fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke, old: bool, whole: bool) -> Option<Found> {
     let s = view.spacing;
     let above = arc.arch() < 0.0;
-    let other = |i: usize| {
-        if view.written {
-            other_voice(chords, i, above, s)
-        } else {
-            0.0
-        }
-    };
+    // Printed curves are more exact.
+    let weight = if view.written { 1.0 } else { 0.5 };
+    let other = |i: usize| weight * other_voice(chords, i, above, s);
     let nearest = |p: (f32, f32), side: f32| {
         let ends = if whole { vec![p] } else { hidden_ends(view, &arc, -side) };
         let cost = |c: &Chord| {
@@ -5440,5 +5437,27 @@ mod tests {
         assert!(is_beam_before_tie(&along(0.0), &tie, view, &beams));
         assert!(!is_beam_before_tie(&along(0.8), &tie, view, &beams));
         assert!(!is_beam_before_tie(&tie, &tie, view, &beams));
+    }
+
+    #[test]
+    fn slur_above_belongs_to_the_upper_voice() {
+        // The first notes of two voices beside each other, with the slur right above the second one
+        let from = |stem: StemDirection| {
+            let mut page = Drawing::staff();
+            for x in [400.0, 440.0, 500.0] {
+                page.head(x, 0, 1.0);
+                page.stem(x, 0, 1.0, page.y(7));
+            }
+            let (views, mut chords, _) = chords_of(&page);
+            let (view, s) = (&views[0], views[0].spacing);
+            chords[0].x = chords[1].x - 1.3 * s;
+            chords[1].stem = Some(stem);
+            let (a, b) = (chords[1].x, chords[2].x - 0.3 * s);
+            let y = view.step_y(0) - 1.6 * s;
+            let arc = bow_between((a, y), (b, y), -0.5 * s);
+            connect(view, 0, &chords, arc, false, true).map(|f| f.from)
+        };
+        assert_eq!(from(StemDirection::Down), Some(End::Chord(0)));
+        assert_eq!(from(StemDirection::Up), Some(End::Chord(1)));
     }
 }
