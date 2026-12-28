@@ -1964,7 +1964,18 @@ fn joined(words: Vec<Word>, near: f32) -> Vec<Word> {
         let single = letters.next().is_some_and(char::is_uppercase) && letters.next().is_none();
         single && w.hyphen && w.score >= NAMED
     };
-    out.retain(|w| !torn(w) || named(w));
+    // Each letter of an abbreviation is one, too, as in "U. S. A.".
+    let initial = |w: &Word| {
+        let mut chars = w.text.chars();
+        w.score >= NAMED && chars.next().is_some_and(char::is_uppercase) && chars.as_str() == "."
+    };
+    let short: Vec<bool> = out.iter().map(initial).collect();
+    let abbreviated = |i: usize| short[i] && (i > 0 && short[i - 1] || short.get(i + 1) == Some(&true));
+    let keep: Vec<bool> = (0..out.len())
+        .map(|i| !torn(&out[i]) || named(&out[i]) || abbreviated(i))
+        .collect();
+    let mut keep = keep.into_iter();
+    out.retain(|_| keep.next().unwrap_or(false));
     out
 }
 
@@ -3539,7 +3550,7 @@ mod tests {
 
     #[test]
     fn a_single_capital_with_a_hyphen_is_a_syllable() {
-        let left = |text: &str, hyphen: bool, score: f32| {
+        let with = |text: &str, hyphen: bool, score: f32, next: &str| {
             let word = |text: &str, x0: f32, hyphen: bool, score: f32| Word {
                 dy: 0.0,
                 x0,
@@ -3548,14 +3559,17 @@ mod tests {
                 score,
                 hyphen,
             };
-            let words = vec![word(text, 0.0, hyphen, score), word("mas", 60.0, false, 0.9)];
+            let words = vec![word(text, 0.0, hyphen, score), word(next, 60.0, false, 0.9)];
             joined(words, 10.0).len()
         };
+        let left = |text: &str, hyphen: bool, score: f32| with(text, hyphen, score, "mas");
         assert_eq!(left("X", true, 0.9), 2);
         // A stray sign, a torn letter and one that is hardly read
         assert_eq!(left("X", false, 0.9), 1);
         assert_eq!(left("x", true, 0.9), 1);
         assert_eq!(left("X", true, 0.4), 1);
+        // An abbreviation
+        assert_eq!((with("S.", false, 0.9, "A."), with("S.", false, 0.9, "mas")), (2, 1));
     }
 
     #[test]
