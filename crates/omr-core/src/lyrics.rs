@@ -1272,8 +1272,17 @@ fn add_hyphens(rows: &mut [Row], x: f32) {
     }
 }
 
-/// The staves of a choir often sing the same words at the same time, and then all of them have the same hyphens. `place`: the
-/// staff of a strip and its system.
+/// Corrects words and hyphens that differ from those of other staves. `place`: the staff of a strip and its system.
+fn agree(strips: &[Strip], rows: &mut [Row], x: f32, place: impl Fn(usize) -> (usize, usize)) {
+    agree_on_hyphens(rows, x, &place);
+    complete_words(rows);
+    agree_on_words(strips, rows, x, &place);
+    // Only now all of them have the same words.
+    agree_on_hyphens(rows, x, &place);
+}
+
+/// The staves of a choir often sing the same words at the same time, and then all of them have the same hyphens. `place`: as
+/// for [`agree`]
 fn agree_on_hyphens(rows: &mut [Row], x: f32, place: impl Fn(usize) -> (usize, usize)) {
     /// Largest distance of the middles, in x-heights
     const NEAR: f32 = 1.5;
@@ -1310,13 +1319,16 @@ fn agree_on_hyphens(rows: &mut [Row], x: f32, place: impl Fn(usize) -> (usize, u
             continue;
         }
         let (with, without): (Vec<_>, Vec<_>) = all.iter().filter(same).chain([own]).partition(|o| o.hyphen);
-        // Hyphens are overlooked more often than specks look like them.
-        c.hyphen = 2 * with.len() >= without.len() && !with.is_empty();
+        // Hyphens are overlooked more often than specks look like them, except between two words.
+        let next = own.next.as_deref().unwrap_or("");
+        let words =
+            is_word(&own.text) && is_word(next) && !known_pairs().contains(&(own.text.clone(), next.to_string()));
+        c.hyphen = with.len() * if words { 1 } else { 2 } >= without.len() && !with.is_empty();
     }
 }
 
 /// Takes the reading that other staves of a choir have at the same place, or that stands between the same syllables elsewhere,
-/// if the print allows it. `place`: as for [`agree_on_hyphens`]
+/// if the print allows it. `place`: as for [`agree`]
 fn agree_on_words(strips: &[Strip], rows: &mut [Row], x: f32, place: impl Fn(usize) -> (usize, usize)) {
     /// Largest distance of the beginnings, in x-heights
     const NEAR: f32 = 0.7;
@@ -1549,12 +1561,7 @@ pub(crate) fn read_text(
     join_torn(&mut rows, x);
     join_parts(&mut rows, x);
     add_hyphens(&mut rows, x);
-    agree_on_hyphens(&mut rows, x, |strip| {
-        let staff = strips[strip].staff;
-        (staff, system[staff])
-    });
-    complete_words(&mut rows);
-    agree_on_words(&strips, &mut rows, x, |strip| {
+    agree(&strips, &mut rows, x, |strip| {
         let staff = strips[strip].staff;
         (staff, system[staff])
     });
@@ -4061,7 +4068,8 @@ mod tests {
 
     #[test]
     fn staves_of_a_choir_agree_on_hyphens() {
-        let agreed = |text: &str, hyphens: &[bool], shift: f32| {
+        let agreed = |words: &str, hyphens: &[bool], shift: f32| {
+            let (text, next) = words.split_once(' ').expect("two words");
             let row = |(i, hyphen): (usize, &bool)| {
                 let at = if i == 0 { 0.0 } else { shift };
                 let mut first = chunk(text, 10.0 + at, 30.0 + at);
@@ -4070,19 +4078,31 @@ mod tests {
                     strip: i,
                     baseline: 50.0,
                     own: None,
-                    chunks: vec![first, chunk("fore", 60.0 + at, 100.0 + at)],
+                    chunks: vec![first, chunk(next, 60.0 + at, 100.0 + at)],
                 }
             };
             let mut rows: Vec<Row> = hyphens.iter().enumerate().map(row).collect();
             agree_on_hyphens(&mut rows, 20.0, |strip| (strip, 0));
             rows.iter().map(|r| r.chunks[0].hyphen).collect::<Vec<bool>>()
         };
-        assert_eq!(agreed("Be", &[true, false, false], 0.0), [true; 3]);
-        assert_eq!(agreed("Be", &[true, false, false, false], 0.0), [false; 4]);
+        assert_eq!(agreed("Be fore", &[true, false, false], 0.0), [true; 3]);
+        assert_eq!(agreed("Be fore", &[true, false, false, false], 0.0), [false; 4]);
         // The end of a word
-        assert_eq!(agreed("Be.", &[true, false, false], 0.0), [true, false, false]);
+        assert_eq!(agreed("Be. fore", &[true, false, false], 0.0), [true, false, false]);
         // Somewhere else in the measure
-        assert_eq!(agreed("Be", &[true, false], 50.0), [true, false]);
+        assert_eq!(agreed("Be fore", &[true, false], 50.0), [true, false]);
+        // Two words
+        assert_eq!(agreed("by and", &[true, false, false], 0.0), [false; 3]);
+    }
+
+    #[test]
+    fn hyphens_follow_the_corrected_words() {
+        let row = |i: usize, word| row_with_others(i, &[("hush", &[]), word, ("and", &[])]);
+        let mut rows = [row(0, ("hy?", &[])), row(1, ("by", &[])), row(2, ("by", &[]))];
+        rows[0].chunks[1].hyphen = true;
+        let strips: Vec<Strip> = (0..3).map(|_| drawn(&[])).collect();
+        agree(&strips, &mut rows, 20.0, |strip| (strip, 0));
+        assert!(rows.iter().all(|r| r.chunks[1].text == "by" && !r.chunks[1].hyphen));
     }
 
     #[test]
