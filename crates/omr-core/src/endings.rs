@@ -40,7 +40,7 @@ impl Ending {
 }
 
 /// Length of a hook in staff spacings.
-const HOOK: (f32, f32) = (0.6, 3.6);
+const HOOK: (f32, f32) = (0.6, 3.8);
 /// So far do the numbers reach behind the hook.
 const REACH: f32 = 9.0;
 
@@ -647,7 +647,7 @@ mod tests {
                 (width, height, ink, is_cut, SPACING);
             lines(&margin).iter().filter(|l| l.left.is_some()).count()
         };
-        assert_eq!([read(60, 3.4, false), read(4, 2.0, true)], [1, 1]);
+        assert_eq!([read(60, 3.7, false), read(4, 2.0, true)], [1, 1]);
         assert_eq!([read(60, 4.0, false), read(4, 2.0, false)], [0, 0]);
     }
 }
