@@ -4088,7 +4088,7 @@ impl<'a> StaffFinder<'a> {
                         let away = if up { h.step - o.step } else { o.step - h.step };
                         o.stem.is_some_and(|d| d != direction)
                             && (o.view.0 - h.x).abs() < 0.4 * s
-                            && (away == 0 || away >= 2)
+                            && (away >= 2 || away == 0 && self.is_line(m.x, h.y, free))
                     })
                 };
                 hits.filter(clear).filter(other).map(move |h| (h, direction, free))
@@ -4804,24 +4804,23 @@ impl<'a> StaffFinder<'a> {
         out
     }
 
+    /// Is there a line without gaps between two heights? The sides of heads can look like a part of it, and a slur bends away.
+    fn is_line(&self, x: f32, a: f32, b: f32) -> bool {
+        const MIN_INK: f32 = 0.9;
+        let cover = &self.staff.cover;
+        let black = |y: i32| (-2..=2).any(|d| cover.mean_in(x as i32 + d..x as i32 + d + 1, y..y + 1) > 0.5);
+        let rows = a.min(b) as i32..a.max(b) as i32;
+        let rows: Vec<i32> = rows.filter(|&y| y >= 0 && cover.known(y as usize)).collect();
+        rows.iter().filter(|&&y| black(y)).count() as f32 >= MIN_INK * rows.len() as f32
+    }
+
     /// The other head of a second belongs to the other voice if the stroke at its side goes on to the other direction and
     /// has no head yet.
     fn divide_seconds(&self, stems: &[Stem], found: &mut [NoteHead]) {
         const MAX_DISTANCE: f32 = 0.45;
         const MIN_LENGTH: f32 = 2.3;
         const MAX_BEYOND: f32 = 1.2;
-        const MIN_INK: f32 = 0.9;
         let s = self.s;
-        // The sides of heads further away can be a part of the stroke, but between them there is a gap.
-        let is_line = |x: f32, a: f32, b: f32| {
-            let rows = a.min(b) as i32..a.max(b) as i32;
-            let black =
-                |y: &i32| (-2..=2).any(|d| self.staff.cover.mean_in(x as i32 + d..x as i32 + d + 1, *y..*y + 1) > 0.5);
-            let known = rows
-                .filter(|&y| y >= 0 && self.staff.cover.known(y as usize))
-                .collect::<Vec<_>>();
-            known.iter().filter(|y| black(y)).count() as f32 >= MIN_INK * known.len() as f32
-        };
         let unused = |m: &&Stem| !found.iter().any(|h| self.is_on(m, h)) && !self.on_barline(m.x);
         let unused: Vec<&Stem> = stems.iter().filter(unused).collect();
         for m in unused {
@@ -4843,7 +4842,7 @@ impl<'a> StaffFinder<'a> {
                     && (m.x - edge).abs() <= MAX_DISTANCE * s
                     && (end - h.y) * side >= MIN_LENGTH * s
                     && (h.y - start) * side <= MAX_BEYOND * s
-                    && is_line(m.x, h.y + 0.7 * s * side, h.y + 2.1 * s * side)
+                    && self.is_line(m.x, h.y + 0.7 * s * side, h.y + 2.1 * s * side)
                     && found.iter().any(main)
             };
             if let Some(k) = found.iter().position(|h| other(&h)) {
@@ -7689,6 +7688,19 @@ mod tests {
         let mut found = notes(&page, 650.0..750.0);
         found.sort_by_key(|n| n.2 == down);
         assert_eq!(found, [(-4, 4, up), (-4, 4, down)]);
+        // A slur that begins at the head bends away.
+        let mut page = Drawing::staff();
+        page.head(700.0, 0, 1.0);
+        page.stem(700.0, 0, 1.0, page.y(-7));
+        let y = page.y(0) - 12.0;
+        let at = |k: i32| {
+            let t = k as f32 / 8.0;
+            (709.0 + 8.0 * t * t + 4.0 * t, y - 42.0 * t)
+        };
+        for k in 0..8 {
+            page.line(at(k), at(k + 1), 2.5);
+        }
+        assert_eq!(notes(&page, 650.0..750.0), [(0, 4, down)]);
     }
 
     #[test]
