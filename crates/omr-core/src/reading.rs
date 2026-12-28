@@ -249,8 +249,36 @@ pub(crate) fn fit_letters(strip: &Strip, baseline: f32, c: &mut Chunk, typeset: 
         let word = &hits[..hits.len() - usize::from(end.is_some())];
         let mark = mark_behind(&c.line, &font, word, hits.get(word.len())).flatten();
         c.set(gain, hits, &font);
-        c.mark = mark.filter(|m| Some(*m) != end).map(|m| (m, c.x1));
+        // The other marks have pieces of their own.
+        if let Some(mark) = mark.filter(|m| Some(*m) != end && c.mark.is_none()) {
+            c.text.truncate(c.text.len() - usize::from(end.is_some()));
+            c.mark = Some((mark, c.x1));
+        }
+        c.text = with_bowls(&c.line, &font, &c.hits, &c.text);
+    } else {
+        c.text = with_bowls(&c.line, &typeset.font, &c.hits, &c.text);
     }
+}
+
+/// The text with a "B" for each capital that looks like one, but has no two bowls in contrast to the ink. In fonts that are
+/// less common, they have other proportions.
+fn with_bowls(line: &Line, font: &Font, hits: &[Hit], text: &str) -> String {
+    const LIKE: &str = "SFRPKß";
+    /// White that is closed even by dark ink only
+    const DARK: f32 = 0.2;
+    let digits = text.chars().filter(char::is_ascii_digit).count();
+    let letters = text.contains(char::is_alphabetic);
+    let is_b = |c: char, hit: &Hit| {
+        let found = || bowls(line, &font.letters[hit.letter], hit.x, DARK);
+        (LIKE.contains(c) || c == '8' && digits == 1 && letters) && found().len() == 2
+    };
+    let mut hits = hits.iter();
+    text.chars()
+        .map(|c| match hits.next().is_some_and(|h| is_b(c, h)) {
+            true => 'B',
+            false => c,
+        })
+        .collect()
 }
 
 /// The lines most of whose words are explained much worse than those of the others
@@ -1926,8 +1954,9 @@ fn narrow_capitals(rows: &[Row], font: &Font, good: f32) -> Option<Font> {
     (new > old).then_some(narrow)
 }
 
-/// Has the ink of a letter white inside that is closed all around? `least`: so dark is ink
-fn is_closed(line: &Line, letter: &Letter, x: usize, least: f32) -> bool {
+/// The places of the white inside the ink of a letter that is closed all around, as the mean of their rows from its top.
+/// `least`: so dark is ink
+fn bowls(line: &Line, letter: &Letter, x: usize, least: f32) -> Vec<f32> {
     // With a white margin
     let (width, height) = (letter.width as i32 + 2, letter.height as i32 + 2);
     let is_ink = |x0: i32, y0: i32| {
@@ -1937,23 +1966,30 @@ fn is_closed(line: &Line, letter: &Letter, x: usize, least: f32) -> bool {
         inside && line.ink[row as usize * line.width + column as usize] > least
     };
     let mut seen = vec![false; (width * height) as usize];
-    // All white that is connected with the place
+    // How much white is connected with the place, and the sum of its rows
     let mut size = |from: (i32, i32)| {
         let mut open = vec![from];
-        let mut count = 0;
+        let (mut count, mut rows) = (0, 0);
         while let Some((x, y)) = open.pop() {
             let inside = (0..width).contains(&x) && (0..height).contains(&y);
             if !inside || is_ink(x, y) || std::mem::replace(&mut seen[(y * width + x) as usize], true) {
                 continue;
             }
-            count += 1;
+            (count, rows) = (count + 1, rows + y - 1);
             open.extend([(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]);
         }
-        count
+        (count, rows)
     };
     size((0, 0));
+    let all = (0..width * height).map(|i| size((i % width, i / width)));
     // A single white point is by chance.
-    (0..width * height).any(|i| size((i % width, i / width)) > 1)
+    let large = all.filter(|w| w.0 > 1);
+    large.map(|(count, rows)| rows as f32 / count as f32).collect()
+}
+
+/// Has the ink of a letter such white inside?
+fn is_closed(line: &Line, letter: &Letter, x: usize, least: f32) -> bool {
+    !bowls(line, letter, x, least).is_empty()
 }
 
 /// The result that differs from the best one in one letter if only that agrees with the print about being closed or open, like
@@ -2386,6 +2422,20 @@ mod tests {
             // The arm of an f reaches over the next letter.
             assert_eq!(read("fh", "fn", dy), None, "{dy}");
         }
+    }
+
+    #[test]
+    fn a_b_has_two_bowls() {
+        let font = Font::without_prices(printed(&prose_fonts()[0], 0.35, 1.0));
+        let read = |print: &str, read: &str| {
+            let (mut line, hits) = drawn(&font, print, read);
+            // Dark print
+            line.ink.iter_mut().for_each(|v| *v *= 3.0);
+            with_bowls(&line, &font, &hits, read)
+        };
+        assert_eq!((read("BIN", "SIN"), read("SIN", "SIN")), ("BIN".into(), "SIN".into()));
+        assert_eq!((read("BIN", "8IN"), read("RIN", "RIN")), ("BIN".into(), "RIN".into()));
+        assert_eq!(read("B8", "88"), "88");
     }
 
     #[test]
