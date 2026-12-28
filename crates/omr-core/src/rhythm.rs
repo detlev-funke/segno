@@ -588,6 +588,10 @@ pub fn check_rhythm(
             {
                 Fit::Partial
             }
+            Some(n) if let Some(chosen) = triplets_under_a_beam(&m.events, n, &staves[m.check.staff]) => {
+                mark_triplets(&m.events, &chosen, heads, rests);
+                Fit::Partial
+            }
             Some(n) if uneven_split(&m.events, n, near(&staves[m.check.staff])).is_some() => Fit::Partial,
             Some(n) if brief_voice(&m.events, n, &staves[m.check.staff]).is_some() => Fit::Partial,
             Some(n)
@@ -602,10 +606,7 @@ pub fn check_rhythm(
             {
                 Fit::Corrected
             }
-            Some(n)
-                if let Some(chosen) =
-                    choose_triplets_by(&m.events, |e| brief_voice(e, n, &staves[m.check.staff]).is_some(), None) =>
-            {
+            Some(n) if let Some(chosen) = brief_triplets(&m.events, n, &staves[m.check.staff]) => {
                 mark_triplets(&m.events, &chosen, heads, rests);
                 Fit::Partial
             }
@@ -1855,6 +1856,24 @@ fn uneven_split(events: &[Event], length: u32, near: impl Fn(&Event, &Event) -> 
     Some((0..n).map(|i| second(best, i)).collect())
 }
 
+/// Notes with a common beam belong to the same voice.
+fn keeps_beams(events: &[Event], second: &[bool]) -> bool {
+    let next = |i: usize| (i + 1..events.len()).find(|&j| events[j].stem == events[i].stem);
+    let mut starts = (0..events.len()).filter(|&i| events[i].joined);
+    starts.all(|i| next(i).is_none_or(|j| second[i] == second[j]))
+}
+
+/// Triplets in a measure where another voice joins in for single notes, see [`brief_voice`].
+fn brief_triplets(events: &[Event], length: u32, staff: &Staff) -> Option<Vec<(usize, u32)>> {
+    choose_triplets_by(events, |e| brief_voice(e, length, staff).is_some(), None)
+}
+
+/// The same if the measure adds up without triplets, but only with notes under one beam in two voices.
+fn triplets_under_a_beam(events: &[Event], length: u32, staff: &Staff) -> Option<Vec<(usize, u32)>> {
+    let split = uneven_split(events, length, near(staff))?;
+    brief_triplets(events, length, staff).filter(|_| !keeps_beams(events, &split))
+}
+
 /// Division of a measure that is a single voice, except that another one joins in for single notes: each of them stands
 /// at the same place as a note of the main voice and has the opposite stem.
 fn brief_voice(events: &[Event], length: u32, staff: &Staff) -> Option<Vec<bool>> {
@@ -1882,12 +1901,6 @@ fn brief_voice(events: &[Event], length: u32, staff: &Staff) -> Option<Vec<bool>
         let own = events.iter().zip(second).filter(|(_, s)| !**s);
         own.map(|(e, _)| e.duration).sum::<u32>() == length
     };
-    // Notes with a common beam belong to the same voice.
-    let joined = |second: &Vec<bool>| {
-        let next = |i: usize| (i + 1..events.len()).find(|&j| events[j].stem == events[i].stem);
-        let mut starts = (0..events.len()).filter(|&i| events[i].joined);
-        starts.all(|i| next(i).is_none_or(|j| second[i] == second[j]))
-    };
     // Each voice has its stems on the same side, the first one rather at the top.
     let mixed = |second: &Vec<bool>| {
         let of = |voice: bool, d: StemDirection| {
@@ -1900,7 +1913,7 @@ fn brief_voice(events: &[Event], length: u32, staff: &Staff) -> Option<Vec<bool>
     (0..1u32 << pairs.len())
         .map(divide)
         .filter(main)
-        .filter(joined)
+        .filter(|second| keeps_beams(events, second))
         .min_by_key(mixed)
 }
 
@@ -2560,6 +2573,27 @@ mod tests {
         // It could be either group, or neither helps.
         assert!(!works(&[8; 8], 3 * WHOLE / 4));
         assert!(!works(&[16, 16, 16, 16, 4, 4, 4, 4], WHOLE / 2));
+    }
+
+    #[test]
+    fn triplets_before_two_half_notes() {
+        let (up, down) = (Some(StemDirection::Up), Some(StemDirection::Down));
+        let notes = [
+            (0.0, down, 8, 0),
+            (3.0, down, 8, 0),
+            (6.0, down, 8, 0),
+            (9.0, up, 2, 0),
+            (9.1, down, 2, 0),
+        ];
+        let (mut events, staff) = placed(&notes);
+        let length = 3 * WHOLE / 4;
+        // Two of the notes and a half note add up as well.
+        assert!(uneven_split(&events, length, near(&staff)).is_some());
+        assert!(triplets_under_a_beam(&events, length, &staff).is_none());
+        events[0].joined = true;
+        events[1].joined = true;
+        let chosen = triplets_under_a_beam(&events, length, &staff).unwrap();
+        assert_eq!(chosen, [0, 1, 2].map(|i| (i, WHOLE / 8)));
     }
 
     #[test]
