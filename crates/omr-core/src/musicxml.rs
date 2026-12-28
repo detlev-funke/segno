@@ -7,6 +7,7 @@ use crate::barlines::{Barline, BarlineKind, measure_index};
 use crate::breaths::{BREATH, before_breaths};
 use crate::chords::{ChordSymbol, Harmony, harmony, is_german};
 use crate::curves::{Curve, CurveKind};
+use crate::dynamics::Dynamic;
 use crate::fingerings::Fingering;
 use crate::graces::Grace;
 use crate::hairpins::{Hairpin, HairpinKind};
@@ -189,6 +190,35 @@ fn continued<'a>(page: &'a Page, line: &OctaveLine, next: bool) -> Option<&'a Oc
         .iter()
         .filter(|o| o.staff == staff && o.above == line.above);
     lines.find(|o| if next { joined(line, o) } else { joined(o, line) })
+}
+
+/// The other half of a hairpin that goes on in the next system, or that comes from the one before.
+fn resumed<'a>(page: &'a Page, hairpin: &Hairpin, next: bool) -> Option<&'a Hairpin> {
+    let index = page.systems.iter().position(|s| s.staves.contains(&hairpin.staff))?;
+    let other = page.systems.get(if next { index + 1 } else { index.checked_sub(1)? })?;
+    let own = &page.systems[index];
+    if own.staves.len() != other.staves.len() {
+        return None;
+    }
+    let staff = hairpin.staff - own.staves.start + other.staves.start;
+    let above = |h: &Hairpin| h.middle().1 < page.staves[h.staff].center_y(h.middle().0);
+    let joined = |a: &Hairpin, b: &Hairpin| {
+        let bars = page.barlines.iter().filter(|x| x.staff == a.staff).map(|x| x.x);
+        let end = bars.fold(f32::MIN, f32::max);
+        let notes = page.heads.iter().filter(|h| h.staff == b.staff).map(|h| h.x);
+        let start = notes.fold(f32::MAX, f32::min);
+        let s = page.staves[a.staff].spacing_at(a.to.0);
+        above(a) == above(b) && goes_on([a, b], [end, start], &page.dynamics, s)
+    };
+    let mut found = page.hairpins.iter().filter(|h| h.staff == staff);
+    found.find(|h| if next { joined(hairpin, h) } else { joined(h, hairpin) })
+}
+
+/// Do two hairpins form a single one? The first one goes up to the last barline of its staff at `end`, the second one
+/// begins before the first note of the other staff at `start`, and nothing is written between them. `s`: staff spacing.
+fn goes_on([a, b]: [&Hairpin; 2], [end, start]: [f32; 2], dynamics: &[Dynamic], s: f32) -> bool {
+    let marked = |d: &Dynamic| d.staff == a.staff && d.x > a.to.0 || d.staff == b.staff && d.x < b.from.0;
+    a.kind == b.kind && a.to.0 >= end - s && b.from.0 < start && !dynamics.iter().any(marked)
 }
 
 /// A hairpin or an octave line, seen from a measure where it starts or stops.
@@ -841,7 +871,8 @@ impl<'a> Writer<'a> {
             let tag = |kind: &str| format!("<wedge type=\"{kind}\" number=\"{number}\"/>");
             let above = h.middle().1 < page.staves[staff].center_y(h.middle().0);
             let (from, to) = along_slur(page, h).unwrap_or((h.from.0, h.to.0));
-            (from, to, above, [tag(kind), tag("stop")], [true, true], true)
+            let ends = [resumed(page, h, false).is_none(), resumed(page, h, true).is_none()];
+            (from, to, above, [tag(kind), tag("stop")], ends, true)
         });
         let lines = page.octaves.iter().filter(|o| o.staff == staff).map(|o| {
             // The notes are printed lower than they sound, or higher.
@@ -1528,6 +1559,47 @@ mod tests {
         assert!(!along(105.0, 320.0, 10.0));
         // At another height
         assert!(!along(105.0, 280.0, 80.0));
+    }
+
+    #[test]
+    fn hairpin_over_two_systems() {
+        let hairpin = |staff: usize, kind: HairpinKind, from: f32, to: f32| Hairpin {
+            staff,
+            kind,
+            from: (from, 10.0),
+            to: (to, 10.0),
+            opening: 10.0,
+            score: 1.0,
+            manual: false,
+        };
+        let mark = |staff: usize, x: f32| Dynamic {
+            mark: "mf".into(),
+            staff,
+            x,
+            y: 10.0,
+            half_width: 8.0,
+            half_height: 5.0,
+            score: 1.0,
+        };
+        let joined = |to: f32, kind: HairpinKind, from: f32, marks: &[Dynamic]| {
+            let halves = [
+                hairpin(0, HairpinKind::Crescendo, 400.0, to),
+                hairpin(2, kind, from, 300.0),
+            ];
+            goes_on([&halves[0], &halves[1]], [500.0, 100.0], marks, 10.0)
+        };
+        assert!(joined(
+            495.0,
+            HairpinKind::Crescendo,
+            80.0,
+            &[mark(0, 380.0), mark(2, 320.0), mark(1, 497.0)]
+        ));
+        // Not up to the end, not from the beginning, the opposite, or with a mark between them
+        assert!(!joined(480.0, HairpinKind::Crescendo, 80.0, &[]));
+        assert!(!joined(495.0, HairpinKind::Crescendo, 105.0, &[]));
+        assert!(!joined(495.0, HairpinKind::Diminuendo, 80.0, &[]));
+        assert!(!joined(495.0, HairpinKind::Crescendo, 80.0, &[mark(2, 70.0)]));
+        assert!(!joined(495.0, HairpinKind::Crescendo, 80.0, &[mark(0, 498.0)]));
     }
 
     #[test]
