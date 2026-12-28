@@ -79,6 +79,10 @@ pub(crate) fn mark_graces(views: &[CleanStaff], heads: &mut [NoteHead], accident
             let before = own.iter().take_while(|&&k| k != group[0]).last().map(|&k| &heads[k]);
             let within =
                 before.is_some_and(|b| b.beam && !small(b) && b.stem == first.stem && b.measure == first.measure);
+            // If only a stroke tells that it is one, that can also be the end of this beam.
+            if within && count == 1 && first.size >= 0.9 && !first.small {
+                continue;
+            }
             let sign = |m: &NoteHead| {
                 accidentals
                     .iter()
@@ -193,4 +197,44 @@ fn has_slash(view: &CleanStaff, h: &NoteHead) -> bool {
             begins && dark(share(0.12, 0.4, 0.0)) && dark(share(0.4, 0.62, 0.0))
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drawing::{Drawing, SPACING};
+    use crate::durations::detect_durations;
+    use crate::heads::{Known, detect_heads};
+
+    #[test]
+    fn end_of_a_beam_in_a_small_photo_is_no_grace_note() {
+        let mut page = Drawing::staff();
+        let place = |k: usize| 400.0 + 34.0 * k as f32;
+        let end = |k: usize| page.y(4) - (1.9 + 0.3 * k as f32) * SPACING;
+        let ends = [end(0), end(1), end(2)];
+        let mut tips = Vec::new();
+        for (k, step) in [(0, -3), (1, 1), (2, 4)] {
+            page.head(place(k), step, 1.0);
+            tips.push((page.stem(place(k), step, 1.0, ends[k]), ends[k] + 5.0));
+        }
+        page.line(tips[0], tips[2], 10.0);
+        page.head(515.0, 2, 1.0);
+        page.stem(515.0, 2, 1.0, page.y(9));
+        let views = page.small_views();
+        let mut known = Known::default();
+        let mut heads = detect_heads(&views, &known);
+        detect_durations(&views, &mut known, &mut heads);
+        // A stroke through the short stem at the end of the beam
+        let x = tips[2].0;
+        page.line((x - 8.0, page.y(4) - 25.0), (x + 14.0, page.y(4) - 45.0), 2.0);
+        let views = page.small_views();
+        let mut graces = |beam: bool| {
+            heads[1].beam = beam;
+            heads.iter_mut().for_each(|h| h.grace = None);
+            mark_graces(&views, &mut heads, &[], false);
+            heads.iter().map(|h| h.grace.is_some()).collect::<Vec<_>>()
+        };
+        assert_eq!(graces(true), [false; 4]);
+        assert_eq!(graces(false), [false, false, true, false]);
+    }
 }
