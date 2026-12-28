@@ -236,6 +236,8 @@ struct Wedge {
     /// Numbers of the event before which it starts and of the one after which it stops.
     start: Option<usize>,
     stop: Option<usize>,
+    /// Does it stop before that event, because the next one starts there?
+    early: bool,
 }
 
 /// The first and last note of the slur that a hairpin goes along: it is printed a little shorter, but it means all of them.
@@ -288,6 +290,22 @@ impl Wedge {
             .rposition(|&x| x <= to + AFTER * self.spacing)
             .unwrap_or(0);
         self.stop = self.stops.then_some(self.start.map_or(end, |s| end.max(s)));
+    }
+}
+
+/// Hairpins with the same number do not overlap: each one stops before the next one starts.
+fn separate(wedges: &mut [Wedge]) {
+    for k in 0..wedges.len() {
+        let w = &wedges[k];
+        let next = wedges
+            .iter()
+            .filter(|o| o.is_hairpin == w.is_hairpin && o.from > w.from);
+        let start = next.filter_map(|o| o.start).min();
+        // It needs at least one note of its own.
+        let start = start.filter(|&s| w.stop.is_some_and(|stop| s <= stop) && w.start.is_none_or(|own| own < s));
+        if let Some(start) = start {
+            (wedges[k].stop, wedges[k].early) = (Some(start), true);
+        }
     }
 }
 
@@ -762,6 +780,7 @@ impl<'a> Writer<'a> {
                 let places = order.iter().map(|&e| events[e].x).collect::<Vec<_>>();
                 let mut wedges = std::mem::take(&mut wedges);
                 wedges.iter_mut().for_each(|w| w.settle(&places));
+                separate(&mut wedges);
                 let onsets: Vec<u32> = voice.iter().skip(1).map(|v| v.0).collect();
                 for (i, (onset, e, duration)) in voice.into_iter().enumerate() {
                     self.shift(&mut cursor, onset);
@@ -772,6 +791,7 @@ impl<'a> Writer<'a> {
                     while let Some(c) = clefs.next_if(|c| c.x < events[e].x) {
                         self.clef(k, &c);
                     }
+                    self.directions(k, wedges.iter().filter(|w| w.stop == Some(i) && w.early), false);
                     self.directions(k, wedges.iter().filter(|w| w.start == Some(i)), true);
                     for (.., mark, above) in marks.iter().filter(|m| m.0 == Some(e)) {
                         let place = if *above { "above" } else { "below" };
@@ -804,7 +824,7 @@ impl<'a> Writer<'a> {
                     };
                     self.event(&events[e], &context, beamed);
                     cursor += duration;
-                    self.directions(k, wedges.iter().filter(|w| w.stop == Some(i)), false);
+                    self.directions(k, wedges.iter().filter(|w| w.stop == Some(i) && !w.early), false);
                 }
                 clefs.by_ref().for_each(|c| self.clef(k, &c));
             }
@@ -894,6 +914,7 @@ impl<'a> Writer<'a> {
                 stops: stops && at(to).min(last) == measure,
                 start: None,
                 stop: None,
+                early: false,
             });
         all.filter(|w| w.starts || w.stops).collect()
     }
@@ -1616,12 +1637,43 @@ mod tests {
                 stops: true,
                 start: None,
                 stop: None,
+                early: false,
             };
             wedge.settle(&[100.0, 200.0, 300.0]);
             wedge.start
         };
         assert_eq!((start(125.0, true), start(125.0, false)), (Some(0), Some(1)));
         assert_eq!((start(150.0, true), start(195.0, true)), (Some(1), Some(1)));
+    }
+
+    #[test]
+    fn hairpins_stop_before_the_next_one_starts() {
+        // Where the first one stops, and whether that is before the note
+        let stop = |to: f32, next: f32, is_hairpin: bool| {
+            let wedge = |from: f32, to: f32, is_hairpin: bool| Wedge {
+                from,
+                to,
+                tags: Default::default(),
+                spacing: 10.0,
+                above: false,
+                is_hairpin,
+                starts: true,
+                stops: true,
+                start: None,
+                stop: None,
+                early: false,
+            };
+            let mut all = [wedge(98.0, to, true), wedge(next, 400.0, is_hairpin)];
+            all.iter_mut().for_each(|w| w.settle(&[100.0, 200.0, 300.0, 400.0]));
+            separate(&mut all);
+            (all[0].stop, all[0].early)
+        };
+        assert_eq!(stop(205.0, 202.0, true), (Some(1), true));
+        assert_eq!(stop(205.0, 298.0, true), (Some(1), false));
+        // An octave line has its own number.
+        assert_eq!(stop(205.0, 202.0, false), (Some(1), false));
+        // Both at the first note
+        assert_eq!(stop(110.0, 105.0, true), (Some(0), false));
     }
 
     #[test]
