@@ -61,9 +61,12 @@ pub(crate) fn detect_pedal_lines(
     systems: &[System],
 ) -> Vec<PedalLine> {
     const MIN_LENGTH: f32 = 4.0;
-    /// Without a tip, it could be any other bracket, and without a hook the ledger lines of two notes with a stem between them.
+    /// Without a tip, it could be any other bracket, and without a hook the ledger lines of two notes with a stem between them,
+    /// unless it goes on from the system before.
     const MIN_PLAIN: f32 = 12.0;
     let mut out: Vec<PedalLine> = Vec::new();
+    // Staves with a short line without a hook
+    let mut short: Vec<usize> = Vec::new();
     for &(m, staff) in margins {
         // The first margin of a page is above the staff.
         let below = m.staff != staff || m.top > views[staff].step_y(0);
@@ -73,8 +76,8 @@ pub(crate) fn detect_pedal_lines(
         let s = m.spacing;
         for line in traces(m) {
             let ((x0, y0), (x1, y1)) = (line.from, line.to);
-            let plain = line.tips.is_empty() || !line.opens && !line.closes;
-            let long = x1 - x0 >= if plain { MIN_PLAIN } else { MIN_LENGTH } * s;
+            let length = (x1 - x0) / s;
+            let long = length >= if line.tips.is_empty() { MIN_PLAIN } else { MIN_LENGTH };
             if !long || line.tips.is_empty() && !line.opens {
                 continue;
             }
@@ -91,6 +94,9 @@ pub(crate) fn detect_pedal_lines(
             if out.iter().any(twin) {
                 continue;
             }
+            if !line.opens && !line.closes && length < MIN_PLAIN {
+                short.push(staff);
+            }
             out.push(PedalLine {
                 staff,
                 from: new[0],
@@ -102,6 +108,11 @@ pub(crate) fn detect_pedal_lines(
         }
     }
     out.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.from.0.total_cmp(&b.from.0)));
+    let system = |staff: usize| systems.iter().position(|s| s.staves.contains(&staff));
+    let last = |o: &&PedalLine, staff: usize| system(o.staff).map(|k| k + 1) == system(staff);
+    let goes_on = |staff: usize| out.iter().rev().find(|o| last(o, staff)).is_some_and(|o| !o.closes);
+    short.retain(|&staff| !goes_on(staff));
+    out.retain(|l| l.opens || l.closes || !short.contains(&l.staff));
     out
 }
 

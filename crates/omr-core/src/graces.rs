@@ -151,7 +151,8 @@ pub(crate) fn slashed_graces(views: &[CleanStaff], heads: &[NoteHead], known: &K
             let (mut end, mut gap) = (y as usize, 0.0);
             for y in (0..y as usize).rev() {
                 if ink(y) {
-                    (end, gap) = (y, 0.0);
+                    end = if cover.known(y) { y } else { end };
+                    gap = 0.0;
                 } else {
                     gap += 1.0;
                     if gap > MAX_GAP * s {
