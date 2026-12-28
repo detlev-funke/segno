@@ -1891,6 +1891,99 @@ fn narrow_capitals(rows: &[Row], font: &Font, good: f32) -> Option<Font> {
     (new > old).then_some(narrow)
 }
 
+/// Letters in words of the page that were read with certainty. One print of a letter looks more like the others than like their
+/// mean, which misread words have changed as well.
+struct Seen {
+    /// The line of each one and its place there
+    letters: Vec<(usize, Hit)>,
+    lines: Vec<Line>,
+}
+
+impl Seen {
+    /// The result that differs from the best one in one letter if that looks much more like those of the page. `is_same`: lines
+    /// that are no evidence, because they have the same print.
+    fn better(
+        &self,
+        line: &Line,
+        font: &Font,
+        known: &Known,
+        results: &[(f32, f32, &str, Vec<Hit>)],
+        is_same: impl Fn(usize) -> bool,
+    ) -> Option<usize> {
+        const LIKE: f32 = 0.87;
+        const MARGIN: f32 = 0.09;
+        /// A narrow letter can look like part of a wide one.
+        const NARROW: f32 = 0.8;
+        /// A single letter has too little that surrounds it.
+        const SHORT: usize = 2;
+        let (first, others) = results.split_first().filter(|r| core(r.0.2).chars().count() > SHORT)?;
+        let width = |h: &Hit| font.letters[h.letter].width;
+        let is_letter = |h: &Hit| font.letters[h.letter].char.is_alphabetic();
+        let better = |(_, _, text, hits): &(f32, f32, &str, Vec<Hit>)| {
+            if hits.len() != first.3.len() || known.contains(first.2) && !known.contains(text) {
+                return None;
+            }
+            let mut pairs = first.3.iter().zip(hits).filter(|(a, b)| a.letter != b.letter);
+            let (a, b) = pairs
+                .next()
+                .filter(|p| pairs.next().is_none() && is_letter(p.0) && is_letter(p.1))?;
+            let widths = (width(a).min(width(b)), width(a).max(width(b)));
+            if (widths.0 as f32) < NARROW * widths.1 as f32 {
+                return None;
+            }
+            let (own, other) = (
+                self.likeness(line, font, a, &is_same)?,
+                self.likeness(line, font, b, &is_same)?,
+            );
+            (other > LIKE && other > own + MARGIN).then_some(other)
+        };
+        let found = others.iter().enumerate().filter_map(|(k, r)| Some((k + 1, better(r)?)));
+        found.max_by(|a, b| a.1.total_cmp(&b.1)).map(|r| r.0)
+    }
+
+    /// How much a letter looks like the most similar ones of the page, if there are enough
+    fn likeness(&self, line: &Line, font: &Font, hit: &Hit, is_same: impl Fn(usize) -> bool) -> Option<f32> {
+        const COUNT: usize = 3;
+        let char = |h: &Hit| font.letters[h.letter].char;
+        let same = self
+            .letters
+            .iter()
+            .filter(|(k, h)| char(h) == char(hit) && !is_same(*k));
+        let one = |(k, h): &(usize, Hit)| {
+            let width = font.letters[h.letter].width.min(font.letters[hit.letter].width);
+            letter_likeness((line, hit.x), (&self.lines[*k], h.x), HALO..width - HALO)
+        };
+        let mut all: Vec<f32> = same.map(one).collect();
+        all.sort_by(|a, b| b.total_cmp(a));
+        (all.len() >= COUNT).then(|| all[..COUNT].iter().sum::<f32>() / COUNT as f32)
+    }
+}
+
+/// How similar the ink of two lines is, 0..1, each from its column on. `columns`: those that belong to the letter
+fn letter_likeness((a, x): (&Line, usize), (b, v): (&Line, usize), columns: std::ops::Range<usize>) -> f32 {
+    /// From the lowest to the highest row of a letter
+    const ROWS: std::ops::Range<i32> = -(X_HEIGHT as i32)..(1.8 * X_HEIGHT) as i32;
+    let ink = |l: &Line, x: i32, above: i32| {
+        let (x, y) = (usize::try_from(x), usize::try_from(l.baseline + l.dy - above));
+        let inside = x.ok().zip(y.ok()).filter(|p| p.0 < l.width && p.1 < l.height);
+        inside.map_or(0.0, |(x, y)| l.ink[y * l.width + x])
+    };
+    let at = |(dx, dy): (i32, i32)| {
+        let (mut both, mut own, mut other) = (0.0, 0.0, 0.0);
+        for y in ROWS {
+            for c in columns.clone() {
+                let (p, q) = (ink(a, (x + c) as i32, y), ink(b, (v + c) as i32 + dx, y + dy));
+                both += p * q;
+                own += p * p;
+                other += q * q;
+            }
+        }
+        both / f32::sqrt(own * other).max(0.01)
+    };
+    let shifts = (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (dx, dy)));
+    shifts.map(at).fold(0.0, f32::max)
+}
+
 /// Chooses the text of each chunk, together with the chunks that look the same. `system`: the one of each staff.
 fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[Vec<Voter>], last_round: bool) {
     /// No equal print has a veto.
@@ -1902,6 +1995,8 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
     const ECHO: f32 = 2.0;
     /// Difference of the ink that two texts explain if one of them is clearly better
     const CLEAR: f32 = 1.0;
+    /// Words that are more likely show the letters of the page.
+    const SURE: f32 = 0.9;
     /// Smaller than any real difference
     const TIE: f32 = 0.5;
     let mut index: HashMap<char, usize> = HashMap::new();
@@ -1945,6 +2040,16 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
             .iter()
             .filter(move |r| total(r) > most - AGAIN)
             .map(|r| core(&r.text))
+    };
+    // The letters of the words that are certain
+    let sure = |i: &usize| last_round && !known.is_prose() && chunks[*i].sure > SURE;
+    let sure = (0..chunks.len())
+        .filter(sure)
+        .filter_map(|i| Some((i, own[i].first()?)));
+    let sure = sure.filter(|(_, r)| known.contains(&r.text));
+    let seen = Seen {
+        letters: sure.flat_map(|(i, r)| r.hits.iter().map(move |h| (i, *h))).collect(),
+        lines: chunks.iter().map(|c| c.line.clone()).collect(),
     };
     let mut chosen: Vec<(Vec<Hit>, f32, Evidence)> = Vec::new();
     for i in 0..chunks.len() {
@@ -2038,6 +2143,14 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
         {
             results.swap(0, i);
         }
+        if last_round
+            && let Some(k) = seen.better(&chunks[i].line, font, known, &results, |j| {
+                equal.iter().any(|v| v.chunk == j)
+            })
+        {
+            results[k].0 = results[0].0 + TIE;
+            results.swap(0, k);
+        }
         // The mark behind it is so small that measuring is better than comparing.
         if last_round && let Some((total, own_gain, text, hits)) = results.first() {
             let end = text.chars().last().filter(|c| MARKS.contains(*c));
@@ -2114,43 +2227,73 @@ mod tests {
         assert!(!dotted(&line(0..6)));
     }
 
+    /// Letters printed side by side, and what was read there
+    fn drawn(font: &Font, print: &str, read: &str) -> (Line, Vec<Hit>) {
+        let (width, height, baseline) = (120, 80, 60);
+        let place = |c: char| font.letters.iter().position(|l| l.char == c).unwrap();
+        let mut ink = vec![0.0; width * height];
+        let mut hits = Vec::new();
+        let mut x = 5;
+        for (c, own) in print.chars().zip(read.chars()) {
+            let l = &font.letters[place(c)];
+            for (i, &v) in l.ink.iter().enumerate() {
+                ink[((baseline - l.top) as usize + i / l.width) * width + x + i % l.width] += v;
+            }
+            let letter = place(own);
+            hits.push(Hit { letter, x, gain: 0.0 });
+            x += l.width;
+        }
+        let line = Line {
+            width,
+            height,
+            baseline,
+            dy: 0,
+            faint: ink.clone(),
+            ink,
+        };
+        (line, hits)
+    }
+
     #[test]
     fn stem_above_an_n_makes_it_an_h() {
         const SANS: usize = 4;
-        let letters = printed(&crate::letters::fonts()[SANS], 0.35, 1.0);
-        let font = Font::without_prices(letters);
-        let place = |c: char| font.letters.iter().position(|l| l.char == c).unwrap();
-        let read = |print: [char; 2], read: [char; 2], dy: i32| {
-            let (width, height, baseline) = (120, 80, 60);
-            let mut ink = vec![0.0; width * height];
-            let mut hits = Vec::new();
-            let mut x = 5;
-            for (c, own) in print.into_iter().zip(read) {
-                let l = &font.letters[place(c)];
-                for (i, &v) in l.ink.iter().enumerate() {
-                    ink[((baseline - l.top) as usize + i / l.width) * width + x + i % l.width] += v;
-                }
-                let letter = place(own);
-                hits.push(Hit { letter, x, gain: 0.0 });
-                x += l.width;
-            }
-            let line = Line {
-                width,
-                height,
-                baseline,
-                dy,
-                faint: ink.clone(),
-                ink,
-            };
-            by_height(&line, &font, &hits)
+        let font = Font::without_prices(printed(&crate::letters::fonts()[SANS], 0.35, 1.0));
+        let read = |print: &str, read: &str, dy: i32| {
+            let (line, hits) = drawn(&font, print, read);
+            by_height(&Line { dy, ..line }, &font, &hits)
         };
         // Its height is not always found exactly.
         for dy in [0, -1] {
-            assert_eq!(read(['U', 'h'], ['U', 'n'], dy).as_deref(), Some("Uh"), "{dy}");
-            assert_eq!(read(['U', 'n'], ['U', 'n'], dy), None, "{dy}");
+            assert_eq!(read("Uh", "Un", dy).as_deref(), Some("Uh"), "{dy}");
+            assert_eq!(read("Un", "Un", dy), None, "{dy}");
             // The arm of an f reaches over the next letter.
-            assert_eq!(read(['f', 'h'], ['f', 'n'], dy), None, "{dy}");
+            assert_eq!(read("fh", "fn", dy), None, "{dy}");
         }
+    }
+
+    #[test]
+    fn letters_look_like_those_of_certain_words() {
+        let font = Font::without_prices(printed(&crate::letters::fonts()[0], 0.35, 1.0));
+        let words: Vec<(Line, Vec<Hit>)> = ["ten", "not", "toe"].iter().map(|t| drawn(&font, t, t)).collect();
+        let seen = |count: usize| Seen {
+            letters: (0..count)
+                .flat_map(|k| words[k % 3].1.iter().map(move |h| (k % 3, *h)))
+                .collect(),
+            lines: words.iter().map(|w| w.0.clone()).collect(),
+        };
+        let read = |print: &str, texts: [&'static str; 2], count: usize| {
+            let line = drawn(&font, print, print).0;
+            let results = texts.map(|t| (0.0, 0.0, t, drawn(&font, print, t).1));
+            let better = seen(count).better(&line, &font, &Known::new(), &results, |_| false);
+            texts[better.unwrap_or(0)]
+        };
+        assert_eq!(read("wine,", ["wino,", "wine,"], 9), "wine,");
+        assert_eq!(read("wino,", ["wino,", "wine,"], 9), "wino,");
+        // Each letter has to occur often enough.
+        assert_eq!(read("wine,", ["wino,", "wine,"], 3), "wino,");
+        // A known word does not become an unknown one, and short ones have too few letters.
+        assert_eq!(read("ene", ["one", "ene"], 9), "one");
+        assert_eq!(read("te", ["to", "te"], 9), "to");
     }
 
     #[test]
