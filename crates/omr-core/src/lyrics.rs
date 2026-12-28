@@ -613,6 +613,89 @@ impl Strip {
         TOP.contains(&top) && start.is_some_and(|c| ((p.x1 - c) as f32) < WIDTH * x && (c - p.x0) as f32 > 0.2 * x)
     }
 
+    /// Hyphens between syllables that stand close together can touch the letters beside them: makes them pieces of their own.
+    fn cut_hyphens(&mut self, baselines: &[f32], x: f32) {
+        /// Largest height, and between which lengths and heights above the baseline, in x-heights. The bar of an `H` is
+        /// higher.
+        const THIN: f32 = 0.35;
+        const LENGTH: Range<f32> = 0.3..0.9;
+        const MIDDLE: Range<f32> = 0.25..0.65;
+        /// Smallest width of the letter beside it
+        const LETTER: f32 = 0.3;
+        for i in 0..self.pieces.len() {
+            let p = self.pieces[i];
+            let near = |b: &&f32| (-0.2..0.8).contains(&((p.y1 as f32 - **b) / x)) && **b - p.y0 as f32 > 0.8 * x;
+            let Some(&baseline) = baselines.iter().find(near) else {
+                continue;
+            };
+            let flat = |c: usize| {
+                let own = |y: &usize| self.owner[y * self.width + c] == p.id && self.ink[y * self.width + c] >= INK;
+                let (Some(first), Some(last)) = ((p.y0..p.y1).find(own), (p.y0..p.y1).rev().find(own)) else {
+                    return false;
+                };
+                let middle = baseline - (first + last + 1) as f32 / 2.0;
+                (last + 1 - first) as f32 <= THIN * x && MIDDLE.contains(&(middle / x))
+            };
+            // Parts of the piece from left to right, and which of them are hyphens
+            let mut ends = vec![p.x0];
+            let mut hyphens: Vec<usize> = Vec::new();
+            let mut c = p.x0;
+            while c < p.x1 {
+                let end = (c..p.x1).find(|&c| !flat(c)).unwrap_or(p.x1);
+                let letters = |a: usize, b: usize| a == b || (b - a) as f32 > LETTER * x;
+                let whole = (c, end) == (p.x0, p.x1);
+                if !whole
+                    && LENGTH.contains(&((end - c) as f32 / x))
+                    && letters(ends[ends.len() - 1], c)
+                    && letters(end, p.x1)
+                {
+                    if ends[ends.len() - 1] < c {
+                        ends.push(c);
+                    }
+                    hyphens.push(ends.len() - 1);
+                    ends.push(end);
+                }
+                c = end.max(c + 1);
+            }
+            if hyphens.is_empty() {
+                continue;
+            }
+            if ends[ends.len() - 1] < p.x1 {
+                ends.push(p.x1);
+            }
+            for (k, part) in ends.windows(2).enumerate() {
+                let id = if k == 0 { p.id } else { self.pieces.len() as u32 + 1 };
+                let mut area = Vec::new();
+                for y in 0..self.height {
+                    // The soft edges are beside the piece.
+                    let from = if k == 0 { part[0].saturating_sub(1) } else { part[0] };
+                    let to = if part[1] == p.x1 {
+                        (p.x1 + 1).min(self.width)
+                    } else {
+                        part[1]
+                    };
+                    for i in y * self.width + from..y * self.width + to {
+                        if self.owner[i] == p.id {
+                            self.owner[i] = id;
+                            if self.ink[i] >= INK {
+                                area.push(i);
+                            }
+                        }
+                    }
+                }
+                let new = Piece {
+                    id,
+                    ..self.piece(&area)
+                };
+                if k == 0 {
+                    self.pieces[i] = new;
+                } else {
+                    self.pieces.push(new);
+                }
+            }
+        }
+    }
+
     /// Where a hyphen begins that touches the letter before it, at the end of this piece, or a line that shows how long the
     /// syllable is held. Tells also whether it is a hyphen.
     fn attached_hyphen(&self, p: &Piece, baseline: f32, x: f32) -> Option<(usize, bool)> {
@@ -1562,6 +1645,7 @@ pub(crate) fn read_text(
     for (i, strip) in strips.iter_mut().enumerate() {
         let own: Vec<f32> = lines.iter().filter(|l| l.0 == i).map(|l| l.1).collect();
         strip.uncover(&own, x);
+        strip.cut_hyphens(&own, x);
     }
     let whole = lines.iter().filter(|l| l.2.is_none());
     let gap = word_gap(whole.map(|&(i, b, _)| on_line(&strips[i], b, x, None)), x);
@@ -4719,6 +4803,23 @@ mod tests {
         assert!(!follows_notes(&words(60.0, false), &notes, 20.0));
         assert!(!follows_notes(&words(40.0, true), &notes, 20.0));
         assert!(!follows_notes(&words(60.0, true)[..3], &notes, 20.0));
+    }
+
+    #[test]
+    fn hyphens_can_touch_the_letters_beside_them() {
+        // The baseline is at 50, and small letters are 20 high.
+        let parts = |hyphen: (Range<usize>, Range<usize>)| {
+            let mut strip = drawn(&[(10..30, 30..50), hyphen, (40..60, 30..50)]);
+            strip.cut_hyphens(&[50.0], 20.0);
+            let found = chunks(&strip, (50.0, None), 20.0, 0.34, &[], 20.0);
+            found.iter().map(|c| (c.x0, c.x1, c.hyphen)).collect::<Vec<_>>()
+        };
+        assert_eq!(parts((30..40, 38..43)), [(10.0, 30.0, true), (40.0, 60.0, false)]);
+        // Only on one side
+        assert_eq!(parts((33..40, 38..42)), [(10.0, 30.0, true), (40.0, 60.0, false)]);
+        // The bar of an "H", and letters that touch at their feet
+        assert_eq!(parts((30..40, 32..37)), [(10.0, 60.0, false)]);
+        assert_eq!(parts((30..40, 47..50)), [(10.0, 60.0, false)]);
     }
 
     #[test]
