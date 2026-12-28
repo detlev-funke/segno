@@ -1432,6 +1432,9 @@ impl<'a> StaffFinder<'a> {
             if let Some(step) = self.step_across_line(&found[k], &found) {
                 (found[k].step, found[k].size) = (step, found[k].size.max(1.0));
             }
+            if let Some(step) = self.step_on_last_line(&found[k], &found) {
+                found[k].step = step;
+            }
         }
         // Map back to the page only at the end; up to here the coordinates belong to the staff image.
         for h in &mut found {
@@ -6626,6 +6629,43 @@ impl<'a> StaffFinder<'a> {
             .all(|&side| end(last, side) >= MIN_LINE && end(h.step, side) <= MAX_BLUR)
     }
 
+    /// The outermost head of a chord can match better right before the last ledger line. If its ink goes on beyond the line, it
+    /// is the head on it.
+    fn step_on_last_line(&self, h: &NoteHead, all: &[NoteHead]) -> Option<i32> {
+        const MIN_LINE: f32 = 0.6;
+        /// The ink beyond the middle of the line, in staff spacings
+        const PART: std::ops::Range<f32> = 0.32..0.7;
+        let (s, cover, out) = (self.s, &self.staff.cover, h.step.signum());
+        if self.known.old || h.step % 2 == 0 || h.step.abs() < 5 || h.stem.is_none() || h.size < 1.0 || h.cross {
+            return None;
+        }
+        let beyond =
+            |o: &NoteHead| (o.view.0 - h.view.0).abs() < 1.6 * s && (1..=4).contains(&((o.step - h.step) * out));
+        if all.iter().any(beyond) {
+            return None;
+        }
+        let ink = |from: f32, to: f32, y: i32| {
+            let columns = (h.view.0 + from * s) as i32..(h.view.0 + to * s) as i32;
+            let inside = columns.filter(|&x| (0..cover.width() as i32).contains(&x));
+            let all: Vec<f32> = inside.map(|x| cover.at(x as usize, y as usize)).collect();
+            all.iter().sum::<f32>() / all.len().max(1) as f32
+        };
+        let middle = self.staff.step_y(h.step + out) as i32;
+        let near = (0.16 * s) as i32;
+        if middle - s as i32 <= 0 || middle + s as i32 >= cover.height() as i32 {
+            return None;
+        }
+        let line = |&y: &i32| ink(-0.9, -0.7, y).min(ink(0.7, 0.9, y));
+        let y = (middle - near..=middle + near).max_by(|a, b| line(a).total_cmp(&line(b)))?;
+        if line(&y) < MIN_LINE {
+            return None;
+        }
+        let part = (0..s as i32)
+            .take_while(|d| ink(-0.25, 0.25, y - out * d) >= 0.5)
+            .count();
+        PART.contains(&(part as f32 / s)).then_some(h.step + out)
+    }
+
     /// Half notes on a line lose a part of their rim, and what is left fits the space beside the line, too. But no head in a
     /// space goes on beyond the line.
     fn step_across_line(&self, h: &NoteHead, all: &[NoteHead]) -> Option<i32> {
@@ -9652,5 +9692,29 @@ mod tests {
         }
         let steps: Vec<(i32, StemDirection)> = notes(&page, 150.0..250.0).iter().map(|n| (n.0, n.2)).collect();
         assert_eq!(steps, [(-4, StemDirection::Down)]);
+    }
+
+    /// Step of a black head whose upper and lower part lie this far from the last ledger line towards the staff
+    fn at_last_line(line: i32, parts: [f32; 2]) -> Vec<i32> {
+        let mut page = Drawing::staff();
+        let side = line.signum();
+        for k in (6..=line.abs()).filter(|k| k % 2 == 0) {
+            let y = page.y(k * side);
+            page.line((172.0, y), (228.0, y), 0.12 * SPACING);
+        }
+        for part in parts {
+            page.blot(200.0, page.y(line) + side as f32 * part * SPACING);
+        }
+        page.stem(200.0, line, 1.0, page.y(line - 8 * side));
+        notes(&page, 150.0..250.0).iter().map(|n| n.0).collect()
+    }
+
+    #[test]
+    fn tall_head_across_the_last_ledger_line() {
+        assert_eq!(at_last_line(6, [0.0, 0.4]), [6]);
+        assert_eq!(at_last_line(-10, [0.0, 0.4]), [-10]);
+        // It ends at the line.
+        assert_eq!(at_last_line(6, [0.5, 0.5]), [5]);
+        assert_eq!(at_last_line(-10, [0.5, 0.5]), [-9]);
     }
 }
