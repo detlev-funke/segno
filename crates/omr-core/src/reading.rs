@@ -1510,10 +1510,13 @@ fn split(
         end = end.max(p.x1);
     }
     let widest = gaps.iter().map(|g| g.1 - g.0).fold(0.0, f32::max);
+    // With a hyphen behind it, any vowel can be a syllable, as in "ü-ber", but not the end of "Gei-".
+    let vowel = c.hyphen && matches!(letters[..], [.., before, _] if !is_vowel(before));
     let word = |text: &[char]| {
         let text: String = text.iter().collect();
         let text = text.trim_end_matches(|c| c == '’' || MARKS.contains(c));
-        known.contains(text) && (text.chars().filter(|c| c.is_alphabetic()).count() > 1 || "aAIoO".contains(text))
+        let single = "aAIoO".contains(text) || vowel && text.chars().all(is_vowel);
+        known.contains(text) && (text.chars().filter(|c| c.is_alphabetic()).count() > 1 || single)
     };
     let note = |x0: f32, x1: f32| nearest(events, x0, x1, s);
     // One gap is much wider than those between the letters.
@@ -1545,7 +1548,8 @@ fn split(
         let last = (k + 1..=letters.len()).rfind(|&n| word(&letters[k..n]) && rest[n])?;
         let end = c.hits.get(last).map_or(c.x1, &place);
         let (a, b) = (at(c.x0, x)?, at(x, end)?);
-        (word(&letters[..k]) && a != b && k > 1 && last > k + 1).then_some((k, (x, x)))
+        let long = last > k + 1 || c.hyphen && last == letters.len();
+        (word(&letters[..k]) && a != b && k > 1 && long).then_some((k, (x, x)))
     };
     // Two letters "m" that touch each other look like three of "n" or "u".
     let doubled = |&k: &usize| {

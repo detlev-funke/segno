@@ -4895,6 +4895,43 @@ mod tests {
     }
 
     #[test]
+    fn a_vowel_with_a_hyphen_is_a_syllable() {
+        use crate::letters::{HALO, Hit};
+        let mut found = strip(&[(20, 0); 5]);
+        // A gap in front of the last letter
+        let place = |k: usize| 20 * k + k / 4 * 10..20 * k + k / 4 * 10 + 20;
+        for (k, p) in found.pieces.iter_mut().enumerate() {
+            (p.id, p.x0, p.x1) = (k as u32 + 1, place(k).start, place(k).end);
+        }
+        let divided = |text: &str, hyphen: bool| {
+            let mut line = no_line();
+            line.width = 110 + 8;
+            let hits = (0..5).map(|k| Hit {
+                letter: 0,
+                x: place(k).start + 4 - HALO,
+                gain: 1.0,
+            });
+            let mut rows = [Row {
+                strip: 0,
+                baseline: 50.0,
+                own: None,
+                chunks: vec![Chunk {
+                    pieces: (1..=5).collect(),
+                    line,
+                    hits: hits.collect(),
+                    hyphen,
+                    ..chunk(text, 0.0, 110.0)
+                }],
+            }];
+            let sung = [vec![note(40.0), note(108.0)]];
+            split_words(std::slice::from_ref(&found), &mut rows, (&sung, 20.0), Again::Never);
+            rows[0].chunks.iter().map(|c| c.text.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(divided("weitü", true), ["weit", "ü"]);
+        assert_eq!((divided("weitü", false).len(), divided("bluei", true).len()), (1, 1));
+    }
+
+    #[test]
     fn periods_can_stand_apart_from_their_word() {
         // The baseline is at 50, and small letters are 20 high.
         let end = |mark: (Range<usize>, Range<usize>)| {
