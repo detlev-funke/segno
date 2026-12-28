@@ -41,6 +41,9 @@ const MIN_SWING: f32 = 0.05;
 const MIN_SWELLING: f32 = 0.06;
 /// Smallest height of such a line, in staff spacings. A blurred sharp is thicker at its two bars as well.
 const MIN_SWELLING_HEIGHT: f32 = 4.0;
+/// In a small photo, it swings less, but then it swings and swells evenly.
+const SMALL_SWING: f32 = 0.04;
+const BOTH_REGULAR: f32 = 0.7;
 /// Width of the white strip around it, and how much ink can be there.
 const BESIDE: f32 = 0.25;
 const MAX_BESIDE: f32 = 0.1;
@@ -297,6 +300,8 @@ fn wave(trace: &Trace, s: f32) -> Option<Wave> {
     let (swelling, beads) = swings(|r| r.2 - r.1);
     let is_wave = swing >= MIN_SWING && regular >= MIN_REGULAR;
     let is_string = bottom - top >= MIN_SWELLING_HEIGHT * s && swelling >= MIN_SWELLING && beads >= MIN_REGULAR;
+    let is_blurred = swing >= SMALL_SWING && swelling >= MIN_SWELLING && regular.min(beads) >= BOTH_REGULAR;
+    let is_wave = is_wave || is_blurred;
     let regular = if is_wave { regular } else { beads };
     (is_wave || is_string).then_some(Wave {
         x: (left + right) / 2.0,
@@ -455,5 +460,21 @@ mod tests {
         assert!(found[1].doubtful && !found[0].doubtful);
         assert!((view.geometry.to_page(found[1].x, found[1].top).0 - 1000.0).abs() < 0.3 * SPACING);
         assert!((view.geometry.to_page(found[0].x, found[0].top).0 - 400.0).abs() < 0.3 * SPACING);
+    }
+
+    #[test]
+    fn small_blurred_line_swings_and_swells() {
+        let line = |swing: f32, swell: f32| {
+            let row = |y: i32| {
+                let phase = TAU * y as f32 / 17.0;
+                let (x, half) = (100.0 + swing * phase.sin(), 4.0 + swell * phase.sin());
+                (y as f32, x - half, x + half)
+            };
+            let rows = (0..60).map(row).collect();
+            wave(&Trace { rows }, 20.0).is_some()
+        };
+        assert!(line(1.3, 1.5), "both");
+        assert!(!line(1.3, 0.0) && !line(0.0, 1.5), "only one of them");
+        assert!(line(1.6, 0.0), "clear waves");
     }
 }
