@@ -1823,9 +1823,10 @@ impl<'a> StaffFinder<'a> {
                 let hits: Vec<Option<Hit>> = self.steps.clone().map(|step| fits(step, x, up)).collect();
                 let hits = independent(&hits);
                 // The stroke begins at one of the heads, or at one of the other voice.
-                let begins = |y: f32| (y - end).abs() <= 0.85 * s;
-                let at_end =
-                    hits.iter().any(|h| begins(h.y)) || main.iter().any(|m| (m.0 - x).abs() < 0.9 * s && begins(m.1));
+                let begins = |y: f32, reach: f32| (y - end).abs() <= reach * s;
+                // The end of a slur above that one prolongs the stroke.
+                let at_main = |m: &(f32, f32)| (m.0 - x).abs() < 0.9 * s && begins(m.1, 1.2);
+                let at_end = hits.iter().any(|h| begins(h.y, 0.85)) || main.iter().any(at_main);
                 let best = hits.iter().map(|h| h.score).fold(0.0, f32::max);
                 let chord = chords.iter_mut().find(|c| c.0 == *stem);
                 let known = |h: &&NoteHead| h.size < 1.0 && h.stem == Some(direction);
@@ -9015,6 +9016,23 @@ mod tests {
             let (up, down) = (StemDirection::Up, StemDirection::Down);
             assert_eq!(notes(&page, 650.0..750.0), [(2, 4, up), (step, 4, down)]);
         }
+    }
+
+    #[test]
+    fn stroke_of_a_small_chord_that_goes_on_above_the_other_head() {
+        let mut page = two_voices();
+        page.head(700.0, 2, 1.0);
+        page.stem(700.0, 2, 1.0, page.y(9));
+        page.head(700.0, 0, CUE_SIZE);
+        // The lower one has lost its edges.
+        page.head(700.0, -2, 0.57);
+        let x = page.stem(700.0, 0, CUE_SIZE, page.y(-9));
+        // The end of a slur
+        page.line((x, page.y(2) - 1.05 * SPACING), (x, page.y(0)), 3.0);
+        let (up, down) = (StemDirection::Up, StemDirection::Down);
+        let mut found = notes(&page, 650.0..750.0);
+        found.sort_by_key(|n| n.0);
+        assert_eq!(found, [(-2, 4, down), (0, 4, down), (2, 4, up)]);
     }
 
     #[test]
