@@ -1338,6 +1338,7 @@ impl<'a> StaffFinder<'a> {
             for head in self.on_short_stems(&stems, &found) {
                 self.merge(&mut found, head);
             }
+            self.divide_seconds(&stems, &mut found);
             let tiny = self.tiny_graces(&strokes, &found);
             for head in tiny {
                 let same = |h: &NoteHead| match (h.tip, head.tip) {
@@ -4803,6 +4804,56 @@ impl<'a> StaffFinder<'a> {
         out
     }
 
+    /// The other head of a second belongs to the other voice if the stroke at its side goes on to the other direction and
+    /// has no head yet.
+    fn divide_seconds(&self, stems: &[Stem], found: &mut [NoteHead]) {
+        const MAX_DISTANCE: f32 = 0.45;
+        const MIN_LENGTH: f32 = 2.3;
+        const MAX_BEYOND: f32 = 1.2;
+        const MIN_INK: f32 = 0.9;
+        let s = self.s;
+        // The sides of heads further away can be a part of the stroke, but between them there is a gap.
+        let is_line = |x: f32, a: f32, b: f32| {
+            let rows = a.min(b) as i32..a.max(b) as i32;
+            let black =
+                |y: &i32| (-2..=2).any(|d| self.staff.cover.mean_in(x as i32 + d..x as i32 + d + 1, *y..*y + 1) > 0.5);
+            let known = rows
+                .filter(|&y| y >= 0 && self.staff.cover.known(y as usize))
+                .collect::<Vec<_>>();
+            known.iter().filter(|y| black(y)).count() as f32 >= MIN_INK * known.len() as f32
+        };
+        let unused = |m: &&Stem| !found.iter().any(|h| self.is_on(m, h)) && !self.on_barline(m.x);
+        let unused: Vec<&Stem> = stems.iter().filter(unused).collect();
+        for m in unused {
+            let other = |h: &&NoteHead| {
+                let (Some(tip), Some(direction)) = (h.tip, h.stem) else {
+                    return false;
+                };
+                // Direction from the stem to a head on its other side; the free end of the new stem is there as well.
+                let side = if direction == StemDirection::Up { 1.0 } else { -1.0 };
+                let (start, end) = if side > 0.0 {
+                    (m.top, m.bottom)
+                } else {
+                    (m.bottom, m.top)
+                };
+                let main = |o: &NoteHead| o.tip == h.tip && (o.x - tip.0) * side < 0.0 && (o.step - h.step).abs() == 1;
+                let edge = h.x - side * 0.55 * s * self.staff.head_size;
+                (h.x - tip.0) * side > 0.0
+                    && h.size == 1.0
+                    && (m.x - edge).abs() <= MAX_DISTANCE * s
+                    && (end - h.y) * side >= MIN_LENGTH * s
+                    && (h.y - start) * side <= MAX_BEYOND * s
+                    && is_line(m.x, h.y + 0.7 * s * side, h.y + 2.1 * s * side)
+                    && found.iter().any(main)
+            };
+            if let Some(k) = found.iter().position(|h| other(&h)) {
+                let up = found[k].stem == Some(StemDirection::Up);
+                found[k].stem = Some(if up { StemDirection::Down } else { StemDirection::Up });
+                found[k].tip = Some((m.x, if up { m.bottom } else { m.top }));
+            }
+        }
+    }
+
     /// A half note next to one of the other voice can seem to be a step closer to it, because the ink of that one
     /// counts for it. The step further away is right if it fits as well.
     fn move_from_second(&self, found: &mut [NoteHead]) {
@@ -8221,6 +8272,45 @@ mod tests {
         page.head(x - 0.6 * SPACING, -4, 1.0);
         let (up, down) = (StemDirection::Up, StemDirection::Down);
         assert_eq!(notes(&page, 650.0..750.0), [(-4, 4, down), (1, 4, up), (-3, 4, down)]);
+    }
+
+    #[test]
+    fn second_between_two_voices_with_close_stems() {
+        let (up, down) = (StemDirection::Up, StemDirection::Down);
+        let divided = |stroke: bool| {
+            let mut page = Drawing::staff();
+            if stroke {
+                page.line((700.0, page.y(4)), (700.0, page.y(-3)), 2.0);
+            }
+            let (views, known) = (page.views(), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let x = finder.staff.geometry.from_page(700.0, page.y(0)).0;
+            let tip = x + 3.0;
+            let head = |step: i32, x: f32| NoteHead {
+                tip: Some((tip, views[0].step_y(12))),
+                ..finder.note(
+                    &Hit {
+                        step,
+                        x,
+                        y: views[0].step_y(step),
+                        score: 1.0,
+                    },
+                    &finder.normal,
+                    Some(up),
+                )
+            };
+            let mut heads = [head(5, x - 8.0), head(4, x + 14.0)];
+            let stem = Stem {
+                x,
+                top: views[0].step_y(5),
+                bottom: views[0].step_y(-3),
+            };
+            finder.divide_seconds(&[stem], &mut heads);
+            heads.map(|h| h.stem.unwrap())
+        };
+        assert_eq!(divided(true), [up, down]);
+        // The side of a chord further down is no stem.
+        assert_eq!(divided(false), [up, up]);
     }
 
     /// Two voices whose rims merge look like a black head between them.
