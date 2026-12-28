@@ -3090,7 +3090,7 @@ fn chunks(
             // The words after the next one do not belong to the note any more.
             let b = b.or_else(|| nearest(g[k].x0, g[k].x0 + s as usize));
             // A period belongs to the word in front of it, even if that is held until the next note.
-            let mark = g[k..].iter().all(|p| p.width() < MARK * x && is_low(p, baseline, x));
+            let mark = matches!(g[k..], [p] if p.width() < MARK * x && is_low(&p, baseline, x));
             !mark && gap(k) > SMALL_GAP * x && a.is_some() && b.is_some() && a != b
         };
         let all = (1..g.len()).filter(apart);
@@ -3411,14 +3411,16 @@ mod tests {
             held: false,
         };
         let events = [15.0, 45.0].map(sung);
-        let end = |block: (Range<usize>, Range<usize>)| {
-            let strip = drawn(&[(10..23, 30..50), (24..37, 30..50), block]);
+        let end = |blocks: &[(Range<usize>, Range<usize>)]| {
+            let strip = drawn(&[&[(10..23, 30..50), (24..37, 30..50)], blocks].concat());
             chunks(&strip, (50.0, None), 20.0, 0.34, &events, 20.0)[0].x1
         };
-        assert_eq!(end((42..47, 45..50)), 47.0);
+        assert_eq!(end(&[(42..47, 45..50)]), 47.0);
         // The line behind it, and the next word
-        assert_eq!(end((42..53, 45..50)), 37.0);
-        assert_eq!(end((42..55, 30..50)), 37.0);
+        assert_eq!(end(&[(42..53, 45..50)]), 37.0);
+        assert_eq!(end(&[(42..55, 30..50)]), 37.0);
+        // Several specks
+        assert_eq!(end(&[(42..46, 45..50), (48..52, 45..50)]), 37.0);
     }
 
     #[test]
