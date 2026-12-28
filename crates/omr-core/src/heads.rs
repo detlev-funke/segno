@@ -1413,6 +1413,8 @@ impl<'a> StaffFinder<'a> {
         found.retain(|h| !hollow(h) || !self.inside_sign(h.x, h.y, &small));
         if !known.old {
             self.divide_mixed_chords(&mut found);
+            // Only now: the dot shows that the chord is hollow.
+            found.retain(|h| !self.is_dot_of_half(h));
         }
         let flags: Vec<bool> = found
             .iter()
@@ -4025,6 +4027,27 @@ impl<'a> StaffFinder<'a> {
             along && (tip.0 - stem.x).abs() < 0.3 * self.s
         };
         h.tip.is_some_and(at)
+    }
+
+    /// Is a hollow head to the right of its stem only a dot? Between them there is a gap where the lower rim of a head
+    /// would reach the stem.
+    fn is_dot_of_half(&self, h: &NoteHead) -> bool {
+        const MIN_INK: f32 = 0.3;
+        const ROW: f32 = 0.12;
+        let Some((stem_x, _)) = h.tip else {
+            return false;
+        };
+        let hollow = h.kind[0].value == HeadKind::Hollow && h.size == 1.0;
+        if !hollow || h.stem != Some(StemDirection::Up) || h.x < stem_x {
+            return false;
+        }
+        let s = self.s;
+        let columns = (stem_x + 0.15 * s) as i32..(stem_x + 0.4 * s) as i32;
+        (0..5).all(|k| {
+            let y = h.y + (0.05 + ROW * k as f32) * s;
+            let rows = y as i32..(y + ROW * s) as i32;
+            self.staff.cover.mean_in(columns.clone(), rows) < MIN_INK
+        })
     }
 
     /// Some prints have very short stems where two voices share a staff. There, a clear black head at the end of the stem will
@@ -8053,6 +8076,35 @@ mod tests {
         for (top, width) in [(0.4, 9.0), (0.7, 13.0), (0.8, 5.0)] {
             assert_eq!(found(top, Some(width)), [3, 5, 7]);
         }
+    }
+
+    #[test]
+    fn dots_beside_a_half_note_are_no_second() {
+        let is_dot = |draw: &dyn Fn(&mut Drawing)| {
+            let mut page = Drawing::staff();
+            page.hollow_head(700.0, -2);
+            page.stem(700.0, -2, 1.0, page.y(5));
+            draw(&mut page);
+            let (views, known) = (page.views(), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let stem = finder.staff.geometry.from_page(711.0, page.y(-1)).0;
+            let hit = Hit {
+                step: -1,
+                x: stem + 0.55 * finder.s,
+                y: views[0].step_y(-1),
+                score: 0.85,
+            };
+            finder.is_dot_of_half(&NoteHead {
+                tip: Some((stem, views[0].step_y(5))),
+                ..finder.note(&hit, &finder.normal, Some(StemDirection::Up))
+            })
+        };
+        assert!(!is_dot(&|page| page.hollow_head(722.0, -1)));
+        assert!(is_dot(&|page| {
+            let y = page.y(-1);
+            page.line((730.0, y), (730.0, y), 7.0);
+            page.line((742.0, y), (742.0, y), 7.0);
+        }));
     }
 
     #[test]
