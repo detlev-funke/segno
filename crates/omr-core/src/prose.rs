@@ -1380,6 +1380,8 @@ mod tests {
             sure: 0.0,
             part: false,
             shortened: false,
+            others: Vec::new(),
+            expected: false,
             follows: None,
             mark: None,
             around: (None, None),

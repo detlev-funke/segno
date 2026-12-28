@@ -8,7 +8,7 @@ use crate::corrections::{self, Change, SyllableAt};
 use crate::curves::{Curve, CurveKind};
 use crate::dynamics::Dynamic;
 use crate::heads::{Known, NoteHead, StemDirection};
-use crate::letters::{Font, Hit, Line, X_HEIGHT};
+use crate::letters::{Font, Hit, Line, X_HEIGHT, is_prose_word};
 use crate::reading::{
     Again, Print, Typeset, is_known, is_word, known_pairs, name_strokes, read_prose_rows, read_rows, split_words,
     typical, whole_w,
@@ -557,6 +557,19 @@ impl Strip {
         *p = self.piece(area);
     }
 
+    /// Is there as much ink as letters have between these columns, at the height of small ones?
+    fn has_ink_between(&self, x0: f32, x1: f32, baseline: f32, x: f32) -> bool {
+        const SHARE: f32 = 0.3;
+        /// Smaller than any letter, in x-heights
+        const NARROW: f32 = 0.2;
+        let rows = (baseline - 0.9 * x).max(0.0) as usize..(baseline - 0.1 * x).clamp(0.0, self.height as f32) as usize;
+        let columns = x0.max(0.0) as usize..(x1.max(0.0) as usize).min(self.width);
+        let dark = columns
+            .clone()
+            .filter(|c| rows.clone().any(|y| self.ink[y * self.width + c] >= INK));
+        x1 - x0 > NARROW * x && dark.count() as f32 > SHARE * columns.len() as f32
+    }
+
     /// Does only the end of this piece reach above small letters, but not as far as a stem or a curve would?
     fn has_mark_on_its_end(&self, p: &Piece, baseline: f32, x: f32) -> bool {
         /// Largest width of the mark, in x-heights, and how high its top is
@@ -806,6 +819,10 @@ pub(crate) struct Chunk {
     pub(crate) around: Around,
     /// Has it a mark like an apostrophe?
     pub(crate) shortened: bool,
+    /// The texts that it can be, the chosen one first, and how much less ink they explain than that one
+    pub(crate) others: Vec<(String, f32)>,
+    /// Is it known in a language of the page?
+    pub(crate) expected: bool,
     /// How much lower it stands than its line
     pub(crate) dy: f32,
 }
@@ -891,6 +908,12 @@ impl Chunk {
     /// The word "I", an exclamation mark or no letter at all
     pub(crate) fn is_stroke(&self) -> bool {
         matches!(self.text.trim_matches(|c: char| !c.is_alphabetic()), "l" | "I")
+    }
+
+    /// The other texts that explain at most so much less ink, unless something was changed after reading
+    fn near(&self, least: f32) -> impl Iterator<Item = &(String, f32)> {
+        let same = self.others.first().is_some_and(|o| o.0 == self.text);
+        self.others.iter().skip(1).filter(move |o| same && o.1 < least)
     }
 
     /// A single letter that explains hardly any of the ink
@@ -1273,6 +1296,150 @@ fn agree_on_hyphens(rows: &mut [Row], x: f32, place: impl Fn(usize) -> (usize, u
     }
 }
 
+/// Takes the reading that other staves of a choir have at the same place, or that stands between the same syllables elsewhere,
+/// if the print allows it. `place`: as for [`agree_on_hyphens`]
+fn agree_on_words(strips: &[Strip], rows: &mut [Row], x: f32, place: impl Fn(usize) -> (usize, usize)) {
+    /// Largest distance of the beginnings, in x-heights
+    const NEAR: f32 = 0.7;
+    /// So many others have to agree, and so sure they have to be.
+    const OTHERS: usize = 2;
+    const SURE: f32 = 0.6;
+    /// Nothing speaks for a reading that is less sure.
+    const UNSURE: f32 = 0.5;
+    /// Largest difference of the ink that the readings explain, and the same if both are known
+    const ALIKE: f32 = 3.5;
+    const BOTH_KNOWN: f32 = 1.0;
+    struct Syllable {
+        place: (usize, usize),
+        ends: (f32, f32),
+        text: String,
+        before: Option<String>,
+        next: Option<String>,
+        /// Where the next one begins
+        room: f32,
+        sure: f32,
+    }
+    let text = |c: &Chunk| bare(&c.text).to_string();
+    let all: Vec<Syllable> = rows
+        .iter()
+        .flat_map(|r| {
+            r.chunks.iter().enumerate().map(|(i, c)| Syllable {
+                place: place(r.strip),
+                ends: (c.x0, c.x1),
+                text: text(c),
+                before: r.chunks[..i].last().map(text),
+                next: r.chunks.get(i + 1).map(text),
+                room: r.chunks.get(i + 1).map_or(f32::MAX, |c| c.x0),
+                sure: c.sure,
+            })
+        })
+        .collect();
+    let chunks = rows.iter_mut().flat_map(|r| {
+        let (strip, baseline) = (r.strip, r.baseline);
+        r.chunks.iter_mut().map(move |c| (strip, baseline, c))
+    });
+    for ((strip, baseline, c), own) in chunks.zip(&all) {
+        let same = |o: &&Syllable| {
+            let beside =
+                o.place.1 == own.place.1 && o.place.0 != own.place.0 && (o.ends.0 - own.ends.0).abs() < NEAR * x;
+            let around = [(&o.before, &own.before), (&o.next, &own.next)];
+            let around = around.iter().filter(|(a, b)| a == b && a.is_some()).count();
+            o.sure > SURE && (beside && around > 0 || around == 2)
+        };
+        let others: Vec<&Syllable> = all.iter().filter(|o| !std::ptr::eq(*o, own)).filter(same).collect();
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for o in &others {
+            *counts.entry(&o.text).or_default() += 1;
+        }
+        let Some((&most, &count)) = counts.iter().max_by_key(|c| c.1) else {
+            continue;
+        };
+        if own.text.is_empty() || count < OTHERS || 2 * count <= others.len() || counts.contains_key(own.text.as_str())
+        {
+            continue;
+        }
+        let (small, other) = (own.text.to_lowercase(), most.to_lowercase());
+        let least = if is_known(&small) { BOTH_KNOWN } else { ALIKE };
+        let alike = small != other && c.near(least).any(|o| bare(&o.0) == most);
+        let unsure = own.sure < UNSURE && distance(&small, &other) < 2;
+        // The end of a word can be lost if something touches it.
+        let widths = others.iter().filter(|o| o.text == most).map(|o| o.ends.1 - o.ends.0);
+        let end = c.x0 + widths.fold(f32::MAX, f32::min);
+        let touched =
+            other.starts_with(&small) && end < own.room && strips[strip].has_ink_between(c.x1, end, baseline, x);
+        if alike || unsure || touched {
+            let marks = &c.text[c.text.trim_end_matches(|c: char| !c.is_alphabetic()).len()..];
+            c.text = [most, marks].concat();
+            if touched {
+                c.x1 = end;
+            }
+        }
+    }
+}
+
+/// The number of letters that differ, are missing or too many
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, c) in a.chars().enumerate() {
+        let mut last = i;
+        row[0] = i + 1;
+        for (j, other) in b.iter().enumerate() {
+            let changed = last + usize::from(c != *other);
+            last = row[j + 1];
+            row[j + 1] = changed.min(last + 1).min(row[j] + 1);
+        }
+    }
+    row[b.len()]
+}
+
+/// Is it a word, or one with an "s" behind it? In small letters
+fn is_whole(text: &str) -> bool {
+    is_prose_word(text) || text.strip_suffix('s').is_some_and(is_prose_word)
+}
+
+/// Reads a syllable again if another reading that is nearly as good makes a known word together with those beside it.
+fn complete_words(rows: &mut [Row]) {
+    /// Largest difference of the ink that the readings explain
+    const NEAR: f32 = 2.5;
+    /// Short words resemble too many others.
+    const LETTERS: usize = 6;
+    for r in rows {
+        let mut start = 0;
+        for end in 1..=r.chunks.len() {
+            if r.chunks[end - 1].hyphen && end < r.chunks.len() {
+                continue;
+            }
+            let word = &mut r.chunks[start..end];
+            start = end;
+            let whole = |k: usize, text: &str| {
+                let parts = word
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| bare(if i == k { text } else { &c.text }));
+                let whole = parts.collect::<String>().to_lowercase();
+                whole.chars().count() >= LETTERS && is_whole(&whole)
+            };
+            if word.len() < 2 || whole(0, &word[0].text) {
+                continue;
+            }
+            let others = word.iter().enumerate().flat_map(|(k, c)| {
+                c.near(NEAR)
+                    .filter(|o| distance(&o.0, &c.text) == 1)
+                    .map(move |o| (k, o))
+            });
+            // A syllable that is known can belong to a word that is not.
+            let others = others.filter(|(k, o)| !word[*k].expected || o.1 < 0.0);
+            let found = others
+                .filter(|(k, o)| whole(*k, &o.0))
+                .min_by(|a, b| a.1.1.total_cmp(&b.1.1));
+            if let Some((k, text)) = found.map(|(k, o)| (k, o.0.clone())) {
+                word[k].text = text;
+            }
+        }
+    }
+}
+
 /// Reads the text below all staves. The symbols are needed to tell letters from them.
 pub(crate) fn read_text(
     level: &GrayImage,
@@ -1364,6 +1531,11 @@ pub(crate) fn read_text(
     join_parts(&mut rows, x);
     add_hyphens(&mut rows, x);
     agree_on_hyphens(&mut rows, x, |strip| {
+        let staff = strips[strip].staff;
+        (staff, system[staff])
+    });
+    complete_words(&mut rows);
+    agree_on_words(&strips, &mut rows, x, |strip| {
         let staff = strips[strip].staff;
         (staff, system[staff])
     });
@@ -2923,6 +3095,8 @@ fn chunks(
                     x0,
                     x1,
                     shortened: apostrophes(&g, baseline, x).len() == 1,
+                    others: Vec::new(),
+                    expected: false,
                     follows: None,
                     mark,
                     around,
@@ -3701,6 +3875,90 @@ mod tests {
         assert_eq!(found[0].pieces.len(), 4);
     }
 
+    /// A syllable with the other texts that it can be, and how much less ink they explain
+    type Unsure<'a> = (&'a str, &'a [(&'a str, f32)]);
+
+    /// A row with a syllable at every 100 columns, with the other texts that each one can be. A "?" makes it unsure.
+    fn row_with_others(strip: usize, words: &[Unsure]) -> Row {
+        let word = |(i, (text, others)): (usize, &Unsure)| {
+            let x = 100.0 * i as f32;
+            let mut c = chunk(text.trim_end_matches(['-', '?']), x, x + 40.0);
+            (c.hyphen, c.sure) = (text.ends_with('-'), if text.ends_with('?') { 0.1 } else { 0.9 });
+            let all = [(c.text.as_str(), 0.0)].into_iter().chain(others.iter().copied());
+            c.others = all.map(|o| (o.0.to_string(), o.1)).collect();
+            c
+        };
+        Row {
+            strip,
+            baseline: 50.0,
+            own: None,
+            chunks: words.iter().enumerate().map(word).collect(),
+        }
+    }
+
+    #[test]
+    fn staves_of_a_choir_agree_on_words() {
+        /// The ink behind the second syllable of the first staff
+        type Ink = Option<Range<usize>>;
+        let agreed = |word: Unsure, other: &str, count: usize, ink: Ink| {
+            let row = |i: usize, word| row_with_others(i, &[("the", &[]), word, ("blow", &[])]);
+            let mut rows: Vec<Row> = (1..=count).map(|i| row(i, (other, &[]))).collect();
+            rows.iter_mut().for_each(|r| r.chunks[1].x1 = 170.0);
+            rows.push(row(0, word));
+            let blocks: Vec<_> = ink.into_iter().map(|x| (x, 20..50)).collect();
+            let strips: Vec<Strip> = (0..=count).map(|_| drawn(&blocks)).collect();
+            agree_on_words(&strips, &mut rows, 20.0, |strip| (strip, 0));
+            rows.pop().map(|r| r.chunks[1].text.clone()).unwrap_or_default()
+        };
+        assert_eq!(agreed(("wimd,", &[("wind,", 2.0)]), "wind", 2, None), "wind,");
+        // One other staff is not enough, and the print can speak against it.
+        assert_eq!(agreed(("wimd", &[("wind", 2.0)]), "wind", 1, None), "wimd");
+        assert_eq!(agreed(("wimd", &[("wind", 5.0)]), "wind", 2, None), "wimd");
+        assert_eq!(agreed(("wimd", &[]), "wind", 2, None), "wimd");
+        // Nothing is certain about this one.
+        assert_eq!(agreed(("wimd?", &[]), "wind", 2, None), "wind");
+        assert_eq!(agreed(("rose?", &[]), "wind", 2, None), "rose");
+        // Between two words, the ink decides.
+        assert_eq!(agreed(("now", &[("how", 2.0)]), "how", 2, None), "now");
+        // The end of the word touches something, or there is none.
+        assert_eq!(agreed(("win", &[]), "winds", 2, Some(145..165)), "winds");
+        assert_eq!(agreed(("win", &[]), "winds", 2, None), "win");
+    }
+
+    #[test]
+    fn syllables_make_known_words() {
+        let read = |words: &[Unsure], expected: bool| {
+            let mut rows = vec![row_with_others(0, words)];
+            rows[0].chunks.iter_mut().for_each(|c| c.expected = expected);
+            complete_words(&mut rows);
+            rows[0]
+                .chunks
+                .iter()
+                .map(|c| c.text.clone())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert_eq!(
+            read(&[("chll-", &[("chil", 1.0)]), ("dren,", &[])], false),
+            "chil dren,"
+        );
+        assert_eq!(
+            read(&[("chll-", &[("chil", 4.0)]), ("dren,", &[])], false),
+            "chll dren,"
+        );
+        // Without a hyphen, they are two words.
+        assert_eq!(read(&[("chll", &[("chil", 1.0)]), ("dren", &[])], false), "chll dren");
+        // A known syllable of a word that is not known
+        assert_eq!(read(&[("chll-", &[("chil", 1.0)]), ("dren,", &[])], true), "chll dren,");
+        assert_eq!(
+            read(&[("chll-", &[("chil", -1.0)]), ("dren,", &[])], true),
+            "chil dren,"
+        );
+        // One that was known as it is, and a short one
+        assert_eq!(read(&[("moth-", &[("math", 1.0)]), ("er", &[])], false), "moth er");
+        assert_eq!(read(&[("o-", &[("a", 1.0)]), ("go", &[])], false), "o go");
+    }
+
     #[test]
     fn syllables_of_one_word_get_a_hyphen() {
         // A hyphen in the line stands for one that was seen.
@@ -3970,6 +4228,8 @@ mod tests {
             x0,
             x1,
             shortened: false,
+            others: Vec::new(),
+            expected: false,
             follows: None,
             mark: None,
             around: (None, None),

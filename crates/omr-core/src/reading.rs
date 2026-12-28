@@ -998,6 +998,12 @@ impl Known {
         self.page = (0..counts.len()).filter(has).map(|i| 1 << i).sum();
     }
 
+    /// Is it known in a language of the page?
+    fn fits_page(&self, text: &str) -> bool {
+        let kind = self.all.get(text.trim_end_matches(|c| MARKS.contains(c)));
+        kind.is_some_and(|k| self.page == 0 || self.page & k.languages != 0)
+    }
+
     fn contains(&self, text: &str) -> bool {
         self.all.contains_key(text.trim_end_matches(|c| MARKS.contains(c)))
     }
@@ -1578,6 +1584,8 @@ fn split(
     let ids = |pieces: Vec<Piece>| pieces.iter().map(|p| p.id).collect();
     let rest = Chunk {
         shortened: c.shortened,
+        others: Vec::new(),
+        expected: false,
         follows: None,
         mark: c.mark.take(),
         around: (None, c.around.1.take()),
@@ -2125,6 +2133,7 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
         lines: chunks.iter().map(|c| c.line.clone()).collect(),
     };
     let mut chosen: Vec<(Vec<Hit>, f32, Evidence)> = Vec::new();
+    let mut near: Vec<Vec<(String, f32)>> = Vec::new();
     for i in 0..chunks.len() {
         let equal = equal[i].iter().filter(|v| !own[v.chunk].is_empty());
         // Everything that one of them can be
@@ -2252,6 +2261,7 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
         }
         let Some(first) = results.first() else {
             chosen.push((Vec::new(), 0.0, Evidence::default()));
+            near.push(Vec::new());
             continue;
         };
         let is_other =
@@ -2269,9 +2279,12 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
             echo: known.echo.contains(first.2),
         };
         chosen.push((first.3.clone(), first.1, evidence));
+        near.push(results.iter().map(|r| (r.2.to_string(), first.1 - r.1)).collect());
     }
-    for (c, (hits, gain, evidence)) in chunks.into_iter().zip(chosen) {
+    for ((c, (hits, gain, evidence)), others) in chunks.into_iter().zip(chosen).zip(near) {
         c.set(gain, hits, font);
+        c.others = others;
+        c.expected = known.fits_page(&c.text);
         c.sure = evidence.probability(c.score);
     }
 }
