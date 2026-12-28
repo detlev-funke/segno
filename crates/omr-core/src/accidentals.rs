@@ -200,7 +200,14 @@ pub(crate) fn add_expected(
         };
         let pale = sign.kind == AccidentalKind::Flat && h.stem.is_none();
         // Nor a stroke of a barline.
-        let bar = |b: &Barline| b.staff == h.staff && (b.u0 - 0.3 * s..b.u1 + 0.3 * s).contains(&left);
+        // Beyond the staff, only one that goes on to the next staff counts.
+        let goes_on = |b: &Barline| {
+            let edge = staff.step_y(4 * sign.step.signum());
+            let middle = (sign.view[1] + sign.view[3]) / 2.0;
+            let rows = edge.min(middle) as i32..edge.max(middle) as i32;
+            sign.step.abs() <= 5 || staff.cover.mean_in(b.u0 as i32..b.u1 as i32 + 1, rows) >= 0.5
+        };
+        let bar = |b: &Barline| b.staff == h.staff && (b.u0 - 0.3 * s..b.u1 + 0.3 * s).contains(&left) && goes_on(b);
         if !pale && !bars.iter().any(bar) && !heads.iter().any(|o| stem(o) || head(o)) && !is_dotted_note(&sign, staff)
         {
             signs.push(Accidental { staff: h.staff, ..sign });
@@ -1130,5 +1137,36 @@ mod tests {
         let sharp = (Some(AccidentalKind::Sharp), 1);
         assert_eq!((read(-9, -9), read(-9, -10), read(9, 8)), (sharp, sharp, sharp));
         assert_eq!((read(-9, -11), read(-3, -4)), ((None, 0), (None, 0)));
+    }
+
+    #[test]
+    fn sign_below_the_end_of_a_barline() {
+        use crate::Known;
+        use crate::drawing::SPACING;
+        let expected = |end: i32| {
+            let mut page = Drawing::staff();
+            page.line((493.0, page.y(4)), (493.0, page.y(end)), 3.0);
+            page.sign(AccidentalKind::Sharp, 507.0, -7, 1.0);
+            page.head(542.0, -7, 1.0);
+            page.line((527.0, page.y(-6)), (557.0, page.y(-6)), 2.0);
+            page.stem(542.0, -7, 1.0, page.y(0));
+            let views = page.views();
+            let heads = crate::heads::detect_heads(&views, &Known::default());
+            assert_eq!(heads.len(), 1);
+            let bar = Barline {
+                staff: 0,
+                x: 493.0,
+                y: page.y(0),
+                kind: crate::barlines::BarlineKind::Single,
+                u0: views[0].geometry.from_page(491.5, page.y(0)).0,
+                u1: views[0].geometry.from_page(494.5, page.y(0)).0,
+            };
+            assert!(bar.u1 - bar.u0 < 0.5 * SPACING);
+            let mut signs = Vec::new();
+            add_expected(&heads, &views, &[bar], &mut signs, false);
+            signs.iter().map(|a| (a.kind, a.step)).collect::<Vec<_>>()
+        };
+        assert_eq!(expected(-4), [(AccidentalKind::Sharp, -7)]);
+        assert_eq!(expected(-12), []);
     }
 }
