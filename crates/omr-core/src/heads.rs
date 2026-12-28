@@ -6318,7 +6318,7 @@ impl<'a> StaffFinder<'a> {
 
     /// The same as [`Self::pale_half`] in a measure where nothing else was found: there the rim can be paler still.
     fn palest_half(&self, stem: &Stem) -> Option<NoteHead> {
-        const MIN_LENGTH: f32 = 2.8;
+        const MIN_LENGTH: f32 = 2.5;
         const MAX_LENGTH: f32 = 5.6;
         const MIN_RIM: f32 = 0.5;
         const MAX_DISTANCE: f32 = 0.6;
@@ -7615,6 +7615,23 @@ mod tests {
         let mut found = notes(&page, 650.0..750.0);
         found.sort_by_key(|n| n.2 == down);
         assert_eq!(found, [(-4, 4, up), (-4, 4, down)]);
+    }
+
+    #[test]
+    fn pale_half_note_of_a_second_voice_with_a_short_stem() {
+        let found = |length: f32| {
+            let mut page = Drawing::staff();
+            page.head(700.0, 5, 1.0);
+            page.stem(700.0, 5, 1.0, page.y(12));
+            page.pale(115, |page| page.hollow_head(700.0, -4));
+            let x = 700.0 - 0.55 * SPACING;
+            page.line((x, page.y(-4)), (x, page.y(-4) + length * SPACING), 2.0);
+            let mut found = notes(&page, 650.0..750.0);
+            found.retain(|n| n.0 < 0);
+            found
+        };
+        assert_eq!(found(2.3), [(-4, 2, StemDirection::Down)]);
+        assert_eq!(found(1.8), []);
     }
 
     #[test]
