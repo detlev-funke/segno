@@ -2348,7 +2348,7 @@ pub fn detect_curves(
             // Slurs of old prints can lie right on a beam, but the beam is straight.
             let s = view.spacing;
             let bent = |a: &Stroke| known.old && a.arch().abs() > 0.35 * s && a.last().0 - a.first().0 > 5.0 * s;
-            own.retain(|f| bent(&f.arc) || !on_beam(&f.arc, view, &beams));
+            own.retain(|f| bent(&f.arc) || arch_of_quarters(f, &all[staff], s) || !on_beam(&f.arc, view, &beams));
             let all = own.clone();
             own.retain(|f| !(known.old && is_beam_beside_slur(f, &all, view, &beams)));
         }
@@ -2941,6 +2941,12 @@ fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke, old: 
         above,
         dashed: false,
     })
+}
+
+/// A clear arc from a quarter or a longer note, which has no beam, even if a blurred photo seems to have one there
+fn arch_of_quarters(f: &Found, chords: &[Chord], s: f32) -> bool {
+    let quarter = |c: &Chord| !c.beam && c.time >= WHOLE / 4;
+    f.arc.arch().abs() > 0.45 * s && matches!(f.from, End::Chord(i) if quarter(&chords[i]))
 }
 
 /// Does a clear arc with its ends right above or below two notes just clear the notes between them? Then it is farther
@@ -5318,5 +5324,36 @@ mod tests {
         assert!(found(3));
         // The arc is too far from the notes.
         assert!(!found(-11));
+    }
+
+    #[test]
+    fn arcs_of_quarters_are_no_beams() {
+        // `value`: with flags or without, `height` of the arc in staff spacings
+        let clear = |quarter: bool, height: f32| {
+            let mut page = Drawing::staff();
+            let end = page.y(3);
+            let stems = [300.0, 400.0].map(|x| {
+                page.head(x, -4, 1.0);
+                page.stem(x, -4, 1.0, end)
+            });
+            if !quarter {
+                page.line((stems[0], end), (stems[1], end), 9.0);
+            }
+            let (views, chords, _) = chords_of(&page);
+            let (view, s) = (&views[0], views[0].spacing);
+            let y = view.step_y(3);
+            let found = Found {
+                staff: 0,
+                arc: bow_between((chords[0].x, y), (chords[1].x, y), -height * s),
+                from: End::Chord(0),
+                to: End::Chord(1),
+                cost: 0.1,
+                above: true,
+                dashed: false,
+            };
+            arch_of_quarters(&found, &chords, s)
+        };
+        assert!(clear(true, 0.6));
+        assert!(!clear(true, 0.3) && !clear(false, 0.6));
     }
 }
