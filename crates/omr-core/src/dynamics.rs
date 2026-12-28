@@ -57,6 +57,8 @@ const MIN_SINGLE: f32 = 0.675;
 const MIN_DOUBTFUL: f32 = 0.6;
 /// Stands for the quality of an f that needs another staff in the same way.
 const DOUBTFUL_F: f32 = 0.5;
+/// The same for a "pp" that touches a stem: two heads look like one.
+const DOUBTFUL_PP: f32 = 0.4;
 /// The same for an f that also has the outline of one.
 const MIN_SLANTED: f32 = 0.56;
 /// The same for every mark that touches a stem.
@@ -220,9 +222,12 @@ pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>
                     let clear = |k: &Dynamic| k.mark == "p" && k.score >= MIN_SINGLE && d.contains(k.x, k.y);
                     d.mark == "fp" && d.score >= MIN_MARK && rest.iter().any(clear)
                 };
-                found.extend(single.into_iter().filter(|d| {
+                let soft = |d: &Dynamic| d.mark == "pp" && d.score >= MIN_SINGLE && !staff.is_coarse();
+                found.extend(single.into_iter().filter_map(|d| {
                     let clear = d.mark.ends_with('f') && d.score >= MIN_TOUCHING;
-                    clear && (!staff.is_coarse() || completes(d)) || before_p(d)
+                    let sure = clear && (!staff.is_coarse() || completes(&d)) || before_p(&d);
+                    let score = if sure { d.score } else { DOUBTFUL_PP };
+                    (sure || soft(&d)).then_some(Dynamic { score, ..d })
                 }));
             }
             // The views that reach furthest are only there for what the others cut off.
@@ -254,18 +259,25 @@ pub fn detect_dynamics<'a>(staves: impl Iterator<Item = (usize, &'a CleanStaff)>
 }
 
 fn is_doubtful(d: &Dynamic) -> bool {
-    d.mark == "p" && d.score < MIN_SINGLE || d.mark == "f" && d.score <= DOUBTFUL_F
+    match d.mark.as_str() {
+        "p" => d.score < MIN_SINGLE,
+        "f" => d.score <= DOUBTFUL_F,
+        "pp" => d.score <= DOUBTFUL_PP,
+        _ => false,
+    }
 }
 
 /// All voices often get the same mark at the same time: a doubtful p stays only if another staff of its system has a clear
 /// one at the same place. Marks written by hand have another scale.
 pub(crate) fn settle_doubtful(dynamics: &mut Vec<Dynamic>, systems: &[System], views: &[CleanStaff]) {
     const REACH: f32 = 1.0;
+    /// The same for a wide mark, relative to its width
+    const WIDE: f32 = 0.8;
     let system = |d: &Dynamic| systems.iter().position(|s| s.staves.contains(&d.staff));
     let is_certain = |d: &Dynamic| views[d.staff].written || !is_doubtful(d);
     let certain: Vec<Dynamic> = dynamics.iter().filter(|d| is_certain(d)).cloned().collect();
     dynamics.retain(|d| {
-        let reach = REACH * views[d.staff].staff.spacing_at(d.x);
+        let reach = (REACH * views[d.staff].staff.spacing_at(d.x)).max(WIDE * d.half_width);
         let fits = |mark: &str| mark == d.mark || d.mark == "f" && mark == "sf";
         let same =
             |o: &Dynamic| fits(&o.mark) && o.staff != d.staff && system(o) == system(d) && (o.x - d.x).abs() < reach;
@@ -1793,5 +1805,26 @@ mod tests {
         };
         assert!(slanted(2.2, 2.6) && slanted(2.7, 2.6));
         assert!(!slanted(3.0, 2.6) && !slanted(2.2, 2.0));
+    }
+
+    #[test]
+    fn pp_at_a_stem_needs_another_staff() {
+        let views: Vec<CleanStaff> = (0..2).flat_map(|_| Drawing::staff().views()).collect();
+        let mark = |staff: usize, x: f32, score: f32| Dynamic {
+            mark: "pp".into(),
+            staff,
+            x,
+            y: views[staff].staff.y_at(5.0, x),
+            half_width: 1.8 * SPACING,
+            half_height: 0.8 * SPACING,
+            score,
+        };
+        // How far the one of the other staff is shifted, in staff spacings
+        let left = |shift: f32| {
+            let mut all = vec![mark(0, 500.0, DOUBTFUL_PP), mark(1, 500.0 + shift * SPACING, 0.8)];
+            settle_doubtful(&mut all, &System::from_joints(&[Joint::System]), &views);
+            all.len()
+        };
+        assert_eq!([left(0.0), left(1.3), left(2.0)], [2, 2, 1]);
     }
 }
