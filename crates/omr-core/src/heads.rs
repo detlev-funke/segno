@@ -4028,7 +4028,7 @@ impl<'a> StaffFinder<'a> {
     }
 
     /// Some prints have very short stems where two voices share a staff. There, a clear black head at the end of the stem will
-    /// do, if the other voice has a note with the opposite stem at the same place.
+    /// do, if the other voice has a note with the opposite stem at the same place, or both share the head.
     fn on_short_stems(&self, stems: &[Stem], found: &[NoteHead]) -> Vec<NoteHead> {
         const LENGTH: std::ops::Range<f32> = 1.6..2.6;
         const MIN_SCORE: f32 = 0.9;
@@ -4062,7 +4062,9 @@ impl<'a> StaffFinder<'a> {
                 let other = move |h: &Hit| {
                     found.iter().filter(black).any(|o| {
                         let away = if up { h.step - o.step } else { o.step - h.step };
-                        o.stem.is_some_and(|d| d != direction) && (o.view.0 - h.x).abs() < 0.4 * s && away >= 2
+                        o.stem.is_some_and(|d| d != direction)
+                            && (o.view.0 - h.x).abs() < 0.4 * s
+                            && (away == 0 || away >= 2)
                     })
                 };
                 hits.filter(clear).filter(other).map(move |h| (h, direction, free))
@@ -7600,6 +7602,19 @@ mod tests {
         assert_eq!(found(true), [(1, 4, up), (-4, 4, down)]);
         // Alone, it can be anything.
         assert_eq!(found(false), []);
+    }
+
+    #[test]
+    fn short_stem_of_a_second_voice_at_the_same_head() {
+        let mut page = Drawing::staff();
+        page.head(700.0, -4, 1.0);
+        page.stem(700.0, -4, 1.0, page.y(3));
+        let x = 700.0 - 0.55 * SPACING;
+        page.line((x, page.y(-4)), (x, page.y(-4) + 1.9 * SPACING), 2.0);
+        let (up, down) = (StemDirection::Up, StemDirection::Down);
+        let mut found = notes(&page, 650.0..750.0);
+        found.sort_by_key(|n| n.2 == down);
+        assert_eq!(found, [(-4, 4, up), (-4, 4, down)]);
     }
 
     #[test]
