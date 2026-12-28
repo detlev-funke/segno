@@ -1,6 +1,7 @@
 //! Marks for the right pedal of a piano: "Ped." and the star where it is released, which are kept with the dynamics, and
 //! brackets below the staff.
 
+use crate::directions::Direction;
 use crate::dynamics::Dynamic;
 use crate::glyphs;
 use crate::margin::{Blob, INK, Margin, Picture};
@@ -30,6 +31,27 @@ pub struct PedalLine {
     pub opens: bool,
     /// The pedal is released at its right end.
     pub closes: bool,
+}
+
+/// Takes the word "ped." out of these directions as marks for the pedal. Beside the names of its manuals, it stands for the
+/// pedals of an organ.
+pub(crate) fn pedals_in_words(directions: &mut Vec<Direction>) -> Vec<Dynamic> {
+    const MANUALS: [&str; 4] = ["sw", "gt", "ch", "man"];
+    let word = |d: &Direction| d.text.trim_end_matches('.').to_lowercase();
+    if directions.iter().any(|d| MANUALS.contains(&word(d).as_str())) {
+        return Vec::new();
+    }
+    let words = directions.extract_if(.., |d| word(d) == "ped" && !d.framed);
+    let marks = words.map(|d| Dynamic {
+        mark: PEDAL.into(),
+        staff: d.staff,
+        x: d.x,
+        y: d.y,
+        half_width: d.half_width,
+        half_height: d.half_height,
+        score: d.score,
+    });
+    marks.collect()
 }
 
 /// Brackets for the pedal below the systems. `margins`: the paper beside the staves, with the staff above it
@@ -500,5 +522,26 @@ mod tests {
         assert!(page.pedal_lines.len() == 1 && !page.pedal_lines[0].closes);
         assert_eq!(read([false, false], &[], false).pedal_lines, []);
         assert_eq!(read([true, true], &[], true).pedal_lines, []);
+    }
+
+    #[test]
+    fn pedal_of_a_piano_or_an_organ() {
+        let marks = |words: &[&str]| {
+            let direction = |text: &&str| Direction {
+                staff: 0,
+                text: text.to_string(),
+                x: 500.0,
+                y: 420.0,
+                half_width: 20.0,
+                half_height: 8.0,
+                score: 0.9,
+                framed: false,
+                manual: false,
+            };
+            let mut directions: Vec<Direction> = words.iter().map(direction).collect();
+            (pedals_in_words(&mut directions).len(), directions.len())
+        };
+        assert_eq!(marks(&["rit.", "ped."]), (1, 1));
+        assert_eq!(marks(&["Ped.", "Sw."]), (0, 2));
     }
 }
