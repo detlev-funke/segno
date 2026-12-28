@@ -1,14 +1,13 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>segno review {{NUMBER}}</title><style>{{CSS}}</style></head><body data-look="both" data-number="{{NUMBER}}" data-day="{{DAY}}">
-<header><h1>segno review {{NUMBER}}</h1>
-</header>
-<p class="help">Colored: recognized. Gray: only in the original. Tap a mistake to mark it, tap the mark to remove it. Pages that you tick as checked and that have no mark are left out of the next file, unless their result changes.</p>
-<p id="broken" role="alert" hidden></p>
+<header><h1>segno review {{NUMBER}}</h1><span id="number" role="status"></span></header>
 <main>
+<p class="help">Colored: recognized. Gray: only in the original. Tap a mistake to mark it, tap the mark to remove it. Zoom with two fingers, with − and + or with Ctrl and the mouse wheel. Pages that you tick as checked and that have no mark are left out of the next file, unless their result changes.</p>
+<p id="broken" role="alert" hidden></p>
 {{SECTIONS}}
 </main>
-<aside><div class="row"><strong id="number" role="status"></strong><div class="looks" role="group" aria-label="View"><button type="button" data-look="original">Original</button><button type="button" data-look="both">Both</button><button type="button" data-look="notes">Result</button></div><button type="button" id="open" aria-expanded="false" aria-controls="more">More</button><button type="button" id="copy">Copy</button></div>
-<div id="more" hidden><div class="row"><label class="slide">Original <input id="paper" type="range" min="0" max="100" value="45" aria-label="Strength of the original"></label>
-<label class="slide">Size <input id="zoom" type="range" min="50" max="300" value="100" aria-label="Size of the pages"></label></div>
-<textarea id="text" readonly rows="6" aria-label="Checked pages and marks"></textarea><div class="row"><button type="button" id="next">Next unchecked page</button><button type="button" id="share" hidden>Share</button><button type="button" id="clear">Remove all marks</button></div></div><p id="done" role="status"></p></aside>
+<aside><div class="row"><div class="blend" role="group" aria-label="View"><button type="button" data-end="0">Original</button><input id="blend" type="range" min="0" max="100" value="50" aria-label="From the original to the result"><button type="button" data-end="100">Result</button></div>
+<div class="zoom" role="group" aria-label="Zoom"><button type="button" id="smaller" aria-label="Smaller">−</button><button type="button" id="fit" aria-label="Fit to the width">100%</button><button type="button" id="larger" aria-label="Larger">+</button></div>
+<button type="button" id="open" aria-expanded="false" aria-controls="more">More</button><button type="button" id="copy">Copy</button></div>
+<div id="more" hidden><textarea id="text" readonly rows="6" aria-label="Checked pages and marks"></textarea><div class="row"><button type="button" id="next">Next unchecked page</button><button type="button" id="share" hidden>Share</button><button type="button" id="clear">Remove all marks</button></div></div><p id="done" role="status"></p></aside>
 {{DATA}}
 <script>{{SCRIPT}}</script></body></html>

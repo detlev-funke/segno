@@ -1,5 +1,6 @@
 const $ = (id) => document.getElementById(id);
 const { body } = document;
+const main = document.querySelector('main');
 const sections = [...document.querySelectorAll('section')];
 const SVG = 'http://www.w3.org/2000/svg';
 const KEY = `segno-review-${body.dataset.number}-${body.dataset.day}`;
@@ -27,27 +28,88 @@ function hide(section) {
   section.querySelector('img').removeAttribute('src');
   section.querySelector('.notation').replaceChildren();
 }
-const near = new IntersectionObserver((all) => all.forEach((e) => (e.isIntersecting ? show(e.target) : shown.has(e.target) && hide(e.target))), { rootMargin: '2500px 0px' });
+const near = new IntersectionObserver((all) => all.forEach((e) => (e.isIntersecting ? show(e.target) : shown.has(e.target) && hide(e.target))), { root: main, rootMargin: '2500px 0px' });
 sections.forEach((s) => near.observe(s));
 
-const look = (name) => {
-  body.dataset.look = name;
-  document.querySelectorAll('.looks button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.look === name));
+// From only the original over both to only the result. In the middle, the original is gray behind the colored symbols.
+const GRAY = 0.45;
+function blend(value) {
+  const part = value / 50;
+  const style = document.documentElement.style;
+  $('blend').value = value;
+  style.setProperty('--paper', part < 1 ? 1 - (1 - GRAY) * part : GRAY * (2 - part));
+  style.setProperty('--drawing', Math.min(1, part));
+  body.dataset.look = { 0: 'original', 100: 'notes' }[value] ?? 'both';
+  ends.forEach((b) => b.setAttribute('aria-pressed', +b.dataset.end === +value));
+}
+const ends = document.querySelectorAll('.blend button');
+$('blend').oninput = (e) => blend(+e.target.value);
+// The second tap goes back to both.
+ends.forEach((b) => (b.onclick = () => blend(+$('blend').value === +b.dataset.end ? 50 : +b.dataset.end)));
+blend(50);
+
+// Zooming changes the size of the pages only, so that the buttons stay where they are.
+const [SMALLEST, LARGEST] = [0.5, 8];
+let zoom = 1;
+/** The place on a page that is at this point of the screen, or the closest one with the distance to it */
+function placeAt(x, y) {
+  const rects = sections.map((s) => s.querySelector('.page').getBoundingClientRect());
+  const off = (r) => Math.max(r.top - y, y - r.bottom, 0);
+  const i = rects.reduce((best, r, k) => (off(r) < off(rects[best]) ? k : best), 0);
+  const inside = (v) => Math.min(1, Math.max(0, v));
+  const r = rects[i];
+  const [across, down] = [inside((x - r.left) / r.width), inside((y - r.top) / r.height)];
+  return { page: sections[i].querySelector('.page'), across, down, beside: x - r.left - across * r.width, below: y - r.top - down * r.height };
+}
+/** Sets the zoom and moves the place to this point of the screen. */
+function zoomTo(value, x, y, place = placeAt(x, y)) {
+  zoom = Math.min(LARGEST, Math.max(SMALLEST, value));
+  document.documentElement.style.setProperty('--zoom', zoom);
+  $('fit').textContent = `${Math.round(100 * zoom)}%`;
+  const r = place.page.getBoundingClientRect();
+  main.scrollLeft += r.left + place.across * r.width + place.beside - x;
+  main.scrollTop += r.top + place.down * r.height + place.below - y;
+}
+const center = () => {
+  const r = main.getBoundingClientRect();
+  return [r.left + r.width / 2, r.top + r.height / 2];
 };
-document.querySelectorAll('.looks button').forEach((b) => (b.onclick = () => look(b.dataset.look)));
-look('both');
-$('paper').oninput = (e) => {
-  document.documentElement.style.setProperty('--paper', e.target.value / 100);
-  look('both');
-};
-$('zoom').oninput = (e) => {
-  // The same place stays in view.
-  const top = sections.find((s) => s.getBoundingClientRect().bottom > 60);
-  const share = () => (60 - top.getBoundingClientRect().top) / top.offsetHeight;
-  const before = share();
-  document.documentElement.style.setProperty('--zoom', e.target.value / 100);
-  scrollBy({ top: (before - share()) * top.offsetHeight, behavior: 'instant' });
-};
+$('smaller').onclick = () => zoomTo(zoom / 1.4, ...center());
+$('larger').onclick = () => zoomTo(zoom * 1.4, ...center());
+$('fit').onclick = () => zoomTo(1, ...center());
+let pinch = null;
+const fingers = ({ touches: [a, b] }) => ({ x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2, wide: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1 });
+main.addEventListener('touchstart', (e) => {
+  if (e.touches.length !== 2) return;
+  const f = fingers(e);
+  pinch = { ...f, zoom, place: placeAt(f.x, f.y) };
+}, { passive: true });
+main.addEventListener('touchmove', (e) => {
+  if (!pinch || e.touches.length !== 2) return;
+  if (e.cancelable) e.preventDefault();
+  if (!pinch.next) {
+    requestAnimationFrame(() => {
+      if (!pinch) return;
+      const f = pinch.next;
+      pinch.next = null;
+      zoomTo((pinch.zoom * f.wide) / pinch.wide, f.x, f.y, pinch.place);
+    });
+  }
+  pinch.next = fingers(e);
+}, { passive: false });
+for (const end of ['touchend', 'touchcancel']) {
+  main.addEventListener(end, () => {
+    if (pinch?.next) zoomTo((pinch.zoom * pinch.next.wide) / pinch.wide, pinch.next.x, pinch.next.y, pinch.place);
+    pinch = null;
+  });
+}
+// Safari zooms the whole page otherwise.
+document.addEventListener('gesturestart', (e) => e.preventDefault());
+document.addEventListener('wheel', (e) => {
+  if (!e.ctrlKey && !e.metaKey) return;
+  e.preventDefault();
+  if (main.contains(e.target)) zoomTo(zoom * Math.exp(-Math.max(-60, Math.min(60, e.deltaY)) / 200), e.clientX, e.clientY);
+}, { passive: false });
 
 const box = (s) => s.querySelector('.check input');
 const marks = (s) => [...s.querySelectorAll('.marks g')];
@@ -85,7 +147,7 @@ function mark(section, x, y) {
   g.innerHTML = `<circle cx="${x}" cy="${y}" r="${r}" stroke-width="${r / 9}"/><text x="${x + r}" y="${y - r * 0.6}" font-size="${r * 1.4}" stroke-width="${r / 6}"></text>`;
   svg.querySelector('.marks').append(g);
 }
-document.querySelector('main').addEventListener('click', (e) => {
+main.addEventListener('click', (e) => {
   const old = e.target.closest('.marks g');
   const page = e.target.closest('.page');
   if (old) old.remove();
@@ -95,10 +157,10 @@ document.querySelector('main').addEventListener('click', (e) => {
   } else return;
   update();
 });
-document.querySelector('main').addEventListener('change', update);
+main.addEventListener('change', update);
 $('next').onclick = () => {
   const open = sections.filter((s) => !box(s).checked);
-  const next = open.find((s) => s.getBoundingClientRect().top > 10) ?? open[0];
+  const next = open.find((s) => s.getBoundingClientRect().top > main.getBoundingClientRect().top + 10) ?? open[0];
   if (next) next.scrollIntoView();
   else $('done').textContent = 'All pages are checked.';
 };

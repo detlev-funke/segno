@@ -87,7 +87,7 @@ def section(entry, page, size, before):
     name = html.escape(entry["title"])
     return f"""<section id="{entry['id']}" data-title="{name}"><div class="bar"><h2>{name}</h2><span>{facts} {again}</span><label class="check"><input type="checkbox"> Checked</label></div>
 <p class="texts">{described(page)}</p>
-<div class="scroll"><div class="page" style="aspect-ratio:{width}/{height}"><img alt="{name}"><svg viewBox="0 0 {width} {height}"><g class="notation"></g><g class="marks"></g></svg></div></div></section>"""
+<div class="page" style="aspect-ratio:{width}/{height}"><img alt="{name}"><svg viewBox="0 0 {width} {height}"><g class="notation"></g><g class="marks"></g></svg></div></section>"""
 
 
 def build():
