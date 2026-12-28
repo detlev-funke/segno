@@ -747,6 +747,20 @@ fn on_staff(
             };
             found.extend(clusters(more, s).iter().filter(is_cut).filter_map(read));
         }
+        for i in 0..parts.len() {
+            let Some(letter) = behind_accent(&parts[i], s) else {
+                continue;
+            };
+            let at = (letter.x1, letter.y1);
+            let mut more = parts.clone();
+            more[i] = letter;
+            let words = clusters(more.clone(), s);
+            let own = words
+                .iter()
+                .find(|w| w.x1 >= at.0 && w.y1 >= at.1 && w.x0 < at.0 && w.y0 < at.1);
+            let mark = own.and_then(|w| read(w).or_else(|| first_part(w, &more)));
+            found.extend(mark.filter(|d| d.score >= CLEAR_P));
+        }
     }
     found
 }
@@ -916,6 +930,46 @@ fn letters_at_beams(staff: &CleanStaff, img: &BinaryImage) -> Vec<Blob> {
     }
     out.retain(|b| !(top..=bottom).contains(&((b.y0 + b.y1) / 2.0)));
     out
+}
+
+/// What is behind the point of an accent that touches it
+fn behind_accent(blob: &Blob, s: f32) -> Option<Blob> {
+    /// Width of an accent up to its point, in staff spacings
+    const ACCENT: f32 = 1.35;
+    const WIDTH: std::ops::Range<f32> = 2.2..5.0;
+    if !WIDTH.contains(&((blob.x1 - blob.x0) / s)) {
+        return None;
+    }
+    let (left, right): (Vec<_>, Vec<_>) =
+        (blob.pixels.iter().copied()).partition(|p| (p.0 as f32) < blob.x0 + ACCENT * s);
+    // Two arms that come closer: heights between them near both ends
+    let rows = |from: f32, to: f32| -> Vec<u32> {
+        let columns = blob.x0 + from * s..blob.x0 + to * s;
+        let mut rows: Vec<u32> = left
+            .iter()
+            .filter(|p| columns.contains(&(p.0 as f32)))
+            .map(|p| p.1)
+            .collect();
+        rows.sort_unstable();
+        rows.dedup();
+        rows
+    };
+    let gap = |rows: &[u32]| rows.windows(2).map(|w| (w[1] - w[0]) as f32 / s).fold(0.0, f32::max);
+    let height = |rows: &[u32]| Some((rows.last()? - rows.first()?) as f32 / s);
+    let (open, closed) = (rows(0.0, 0.3), rows(0.9, 1.1));
+    if gap(&open) < 0.3 || height(&open)? > 1.3 || gap(&closed) > 0.15 || height(&closed)? > 0.6 {
+        return None;
+    }
+    let range = |all: Vec<u32>| Some((*all.iter().min()? as f32, *all.iter().max()? as f32 + 1.0));
+    let (x0, x1) = range(right.iter().map(|p| p.0).collect())?;
+    let (y0, y1) = range(right.iter().map(|p| p.1).collect())?;
+    Some(Blob {
+        x0,
+        y0,
+        x1,
+        y1,
+        pixels: right,
+    })
 }
 
 /// Connected ink with its bounding box, `x1` and `y1` exclusive.
@@ -1826,5 +1880,24 @@ mod tests {
             all.len()
         };
         assert_eq!([left(0.0), left(1.3), left(2.0)], [2, 2, 1]);
+    }
+
+    #[test]
+    fn p_that_touches_an_accent() {
+        // `apart`: how far the arms are away from each other, in staff spacings
+        let marks = |apart: f32| {
+            let mut page = Drawing::staff();
+            let (x, y) = (500.0, page.y(-9));
+            page.letter(&glyphs::P, (x, y));
+            let tip = (x - 0.55 * SPACING, y + 0.3 * SPACING);
+            for side in [-0.5, 0.5] {
+                page.line((tip.0 - 1.5 * SPACING, tip.1 + side * apart * SPACING), tip, 3.0);
+            }
+            let found = detect_dynamics(page.views().iter().enumerate(), false);
+            found.into_iter().map(|d| d.mark).collect::<Vec<_>>()
+        };
+        assert_eq!(marks(0.9), ["p"]);
+        // This is no accent.
+        assert!(marks(2.0).is_empty());
     }
 }
