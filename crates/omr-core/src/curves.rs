@@ -1122,6 +1122,17 @@ fn is_foot(view: &CleanStaff, stroke: &Stroke) -> bool {
     to - from < LONGEST * s && digit && ends && !rows().any(beside) && !rows().all(hidden)
 }
 
+/// Longest gap between two pieces of a very long curve whose top a staff line hides, in staff spacings
+fn hidden_top(a: &Stroke, b: &Stroke, max_gap: f32, s: f32) -> f32 {
+    const MIN_LENGTH: f32 = 4.0;
+    const SHARE: f32 = 1.5;
+    let [first, last] = [a, b].map(|c| (c.last().0 - c.first().0) / s);
+    if max_gap <= GAP || first.min(last) < MIN_LENGTH || first.max(last) > 1.5 * first.min(last) {
+        return 0.0;
+    }
+    SHARE * (first + last)
+}
+
 /// Cost of joining two strokes, or `None` if they are not one curve.
 fn joint(view: &CleanStaff, a: &Stroke, b: &Stroke, max_gap: f32, old: bool) -> Option<f32> {
     let s = view.spacing;
@@ -1130,7 +1141,8 @@ fn joint(view: &CleanStaff, a: &Stroke, b: &Stroke, max_gap: f32, old: bool) -> 
     if !(0.0..=max_gap * s).contains(&gap) || (start.1 - end.1).abs() > 0.3 * s + 1.2 * gap {
         return None;
     }
-    let near = |p: &&(f32, f32)| p.0 >= end.0 - FIT * s && p.0 <= start.0 + FIT * s;
+    let reach = if gap > HIDDEN_GAP * s { gap / 3.0 } else { FIT * s };
+    let near = |p: &&(f32, f32)| p.0 >= end.0 - reach && p.0 <= start.0 + reach;
     let points: Vec<(f32, f32)> = a.points.iter().chain(&b.points).filter(near).copied().collect();
     let (c, rest) = parabola(&points, end.0);
     if rest > 0.07 * s {
@@ -1324,8 +1336,13 @@ fn arcs(view: &CleanStaff, taken: &Taken) -> Vec<Stroke> {
         let mut pairs = Vec::new();
         for i in 0..all.len() {
             // The slurs of grace notes are short.
-            let gap = if at_grace(&all[i], taken, s) { GAP } else { max_gap };
+            let short = at_grace(&all[i], taken, s);
             for j in 0..all.len() {
+                let gap = if short {
+                    GAP
+                } else {
+                    max_gap.max(hidden_top(&all[i], &all[j], max_gap, s))
+                };
                 if i != j
                     && let Some(cost) = joint(view, &all[i], &all[j], gap, taken.old)
                     && !(max_gap > GAP && taken.head_between(all[i].last(), all[j].first(), s))
@@ -5220,5 +5237,26 @@ mod tests {
         assert_eq!(slur(0.0, false), [(CurveKind::Slur, 0, 2)]);
         assert_eq!(slur(0.0, true), [(CurveKind::Slur, 0, 4)]);
         assert_ne!(slur(1.0, false), [(CurveKind::Slur, 0, 2)]);
+    }
+
+    #[test]
+    fn very_long_tie_with_its_top_on_a_line() {
+        // `length` of the arc, in staff spacings
+        let longest = |length: f32| {
+            let mut page = Drawing::staff();
+            let (x, y) = (400.0, page.y(4) + 0.9 * SPACING);
+            let point = |k: i32| {
+                let t = k as f32 / 40.0;
+                (x + t * length * SPACING, y - 0.9 * SPACING * 4.0 * t * (1.0 - t))
+            };
+            for k in 0..40 {
+                page.line(point(k), point(k + 1), 3.0);
+            }
+            let (views, _, mut taken) = chords_of(&page);
+            taken.old = false;
+            let long = |a: &Stroke| (a.last().0 - a.first().0) / views[0].spacing / length;
+            arcs(&views[0], &taken).iter().map(long).fold(0.0, f32::max)
+        };
+        assert!(longest(30.0) > 0.9, "{}", longest(30.0));
     }
 }
