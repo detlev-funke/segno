@@ -1034,6 +1034,7 @@ impl<'a> StaffFinder<'a> {
             // So does the flag of the note before it.
             let long = |m: &&Stem| m.bottom - m.top > 3.2 * self.s && self.is_flagged_note(m, known);
             small.extend(strokes.iter().filter(long));
+            small.retain(|m| !self.on_rest(m, known));
             small.extend(strokes.iter().filter(|m| self.is_small_note_above(m, &strokes)));
             small.extend(strokes.iter().filter(|m| self.is_note_right_behind_a_sign(m, &strokes)));
         }
@@ -3860,7 +3861,11 @@ impl<'a> StaffFinder<'a> {
         if on_sign((stem.top + margin).min(stem.bottom)) && on_sign((stem.bottom - margin).max(stem.top)) {
             return true;
         }
-        // A rest just below or above a head of the other voice looks like its stem.
+        self.on_rest(stem, known)
+    }
+
+    /// A rest just below or above a head of the other voice looks like its stem.
+    fn on_rest(&self, stem: &Stem, known: &Known) -> bool {
         let points = (0..=10).map(|k| stem.top + (stem.bottom - stem.top) * k as f32 / 10.0);
         let points = points.map(|y| self.staff.geometry.to_page(stem.x, y));
         let points: Vec<(f32, f32)> = points.collect();
@@ -9033,6 +9038,45 @@ mod tests {
         let mut found = notes(&page, 650.0..750.0);
         found.sort_by_key(|n| n.0);
         assert_eq!(found, [(-2, 4, down), (0, 4, down), (2, 4, up)]);
+    }
+
+    #[test]
+    fn stroke_of_a_rest_is_no_stem_of_the_small_chord_below_it() {
+        let mut page = Drawing::staff();
+        for step in [-1, -4] {
+            page.head(700.0, step, CUE_SIZE);
+        }
+        page.stem(700.0, -1, CUE_SIZE, page.y(-11));
+        // The stroke of an eighth rest ends at the right side of the upper head.
+        let x = 700.0 + 0.55 * CUE_SIZE * SPACING;
+        page.line((x, page.y(4)), (x, page.y(-1)), 3.0);
+        let views = page.views();
+        let rest = Rest {
+            staff: 0,
+            measure: 0,
+            step: 2,
+            value: 8,
+            dots: 0,
+            triplet: false,
+            x: x - 3.0,
+            y: page.y(2),
+            half_width: 0.6 * SPACING,
+            half_height: 1.2 * SPACING,
+            view: (0.0, 0.0),
+            view_half_width: 12.0,
+            score: 0.9,
+            doubtful: false,
+            cue: false,
+            manual: false,
+        };
+        let known = Known {
+            rests: vec![rest],
+            ..Known::default()
+        };
+        let heads = detect_heads(&views, &known);
+        let mut found: Vec<_> = heads.iter().map(|h| (h.step, h.stem)).collect();
+        found.sort_by_key(|h| h.0);
+        assert_eq!(found, [-4, -1].map(|step| (step, Some(StemDirection::Down))));
     }
 
     #[test]
