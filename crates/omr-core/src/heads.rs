@@ -2628,6 +2628,9 @@ impl<'a> StaffFinder<'a> {
     fn halves_of_other_voice(&self, chords: &mut [Chord]) {
         const MIN_HALF: f32 = 0.88;
         const MIN_WHITE: f32 = 0.45;
+        const MIN_BEYOND: f32 = 0.45;
+        const MIN_PALE: f32 = 0.7;
+        const MIN_CLEAN: f32 = 0.7;
         let s = self.s;
         let black = |h: &NoteHead| h.kind[0].value == HeadKind::Filled;
         let near = |a: &NoteHead, b: &NoteHead| a.step == b.step && (a.x - b.x).abs() < 0.5 * s;
@@ -2667,7 +2670,14 @@ impl<'a> StaffFinder<'a> {
                 .clone()
                 .filter(beyond)
                 .map(|step| self.match_step(t, step, x, up));
-            let half = |h: &Hit| h.score >= MIN_HALF && self.white(h, t) >= MIN_WHITE && self.has_ledgers(h, t);
+            // A stem that only begins below the black head proves a paler half note right there.
+            let end = if up { stem.bottom } else { stem.top };
+            let begins_beyond = !self.known.old && !self.coarse && (end - head.y) * side >= MIN_BEYOND * s;
+            let half = |h: &Hit| {
+                let pale = begins_beyond && (h.step - head.step).abs() == 2 && self.white(h, t) >= MIN_CLEAN;
+                let min_score = if pale { MIN_PALE } else { MIN_HALF };
+                h.score >= min_score && self.white(h, t) >= MIN_WHITE && self.has_ledgers(h, t)
+            };
             let halves: Vec<NoteHead> = hits
                 .filter(half)
                 .map(|h| NoteHead {
@@ -9878,5 +9888,47 @@ mod tests {
             };
             assert_eq!(notes(&page, 150.0..250.0), [(step, 4, stem)]);
         }
+    }
+
+    #[test]
+    fn pale_half_note_right_below_a_black_head() {
+        // The stem of the half note begins at the black head or below it.
+        let steps = |begin: f32| -> Vec<i32> {
+            let mut page = Drawing::staff();
+            let s = SPACING;
+            page.head(200.0, 0, 1.0);
+            page.stem(200.0, 0, 1.0, page.y(7));
+            page.pale(101, |page| page.ring(200.0, page.y(-2)));
+            let (top, bottom) = (page.y(0) + begin * s, page.y(-8));
+            page.line((200.0 - 0.55 * s, top), (200.0 - 0.55 * s, bottom), 3.0);
+            let (views, known) = (page.views(), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let place = |x: f32, y: f32| finder.staff.geometry.from_page(x, y);
+            let (x, y) = place(200.0, page.y(0));
+            let black = Hit {
+                step: 0,
+                x,
+                y,
+                score: 0.85,
+            };
+            let chord = |side: f32, (top, bottom): (f32, f32), direction: StemDirection| {
+                let ((x, top), (_, bottom)) = (place(200.0 + side * 0.55 * s, top), place(200.0, bottom));
+                let tip = if direction == StemDirection::Up { top } else { bottom };
+                let head = finder.note(&black, &finder.normal, Some(direction));
+                (
+                    Stem { x, top, bottom },
+                    vec![NoteHead {
+                        tip: Some((x, tip)),
+                        ..head
+                    }],
+                )
+            };
+            let up = chord(1.0, (page.y(7), page.y(0)), StemDirection::Up);
+            let mut chords = vec![up, chord(-1.0, (top, bottom), StemDirection::Down)];
+            finder.halves_of_other_voice(&mut chords);
+            chords[1].1.iter().map(|h| h.step).collect()
+        };
+        assert_eq!(steps(0.7), [-2]);
+        assert_eq!(steps(0.0), [0]);
     }
 }
