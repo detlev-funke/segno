@@ -349,6 +349,11 @@ fn correct_heights(found: &mut [Found]) {
 
 /// Baseline through the letters that stand on it, with a slight curve if there are many of them
 fn baseline(blobs: &[Blob], x: f32) -> [f32; 3] {
+    /// Largest distance of the letters that count, in x-heights
+    const NEAR: f32 = 0.22;
+    const ROUNDS: usize = 4;
+    /// So many more letters stand on a better curve.
+    const MORE: f32 = 1.05;
     let from = blobs[0].x0;
     let mut points: Vec<(f32, f32)> = blobs
         .iter()
@@ -366,27 +371,44 @@ fn baseline(blobs: &[Blob], x: f32) -> [f32; 3] {
     }
     let slope = median(slopes).clamp(-0.2, 0.2);
     let at = median(points.iter().map(|p| p.1 - slope * p.0).collect());
-    points.retain(|p| (p.1 - slope * p.0 - at).abs() < 0.22 * x);
+    points.iter_mut().for_each(|p| p.1 -= slope * p.0 + at);
+    let near = |curve: [f32; 3]| -> Vec<(f32, f32)> {
+        let y = |t: f32| curve[0] + curve[1] * t + curve[2] * t * t;
+        let all = points.iter().filter(|p| (p.1 - y(p.0)).abs() < NEAR * x);
+        all.copied().collect()
+    };
+    let mut curve = [0.0; 3];
+    let mut own = near(curve);
+    for round in 0..ROUNDS {
+        let Some(other) = fitted(&own, x) else { break };
+        let new = near(other);
+        // At first, the ends of a bent line are not near. Any other curve is by chance.
+        if round > 0 && new.len() as f32 <= MORE * own.len() as f32 {
+            break;
+        }
+        (curve, own) = (other, new);
+    }
+    [at + curve[0], slope + curve[1], curve[2]]
+}
+
+/// The curve of the second degree through the bottoms of the letters, if these are enough. Least squares
+fn fitted(points: &[(f32, f32)], x: f32) -> Option<[f32; 3]> {
     let length = points.last().map_or(0.0, |p| p.0);
     if points.len() < 12 || length < 15.0 * x {
-        return [at, slope, 0.0];
+        return None;
     }
-    // Least squares of the rest
     let n = points.len() as f32;
     let (mut m, mut v) = ([[0.0f32; 3]; 3], [0.0f32; 3]);
-    for p in &points {
+    for p in points {
         let t = p.0 / length;
         let powers = [1.0, t, t * t];
-        let rest = p.1 - slope * p.0 - at;
         for i in 0..3 {
-            v[i] += powers[i] * rest / n;
+            v[i] += powers[i] * p.1 / n;
             (0..3).for_each(|k| m[i][k] += powers[i] * powers[k] / n);
         }
     }
-    let Some(c) = solve(m, v) else {
-        return [at, slope, 0.0];
-    };
-    [at + c[0], slope + c[1] / length, c[2] / (length * length)]
+    let c = solve(m, v)?;
+    Some([c[0], c[1] / length, c[2] / (length * length)])
 }
 
 fn solve(mut m: [[f32; 3]; 3], mut v: [f32; 3]) -> Option<[f32; 3]> {
@@ -1335,6 +1357,26 @@ mod tests {
             half_height: 10.0,
             score: 1.0,
             manual: false,
+        }
+    }
+
+    #[test]
+    fn lines_can_be_bent() {
+        // Letters of 10 pixels height that stand lower and lower, some of them with a short tail
+        let y = |x: f32| 100.0 + 0.0001 * x * x;
+        let blob = |i: usize| {
+            let x0 = 12.0 * i as f32;
+            Blob {
+                x0,
+                y0: y(x0 + 5.0) - 10.0,
+                x1: x0 + 10.0,
+                y1: y(x0 + 5.0) + if i.is_multiple_of(4) { 2.0 } else { 0.0 },
+            }
+        };
+        let line = baseline(&(0..60).map(blob).collect::<Vec<_>>(), 10.0);
+        for x in [0.0, 300.0, 600.0, 700.0] {
+            let found = line[0] + line[1] * x + line[2] * x * x;
+            assert!((found - y(x)).abs() < 1.0, "{found} at {x}");
         }
     }
 
