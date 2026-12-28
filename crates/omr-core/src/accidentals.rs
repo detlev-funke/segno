@@ -421,13 +421,17 @@ fn tell_natural(sign: &mut Accidental, view: &CleanStaff) -> bool {
     const NO_BOWL: f32 = 0.05;
     const MIN_STROKE: f32 = 0.2;
     const MIN_OTHERS: f32 = 0.35;
-    let (s, cover) = (view.spacing, &view.cover);
+    /// Least height of a usual sign, in staff spacings
+    const HEIGHT: f32 = 2.2;
+    let cover = &view.cover;
     if is_open_natural(sign, view) {
         sign.kind = AccidentalKind::Natural;
         sign.score = sign.score.max(CERTAIN);
         return true;
     }
     let [left, top, right, bottom] = sign.view;
+    // The signs of small notes are smaller.
+    let s = view.spacing.min((bottom - top) / HEIGHT);
     let x = ((left + right) / 2.0) as i32;
     let known = |y: &i32| (0..cover.height() as i32).contains(y) && cover.known(*y as usize);
     let bar = |y: &i32| known(y) && cover.mean_in(x - (0.2 * s) as i32..x + (0.2 * s) as i32, *y..*y + 1) >= BAR;
@@ -697,6 +701,12 @@ pub(crate) fn complete_at_graces(staves: &[CleanStaff], signs: &mut Vec<Accident
                     _ => MIN_SURE,
                 };
                 a.score >= min
+            });
+            let found = found.map(|mut a| {
+                if is_small(h) && a.kind == AccidentalKind::Natural {
+                    tell_natural(&mut a, staff);
+                }
+                a
             });
             let found = found.or_else(|| is_small(h).then(|| tiny_sharp(staff, h.view, h.step)).flatten());
             // The sign of another voice can stand between them.
@@ -1159,6 +1169,24 @@ mod tests {
         for stem in [true, false] {
             assert_eq!(expected(40, stem), [(AccidentalKind::Sharp, -3)]);
             assert_eq!(expected(100, stem), []);
+        }
+    }
+
+    #[test]
+    fn small_sharp_that_looks_like_a_natural() {
+        use AccidentalKind::{Natural, Sharp};
+        for (kind, size) in [(Sharp, 0.6), (Natural, 0.82)] {
+            let mut page = Drawing::staff();
+            page.sign(kind, 500.0, 7, size);
+            let view = &page.views()[0];
+            let x = view.geometry.from_page(500.0, page.y(7)).0 as i32;
+            let found = small_signs().best_above(0.0, view, Sharp as usize, 7, x - 8..x + 8);
+            let mut sign = Accidental {
+                kind: Natural,
+                ..Accidental::new(found.unwrap(), view, 0)
+            };
+            tell_natural(&mut sign, view);
+            assert_eq!(sign.kind, kind);
         }
     }
 
