@@ -3098,10 +3098,73 @@ fn spans_gap(chords: &[Chord], arc: &Stroke, ends: (End, End), s: f32) -> bool {
     j == i + 1 && length >= MIN_LENGTH * s && arc.arch().abs() >= MIN_ARCH * s && length >= MIN_SHARE * gap
 }
 
+/// Fills the parts of an arc that a line hides: they are bent like the parts beside them, as far as the ink below allows it.
+fn filled(view: &CleanStaff, arc: &Stroke) -> Vec<(f32, f32)> {
+    /// Shorter gaps are nearly straight.
+    const GAP: f32 = 0.6;
+    /// So much of both sides tells how steep the arc is there.
+    const SIDE: f32 = 0.6;
+    /// How much of the expected arch the hidden part can have
+    const SHARES: [f32; 7] = [1.0, 0.85, 1.15, 0.7, 0.55, 0.4, 0.0];
+    let s = view.spacing;
+    let points = &arc.points;
+    let ink = |x: f32, y: f32| {
+        let inside =
+            x >= 0.0 && y >= 1.0 && (x as usize) < view.cover.width() && (y as usize) + 1 < view.cover.height();
+        let at = |y: usize| view.cover.at(x as usize, y);
+        if inside {
+            at(y as usize).max(at(y as usize - 1).min(at(y as usize + 1)))
+        } else {
+            0.0
+        }
+    };
+    let slope = |part: &[(f32, f32)]| {
+        let n = part.len() as f32;
+        let (x, y) = part.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0 / n, a.1 + p.1 / n));
+        let (up, across) = part.iter().fold((0.0, 0.0), |a, p| {
+            (a.0 + (p.0 - x) * (p.1 - y), a.1 + (p.0 - x) * (p.0 - x))
+        });
+        up / across.max(1.0)
+    };
+    let mut out: Vec<(f32, f32)> = Vec::new();
+    for (i, &b) in points.iter().enumerate() {
+        let a = if i > 0 { points[i - 1] } else { b };
+        let gap = b.0 - a.0;
+        if gap > GAP * s {
+            let before = points[..i].iter().position(|p| p.0 >= a.0 - SIDE * s).unwrap_or(0);
+            let after = points[i..].iter().take_while(|p| p.0 <= b.0 + SIDE * s).count();
+            let line = (b.1 - a.1) / gap;
+            // Height above the straight line, if the slopes at both ends are those of the visible parts
+            let (from, to) = (slope(&points[before..i]) - line, slope(&points[i..i + after]) - line);
+            let bend = |t: f32| gap * t * (1.0 - t) * (from * (1.0 - t) - to * t);
+            let place = |k: usize, share: f32| {
+                let t = k as f32 / gap;
+                (a.0 + k as f32, a.1 + line * k as f32 + share * bend(t))
+            };
+            let columns = 1..gap as usize;
+            let dark = |share: f32| {
+                let all = columns.clone().map(|k| place(k, share));
+                all.map(|(x, y)| ink(x, y).min(0.8)).sum::<f32>() / columns.len().max(1) as f32
+            };
+            // The expected one comes first.
+            let mut best = (dark(SHARES[0]) + 0.05, SHARES[0]);
+            for share in &SHARES[1..] {
+                if dark(*share) > best.0 {
+                    best = (dark(*share), *share);
+                }
+            }
+            out.extend(columns.map(|k| place(k, best.1)));
+        }
+        out.push(b);
+    }
+    out
+}
+
 /// Some points of an arc on the page.
 fn on_page(view: &CleanStaff, arc: &Stroke) -> Vec<(f32, f32)> {
-    let step = (arc.points.len() / 24).max(1);
-    let some = arc.points.iter().step_by(step).chain(arc.points.last());
+    let points = filled(view, arc);
+    let step = (points.len() / 24).max(1);
+    let some = points.iter().step_by(step).chain(points.last());
     some.map(|p| view.geometry.to_page(p.0, p.1)).collect()
 }
 
@@ -5560,5 +5623,37 @@ mod tests {
         };
         assert_eq!(read(1), End::Chord(0));
         assert_eq!(read(2), End::Chord(1));
+    }
+
+    #[test]
+    fn hidden_middle_of_an_arc_is_bent_like_its_ends() {
+        // `drawn`, `ends`: arch of the ink and of the parts beside the gap, in staff spacings
+        let read = |drawn: Option<f32>, ends: f32| {
+            let mut page = Drawing::staff();
+            let y = page.y(-12);
+            if let Some(high) = drawn {
+                let arc = bow_between((400.0, y), (500.0, y), high * SPACING).points;
+                arc.windows(2).for_each(|w| page.line(w[0], w[1], 3.0));
+            }
+            let views = page.views();
+            let (view, s) = (&views[0], views[0].spacing);
+            let [a, b] = [400.0, 500.0].map(|x| view.geometry.from_page(x, y));
+            let mut arc = bow_between(a, b, ends * s);
+            let length = b.0 - a.0;
+            arc.points.retain(|p| (p.0 - a.0).min(b.0 - p.0) < 0.2 * length);
+            let middle = (a.0 + b.0) / 2.0;
+            let all = filled(view, &arc);
+            assert!(all.windows(2).all(|w| w[1].0 - w[0].0 < 0.2 * s));
+            let highest = all
+                .iter()
+                .min_by(|p, q| (p.0 - middle).abs().total_cmp(&(q.0 - middle).abs()))
+                .unwrap();
+            (highest.1 - a.1) / s
+        };
+        // Nothing is known about the middle: it goes on like a parabola.
+        assert!((read(None, 1.0) - 1.0).abs() < 0.1);
+        assert!((read(Some(1.0), 1.0) - 1.0).abs() < 0.1);
+        // The slur is flatter there than its ends tell.
+        assert!((read(Some(0.8), 1.0) - 0.8).abs() < 0.1);
     }
 }
