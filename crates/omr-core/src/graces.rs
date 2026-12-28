@@ -149,7 +149,7 @@ pub(crate) fn slashed_graces(views: &[CleanStaff], heads: &[NoteHead], known: &K
             const MAX_GAP: f32 = 0.15;
             let ink = |y: usize| (-1..=1).any(|d| cover.at((x as i32 + d) as usize, y) >= 0.5);
             let (mut end, mut gap) = (y as usize, 0.0);
-            for y in (0..y as usize).rev().filter(|&y| cover.known(y)) {
+            for y in (0..y as usize).rev() {
                 if ink(y) {
                     (end, gap) = (y, 0.0);
                 } else {

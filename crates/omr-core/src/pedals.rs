@@ -60,8 +60,8 @@ pub(crate) fn detect_pedal_lines(
     views: &[CleanStaff],
     systems: &[System],
 ) -> Vec<PedalLine> {
-    /// Without a tip, it could be any other bracket.
     const MIN_LENGTH: f32 = 4.0;
+    /// Without a tip, it could be any other bracket, and without a hook the ledger lines of two notes with a stem between them.
     const MIN_PLAIN: f32 = 12.0;
     let mut out: Vec<PedalLine> = Vec::new();
     for &(m, staff) in margins {
@@ -73,9 +73,9 @@ pub(crate) fn detect_pedal_lines(
         let s = m.spacing;
         for line in traces(m) {
             let ((x0, y0), (x1, y1)) = (line.from, line.to);
-            let hooks = [line.opens, line.closes].iter().filter(|h| **h).count();
-            let long = x1 - x0 >= if line.tips.is_empty() { MIN_PLAIN } else { MIN_LENGTH } * s;
-            if !long || hooks == 0 && line.tips.is_empty() || line.tips.is_empty() && !line.opens {
+            let plain = line.tips.is_empty() || !line.opens && !line.closes;
+            let long = x1 - x0 >= if plain { MIN_PLAIN } else { MIN_LENGTH } * s;
+            if !long || line.tips.is_empty() && !line.opens {
                 continue;
             }
             let on_page = |x: f32, y: f32| m.to_page(views, x, y);
@@ -479,7 +479,7 @@ mod tests {
     #[test]
     fn brackets_below_the_staff() {
         // `ends`: hooks at both ends, `tips`: places where the pedal is released for a moment
-        let read = |ends: [bool; 2], tips: &[f32], down: bool| {
+        let read = |ends: [bool; 2], tips: &[f32], to: f32, down: bool| {
             let mut page = Drawing::staff();
             for x in [400.0, 600.0, 800.0, 1000.0] {
                 page.head(x, 1, 1.0);
@@ -494,15 +494,15 @@ mod tests {
                 page.line((*tip, y - up), (tip + 8.0, y), 3.0);
                 x = tip + 8.0;
             }
-            page.line((x, y), (1100.0, y), 3.0);
-            for (hook, x) in ends.into_iter().zip([395.0, 1100.0]) {
+            page.line((x, y), (to, y), 3.0);
+            for (hook, x) in ends.into_iter().zip([395.0, to]) {
                 if hook {
                     page.line((x, y), (x, y - up), 3.0);
                 }
             }
             recognize(page.image())
         };
-        let page = read([true, true], &[600.0, 1000.0], false);
+        let page = read([true, true], &[600.0, 1000.0], 1100.0, false);
         let [line] = &page.pedal_lines[..] else {
             panic!("{:?}", page.pedal_lines);
         };
@@ -518,10 +518,13 @@ mod tests {
             .map(|t| t.split('"').next().unwrap());
         assert_eq!(kinds.collect::<Vec<_>>(), ["start", "change", "change", "stop"]);
         // One that goes on in the next line, a mere line and the bracket of an ending
-        let page = read([true, false], &[600.0], false);
+        let page = read([true, false], &[600.0], 1100.0, false);
         assert!(page.pedal_lines.len() == 1 && !page.pedal_lines[0].closes);
-        assert_eq!(read([false, false], &[], false).pedal_lines, []);
-        assert_eq!(read([true, true], &[], true).pedal_lines, []);
+        assert_eq!(read([false, false], &[], 1100.0, false).pedal_lines, []);
+        assert_eq!(read([true, true], &[], 1100.0, true).pedal_lines, []);
+        // Two ledger lines
+        assert_eq!(read([true, false], &[440.0], 500.0, false).pedal_lines.len(), 1);
+        assert_eq!(read([false, false], &[440.0], 500.0, false).pedal_lines, []);
     }
 
     #[test]
