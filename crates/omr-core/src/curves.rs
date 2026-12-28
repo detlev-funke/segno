@@ -3300,6 +3300,16 @@ fn on_ink(view: &CleanStaff, arc: &Stroke) -> Stroke {
             };
             points.push((x + side, next));
         }
+        // Where a line hides its end, it goes on beside the tried shape.
+        let (x, y) = points[points.len() - 1];
+        let mut rest: Vec<(f32, f32)> = arc.points.iter().copied().filter(|p| (p.0 - x) * side > 0.0).collect();
+        rest.sort_by(|a, b| (side * a.0).total_cmp(&(side * b.0)));
+        let off = rest.first().map_or(0.0, |p| y - p.1);
+        let hidden = |p: &(f32, f32)| {
+            let (x, y) = (p.0 as i32, (p.1 + off) as i32);
+            (y - 2..=y + 2).any(|y| dark(x, y) || (0..height).contains(&y) && !view.cover.known(y as usize))
+        };
+        points.extend(rest.iter().take_while(|p| hidden(p)).map(|p| (p.0, p.1 + off)));
     }
     points.sort_by(|a, b| a.0.total_cmp(&b.0));
     Stroke { points }
@@ -5962,6 +5972,16 @@ mod tests {
         assert!(far(&tried) > 4.0 && far(&drawn) < 1.6);
         let [first, last] = [drawn.first(), drawn.last()].map(|p| view.geometry.to_page(p.0, p.1).0);
         assert!(first < 402.0 && last > 443.0);
+        // The staff line hides both ends.
+        let y = page.y(0);
+        let real = bow_between((610.0, y), (670.0, y), -10.0).points;
+        real.windows(2).for_each(|w| page.line(w[0], w[1], 3.0));
+        let views = page.views();
+        let view = &views[0];
+        let [c, d] = [610.0, 670.0].map(|x| view.geometry.from_page(x, y));
+        let drawn = on_ink(view, &bow_between(c, d, -10.0 / SPACING * s));
+        let width = drawn.last().0 - drawn.first().0;
+        assert!(width > 0.95 * (d.0 - c.0), "{width}, not {}", d.0 - c.0);
         // Nothing to lie on
         let empty = bow_between((a.0 + 200.0, a.1), (b.0 + 200.0, b.1), -5.0);
         assert_eq!(on_ink(view, &empty).points, empty.points);
