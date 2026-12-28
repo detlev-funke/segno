@@ -417,6 +417,10 @@ fn tell_natural(sign: &mut Accidental, view: &CleanStaff) -> bool {
     const NOTHING: f32 = 0.12;
     const CLEAR: f32 = 0.5;
     const CLEAN: f32 = 0.06;
+    const MISSING: f32 = 0.1;
+    const NO_BOWL: f32 = 0.05;
+    const MIN_STROKE: f32 = 0.2;
+    const MIN_OTHERS: f32 = 0.35;
     let (s, cover) = (view.spacing, &view.cover);
     if is_open_natural(sign, view) {
         sign.kind = AccidentalKind::Natural;
@@ -451,6 +455,19 @@ fn tell_natural(sign: &mut Accidental, view: &CleanStaff) -> bool {
     // One end is enough if it is clear, since both strokes of a sharp go on there.
     let lower = if a >= CLEAR && b.max(c) <= CLEAN { CLEAN } else { least };
     let natural = a >= least && d >= lower && b.max(c) <= ENDS && a >= MIN_RATIO * b && d >= MIN_RATIO * c;
+    // Of a blurred sign, one end that is missing completely tells enough: a sharp has all four of them, and the bowl of a
+    // flat begins at the lower left.
+    let blurred = sign.score < CERTAIN
+        && match sign.kind {
+            AccidentalKind::Sharp => b.min(c) <= MISSING && a.min(d) >= MIN_OTHERS && a > b && d > c,
+            AccidentalKind::Flat => b.max(c) <= MISSING && c <= NO_BOWL && a >= MIN_STROKE && d >= BOTH,
+            _ => false,
+        };
+    if blurred {
+        sign.kind = AccidentalKind::Natural;
+        sign.score = CERTAIN;
+        return true;
+    }
     if natural && sign.kind != AccidentalKind::Flat {
         sign.kind = AccidentalKind::Natural;
         sign.score = sign.score.max(CERTAIN);
@@ -1088,6 +1105,37 @@ mod tests {
         assert_eq!(kind([1.4, 0.5], [0.4, 0.9]), AccidentalKind::Natural);
         assert_eq!(kind([1.4, 0.5], [0.4, 0.5]), AccidentalKind::Sharp);
         assert_eq!(kind([1.4, 0.9], [1.4, 0.9]), AccidentalKind::Sharp);
+    }
+
+    #[test]
+    fn one_end_of_a_blurred_sign_tells_enough() {
+        use crate::drawing::SPACING;
+        use AccidentalKind::{Flat, Natural, Sharp};
+        // How far each stroke goes on above and below the middle, where the right one has a gap
+        let kind = |read: AccidentalKind, score: f32, left: [f32; 2], right: [f32; 2]| {
+            let mut page = Drawing::staff();
+            let (x, y, side) = (500.0, page.y(1), 0.3 * SPACING);
+            for (x, gap, [above, below]) in [(x - side, 0.0, left), (x + side, 0.2 * SPACING, right)] {
+                page.line((x, y - above * SPACING), (x, y - gap), 3.0);
+                page.line((x, y + gap), (x, y + below * SPACING), 3.0);
+            }
+            for y in [y - 0.5 * SPACING, y + 0.5 * SPACING] {
+                page.line((x - side, y), (x + side, y), 0.35 * SPACING);
+            }
+            let view = &page.views()[0];
+            let mut sign = Accidental {
+                score,
+                ..fitted(view, read)
+            };
+            tell_natural(&mut sign, view);
+            sign.kind
+        };
+        assert_eq!(kind(Sharp, 0.35, [1.4, 0.5], [1.0, 1.4]), Natural);
+        assert_eq!(kind(Sharp, 0.35, [1.4, 1.4], [1.4, 1.4]), Sharp);
+        assert_eq!(kind(Flat, 0.35, [1.4, 0.5], [0.5, 1.1]), Natural);
+        // The sign fits better.
+        assert_eq!(kind(Sharp, 0.6, [1.4, 0.5], [1.0, 1.4]), Sharp);
+        assert_eq!(kind(Flat, 0.6, [1.4, 0.5], [0.5, 1.1]), Flat);
     }
 
     #[test]
