@@ -877,11 +877,6 @@ fn share(c: &Chunk) -> f32 {
     c.gain / c.line.energy().max(1.0)
 }
 
-/// Words with the ones that are connected with them by hyphens
-fn groups_of(chunks: &[Chunk]) -> Vec<&[Chunk]> {
-    chunks.split_inclusive(|c| !c.hyphen).collect()
-}
-
 /// Do they consist of the same ink? `x`: height of the small letters
 fn is_same_place(a: &[Chunk], b: &[Chunk], x: f32) -> bool {
     const NEAR: f32 = 0.2;
@@ -890,31 +885,81 @@ fn is_same_place(a: &[Chunk], b: &[Chunk], x: f32) -> bool {
     (a.0 - b.0).abs() < NEAR * x && (a.1 - b.1).abs() < NEAR * x
 }
 
-/// The same as [`TextLine::worth`] for some words. A single word can be known by chance, as part of a name or by its beginning.
-fn worth_of(words: &[Chunk]) -> f32 {
-    let ink: f32 = words.iter().map(|c| c.line.energy()).sum();
-    let gain: f32 = words.iter().map(|c| c.gain).sum();
-    let text: Vec<&str> = words.iter().map(|c| c.text.as_str()).collect();
-    gain / ink.max(1.0) + 0.1 * known_share(&text.join("-"), true)
+/// Some words with the same ones as they are shown, with all signs
+struct Words<'a> {
+    chunks: &'a [Chunk],
+    text: String,
+    /// Share of the letters in known words
+    known: f32,
 }
 
-/// The words of a line with those of another reading that are better, if there are any
-fn better_words(words: &[Chunk], other: &[Chunk], x: f32) -> Option<Vec<Chunk>> {
+impl<'a> Words<'a> {
+    fn new(chunks: &'a [Chunk], shown: &[Chunk]) -> Self {
+        let text: Vec<&str> = shown.iter().map(|c| c.text.as_str()).collect();
+        let text = corrected(&tidy(&text.join("-")));
+        // One or two letters are easily known by chance, as in "Go." for "Co."
+        let long = text.chars().filter(|c| c.is_alphanumeric()).count() > 2 || is_number(&text);
+        let known = if long { known_share(&text, true) } else { 0.0 };
+        Words { chunks, text, known }
+    }
+
+    /// Words with the ones that are connected with them by hyphens
+    fn groups(chunks: &'a [Chunk], shown: &[Chunk]) -> Vec<Self> {
+        let mut start = 0;
+        let group = |g: &'a [Chunk]| {
+            start += g.len();
+            Words::new(g, &shown[start - g.len()..start])
+        };
+        chunks.split_inclusive(|c| !c.hyphen).map(group).collect()
+    }
+
+    fn count(&self, is: impl Fn(char) -> bool) -> usize {
+        self.text.chars().filter(|c| is(*c)).count()
+    }
+
+    /// The same as [`TextLine::worth`]. A single word can be known by chance, as part of a name or by its beginning.
+    fn worth(&self) -> f32 {
+        let ink: f32 = self.chunks.iter().map(|c| c.line.energy()).sum();
+        let gain: f32 = self.chunks.iter().map(|c| c.gain).sum();
+        gain / ink.max(1.0) + 0.1 * self.known
+    }
+
+    /// Can it stand for the other one? That is less certain than any difference in the ink. `capitals`: does the line consist
+    /// of them?
+    fn is_plausible_for(&self, own: &Words, capitals: bool) -> bool {
+        // Without the signs that were seen, there is less to explain, but they are hardly there by chance. Periods are.
+        let signs = |w: &Words| w.text.chars().filter(|c| "():".contains(*c)).collect::<String>();
+        let period = |c: char| c == '.';
+        let digit = |c: char| c.is_ascii_digit();
+        // These are also the shapes of capitals.
+        let small = |c: char| c.is_lowercase() && !"cosvwxzl".contains(c);
+        signs(self) == signs(own)
+            && self.count(period) <= own.count(period)
+            && self.known >= own.known.min(0.99)
+            && (own.count(digit) > 0 || self.count(digit) == 0)
+            && !(capitals && self.count(small) > own.count(small))
+    }
+}
+
+/// Does a line consist of capitals? Titles do so as a whole.
+fn consists_of_capitals(words: &[Words]) -> bool {
+    let count = |is: fn(char) -> bool| words.iter().map(|w| w.count(is)).sum::<usize>();
+    count(char::is_uppercase) > 2 * count(char::is_lowercase)
+}
+
+/// The words of a line with those of another reading that are better, if there are any. `shown`: each of them with its signs
+fn better_words(words: &[Chunk], other: &[Chunk], shown: [&[Chunk]; 2], x: f32) -> Option<Vec<Chunk>> {
     /// Smaller differences are by chance.
     const MARGIN: f32 = 0.02;
-    // Without the signs that were seen, there is less to explain, but they are hardly there by chance.
-    let signs = |g: &[Chunk]| {
-        let all = g.iter().flat_map(|c| c.text.chars());
-        all.filter(|c| "():".contains(*c)).collect::<String>()
-    };
-    let others = groups_of(other);
+    let (words, others) = (Words::groups(words, shown[0]), Words::groups(other, shown[1]));
+    let capitals = consists_of_capitals(&words);
     let mut changed = false;
     let mut all: Vec<Chunk> = Vec::new();
-    for own in groups_of(words) {
-        let same = others.iter().find(|o| is_same_place(own, o, x));
-        let better = same.filter(|o| signs(o) == signs(own) && worth_of(o) > worth_of(own) + MARGIN);
+    for own in &words {
+        let same = others.iter().find(|o| is_same_place(own.chunks, o.chunks, x));
+        let better = same.filter(|o| o.is_plausible_for(own, capitals) && o.worth() > own.worth() + MARGIN);
         changed |= better.is_some();
-        all.extend_from_slice(better.unwrap_or(&own));
+        all.extend_from_slice(better.unwrap_or(own).chunks);
     }
     changed.then_some(all)
 }
@@ -974,7 +1019,10 @@ impl Reader<'_> {
         for (best, others) in std::mem::take(&mut self.best).into_iter().zip(&self.others) {
             let Some(mut best) = best else { continue };
             for other in others {
-                if let Some(chunks) = better_words(&best.row.chunks, &other.chunks, best.x) {
+                let shown = |row: &Row| with_signs(&self.strips[row.strip], row, best.x).chunks;
+                let shown = [shown(&best.row), shown(other)];
+                let better = better_words(&best.row.chunks, &other.chunks, [&shown[0], &shown[1]], best.x);
+                if let Some(chunks) = better {
                     best.row.chunks = chunks;
                     best.line = self.line(&best.row, best.x);
                 }
@@ -1347,6 +1395,7 @@ mod tests {
             ("Garden", 0.6, false),
             ("sung", 0.71, false),
         ]);
+        let better_words = |a: &[Chunk], b: &[Chunk], x: f32| better_words(a, b, [a, b], x);
         let text = |all: &[Chunk]| all.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join(" ");
         assert_eq!(
             better_words(&first, &second, 20.0).map(|c| text(&c)).as_deref(),
@@ -1355,6 +1404,21 @@ mod tests {
         assert!(better_words(&second, &first, 20.0).is_none());
         // A bracket is not lost.
         let (own, other) = (words(&[("(ein", 0.6, false)]), words(&[("ein", 0.7, false)]));
+        assert!(better_words(&own, &other, 20.0).is_none());
+        // Less plausible: small letters among capitals, another period, an unknown word, and figures
+        let replaced = |own: &str, other: &str, line: &str| {
+            let line = (line, 0.6, false);
+            let (own, other) = (words(&[(own, 0.6, false), line]), words(&[(other, 0.8, false), line]));
+            better_words(&own, &other, 20.0).is_some()
+        };
+        assert!(replaced("GAROEN", "GARDEN", "HILL"));
+        assert!(!replaced("GAROEN", "uardeN", "HILL"));
+        assert!(replaced("GAROEN", "uardeN", "hill"));
+        assert!(!replaced("GARDEN", "GARDEN.", "HILL"));
+        assert!(!replaced("garden", "gardeu", "hill"));
+        assert!(!replaced("SOO", "500", "HILL"));
+        assert!(replaced("19I", "191", "HILL"));
+        let (own, other) = (words(&[("Bn", 0.6, false)]), words(&[("An", 0.62, false)]));
         assert!(better_words(&own, &other, 20.0).is_none());
         // Other ink
         let moved: Vec<Chunk> = second.into_iter().map(|c| Chunk { x1: c.x1 + 9.0, ..c }).collect();
