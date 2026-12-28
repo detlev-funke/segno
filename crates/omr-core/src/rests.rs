@@ -1253,16 +1253,8 @@ mod tests {
             page.pale(130, |page| block(page, 14.0, 11));
             block(&mut page, dark, 7);
             let rests = detect_rests(&page.views(), &[], false);
-            eprintln!(
-                "{step} {dark} {:?}",
-                rests.iter().map(|r| (r.value, r.step, r.score)).collect::<Vec<_>>()
-            );
             rests.iter().map(|r| (r.value, r.step)).collect::<Vec<_>>()
         };
-        for dark in [6.0, 7.0, 7.5, 8.0, 8.5] {
-            found(-4, dark);
-            found(0, dark);
-        }
         assert_eq!(found(-4, 9.0), [(1, -4)]);
         assert_eq!(found(-4, 8.0), [(1, -4)]);
         assert_eq!(found(0, 8.0), []);
