@@ -59,6 +59,7 @@ const SMALL_REACH: i32 = 13;
 /// Minimum quality of whole and half rests; the lower one holds where nothing else is printed.
 const MIN_BLOCK: f32 = 0.66;
 const MIN_CLEAR_BLOCK: f32 = 0.72;
+const MIN_BLOCK_BELOW: f32 = 0.6;
 const MIN_PALE_BLOCK: f32 = 0.4;
 const MIN_SMALL_HALF: f32 = 0.5;
 /// The same for the others.
@@ -862,7 +863,10 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
                     && staff.is_small()
                     && m.score >= MIN_SMALL_HALF
                     && is_block(staff, &m, 0.3);
-                if !clear && !pale && !small_half
+                // The rest of a lower voice below the staff, where nothing else has clean corners.
+                let below =
+                    VALUES[m.symbol] == 1 && m.step == -4 && m.score >= MIN_BLOCK_BELOW && is_block(staff, &m, 0.78);
+                if !clear && !pale && !small_half && !below
                     || m.step.abs() > 4 && is_dash(&m, all.get_or_insert_with(|| all_components(staff)), staff.spacing)
                 {
                     continue;
@@ -1234,6 +1238,34 @@ mod tests {
         let y = page.y(2) + 2.0;
         page.line((698.0, y), (702.0, y), 11.0);
         assert!(detect_rests(&page.views(), &[], false).is_empty());
+    }
+
+    #[test]
+    fn blurred_whole_rest_below_the_staff() {
+        let found = |step: i32, dark: f32| {
+            let mut page = Drawing::staff();
+            let y = page.y(step);
+            let block = |page: &mut Drawing, half: f32, last: i32| {
+                for k in 1..=last {
+                    page.line((700.0 - half, y + k as f32), (700.0 + half, y + k as f32), 1.0);
+                }
+            };
+            page.pale(130, |page| block(page, 14.0, 11));
+            block(&mut page, dark, 7);
+            let rests = detect_rests(&page.views(), &[], false);
+            eprintln!(
+                "{step} {dark} {:?}",
+                rests.iter().map(|r| (r.value, r.step, r.score)).collect::<Vec<_>>()
+            );
+            rests.iter().map(|r| (r.value, r.step)).collect::<Vec<_>>()
+        };
+        for dark in [6.0, 7.0, 7.5, 8.0, 8.5] {
+            found(-4, dark);
+            found(0, dark);
+        }
+        assert_eq!(found(-4, 9.0), [(1, -4)]);
+        assert_eq!(found(-4, 8.0), [(1, -4)]);
+        assert_eq!(found(0, 8.0), []);
     }
 
     fn quarter() -> (f32, &'static [&'static str]) {
