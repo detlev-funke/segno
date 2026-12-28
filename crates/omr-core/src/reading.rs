@@ -249,11 +249,7 @@ pub(crate) fn fit_letters(strip: &Strip, baseline: f32, c: &mut Chunk, typeset: 
         let word = &hits[..hits.len() - usize::from(end.is_some())];
         let mark = mark_behind(&c.line, &font, word, hits.get(word.len())).flatten();
         c.set(gain, hits, &font);
-        // The other marks have pieces of their own.
-        if let Some(mark) = mark.filter(|m| Some(*m) != end && c.mark.is_none()) {
-            c.text.truncate(c.text.len() - usize::from(end.is_some()));
-            c.mark = Some((mark, c.x1));
-        }
+        c.set_measured(mark);
         c.text = with_bowls(&c.line, &font, &c.hits, &c.text);
     } else {
         c.text = with_bowls(&c.line, &typeset.font, &c.hits, &c.text);

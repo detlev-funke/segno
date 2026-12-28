@@ -973,6 +973,17 @@ impl Chunk {
         sign && self.sure < READ && (self.x0 + self.x1) / 2.0 < left + CLEF * s
     }
 
+    /// Takes a small mark that was measured behind the letters instead of the one that was read, unless there is one with
+    /// pieces of its own.
+    pub(crate) fn set_measured(&mut self, mark: Option<char>) {
+        let word = self.text.trim_end_matches(|c| ".,;:".contains(c)).len();
+        let read = self.text.len() - word <= 1;
+        if let Some(mark) = mark.filter(|m| read && self.mark.is_none() && !self.text[word..].contains(*m)) {
+            self.text.truncate(word);
+            self.mark = Some((mark, self.x1));
+        }
+    }
+
     /// Finds a period or comma that was not read, but has a piece of its own behind a known word.
     fn add_low_mark(&mut self, strip: &Strip, baseline: f32, x: f32, known: impl Fn(&str) -> bool) {
         /// Commas reach farther below the line, and letters over a mark, in x-heights. Narrower ones belong to a letter.
@@ -3262,7 +3273,7 @@ fn chunks(
     let marks: Vec<bool> = pieces
         .iter()
         .map(|p| {
-            // Not the dot of an exclamation mark
+            // Not the dot of an exclamation mark, and not the foot of another letter
             let above = |o: &Piece| o.x0 < p.x1 && p.x0 < o.x1 && o.y1 <= p.y0;
             is_low_mark(p, baseline, x) && !pieces.iter().any(above)
         })
@@ -4895,6 +4906,23 @@ mod tests {
     }
 
     #[test]
+    fn marks_with_pieces_of_their_own_are_kept() {
+        let measured = |text: &str, own: Option<(char, f32)>, mark: char| {
+            let mut c = Chunk {
+                mark: own,
+                ..chunk(text, 0.0, 1.0)
+            };
+            c.set_measured(Some(mark));
+            c.with_mark()
+        };
+        assert_eq!(
+            (measured("Hill", None, '.'), measured("Hill,", None, '.')),
+            ("Hill.".into(), "Hill.".into())
+        );
+        assert_eq!(measured("Arr.", Some((':', 1.0)), ','), "Arr.:");
+    }
+
+    #[test]
     fn a_vowel_with_a_hyphen_is_a_syllable() {
         use crate::letters::{HALO, Hit};
         let mut found = strip(&[(20, 0); 5]);
@@ -4941,9 +4969,10 @@ mod tests {
         assert_eq!((end((55..60, 45..50)), end((55..60, 45..57))), (60.0, 60.0));
         // A dot above the line, and one that is too far
         assert_eq!((end((55..60, 37..42)), end((65..70, 45..50))), (45.0, 45.0));
-        // An exclamation mark in italics
-        let strip = drawn(&[(10..25, 30..50), (30..45, 30..50), (59..65, 20..40), (55..60, 45..50)]);
-        assert_eq!(chunks(&strip, (50.0, None), 20.0, 0.34, &[], 20.0)[0].x1, 45.0);
+        // The torn foot of the next letter
+        let strip = drawn(&[(10..25, 30..50), (30..45, 30..50), (53..58, 45..50), (54..74, 30..43)]);
+        let words = chunks(&strip, (50.0, None), 20.0, 0.34, &[], 20.0);
+        assert_eq!(words.iter().map(|c| c.x0).collect::<Vec<_>>(), [10.0, 53.0]);
     }
 
     #[test]
