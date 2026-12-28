@@ -3602,6 +3602,18 @@ fn finish(
         let ends = over_all(&chords[a.staff], &a.arc, [false; 2], a.above, view.spacing);
         ends.filter(|e| e.0 == a.from).map(|e| e.1)
     };
+    // The first note of a line, or one of another voice beside it that the curve can be tied to
+    let first_with = |a: &Found, next: usize| {
+        let all = &chords[next];
+        let first = all.iter().position(|c| !c.grace)?;
+        let End::Chord(i) = a.from else { return Some(first) };
+        let steps = |c: &Chord| c.heads.iter().map(|&h| heads[h].step).collect::<Vec<_>>();
+        let own = steps(&chords[a.staff][i]);
+        let beside = |c: &&Chord| !c.grace && (c.x - all[first].x).abs() < views[next].spacing;
+        let same = |c: &Chord| steps(c).iter().any(|step| own.contains(step));
+        let fitting = all.iter().filter(beside).position(same);
+        Some(first + fitting.unwrap_or(0))
+    };
     let prints: Vec<(usize, bool, bool)> = starts.iter().map(|f| (f.staff, f.above, f.dashed)).collect();
     for a in starts {
         let Some(i) = systems.iter().position(|y| y.staves.contains(&a.staff)) else {
@@ -3642,7 +3654,7 @@ fn finish(
         } else if a.arc.last().0 - a.arc.first().0 > 4.0 * views[a.staff].spacing
             && a.arc.arch().abs() > 0.3 * views[a.staff].spacing
             && let Some(next) = next
-            && let Some(first) = chords[next].iter().position(|c| !c.grace)
+            && let Some(first) = first_with(&a, next)
             && chords[next][first].x < views[next].geometry.left_edge() + FIRST * views[next].spacing
         {
             // The rest was not found, but the curve goes on at least to the first chord of the next line.
@@ -5145,7 +5157,9 @@ mod tests {
             let mut page = Drawing::staff();
             for &(x, step) in *notes {
                 page.head(x, step, 1.0);
-                page.stem(x, step, 1.0, page.y(step + 7));
+                // The stem of the lower one of two notes that stand side by side points down.
+                let lower = notes.iter().any(|o| (o.0 - x).abs() < SPACING && o.1 > step);
+                page.stem(x, step, 1.0, page.y(if lower { step - 7 } else { step + 7 }));
             }
             page.views()
         };
@@ -5258,5 +5272,30 @@ mod tests {
             arcs(&views[0], &taken).iter().map(long).fold(0.0, f32::max)
         };
         assert!(longest(30.0) > 0.9, "{}", longest(30.0));
+    }
+
+    #[test]
+    fn tie_to_another_voice_of_the_next_line() {
+        // Places of the first notes of the next line
+        let to = |xs: [f32; 2]| {
+            let next = [(xs[0], -2), (xs[1], 1), (1200.0, 1)];
+            let found = joined([&[(300.0, 1), (1200.0, 1)], &next], &|view| {
+                let (y, s) = (view.step_y(1) + 0.8 * view.spacing, view.spacing);
+                let x = view.geometry.from_page(1200.0, view.staff.center_y(1200.0)).0;
+                vec![Found {
+                    staff: 0,
+                    arc: bow_between((x, y), (x + 5.0 * s, y), 0.6 * s),
+                    from: End::Chord(1),
+                    to: End::Open,
+                    cost: 0.1,
+                    above: false,
+                    dashed: false,
+                }]
+            });
+            found.first().map(|f| (f.0, f.2))
+        };
+        assert_eq!(to([300.0, 308.0]), Some((CurveKind::Tie, 3)));
+        // One after the other
+        assert_eq!(to([300.0, 400.0]), Some((CurveKind::Slur, 2)));
     }
 }
