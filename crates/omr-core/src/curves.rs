@@ -2532,7 +2532,7 @@ pub fn detect_curves(
             above: f.above,
             from,
             to,
-            parts: vec![on_page(&views[f.staff], &f.arc)],
+            parts: vec![on_page(&views[f.staff], &on_ink(&views[f.staff], &f.arc))],
             score: 1.0 - f.cost / 2.0,
             manual: false,
             dashed: false,
@@ -3096,6 +3096,66 @@ fn spans_gap(chords: &[Chord], arc: &Stroke, ends: (End, End), s: f32) -> bool {
     let length = arc.last().0 - arc.first().0;
     let gap = chords[j].x - chords[i].x;
     j == i + 1 && length >= MIN_LENGTH * s && arc.arch().abs() >= MIN_ARCH * s && length >= MIN_SHARE * gap
+}
+
+/// The shapes that are tried for a tie only resemble it. Moves the arc to the middle of the thin stroke below it.
+fn on_ink(view: &CleanStaff, arc: &Stroke) -> Stroke {
+    const REACH: f32 = 0.4;
+    const THIN: f32 = 0.4;
+    /// So much of it has to be visible.
+    const MIN_SEEN: f32 = 0.6;
+    /// Longest part that is missing at an end
+    const LONGEST: f32 = 0.6;
+    let s = view.spacing;
+    let (width, height) = (view.cover.width() as i32, view.cover.height() as i32);
+    let dark = |x: i32, y: i32| {
+        (0..width).contains(&x) && (0..height).contains(&y) && view.cover.at(x as usize, y as usize) >= 0.5
+    };
+    // Middle of the stroke close to a height, if no line is there
+    let middle = |x: f32, y: f32, reach: f32| {
+        let (x, row) = (x as i32, y as i32);
+        let first = (0..=(reach * s) as i32)
+            .flat_map(|d| [row - d, row + d])
+            .find(|&y| dark(x, y))?;
+        let top = (0..=first).rev().take_while(|&y| dark(x, y)).last()?;
+        let bottom = (first..height).take_while(|&y| dark(x, y)).last()?;
+        let in_staff = |y: i32| {
+            (view.geometry.line_y(0) - 0.5 * s..view.geometry.line_y(LINES - 1) + 0.5 * s).contains(&(y as f32))
+        };
+        let free = (top - 1..=bottom + 1).all(|y| !in_staff(y) || view.cover.known(y as usize));
+        (free && ((bottom - top) as f32) < THIN * s).then_some((top + bottom + 1) as f32 / 2.0)
+    };
+    let seen: Vec<(f32, f32)> = arc
+        .points
+        .iter()
+        .filter_map(|p| Some((p.0, middle(p.0, p.1, REACH)?)))
+        .collect();
+    if (seen.len() as f32) < MIN_SEEN * arc.points.len() as f32 {
+        return arc.clone();
+    }
+    // Specks are away from their neighbors.
+    let near = |p: &(f32, f32)| {
+        let mut rows: Vec<f32> = seen
+            .iter()
+            .filter(|q| (q.0 - p.0).abs() < 0.2 * s)
+            .map(|q| q.1)
+            .collect();
+        rows.sort_by(f32::total_cmp);
+        (p.0, rows[rows.len() / 2])
+    };
+    let mut points: Vec<(f32, f32)> = seen.iter().map(near).collect();
+    for side in [-1.0, 1.0] {
+        points.sort_by(|a, b| (side * a.0).total_cmp(&(side * b.0)));
+        for _ in 0..(LONGEST * s) as i32 {
+            let (x, y) = points[points.len() - 1];
+            let Some(next) = middle(x + side, y, 0.05).filter(|next| (next - y).abs() < 0.08 * s) else {
+                break;
+            };
+            points.push((x + side, next));
+        }
+    }
+    points.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Stroke { points }
 }
 
 /// Fills the parts of an arc that a line hides: they are bent like the parts beside them, as far as the ink below allows it.
@@ -5655,5 +5715,33 @@ mod tests {
         assert!((read(Some(1.0), 1.0) - 1.0).abs() < 0.1);
         // The slur is flatter there than its ends tell.
         assert!((read(Some(0.8), 1.0) - 0.8).abs() < 0.1);
+    }
+
+    #[test]
+    fn tie_is_drawn_on_its_ink() {
+        let mut page = Drawing::staff();
+        let y = page.y(-14);
+        // Flat, with short ends
+        let real = [(400.0, y + 4.0), (406.0, y), (440.0, y), (446.0, y + 4.0)];
+        real.windows(2).for_each(|w| page.line(w[0], w[1], 3.0));
+        let views = page.views();
+        let (view, s) = (&views[0], views[0].spacing);
+        let [a, b] = [402.0, 434.0].map(|x| view.geometry.from_page(x, y + 7.0));
+        let tried = bow_between(a, b, -7.0 / SPACING * s);
+        let far = |arc: &Stroke| {
+            let off = |p: &(f32, f32)| {
+                let q = view.geometry.to_page(p.0, p.1);
+                let k = real.windows(2).find(|w| q.0 <= w[1].0).unwrap_or(&real[2..]);
+                (q.1 - k[0].1 - (q.0 - k[0].0) / (k[1].0 - k[0].0) * (k[1].1 - k[0].1)).abs()
+            };
+            arc.points.iter().map(off).fold(0.0, f32::max)
+        };
+        let drawn = on_ink(view, &tried);
+        assert!(far(&tried) > 4.0 && far(&drawn) < 1.6);
+        let [first, last] = [drawn.first(), drawn.last()].map(|p| view.geometry.to_page(p.0, p.1).0);
+        assert!(first < 402.0 && last > 443.0);
+        // Nothing to lie on
+        let empty = bow_between((a.0 + 200.0, a.1), (b.0 + 200.0, b.1), -5.0);
+        assert_eq!(on_ink(view, &empty).points, empty.points);
     }
 }
