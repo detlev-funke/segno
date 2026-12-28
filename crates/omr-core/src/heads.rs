@@ -6046,6 +6046,15 @@ impl<'a> StaffFinder<'a> {
                 *hit = Some(h).filter(|h| at_end && self.has_ledgers(h, t));
             }
         }
+        // The paper between the stem and its flag looks like a hollow head, more than the flat black one right at the end does.
+        if let Some(head) = self.beside_flag(stem, direction, t, &candidates) {
+            for (hit, &step) in candidates.iter_mut().zip(&steps) {
+                *hit = hit.filter(|h| self.white(h, t) <= 0.15);
+                if step == head.step {
+                    *hit = Some(head);
+                }
+            }
+        }
         let black = |h: &Hit| self.white(h, t) <= 0.15;
         for hit in &mut candidates {
             *hit = hit.filter(|h| !(black(h) && self.is_short_beam(h, stem)));
@@ -6288,6 +6297,42 @@ impl<'a> StaffFinder<'a> {
             return Vec::new();
         }
         hits
+    }
+
+    /// The flat black head at the end of the stem if the best candidate is only the paper between the stem and its flag.
+    fn beside_flag(
+        &self,
+        stem: &Stem,
+        direction: StemDirection,
+        t: &Template,
+        candidates: &[Option<Hit>],
+    ) -> Option<Hit> {
+        const MIN_INSIDE: f32 = 0.93;
+        const MAX_WHITE: f32 = 0.06;
+        const MIN_FLAT: f32 = 0.84;
+        const BETTER: f32 = 0.03;
+        if self.known.old || self.coarse || t.size < 1.0 || t.width > 1.0 || t.steep {
+            return None;
+        }
+        let (side, end) = match direction {
+            StemDirection::Up => (-1.0, stem.bottom),
+            StemDirection::Down => (1.0, stem.top),
+        };
+        let flat = |step: i32| {
+            let x = stem.x + side * 0.55 * self.steep.width * self.s * self.staff.head_size;
+            self.match_step(&self.steep, step, x, direction == StemDirection::Up)
+        };
+        let hollow = candidates.iter().flatten().filter(|h| self.white(h, t) > 0.15);
+        let head = hollow.filter_map(|h| {
+            let step = h.step + side as i32;
+            let head = flat(step);
+            let inside = self.staff.cover_solid.mean(head.x, head.y, &t.inside);
+            let fits = head.score >= MIN_FLAT && head.score >= flat(h.step).score + BETTER;
+            let black = inside >= MIN_INSIDE && self.white(&head, t) <= MAX_WHITE;
+            let at_end = (self.staff.step_y(step) - end).abs() <= 0.6 * self.s;
+            (fits && black && at_end && self.has_ledgers(&head, t)).then_some(head)
+        });
+        head.max_by(|a, b| a.score.total_cmp(&b.score))
     }
 
     /// A hollow head in a blurred print, whose rim is too pale for [`Self::match_step`], but with white all around.
@@ -9582,5 +9627,30 @@ mod tests {
         let heads = detect_heads(&page.views_with(11.4), &Known::default());
         let found: Vec<(i32, Option<StemDirection>)> = heads.iter().map(|h| (h.step, h.stem)).collect();
         assert_eq!(found, [(1, Some(StemDirection::Down)); 4]);
+    }
+
+    #[test]
+    fn black_head_above_the_paper_between_stem_and_flag() {
+        let mut page = Drawing::staff();
+        let x = 200.0;
+        let (y, s) = (page.y(-4), SPACING);
+        // Flat and steep, as in old prints
+        for k in -4..=4 {
+            let d = k as f32 * 0.08 * s;
+            page.line(
+                (x + d - 0.12 * s, y - 0.6 * d),
+                (x + d + 0.12 * s, y - 0.6 * d),
+                0.6 * s,
+            );
+        }
+        let stem = x - 0.58 * s;
+        page.line((stem, y), (stem, y + 3.4 * s), 0.12 * s);
+        let flag = [(0.5, 0.2), (0.55, 0.9), (0.3, 1.5), (-0.55, 2.3)];
+        for k in 0..flag.len() - 1 {
+            let at = |(a, b): (f32, f32)| (x + a * s, y + b * s);
+            page.line(at(flag[k]), at(flag[k + 1]), 0.14 * s);
+        }
+        let steps: Vec<(i32, StemDirection)> = notes(&page, 150.0..250.0).iter().map(|n| (n.0, n.2)).collect();
+        assert_eq!(steps, [(-4, StemDirection::Down)]);
     }
 }
