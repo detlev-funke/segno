@@ -1441,6 +1441,62 @@ fn arcs(view: &CleanStaff, taken: &Taken) -> Vec<Stroke> {
     all
 }
 
+/// Removes what is left of a staff line beside a slur over a beam: a short, level piece at the height of a line, behind a gap and
+/// beyond the end of the beam.
+fn cut_line_ends(view: &CleanStaff, chords: &[Chord], f: &mut Found) {
+    const GAP: f32 = 1.0;
+    const LONGEST: f32 = 1.2;
+    let s = view.spacing;
+    let tip = |k: usize| {
+        let side = if f.above {
+            StemDirection::Up
+        } else {
+            StemDirection::Down
+        };
+        chords[k].tip.filter(|_| chords[k].stem == Some(side))
+    };
+    let near_line = |p: &(f32, f32)| (0..LINES).any(|i| (view.geometry.line_y(i) - p.1).abs() < 0.4 * s);
+    let level = |piece: &[(f32, f32)]| {
+        let (first, last) = (piece[0], piece[piece.len() - 1]);
+        last.0 - first.0 < LONGEST * s && (last.1 - first.1).abs() < 0.12 * s && piece.iter().all(near_line)
+    };
+    let is_gap = |w: &[(f32, f32)]| w[1].0 - w[0].0 > GAP * s;
+    for g in groups(chords) {
+        let (i, j) = (g[0], g[g.len() - 1]);
+        let (Some(l), Some(r)) = (tip(i), tip(j)) else {
+            continue;
+        };
+        let points = &mut f.arc.points;
+        let before = points
+            .windows(2)
+            .position(is_gap)
+            .filter(|&k| level(&points[..=k]) && points[k].0 < l.0 && points[0].0 < l.0 - 0.6 * s);
+        let after = points.windows(2).rposition(is_gap);
+        let last = points[points.len() - 1].0;
+        let after = after.filter(|&k| level(&points[k + 1..]) && points[k + 1].0 > r.0 && last > r.0 + 0.6 * s);
+        let (from, to) = (before.map_or(0, |k| k + 1), after.map_or(points.len(), |k| k + 1));
+        if (before, after) == (None, None) || from >= to {
+            continue;
+        }
+        let (a, b) = (points[from].0, points[to - 1].0);
+        // The slur is that of this beam.
+        if a < l.0 - 0.6 * s || b > r.0 + 0.6 * s || b - a < 0.4 * (r.0 - l.0) {
+            continue;
+        }
+        points.truncate(to);
+        points.drain(..from);
+        (f.from, f.to) = (End::Chord(i), End::Chord(j));
+        // It comes down to the ends of the beam.
+        if a > l.0 + 0.3 * s {
+            f.arc.points.insert(0, l);
+        }
+        if b < r.0 - 0.3 * s {
+            f.arc.points.push(r);
+        }
+        return;
+    }
+}
+
 /// Chord with its place in the straightened staff.
 #[derive(Clone)]
 struct Chord {
@@ -2419,6 +2475,8 @@ pub fn detect_curves(
                 };
                 f.to != End::Open || !closed.iter().any(|o| o.from == f.from && same(o))
             });
+            // Only now, because their ends tell that these are curves.
+            own.iter_mut().for_each(|f| cut_line_ends(view, &all[staff], f));
         }
         let mut ties: Vec<_> = short.iter().filter(|t| t.0.staff == staff).cloned().collect();
         let certain = ties.len();
@@ -5715,6 +5773,45 @@ mod tests {
         assert!((read(Some(1.0), 1.0) - 1.0).abs() < 0.1);
         // The slur is flatter there than its ends tell.
         assert!((read(Some(0.8), 1.0) - 0.8).abs() < 0.1);
+    }
+
+    #[test]
+    fn rest_of_a_staff_line_is_no_end_of_a_slur_over_a_beam() {
+        let mut page = Drawing::staff();
+        let places = [400.0, 440.0, 480.0, 520.0];
+        let tips = places.map(|x| {
+            page.head(x, -5, 1.0);
+            (page.stem(x, -5, 1.0, page.y(2)), page.y(2) + 5.0)
+        });
+        page.line(tips[0], tips[3], 10.0);
+        page.head(600.0, 1, 1.0);
+        page.stem(600.0, 1, 1.0, page.y(-6));
+        let (views, chords, _) = chords_of(&page);
+        let (view, s) = (&views[0], views[0].spacing);
+        let [l, r] = [0, 3].map(|k| chords[k].tip.unwrap());
+        let line = view.geometry.line_y(1);
+        // First chord, last chord and beginning of a slur with a level piece `gap` before the beam
+        let read = |gap: f32, rise: f32, y: f32| {
+            let mut arc = bow_between((l.0 + s, line - 0.8 * s), (r.0 - s, line - 0.8 * s), -0.2 * s);
+            let piece = (0..10).map(|k| (l.0 - gap * s - 10.0 + k as f32, y + rise * k as f32));
+            arc.points.splice(0..0, piece);
+            let mut f = Found {
+                staff: 0,
+                arc,
+                from: End::Chord(0),
+                to: End::Chord(4),
+                cost: 1.0,
+                above: true,
+                dashed: false,
+            };
+            cut_line_ends(view, &chords, &mut f);
+            (f.from, f.to, ((l.0 - f.arc.first().0) / s).round())
+        };
+        assert_eq!(read(1.5, 0.0, line + 2.0), (End::Chord(0), End::Chord(3), 0.0));
+        // At the beam, steep, or between the lines
+        assert_eq!(read(0.0, 0.0, line + 2.0).1, End::Chord(4));
+        assert_eq!(read(1.5, 0.5, line - 2.0).1, End::Chord(4));
+        assert_eq!(read(1.5, 0.0, line + 0.5 * s).1, End::Chord(4));
     }
 
     #[test]
