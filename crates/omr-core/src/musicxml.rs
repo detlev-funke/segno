@@ -1179,7 +1179,11 @@ fn onsets(events: &[Event], voices: &[Vec<usize>], length: u32, staff: &Staff) -
         let mut time = column.iter().map(begin).max().unwrap_or(0);
         // Notes further to the right begin later, when another one ends.
         if !fixed && let Some(before) = now.filter(|&t| time <= t) {
-            time = done.iter().map(end).filter(|&t| t > before).min().unwrap_or(time);
+            // They begin before the next note of a complete voice does, even if they stand a little aside.
+            let fixed = |d: &&usize| of(**d).is_some_and(|v| complete[v]) && !column.contains(d) && !done.contains(d);
+            let next = all.iter().filter(fixed).map(|&d| out[d]).min().unwrap_or(length);
+            let ends = done.iter().map(end).filter(|&t| t > before && t < next);
+            time = ends.min().unwrap_or(time);
             // The last note ends with the measure.
             let longest = column.iter().map(|&e| events[e].duration).max().unwrap_or(0);
             let latest = length.saturating_sub(longest);
@@ -1639,6 +1643,9 @@ mod tests {
         let voices = begins(&[(300.0, -2), (450.0, -2), (600.0, -2), (618.0, 2), (750.0, -2)], 4);
         assert_eq!(voices[0], [(618.0, 2)]);
         assert_eq!(voices[1].iter().map(|n| n.1).collect::<Vec<_>>(), [0, 1, 2, 3]);
+        // It stands a little aside, but begins before the next note.
+        let voices = begins(&[(300.0, 2), (340.0, -4), (450.0, 2), (600.0, 2), (750.0, 2)], 4);
+        assert_eq!(voices[1], [(340.0, 0)]);
     }
 
     #[test]
