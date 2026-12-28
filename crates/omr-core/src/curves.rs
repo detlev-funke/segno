@@ -2969,7 +2969,7 @@ fn passes_over(chords: &[Chord], arc: &Stroke, ends: (End, End), above: bool, s:
 /// The first and the last note of all those that an arc passes over, if its ends are near them: the outer ones can lie much
 /// lower than those between them. `open`: an end of the arc that leads to another line.
 fn over_all(chords: &[Chord], arc: &Stroke, open: [bool; 2], above: bool, s: f32) -> Option<(End, End)> {
-    const MIN_ARCH: f32 = 1.0;
+    const MIN_ARCH: f32 = 0.9;
     const MIN_NOTES: usize = 3;
     const BESIDE: f32 = 1.3;
     /// From the heads to the arc: of all of them, and of the closest one between the outer notes
@@ -2978,24 +2978,26 @@ fn over_all(chords: &[Chord], arc: &Stroke, open: [bool; 2], above: bool, s: f32
     let below: Vec<usize> = (0..chords.len())
         .filter(|&i| !chords[i].grace && (a.0 - BESIDE * s..b.0 + BESIDE * s).contains(&chords[i].x))
         .collect();
-    let room = |&i: &usize| {
-        let c = &chords[i];
-        let near = |p: &&(f32, f32)| (p.0 - c.x).abs();
-        let y = arc
-            .points
-            .iter()
-            .min_by(|p, q| near(p).total_cmp(&near(q)))
-            .map_or(0.0, |p| p.1);
-        (if above { c.top - y } else { y - c.bottom }) / s
+    let outwards = |(x, y): (f32, f32)| {
+        let near = |p: &&(f32, f32)| (p.0 - x).abs();
+        let p = arc.points.iter().min_by(|p, q| near(p).total_cmp(&near(q)));
+        p.map_or(0.0, |p| if above { y - p.1 } else { p.1 - y }) / s
     };
-    let closest = |notes: &[usize]| notes.iter().map(room).fold(f32::MAX, f32::min);
+    let room = |&i: &usize| outwards((chords[i].x, if above { chords[i].top } else { chords[i].bottom }));
+    // The end of a stem that points to the arc keeps it away as well.
+    let side = if above { StemDirection::Up } else { StemDirection::Down };
+    let stem = |&i: &usize| {
+        let tip = chords[i].tip.filter(|_| chords[i].stem == Some(side));
+        tip.map(outwards).filter(|&r| r > 0.0)
+    };
+    let inner = |i: &usize| stem(i).unwrap_or(f32::MAX).min(room(i));
     let (&i, &j) = (below.first()?, below.last()?);
     let ends = [(chords[i].x - a.0, open[0]), (chords[j].x - b.0, open[1])];
     // An arc that keeps away from the notes between its ends is the tie of a note that was not found.
     let fits = below.len() >= MIN_NOTES
         && arc.arch().abs() >= MIN_ARCH * s
-        && closest(&below) >= ROOM.0
-        && closest(&below[1..below.len() - 1]) < ROOM.1
+        && below.iter().all(|i| room(i) >= ROOM.0)
+        && below[1..below.len() - 1].iter().any(|i| inner(i) < ROOM.1)
         && ends.iter().all(|&(dx, open)| open || dx.abs() <= BESIDE * s);
     let end = |open: bool, i: usize| if open { End::Open } else { End::Chord(i) };
     fits.then(|| (end(open[0], i), end(open[1], j)))
@@ -5297,5 +5299,24 @@ mod tests {
         assert_eq!(to([300.0, 308.0]), Some((CurveKind::Tie, 3)));
         // One after the other
         assert_eq!(to([300.0, 400.0]), Some((CurveKind::Slur, 2)));
+    }
+
+    #[test]
+    fn slur_kept_away_by_a_stem() {
+        // Is an arc from the first to the last of three notes found? `end`: step where the stems end
+        let found = |end: i32| {
+            let mut page = Drawing::staff();
+            for x in [300.0, 400.0, 500.0] {
+                page.head(x, -4, 1.0);
+                page.stem(x, -4, 1.0, page.y(end));
+            }
+            let (views, chords, _) = chords_of(&page);
+            let (view, s) = (&views[0], views[0].spacing);
+            let arc = bow_between((chords[0].x, view.step_y(2)), (chords[2].x, view.step_y(2)), -1.2 * s);
+            over_all(&chords, &arc, [false; 2], true, s) == Some((End::Chord(0), End::Chord(2)))
+        };
+        assert!(found(3));
+        // The arc is too far from the notes.
+        assert!(!found(-11));
     }
 }
