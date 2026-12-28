@@ -1645,7 +1645,9 @@ pub fn mark_behind(line: &Line, font: &Font, word: &[Hit], mark: Option<&Hit>) -
     let dark = |x: &usize| (base - 4..base + 6).filter_map(row).any(|r| r[*x] > 0.3);
     let mut columns: Vec<usize> = (0..line.width - begin).filter(dark).collect();
     // Below the arm of a capital, its foot can be wider than usual.
-    if begin + ARM < end && mark.is_none() && shape.char.is_uppercase() && columns.first() == Some(&0) {
+    // A period stands behind a gap.
+    let foot = || columns.first() == Some(&0) && columns.windows(2).all(|p| p[1] == p[0] + 1);
+    if begin + ARM < end && mark.is_none() && shape.char.is_uppercase() && foot() {
         return None;
     }
     // The line behind long syllables follows after a gap and goes on.
@@ -2286,6 +2288,8 @@ mod tests {
         let font = Font::without_prices(vec![y]);
         let word = line(&[&word[..], &[(6..10, 0..3)]].concat());
         assert_eq!(mark_behind(&word, &font, &[hit], None), None);
+        let word = [&[(0..8, 0..12), (0..2, 12..20)][..], &[(6..7, 0..3), (9..12, 0..3)]].concat();
+        assert_eq!(mark_behind(&line(&word), &font, &[hit], None), Some(Some('.')));
     }
 
     #[test]
