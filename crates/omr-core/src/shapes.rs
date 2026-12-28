@@ -180,7 +180,9 @@ pub(crate) fn find(
             let floats = symbols[symbol].floats;
             let reach: i32 = if floats { 3 } else { 2 };
             let mut scores = vec![0.0f32; columns.len()];
-            let offsets = || [0, -3].into_iter().take(1 + floats as usize);
+            // A block that hangs from a staff line begins at the upper edge of it.
+            let hangs = coarse.above < 0.1 * s && step.abs() <= 4;
+            let offsets = || [0, -3].into_iter().take(1 + (floats || hangs) as usize);
             let coarse = std::iter::once(coarse).chain(shapes.second.get(symbol));
             for (coarse, dy) in coarse.flat_map(|c| offsets().map(move |dy| (c, dy))) {
                 let blank = coarse.blank(staff, y + dy, MIN_COARSE);

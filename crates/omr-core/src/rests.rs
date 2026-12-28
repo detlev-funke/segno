@@ -1185,6 +1185,19 @@ mod tests {
         assert!(found(0.9).is_empty());
     }
 
+    #[test]
+    fn whole_rest_that_begins_at_the_upper_edge_of_its_line() {
+        let found = |step: i32| {
+            let mut page = Drawing::staff();
+            let y = page.y(step) + 2.5;
+            page.line((694.0, y), (706.0, y), 11.0);
+            let rests = detect_rests(&page.views(), &[], false);
+            rests.iter().map(|r| (r.value, r.step)).collect::<Vec<_>>()
+        };
+        assert_eq!(found(4), [(1, 4)]);
+        assert_eq!(found(2), [(1, 2)]);
+    }
+
     fn quarter() -> (f32, &'static [&'static str]) {
         (glyphs::REST_QUARTER.0, &glyphs::REST_QUARTER.1[..])
     }
