@@ -1196,6 +1196,11 @@ mod tests {
         };
         assert_eq!(found(4), [(1, 4)]);
         assert_eq!(found(2), [(1, 2)]);
+        // Less clear, like the middle of a short tie
+        let mut page = Drawing::staff();
+        let y = page.y(2) + 2.0;
+        page.line((698.0, y), (702.0, y), 11.0);
+        assert!(detect_rests(&page.views(), &[], false).is_empty());
     }
 
     fn quarter() -> (f32, &'static [&'static str]) {

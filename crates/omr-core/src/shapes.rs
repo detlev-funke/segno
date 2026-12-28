@@ -14,6 +14,8 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 const SIZES: [f32; 4] = [0.88, 0.96, 1.05, 1.15];
 /// Minimum quality, first for the coarse search with a single size, then for the best position and size.
 const MIN_COARSE: f32 = 0.15;
+/// Least score of a block that hangs from the upper edge of its line.
+const MIN_HANGING: f32 = 0.78;
 /// Minimum ink in each field of the shape.
 const MIN_FIELD: f32 = 0.2;
 /// Maximum ink where the strokes would go on.
@@ -180,11 +182,16 @@ pub(crate) fn find(
             let floats = symbols[symbol].floats;
             let reach: i32 = if floats { 3 } else { 2 };
             let mut scores = vec![0.0f32; columns.len()];
-            // A block that hangs from a staff line begins at the upper edge of it.
-            let hangs = coarse.above < 0.1 * s && step.abs() <= 4;
+            // A block that hangs from a staff line can begin at the upper edge of it. Then it has to be clear, because the
+            // middle of a short tie looks similar.
+            let hangs = !floats && coarse.above < 0.1 * s && step.abs() <= 4;
+            let mut usual = Vec::new();
             let offsets = || [0, -3].into_iter().take(1 + (floats || hangs) as usize);
             let coarse = std::iter::once(coarse).chain(shapes.second.get(symbol));
             for (coarse, dy) in coarse.flat_map(|c| offsets().map(move |dy| (c, dy))) {
+                if hangs && dy < 0 {
+                    usual = scores.clone();
+                }
                 let blank = coarse.blank(staff, y + dy, MIN_COARSE);
                 let (mut ink, mut paper) = (coarse.ink_at(staff, y + dy), coarse.paper_at(staff, y + dy));
                 for (score, &x) in scores.iter_mut().zip(&columns).filter(|(_, x)| !blank(**x)) {
@@ -198,17 +205,23 @@ pub(crate) fn find(
                 if scores[i] < MIN_COARSE || around.iter().any(|&v| v > scores[i]) {
                     continue;
                 }
+                let high = hangs && usual[i] < MIN_COARSE;
+                let (least, top) = if high {
+                    (min.max(MIN_HANGING), -3)
+                } else {
+                    (min, -reach)
+                };
                 let mut best: Option<Match> = None;
                 for f in fine {
-                    for dy in -reach..=reach {
+                    for dy in top..=reach {
                         let (inks, mut paper) = (f.inks(staff, x - 3, y + dy), f.paper_at(staff, y + dy));
                         for dx in -3i32..=3 {
-                            let bound = best.map_or(min, |b| b.score);
+                            let bound = best.map_or(least, |b| b.score);
                             let offset = 0.004 * (dx.abs() + dy.abs()) as f32;
                             let ink = inks[(dx + 3) as usize];
                             let score = f.score(staff, (x + dx, y + dy), (min, bound), (ink, &mut paper), shapes.slurs)
                                 - offset;
-                            if score >= best.map_or(min, |b| b.score) {
+                            if score >= best.map_or(least, |b| b.score) {
                                 best = Some(Match {
                                     symbol,
                                     step,
