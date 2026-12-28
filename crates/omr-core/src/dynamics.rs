@@ -747,20 +747,8 @@ fn on_staff(
             };
             found.extend(clusters(more, s).iter().filter(is_cut).filter_map(read));
         }
-        for i in 0..parts.len() {
-            let Some(letter) = behind_accent(&parts[i], s) else {
-                continue;
-            };
-            let at = (letter.x1, letter.y1);
-            let mut more = parts.clone();
-            more[i] = letter;
-            let words = clusters(more.clone(), s);
-            let own = words
-                .iter()
-                .find(|w| w.x1 >= at.0 && w.y1 >= at.1 && w.x0 < at.0 && w.y0 < at.1);
-            let mark = own.and_then(|w| read(w).or_else(|| first_part(w, &more)));
-            found.extend(mark.filter(|d| d.score >= CLEAR_P));
-        }
+        let behind = parts.iter().filter_map(|b| behind_accent(b, s));
+        found.extend(behind.filter_map(|b| read(&b)).filter(|d| d.score >= CLEAR_P));
     }
     found
 }
@@ -1889,6 +1877,8 @@ mod tests {
             let mut page = Drawing::staff();
             let (x, y) = (500.0, page.y(-9));
             page.letter(&glyphs::P, (x, y));
+            // A word right behind it
+            page.letter(&glyphs::M, (x + 1.8 * SPACING, y));
             let tip = (x - 0.55 * SPACING, y + 0.3 * SPACING);
             for side in [-0.5, 0.5] {
                 page.line((tip.0 - 1.5 * SPACING, tip.1 + side * apart * SPACING), tip, 3.0);
