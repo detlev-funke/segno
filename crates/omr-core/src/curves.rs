@@ -2314,7 +2314,8 @@ pub fn detect_curves(
             .into_iter()
             .filter_map(|a| {
                 let whole = known.old || at_grace(&a, &taken, view.spacing);
-                connect(view, staff, &all[staff], a, known.old, whole)
+                let found = connect(view, staff, &all[staff], a, known.old, whole)?;
+                Some(from_note_beside(found, &all[staff], heads, view.spacing))
             })
             .filter(|f| {
                 let bent = f.arc.arch().abs() > bend(&f.arc) * view.spacing;
@@ -2976,6 +2977,33 @@ fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke, old: 
         above,
         dashed: false,
     })
+}
+
+/// Where the notes of two voices stand beside each other, the closer one is not always that of the curve: it is the one of the
+/// voice on its side if its other end has the same pitch.
+fn from_note_beside(mut f: Found, chords: &[Chord], heads: &[NoteHead], s: f32) -> Found {
+    const BESIDE: f32 = 1.4;
+    let (End::Chord(i), End::Chord(j)) = (f.from, f.to) else {
+        return f;
+    };
+    let above = f.above;
+    let (own, opposite) = match above {
+        true => (Some(StemDirection::Up), Some(StemDirection::Down)),
+        false => (Some(StemDirection::Down), Some(StemDirection::Up)),
+    };
+    // The note on the side of the curve
+    let outer = |c: &Chord| if above { c.heads.last() } else { c.heads.first() }.map(|&h| heads[h].step);
+    let same = |a: usize, b: usize| outer(&chords[a]) == outer(&chords[b]);
+    let beside = |k: usize, other: usize| {
+        let near = move |&o: &usize| (chords[o].x - chords[k].x).abs() < BESIDE * s && !chords[o].grace;
+        let fits = move |&o: &usize| chords[o].stem == own && same(o, other);
+        let free = chords[k].stem == opposite && chords[other].stem == own && !chords[k].grace && !same(i, j);
+        (0..chords.len()).filter(near).find(fits).filter(|_| free)
+    };
+    let (from, to) = (beside(i, j), beside(j, i));
+    f.from = End::Chord(from.unwrap_or(i));
+    f.to = End::Chord(to.unwrap_or(j));
+    f
 }
 
 /// A clear arc from a quarter or a longer note, which has no beam, even if a blurred photo seems to have one there
@@ -5498,5 +5526,39 @@ mod tests {
         assert_eq!(from(1.0, true), Some((End::Chord(1), End::Chord(2))));
         assert_eq!(from(0.3, true), Some((End::Chord(0), End::Chord(2))));
         assert_eq!(from(1.0, false), Some((End::Chord(0), End::Chord(2))));
+    }
+
+    #[test]
+    fn tie_of_the_upper_of_two_voices_beside_each_other() {
+        // `step`: of the note that the tie leads to
+        let read = |step: i32| {
+            let mut page = Drawing::staff();
+            page.head(400.0, 1, 1.0);
+            page.stem(400.0, 1, 1.0, page.y(8));
+            page.head(400.0 + 1.2 * SPACING, 0, 1.0);
+            page.stem(400.0 + 1.2 * SPACING, 0, 1.0, page.y(-7));
+            page.head(600.0, step, 1.0);
+            page.stem(600.0, step, 1.0, page.y(step + 7));
+            let (views, mut known) = (page.views(), Known::default());
+            let mut heads = detect_heads(&views, &known);
+            detect_durations(&views, &mut known, &mut heads);
+            let chords = chords(&views[0], 0, &heads, &[], WHOLE);
+            let s = views[0].spacing;
+            let y = views[0].step_y(3);
+            let last = chords.len() - 1;
+            let found = Found {
+                staff: 0,
+                arc: bow_between((chords[1].x, y), (chords[last].x, y), -0.6 * s),
+                from: End::Chord(1),
+                to: End::Chord(last),
+                cost: 0.5,
+                above: true,
+                dashed: false,
+            };
+            assert_eq!((chords.len(), chords[1].stem), (3, Some(StemDirection::Down)));
+            from_note_beside(found, &chords, &heads, s).from
+        };
+        assert_eq!(read(1), End::Chord(0));
+        assert_eq!(read(2), End::Chord(1));
     }
 }
