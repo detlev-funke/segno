@@ -6,6 +6,7 @@
 use crate::barlines::Barline;
 use crate::glyphs;
 use crate::heads::{NoteHead, StemDirection};
+use crate::rests::Rest;
 use crate::shapes::{self, Match, Shapes, Symbol};
 use crate::symbols::{CleanStaff, spans};
 use serde::{Deserialize, Serialize};
@@ -541,6 +542,14 @@ pub(crate) fn is_head_on_ledgers(sign: &Accidental, view: &CleanStaff) -> bool {
     poor && sign.step.abs() >= 8 && !view.written && !view.is_coarse() && head()
 }
 
+/// Drops the poor signs that are a rest: the ink of a blurred quarter rest resembles a sharp.
+pub(crate) fn without_rests(signs: &mut Vec<Accidental>, rests: &[Rest]) {
+    signs.retain(|a| {
+        let is_rest = |r: &Rest| r.staff == a.staff && r.score > a.score && r.contains(a.x, a.y);
+        a.manual || a.score >= CERTAIN || !rests.iter().any(is_rest)
+    });
+}
+
 /// Is this flat the stem of a note followed by its dot? Then a head touches the stroke from the left, and the bowl does
 /// not touch it.
 pub(crate) fn is_dotted_note(sign: &Accidental, view: &CleanStaff) -> bool {
@@ -1072,6 +1081,30 @@ mod tests {
         assert_eq!(kind([1.4, 0.5], [0.4, 0.9]), AccidentalKind::Natural);
         assert_eq!(kind([1.4, 0.5], [0.4, 0.5]), AccidentalKind::Sharp);
         assert_eq!(kind([1.4, 0.9], [1.4, 0.9]), AccidentalKind::Sharp);
+    }
+
+    #[test]
+    fn blurred_rest_is_no_sharp() {
+        let mut page = Drawing::staff();
+        let (origin, rows) = glyphs::REST_QUARTER;
+        page.symbol((origin, &rows), 500.0, 0, 1.0);
+        let rests = crate::rests::detect_rests(&page.views(), &[], false);
+        assert_eq!(rests.len(), 1);
+        let mut page = Drawing::staff();
+        page.sign(AccidentalKind::Sharp, 500.0, 0, 1.0);
+        let signs = detect_accidentals(&page.views(), &[], false);
+        let left = |sign: Accidental| {
+            let mut signs = vec![sign];
+            without_rests(&mut signs, &rests);
+            signs.len()
+        };
+        let poor = Accidental { score: 0.4, ..signs[0] };
+        assert_eq!(left(poor), 0);
+        // A clear sign, one that was set by hand and one beside the rest
+        assert_eq!(left(signs[0]), 1);
+        assert_eq!(left(Accidental { manual: true, ..poor }), 1);
+        let x = poor.x + 2.0 * crate::drawing::SPACING;
+        assert_eq!(left(Accidental { x, ..poor }), 1);
     }
 
     #[test]

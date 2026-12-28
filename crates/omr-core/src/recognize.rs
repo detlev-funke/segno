@@ -2,7 +2,7 @@
 
 use crate::accidentals::{
     Accidental, add_double_sharps, add_expected, add_in_chords, assign_accidentals, complete_at_graces,
-    detect_accidentals, is_dotted_note, is_head_on_ledgers, join_flats,
+    detect_accidentals, is_dotted_note, is_head_on_ledgers, join_flats, without_rests,
 };
 use crate::arpeggios::detect_arpeggios;
 use crate::articulations::{Articulation, ArticulationKind, detect_articulations, dots_at_fingerings};
@@ -458,6 +458,7 @@ impl Recognizer {
         confirm_together(&mut rests, &systems, staves);
         let doubtful: Vec<Rest> = rests.extract_if(.., |r| r.doubtful).collect();
         corrections::rests(&mut rests, &by_hand.rests, views, &barlines);
+        without_rests(&mut signs, &rests);
         let breaths = detect_breaths(views, &rests, &signs, old);
         dynamics.extend(breaths.into_iter().filter(|b| !on_chord(b.x, b.y)));
         dynamics.extend(repeats.pedals.iter().cloned());
