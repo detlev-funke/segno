@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.8.11
+
+- **Rhythm:** measures with three voices, or with voices that pause without rests, get the right beginnings of their notes. The whole
+  rest of a second voice lasts for the whole measure in MusicXML.
+- **Notes:** chords of half notes, small chords and the flags of small notes are read more reliably in photos. Short second stems at a
+  shared head, pale half notes with short stems, low notes on very short stems and ragged heads under a beam are found. Where two
+  voices are a second apart, each note stays in its own voice. Pencil lines and flags beside slurs are no longer taken for stems.
+- **Claps:** crosses are found with only two notes and without ledger lines.
+- **Dots and rests:** second dots beside ledger lines, and whole rests that sit slightly high at their line. The dot of a half note is
+  no longer taken for another head.
+- **Slurs and ties:** slurs over notes of very different height, such as triplets in the bass, and from a grace note to a much higher
+  note. More of them are joined over a line break, and they are complete where handwriting crosses them or a staff line hides an end.
+  Ties of two voices on the same notes and beside notes of other voices. Letters and a clef within the line are no longer taken for
+  slurs.
+- **Marks:** accents that touch a stem or a tie, short crescendo hairpins, small "f" marks, dynamics that touch a beam, and "sf" with a
+  damaged s if another staff has it as well. Trills are no longer read as "fp".
+- **Endings:** first and second endings are found in photos where their line is oblique.
+- **Lyrics:** apostrophes before a comma, words that are divided at two notes, small words beside small staves, and words behind a line
+  that shows how long a syllable is held. "cresc." with dashes and "a tempo" under a slur are no longer taken for lyrics.
+- **Texts:** titles, names and footers in bold or sans-serif type and in capitals are read better, and put together from the best words
+  of several readings. Lines with numbers are no longer dropped.
+
 ## 0.8.10
 
 - **Notes:** whole notes of a third voice right beside a black head, the lower of two heads that touch each other, and torn whole
