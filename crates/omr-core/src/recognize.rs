@@ -19,6 +19,7 @@ use crate::directions::{Direction, detect_directions, without_marks, without_ter
 use crate::durations::{detect_durations, dots_of_rests, join_beams};
 use crate::dynamics::{Dynamic, detect_dynamics, detect_inside, is_flag, marks_at_hairpins, settle_doubtful};
 use crate::endings::Ending;
+use crate::extenders::find_extenders;
 use crate::faint::find_staves;
 use crate::fingerings::{Digit, Fingering, assign_digits, detect_digits};
 use crate::graces::{mark_graces, slashed_graces};
@@ -739,7 +740,8 @@ impl Recognizer {
             .text
             .get_or_insert_with(|| read_text(&self.level, views, &systems, &heads, &known, &curves, &labels));
         corrections::chords(&mut chords, &by_hand.chords, views);
-        let lyrics = assign_lyrics(text, views, &systems, &heads, &curves, &by_hand.lyrics);
+        let mut lyrics = assign_lyrics(text, views, &systems, &heads, &curves, &by_hand.lyrics);
+        find_extenders(&self.level, &mut lyrics, staves, &heads);
         // The bow of a letter is no slur.
         let on_letters = |points: &[(f32, f32)]| {
             let mut certain = lyrics.iter().filter(|l| !l.added && l.is_certain());

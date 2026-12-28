@@ -1068,7 +1068,8 @@ impl<'a> Writer<'a> {
             };
             let text = escape(&s.text);
             let number = s.verse + 1;
-            format!("<lyric number=\"{number}\"><syllabic>{syllabic}</syllabic><text>{text}</text></lyric>")
+            let line = if s.extender.is_some() { "<extend/>" } else { "" };
+            format!("<lyric number=\"{number}\"><syllabic>{syllabic}</syllabic><text>{text}</text>{line}</lyric>")
         };
         self.page.lyrics.iter().filter(own).map(one).collect()
     }

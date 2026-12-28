@@ -301,13 +301,16 @@ pub struct Curve {
     to: Point,
 }
 
-/// `on` is the place of its note, `verse` counts from 0, and `hyphen` tells that the word goes on.
+/// `on` is the place of its note, `verse` counts from 0, and `hyphen` tells that the word goes on. `held`: does a line behind it
+/// show how long it is held? Without a value, there is one if it is printed.
 #[derive(Deserialize)]
 pub struct Syllable {
     on: Point,
     verse: usize,
     text: String,
     hyphen: bool,
+    #[serde(default)]
+    held: Option<bool>,
 }
 
 /// `on` is where it belongs, `place` its center in the image, or null if it is not there.
@@ -474,6 +477,7 @@ pub fn corrections(edits: Vec<Edit>) -> Corrections {
                 verse: s.verse.min(MAX_VERSE),
                 text: s.text,
                 hyphen: s.hyphen,
+                held: s.held,
             })),
             Edit::Chords { at, new } => out.chords.push(change(at, new, |c| ChordAt {
                 on: c.on,

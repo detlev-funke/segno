@@ -1443,6 +1443,8 @@ mod tests {
             score: 1.0,
             manual: false,
             added: false,
+            held: None,
+            extender: None,
         };
         let term = Direction {
             staff: 0,

@@ -511,6 +511,7 @@ pub fn to_json(page: &Page) -> String {
         let syllabic = format!("{:?}", s.syllabic).to_lowercase();
         json!({"sure": percent(s.score), "manual": s.manual, "added": s.added, "written": s.is_certain(), "staff": s.staff, "verse": s.verse,
             "x": round(s.x), "y": round(s.y), "w": round(s.half_width), "h": round(s.half_height), "text": s.text, "hyphen": s.hyphen,
+            "held": s.held, "line": s.extender.map(|line| line.map(round)),
             "syllabic": syllabic, "note": s.head})
     });
     let lyrics: Vec<Value> = lyrics.collect();

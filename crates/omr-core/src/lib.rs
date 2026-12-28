@@ -27,6 +27,7 @@ mod drawing;
 pub mod durations;
 pub mod dynamics;
 mod endings;
+mod extenders;
 pub mod faint;
 mod fingerings;
 mod fitted;

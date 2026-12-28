@@ -503,7 +503,7 @@ export function createEditor(host, root) {
     curves: (c) => ({ tie: c.tie, dashed: c.dashed ?? false, above: c.above ?? null, from: center(c.from), to: center(c.to) }),
     lyrics: (l) => {
       const { staff, x } = page.notes[l.note] ?? l;
-      return { on: on(page, staff, x), verse: l.verse, text: l.text, hyphen: l.hyphen };
+      return { on: on(page, staff, x), verse: l.verse, text: l.text, hyphen: l.hyphen, held: l.held ?? null };
     },
     chords: (c) => ({ on: on(page, c.staff, c.on), place: c.added ? null : [c.x, c.y], text: c.text }),
   };

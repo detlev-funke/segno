@@ -195,6 +195,8 @@ pub struct SyllableAt {
     pub text: String,
     /// The word goes on with the next syllable.
     pub hyphen: bool,
+    /// Does a line behind it show how long it is held? `None`: if there is one in the image
+    pub held: Option<bool>,
 }
 
 /// Chord symbol above a staff.
@@ -1203,6 +1205,8 @@ pub(crate) fn lyrics(
             score: 1.0,
             manual: true,
             added: printed.is_none(),
+            held: new.held,
+            extender: None,
         })
     };
     // A note has one syllable of each verse. Those that were only read find another note.

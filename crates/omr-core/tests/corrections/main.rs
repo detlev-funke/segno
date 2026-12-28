@@ -908,6 +908,7 @@ fn syllable(
             verse,
             text: text.into(),
             hyphen,
+            held: None,
         }),
     }
 }

@@ -55,7 +55,8 @@ export interface Page {
   rests: Timed[];
   measures: Doubt[];
   staves: { system: number; clef: string; key: number; sure: number }[];
-  lyrics: (Found & { text: string; verse: number })[];
+  /** `line`: left and right end of the line behind it, x and y each, which shows how long it is held */
+  lyrics: (Found & { text: string; verse: number; line: [number, number, number, number] | null })[];
   chords: (Found & { text: string })[];
   /** Text that is not sung, one entry for each line. `verse`: number of a further verse below the staves */
   texts: (Omit<Found, 'staff'> & { text: string; kind: 'title' | 'subtitle' | 'composer' | 'lyricist' | 'arranger' | 'rights' | 'verse' | 'other'; verse: number | null })[];

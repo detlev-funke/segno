@@ -300,12 +300,17 @@ export function inspector(page, selection, act) {
         [false, 'Ends here'],
         [true, 'Goes on (hyphen)'],
       ];
+      const lines = [
+        [false, 'No line'],
+        [true, 'Line until its last note'],
+      ];
       return [
         heading('Syllable', `${where}${sure}.${item.written ? '' : ` ${left}`}`),
         textField(item.text, save),
         row(button('Previous syllable', () => act.step(-1)), button('Next syllable', () => act.step(1))),
         !item.manual && item.sure <= 50 && row(button('This is right', () => save(item.text, true), 'main')),
         choice('Word', ends, item.hyphen, (hyphen) => change({ hyphen })),
+        !item.hyphen && choice('Held', lines, Boolean(item.line), (held) => change({ held })),
         select('Verse', verses(page, item.verse), item.verse, (verse) => change({ verse: Number(verse) })),
         row(button('To the note before', () => act.sway(-1)), button('To the note after', () => act.sway(1))),
         row(button('Delete syllable', remove, 'delete')),

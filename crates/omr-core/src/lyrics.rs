@@ -804,6 +804,10 @@ pub struct Syllable {
     pub manual: bool,
     /// Not taken from the image, so it is drawn below its note.
     pub added: bool,
+    /// Set by hand: does a line behind it show how long it is held?
+    pub held: Option<bool>,
+    /// This line on the page: left and right end, x and y each
+    pub extender: Option<[f32; 4]>,
 }
 
 impl Syllable {
@@ -1998,6 +2002,8 @@ impl Text {
                 score: w.score,
                 manual: false,
                 added: false,
+                held: None,
+                extender: None,
             }
         };
         let all = self.lines.iter().flat_map(|l| l.words.iter().map(move |w| one(l, w)));

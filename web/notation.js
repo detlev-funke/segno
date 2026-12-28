@@ -210,6 +210,7 @@ export function notation(page, { inPlace = false, tint } = {}) {
       const fit = l.added ? '' : ` textLength="${(2 * l.w).toFixed(1)}" lengthAdjust="spacingAndGlyphs"`;
       text('lyrics', l.x, l.y + 0.33 * size, size, escaped(l.text), `text-anchor="middle"${fit}`);
       if (l.hyphen) text('lyrics', l.x + l.w + 0.25 * size, l.y + 0.33 * size, size, '-', 'text-anchor="middle"');
+      if (l.line) line('lyrics', ...l.line, 0.06 * size);
       continue;
     }
     const content = escaped(`${l.text}${l.hyphen ? '-' : ''}`);
