@@ -33,6 +33,8 @@ pub(crate) struct Strip {
     pub(crate) pieces: Vec<Piece>,
     /// Ink that is as large as letters, but that known symbols seem to cover, with its pixels
     covered: Vec<(Piece, Vec<usize>)>,
+    /// The same for those that only a stem covers
+    crossed: Vec<(Piece, Vec<usize>)>,
     /// The same for letters that touch a line, without that line
     touching: Vec<(Piece, Vec<usize>)>,
     /// The numbers of those that were found again
@@ -128,6 +130,7 @@ impl Strip {
             owner: vec![0; width * height],
             pieces: Vec::new(),
             covered: Vec::new(),
+            crossed: Vec::new(),
             touching: Vec::new(),
             cut: Vec::new(),
         };
@@ -137,14 +140,23 @@ impl Strip {
 
     /// Collects connected ink that can be letters, and erases everything else.
     fn find_pieces(&mut self, s: f32, taken: &[[f32; 4]], highest: f32) {
+        /// Height of the box of a stem compared with its width. Those of other symbols are less slender.
+        const STEM: f32 = 3.0;
+        /// Largest share of a letter that a symbol covers
+        const COVERED: f32 = 0.3;
         // Hyphens and dashes, unlike the lines behind words
         let longest = 0.4 * highest;
         let (w, h) = (self.width, self.height);
-        let mut hidden = vec![false; w * h];
+        // Which pixels a symbol covers, and is it only a stem?
+        let mut hidden: Vec<Option<bool>> = vec![None; w * h];
         for &[x0, y0, x1, y1] in taken {
             let row = |y: f32| (y - self.top).clamp(0.0, h as f32) as usize;
+            let stem = y1 - y0 > STEM * (x1 - x0);
             for y in row(y0)..row(y1) {
-                hidden[y * w + x0.clamp(0.0, w as f32) as usize..y * w + x1.clamp(0.0, w as f32) as usize].fill(true);
+                for h in &mut hidden[y * w + x0.clamp(0.0, w as f32) as usize..y * w + x1.clamp(0.0, w as f32) as usize]
+                {
+                    *h = Some(stem && *h != Some(false));
+                }
             }
         }
         let mut seen = vec![false; w * h];
@@ -189,16 +201,21 @@ impl Strip {
                 let parts = words.into_iter().flat_map(|a| self.cut_lines_apart(a, highest * s, s));
                 for area in parts.collect::<Vec<_>>() {
                     let p = self.piece(&area);
-                    let covered = area.iter().filter(|&&i| hidden[i]).count() as f32 / area.len() as f32;
+                    let covered = |by: &dyn Fn(bool) -> bool| {
+                        let count = area.iter().filter(|&&i| hidden[i].is_some_and(by)).count();
+                        count as f32 >= COVERED * area.len() as f32
+                    };
                     let (width, height) = (p.width() / s, p.height() / s);
                     // Letters can touch each other, but long thin strokes are something else.
                     let letter = height < highest
                         && (width < 6.0 || width < 14.0 && self.strokes(&area, &p, s) as f32 > 0.8 * width)
                         && (width < longest || height > 0.35)
                         && area.len() as f32 > 0.01 * s * s;
-                    if letter && covered < 0.3 {
+                    if letter && !covered(&|_| true) {
                         area.iter().for_each(|&i| self.owner[i] = p.id);
                         self.pieces.push(p);
+                    } else if letter && !covered(&|stem| !stem) {
+                        self.crossed.push((p, area));
                     } else if letter {
                         self.covered.push((p, area));
                     } else {
@@ -228,16 +245,30 @@ impl Strip {
     }
 
     /// Finds letters again that a symbol covers, because a stem that ends just above an `l` seems to go on in it: they stand
-    /// on a baseline, directly beside another letter. `x`: height of the small letters.
+    /// on a baseline, directly beside another letter, or they are wider than a stem. `x`: height of the small letters.
     fn uncover(&mut self, baselines: &[f32], x: f32) {
         /// Largest gap between two letters, in x-heights
         const NEAR: f32 = 0.22;
+        /// Two letters that touch each other are wider than a stem with a flag, in x-heights.
+        const WIDE: f32 = 1.3;
+        /// Smallest number of other letters in their line, because a stem can also touch a playing mark
+        const LINE: usize = 6;
         let on = |p: &Piece, b: f32| (p.y1 as f32 - b).abs() <= 0.15 * x && (0.8 * x..1.8 * x).contains(&p.height());
         // With a tail below it, like a `g`
         let hangs = |p: &Piece, b: f32| {
             (b - p.y0 as f32 - x).abs() <= 0.15 * x && (0.2 * x..0.8 * x).contains(&(p.y1 as f32 - b))
         };
         let first = self.pieces.len() as u32 + 1;
+        let is_line = |b: f32| self.pieces.iter().filter(|o| on(o, b)).count() >= LINE;
+        let (letters, stems): (Vec<_>, Vec<_>) = std::mem::take(&mut self.crossed)
+            .into_iter()
+            .partition(|(p, _)| p.width() > WIDE * x && baselines.iter().any(|&b| on(p, b) && is_line(b)));
+        for (mut p, area) in letters {
+            p.id = self.pieces.len() as u32 + 1;
+            area.iter().for_each(|&i| self.owner[i] = p.id);
+            self.pieces.push(p);
+        }
+        self.covered.extend(stems);
         let covered = std::mem::take(&mut self.covered).into_iter().map(|c| (c, false));
         let touching = std::mem::take(&mut self.touching).into_iter().map(|c| (c, true));
         let mut open: Vec<_> = covered.chain(touching).collect();
@@ -3167,6 +3198,7 @@ mod tests {
             ink: Vec::new(),
             owner: Vec::new(),
             covered: Vec::new(),
+            crossed: Vec::new(),
             touching: Vec::new(),
             cut: Vec::new(),
             pieces: edges.iter().enumerate().map(piece).collect(),
@@ -3657,6 +3689,7 @@ mod tests {
                 owner: (0..width * rows).map(|i| u32::from(inside(i))).collect(),
                 pieces: Vec::new(),
                 covered: Vec::new(),
+                crossed: Vec::new(),
                 touching: Vec::new(),
                 cut: Vec::new(),
             };
@@ -3710,6 +3743,28 @@ mod tests {
         assert!(!found(&line, (17, 50, 0)));
         // With a tail, like a `g`
         assert!(found(&line, (17, 20, -8)));
+    }
+
+    #[test]
+    fn a_stem_can_go_on_in_a_letter() {
+        // Letters that are 20 high, and one syllable below a stem that seems to end in it
+        let found = |letters: usize, width: usize, symbol: [f32; 4]| {
+            let line = (0..letters).map(|i| (20 + 30 * i..32 + 30 * i, 30..50));
+            let blocks: Vec<_> = line.chain([(300..300 + width, 22..50)]).collect();
+            let mut strip = strip(&[]);
+            (strip.width, strip.height) = (400, 60);
+            strip.ink = drawn(&blocks).ink;
+            strip.owner = vec![0; 400 * 60];
+            strip.find_pieces(20.0, &[symbol], 3.0);
+            strip.uncover(&[50.0], 20.0);
+            strip.pieces.len() > letters
+        };
+        let stem = [298.0, -40.0, 312.0, 52.0];
+        assert!(found(8, 32, stem));
+        // A stem with its flag, another symbol, and a playing mark
+        assert!(!found(8, 20, stem));
+        assert!(!found(8, 32, [298.0, 20.0, 330.0, 52.0]));
+        assert!(!found(2, 32, stem));
     }
 
     #[test]
