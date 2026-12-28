@@ -917,11 +917,12 @@ impl<'a> Words<'a> {
         self.text.chars().filter(|c| is(*c)).count()
     }
 
-    /// The same as [`TextLine::worth`]. A single word can be known by chance, as part of a name or by its beginning.
-    fn worth(&self) -> f32 {
+    /// The same as [`TextLine::worth`]. A single word can be known by chance, as part of a name or by its beginning. `known`:
+    /// does that count at all?
+    fn worth(&self, known: bool) -> f32 {
         let ink: f32 = self.chunks.iter().map(|c| c.line.energy()).sum();
         let gain: f32 = self.chunks.iter().map(|c| c.gain).sum();
-        gain / ink.max(1.0) + 0.1 * self.known
+        gain / ink.max(1.0) + if known { 0.1 * self.known } else { 0.0 }
     }
 
     /// Can it stand for the other one? That is less certain than any difference in the ink. `capitals`: does the line consist
@@ -949,17 +950,28 @@ fn consists_of_capitals(words: &[Words]) -> bool {
     count(char::is_uppercase) > 2 * count(char::is_lowercase)
 }
 
-/// The words of a line with those of another reading that are better, if there are any. `shown`: each of them with its signs
-fn better_words(words: &[Chunk], other: &[Chunk], shown: [&[Chunk]; 2], x: f32) -> Option<Vec<Chunk>> {
-    /// Smaller differences are by chance.
-    const MARGIN: f32 = 0.02;
+/// The words of a line with those of another reading that are better, if there are any. `shown`: each of them with its signs;
+/// `same_font`: otherwise, that they are known says nothing.
+fn better_words(words: &[Chunk], other: &[Chunk], shown: [&[Chunk]; 2], x: f32, same_font: bool) -> Option<Vec<Chunk>> {
     let (words, others) = (Words::groups(words, shown[0]), Words::groups(other, shown[1]));
     let capitals = consists_of_capitals(&words);
     let mut changed = false;
     let mut all: Vec<Chunk> = Vec::new();
     for own in &words {
         let same = others.iter().find(|o| is_same_place(own.chunks, o.chunks, x));
-        let better = same.filter(|o| o.is_plausible_for(own, capitals) && o.worth() > own.worth() + MARGIN);
+        // A lone stroke is an exclamation mark or a figure, see `corrected`.
+        let stroke = matches!(own.text.as_str(), "l" | "f" | "i" | "I" | "1");
+        let digits = |w: &Words| w.count(|c| c.is_ascii_digit());
+        let same = same.filter(|o| !(stroke && (capitals || !same_font)) && (same_font || digits(o) >= digits(own)));
+        // Smaller differences are by chance, and larger ones between fonts and in short words.
+        let short = own.count(char::is_alphanumeric) < 3;
+        let margin = match (same_font, short) {
+            (true, _) => 0.02,
+            (false, false) => 0.05,
+            (false, true) => 0.1,
+        };
+        let better =
+            same.filter(|o| o.is_plausible_for(own, capitals) && o.worth(same_font) > own.worth(same_font) + margin);
         changed |= better.is_some();
         all.extend_from_slice(better.unwrap_or(own).chunks);
     }
@@ -971,8 +983,8 @@ struct Reader<'a> {
     found: &'a [Found],
     strips: &'a [Strip],
     best: Vec<Option<Reading>>,
-    /// The other readings of each line
-    others: Vec<Vec<Row>>,
+    /// The other readings of each line. Are they printed with the same font?
+    others: Vec<Vec<(Row, bool)>>,
 }
 
 struct Reading {
@@ -999,6 +1011,9 @@ impl Reader<'_> {
         let Some((rows, typeset)) = read_lines(self.strips, which, (ABOVE * X, x), print) else {
             return;
         };
+        for other in &typeset.others {
+            self.others[other.strip].push((other.clone(), false));
+        }
         for mut row in rows {
             let strip = row.strip;
             if !self.is_good(row.strip) {
@@ -1011,7 +1026,7 @@ impl Reader<'_> {
             if worth(&other) > worth(best) {
                 std::mem::swap(best, &mut other);
             }
-            self.others[strip].extend(other.map(|o| o.row));
+            self.others[strip].extend(other.map(|o| (o.row, true)));
         }
     }
 
@@ -1020,10 +1035,10 @@ impl Reader<'_> {
         let mut out: Vec<Reading> = Vec::new();
         for (best, others) in std::mem::take(&mut self.best).into_iter().zip(&self.others) {
             let Some(mut best) = best else { continue };
-            for other in others {
+            for (other, same) in others {
                 let shown = |row: &Row| with_signs(&self.strips[row.strip], row, best.x).chunks;
                 let shown = [shown(&best.row), shown(other)];
-                let better = better_words(&best.row.chunks, &other.chunks, [&shown[0], &shown[1]], best.x);
+                let better = better_words(&best.row.chunks, &other.chunks, [&shown[0], &shown[1]], best.x, *same);
                 if let Some(chunks) = better {
                     best.row.chunks = chunks;
                     best.line = self.line(&best.row, best.x);
@@ -1410,13 +1425,21 @@ mod tests {
             ("Garden", 0.6, false),
             ("sung", 0.71, false),
         ]);
-        let better_words = |a: &[Chunk], b: &[Chunk], x: f32| better_words(a, b, [a, b], x);
+        let better_words = |a: &[Chunk], b: &[Chunk], x: f32| better_words(a, b, [a, b], x, true);
         let text = |all: &[Chunk]| all.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join(" ");
         assert_eq!(
             better_words(&first, &second, 20.0).map(|c| text(&c)).as_deref(),
             Some("Hans Grinner Garden sang")
         );
         assert!(better_words(&second, &first, 20.0).is_none());
+        // Letters of another font have to explain more ink.
+        let from_other_font = |own: &str, other: &str, score: f32| {
+            let (own, other) = (words(&[(own, 0.6, false)]), words(&[(other, score, false)]));
+            super::better_words(&own, &other, [&own, &other], 20.0, false).is_some()
+        };
+        assert!(!from_other_font("Haut", "Haus", 0.64) && from_other_font("Haut", "Haus", 0.66));
+        assert!(!from_other_font("in", "im", 0.66) && from_other_font("in", "im", 0.72));
+        assert!(!from_other_font("19Z2", "l9Z2", 0.8) && !from_other_font("1", "t", 0.8));
         // A bracket is not lost.
         let (own, other) = (words(&[("(ein", 0.6, false)]), words(&[("ein", 0.7, false)]));
         assert!(better_words(&own, &other, 20.0).is_none());
@@ -1432,6 +1455,8 @@ mod tests {
         assert!(!replaced("GARDEN", "GARDEN.", "HILL"));
         assert!(!replaced("garden", "gardeu", "hill"));
         assert!(!replaced("SOO", "500", "HILL"));
+        // An exclamation mark
+        assert!(!replaced("i", "1", "HILL") && replaced("i", "1", "hill"));
         assert!(replaced("S", "5", "HILL"));
         assert!(replaced("19I", "191", "HILL"));
         let (own, other) = (words(&[("Bn", 0.6, false)]), words(&[("An", 0.62, false)]));

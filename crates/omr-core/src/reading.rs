@@ -144,6 +144,7 @@ pub(crate) fn read_prose_rows(
     let mut bold_ones = print.is_none();
     let mut best: Option<(f32, Print, Vec<Row>, Font)> = None;
     let mut poor = true;
+    let mut others: Vec<Row> = Vec::new();
     while let Some(now) = prints.pop_front() {
         let (f, width, edge, bold, x) = now;
         let own = if f < BOOK_FONTS { usual } else { all };
@@ -164,9 +165,11 @@ pub(crate) fn read_prose_rows(
         let worth = explained + 0.25 * sure / words().map(letters).sum::<f32>().max(1.0);
         let worth = worth - if f < BOOK_FONTS { 0.0 } else { BOLD };
         poor &= explained < GOOD;
+        let mut other = Some((worth, now, read, font));
         if best.as_ref().is_none_or(|b| worth > b.0) {
-            best = Some((worth, now, read, font));
+            std::mem::swap(&mut best, &mut other);
         }
+        others.extend(other.into_iter().flat_map(|o| o.2));
         if explained < PICTURE {
             break;
         }
@@ -184,6 +187,7 @@ pub(crate) fn read_prose_rows(
     let (f, width, edge, bold, _) = now;
     let templates = if f < BOOK_FONTS { &*USUAL } else { &*ALL };
     Some(Typeset {
+        others,
         print: now,
         font,
         printer: Printer::new(templates, Look { edge, bold, width }),
@@ -192,6 +196,8 @@ pub(crate) fn read_prose_rows(
 
 /// The letters of some lines as they look on the page
 pub(crate) struct Typeset {
+    /// The same lines read with other fonts
+    pub(crate) others: Vec<Row>,
     print: Print,
     font: Font,
     printer: Printer,
