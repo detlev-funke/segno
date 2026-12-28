@@ -346,6 +346,16 @@ export function notation(page, { inPlace = false, tint } = {}) {
     if (SIGNS[j.kind]) glyph('repeats', j.kind, j.x - j.w, j.y + j.h, (2 * j.h) / SIGNS[j.kind], j.kind);
     else text('repeats', j.x, j.y + (inPlace ? 0.8 : -1.4) * j.h, 2.4 * j.h, j.kind, 'text-anchor="middle" font-style="italic" font-weight="700"');
   }
+  // Brackets for the pedal, with a tip wherever it is released for a moment
+  for (const l of page.pedallines ?? []) {
+    own = l;
+    const s = spacing(l.staff, l.from[0]);
+    const y = (x) => l.from[1] + ((l.to[1] - l.from[1]) * (x - l.from[0])) / (l.to[0] - l.from[0]);
+    const up = (x) => [x, y(x) - 1.2 * s];
+    const tips = l.changes.flatMap((x) => [[x - 0.4 * s, y(x - 0.4 * s)], up(x), [x + 0.4 * s, y(x + 0.4 * s)]]);
+    const points = [...(l.opens ? [up(l.from[0])] : []), l.from, ...tips, l.to, ...(l.closes ? [up(l.to[0])] : [])];
+    put('dynamics', `<polyline points="${points.map((p) => p.map((v) => v.toFixed(1))).join(' ')}" stroke-width="${(0.12 * s).toFixed(1)}"><title>Pedal</title></polyline>`);
+  }
   for (const h of page.hairpins) {
     own = h;
     put('hairpins', `<polyline points="${wedge(h).join(' ')}" stroke-width="${(0.16 * h.s).toFixed(1)}"/>`);
