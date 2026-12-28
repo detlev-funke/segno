@@ -451,7 +451,8 @@ impl Recognizer {
         let all_views = || views.iter().enumerate().chain(gaps.iter().map(|(i, view)| (*i, view)));
         let mut dynamics = cache.dynamics.get((), |_| detect_dynamics(all_views(), old));
         dynamics.retain(|d| !on_chord(d.x, d.y));
-        settle_doubtful(&mut dynamics, &systems, views);
+        let hairpins = cache.hairpins.get(old, |&old| detect_hairpins(all_views(), old));
+        settle_doubtful(&mut dynamics, &systems, views, &hairpins);
 
         let input = (barlines.clone(), old);
         let mut rests = cache.rests.get(input, |(bars, old)| detect_rests(views, bars, *old));

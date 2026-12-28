@@ -7,6 +7,7 @@ use crate::binarize::BinaryImage;
 use crate::components::{Component, components};
 use crate::dewarp::DewarpOptions;
 use crate::glyphs;
+use crate::hairpins::{Hairpin, HairpinKind};
 use crate::heads::NoteHead;
 use crate::symbols::{CleanStaff, Cover, Span, TALLER, floor};
 use crate::systems::System;
@@ -57,6 +58,8 @@ const MIN_SINGLE: f32 = 0.675;
 const MIN_DOUBTFUL: f32 = 0.6;
 /// Stands for the quality of an f that needs another staff in the same way.
 const DOUBTFUL_F: f32 = 0.5;
+/// The same for a p that touches a line, see [`at_hairpin`].
+const DOUBTFUL_P: f32 = 0.5;
 /// The same for a "pp" that touches a stem: two heads look like one.
 const DOUBTFUL_PP: f32 = 0.4;
 /// The same for an f that also has the outline of one.
@@ -268,8 +271,13 @@ fn is_doubtful(d: &Dynamic) -> bool {
 }
 
 /// All voices often get the same mark at the same time: a doubtful p stays only if another staff of its system has a clear
-/// one at the same place. Marks written by hand have another scale.
-pub(crate) fn settle_doubtful(dynamics: &mut Vec<Dynamic>, systems: &[System], views: &[CleanStaff]) {
+/// one at the same place, or if it stands at the point of a hairpin. Marks written by hand have another scale.
+pub(crate) fn settle_doubtful(
+    dynamics: &mut Vec<Dynamic>,
+    systems: &[System],
+    views: &[CleanStaff],
+    hairpins: &[Hairpin],
+) {
     const REACH: f32 = 1.0;
     /// The same for a wide mark, relative to its width
     const WIDE: f32 = 0.8;
@@ -281,7 +289,7 @@ pub(crate) fn settle_doubtful(dynamics: &mut Vec<Dynamic>, systems: &[System], v
         let fits = |mark: &str| mark == d.mark || d.mark == "f" && mark == "sf";
         let same =
             |o: &Dynamic| fits(&o.mark) && o.staff != d.staff && system(o) == system(d) && (o.x - d.x).abs() < reach;
-        is_certain(d) || certain.iter().any(same)
+        is_certain(d) || certain.iter().any(same) || at_hairpin(d, hairpins, views)
     });
     // If only a few dots are left of the s before an f, another staff can tell what they are.
     for d in dynamics.iter_mut().filter(|d| d.mark == "f" && !views[d.staff].written) {
@@ -300,6 +308,17 @@ pub(crate) fn settle_doubtful(dynamics: &mut Vec<Dynamic>, systems: &[System], v
             d.mark = "sf".into();
         }
     }
+}
+
+/// Is it a p that touches the point of a hairpin?
+fn at_hairpin(d: &Dynamic, hairpins: &[Hairpin], views: &[CleanStaff]) -> bool {
+    let s = views[d.staff].staff.spacing_at(d.x);
+    let right = d.x + d.half_width;
+    let touches = |h: &Hairpin| {
+        let level = (h.from.1 - d.y).abs() < d.half_height;
+        h.kind == HairpinKind::Crescendo && level && (right - 0.5 * s..right + s).contains(&h.from.0)
+    };
+    d.mark == "p" && d.score == DOUBTFUL_P && hairpins.iter().any(touches)
 }
 
 /// Left edge of the remains of a letter right before an f, if there is nothing else
@@ -681,7 +700,7 @@ fn on_staff(
             let mut mark = own[0].clone();
             own[1..n].iter().for_each(|b| mark.add(b));
             let lone = own.len() == n + 1 && accent(own[n]);
-            let apart = stands_higher(&own[n..], &mark);
+            let apart = stands_higher(&own[n..], &mark, s);
             // Below it, there can be the notes it belongs to.
             let notes = |b: &Blob| (b.x1 - b.x0).min(b.y1 - b.y0) > 3.0 * s;
             let behind = &own[n..];
@@ -743,6 +762,8 @@ fn on_staff(
             let read = |b: &Blob| match read(b) {
                 // The f alone, whose upper end the beam hides
                 Some(d) if d.mark == "f" && d.score >= MIN_SLANTED => Some(Dynamic { score: DOUBTFUL_F, ..d }),
+                // Alone, it could be a note at a thin beam.
+                Some(d) if d.mark == "p" && d.score >= CLEAR_P => Some(Dynamic { score: DOUBTFUL_P, ..d }),
                 other => other.filter(sure),
             };
             found.extend(clusters(more, s).iter().filter(is_cut).filter_map(read));
@@ -790,13 +811,21 @@ fn is_curve(b: &Blob, s: f32) -> bool {
 }
 
 /// Do these letters stand on a line above that of the mark before them, as in "p Tutti"? Those of the same word do not.
-fn stands_higher(letters: &[&Blob], mark: &Blob) -> bool {
+fn stands_higher(letters: &[&Blob], mark: &Blob, s: f32) -> bool {
     /// So many letters are compared.
-    const COUNT: usize = 3;
+    const COUNT: f32 = 3.0;
+    /// Height and width of letters that are connected, and the width of one of them, in staff spacings
+    const HEIGHT: std::ops::Range<f32> = 1.0..2.5;
+    const LETTER: f32 = 1.2;
     /// The lowest place where they can end, as a share of the mark. A letter p stands on the line at about 0.7.
     const LOWEST: f32 = 0.55;
     let lowest = mark.y0 + LOWEST * (mark.y1 - mark.y0);
-    letters.len() >= COUNT && letters[..COUNT].iter().all(|b| b.y1 <= lowest && b.y0 < mark.y0)
+    let count = |b: &Blob| match HEIGHT.contains(&((b.y1 - b.y0) / s)) {
+        true => ((b.x1 - b.x0) / (LETTER * s)).round().max(1.0),
+        false => 1.0,
+    };
+    let higher = letters.iter().take_while(|b| b.y1 <= lowest && b.y0 < mark.y0);
+    higher.map(|b| count(b)).sum::<f32>() >= COUNT
 }
 
 /// An f can stand with its tail on a rest or another sign below: the upper parts of tall pieces, down to the narrowest place.
@@ -1507,7 +1536,7 @@ mod tests {
 
     #[test]
     fn hairpin_at_the_last_letter() {
-        let marks = |forte: bool| {
+        let marks = |forte: bool, hairpin: bool| {
             let mut page = Drawing::staff();
             let (x, y) = (400.0, page.y(-11));
             if forte {
@@ -1518,12 +1547,25 @@ mod tests {
                 let end = (x + 10.0 * SPACING, y + 0.6 * side * SPACING);
                 page.line((x + 2.0 * SPACING, y), end, 3.0);
             }
-            let found = detect_dynamics(page.views().iter().enumerate(), false);
+            let views = page.views();
+            let mut found = detect_dynamics(views.iter().enumerate(), false);
+            let point = Hairpin {
+                staff: 0,
+                kind: HairpinKind::Crescendo,
+                from: (x + 2.1 * SPACING, y),
+                to: (x + 10.0 * SPACING, y),
+                opening: 1.2 * SPACING,
+                score: 1.0,
+                manual: false,
+            };
+            let hairpins = if hairpin { vec![point] } else { Vec::new() };
+            settle_doubtful(&mut found, &System::from_joints(&[]), &views, &hairpins);
             found.into_iter().map(|d| d.mark).collect::<Vec<_>>()
         };
-        assert_eq!(marks(true), ["fp"]);
+        assert_eq!(marks(true, false), ["fp"]);
         // Alone, it could be a note at a thin beam.
-        assert!(marks(false).is_empty());
+        assert!(marks(false, false).is_empty());
+        assert_eq!(marks(false, true), ["p"]);
     }
 
     /// The view that reaches furthest shows only what the others cut off.
@@ -1649,7 +1691,7 @@ mod tests {
         ];
         let left = |joints: [Joint; 2]| {
             let mut all = all.clone();
-            settle_doubtful(&mut all, &System::from_joints(&joints), &views);
+            settle_doubtful(&mut all, &System::from_joints(&joints), &views, &[]);
             all.iter().map(|d| (d.staff, d.x)).collect::<Vec<_>>()
         };
         // The one at 700 stands above a clear one of another system.
@@ -1690,22 +1732,26 @@ mod tests {
         let height = glyphs::P.len() as f32 / glyphs::PER_SPACE * s;
         let half = glyphs::P[0].len() as f32 / glyphs::PER_SPACE * s / 2.0;
         // `line`: where the letters behind the mark stand, as a share of its height
-        let marks = |line: f32| {
+        let marks = |line: f32, connected: bool| {
             let mut page = Drawing::staff();
             let y = page.y(-11);
             page.letter(&glyphs::P, (400.0, y));
             let bottom = y + (line - 0.5) * height;
-            for k in 0..5 {
-                let x = 400.0 + half + 0.4 * s + 0.5 * s * k as f32;
-                page.line((x, bottom - 1.4 * s), (x, bottom - 3.0), 5.0);
+            let place = |k: usize| 400.0 + half + 0.4 * s + 0.5 * s * k as f32;
+            for k in 0..8 {
+                page.line((place(k), bottom - 1.4 * s), (place(k), bottom - 3.0), 5.0);
+            }
+            if connected {
+                page.line((place(0), bottom - s), (place(7), bottom - s), 3.0);
             }
             let views = page.views();
             let found = detect_dynamics(views.iter().enumerate(), false);
             found.into_iter().map(|d| d.mark).collect::<Vec<_>>()
         };
-        assert_eq!(marks(0.3), ["p"]);
+        assert_eq!(marks(0.3, false), ["p"]);
+        assert_eq!(marks(0.3, true), ["p"]);
         // The first letter of a word
-        assert!(marks(0.7).is_empty());
+        assert!(marks(0.7, false).is_empty() && marks(0.7, true).is_empty());
     }
 
     #[test]
@@ -1783,7 +1829,7 @@ mod tests {
                 score: 0.9,
             };
             let mut all = vec![mark(0, "f"), mark(1, other)];
-            settle_doubtful(&mut all, &System::from_joints(&[Joint::System]), &views);
+            settle_doubtful(&mut all, &System::from_joints(&[Joint::System]), &views, &[]);
             all.remove(0).mark
         };
         assert_eq!(read(true, "sf"), "sf");
@@ -1804,7 +1850,7 @@ mod tests {
                 score,
             };
             let mut all = vec![mark(0, "f", score), mark(1, other, 0.9)];
-            settle_doubtful(&mut all, &System::from_joints(&[Joint::System]), &views);
+            settle_doubtful(&mut all, &System::from_joints(&[Joint::System]), &views, &[]);
             all.len() == 2
         };
         assert!(read(DOUBTFUL_F, "sf") && read(DOUBTFUL_F, "f") && read(0.9, "p"));
@@ -1864,7 +1910,7 @@ mod tests {
         // How far the one of the other staff is shifted, in staff spacings
         let left = |shift: f32| {
             let mut all = vec![mark(0, 500.0, DOUBTFUL_PP), mark(1, 500.0 + shift * SPACING, 0.8)];
-            settle_doubtful(&mut all, &System::from_joints(&[Joint::System]), &views);
+            settle_doubtful(&mut all, &System::from_joints(&[Joint::System]), &views, &[]);
             all.len()
         };
         assert_eq!([left(0.0), left(1.3), left(2.0)], [2, 2, 1]);
