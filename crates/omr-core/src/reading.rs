@@ -1002,6 +1002,11 @@ impl Known {
         self.all.contains_key(text.trim_end_matches(|c| MARKS.contains(c)))
     }
 
+    /// Is it a known word with an apostrophe?
+    fn is_shortened(&self, text: &str) -> bool {
+        text.contains('’') && self.all.get(&core(text)).is_some_and(|k| k.word)
+    }
+
     /// Does it only have whole words?
     fn is_prose(&self) -> bool {
         self.pairs.is_empty()
@@ -1572,6 +1577,7 @@ fn split(
     let (before, after) = (side(false), side(true));
     let ids = |pieces: Vec<Piece>| pieces.iter().map(|p| p.id).collect();
     let rest = Chunk {
+        shortened: c.shortened,
         follows: None,
         mark: c.mark.take(),
         around: (None, c.around.1.take()),
@@ -1993,6 +1999,8 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
     /// The same for a syllable that follows after the same one in a known word, or elsewhere on the page
     const AGAIN: f32 = 1.5;
     const ECHO: f32 = 2.0;
+    /// The same for a word with an apostrophe if its mark was seen, because that is no part of any letter
+    const SHORTENED: f32 = 2.0;
     /// Difference of the ink that two texts explain if one of them is clearly better
     const CLEAR: f32 = 1.0;
     /// Words that are more likely show the letters of the page.
@@ -2112,6 +2120,9 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
             let mut total = own_gain + known.bonus(text, chunks[i].place()) + votes.sum::<f32>();
             if alike.iter().any(|t| t == text) {
                 total += ALIKE;
+            }
+            if chunks[i].shortened && known.is_shortened(text) {
+                total += SHORTENED;
             }
             let text_core = core(text);
             let known_pair = |a: &str, b: &str| known.pairs.contains(&(a.to_lowercase(), b.to_lowercase()));
@@ -2437,6 +2448,15 @@ mod tests {
         assert!(is_better((0.7, 0.72), (0.65, 0.7)));
         assert!(!is_better((0.7, 0.68), (0.65, 0.7)));
         assert!(!is_better((0.66, 0.9), (0.65, 0.7)));
+    }
+
+    #[test]
+    fn a_mark_like_an_apostrophe_speaks_for_shortened_words() {
+        let known = Known::new();
+        assert!(known.is_shortened("I’m") && known.is_shortened("don’t,"));
+        assert!(!known.is_shortened("Fin") && !known.is_shortened("F’n"));
+        // Part of "beau-ty’s"
+        assert!(known.contains("y’s") && !known.is_shortened("y’s"));
     }
 
     #[test]

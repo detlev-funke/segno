@@ -1379,6 +1379,7 @@ mod tests {
             score: *share,
             sure: 0.0,
             part: false,
+            shortened: false,
             follows: None,
             mark: None,
             around: (None, None),

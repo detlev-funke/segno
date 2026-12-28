@@ -792,6 +792,8 @@ pub(crate) struct Chunk {
     pub(crate) mark: Option<(char, f32)>,
     /// See [`take_around`]
     pub(crate) around: Around,
+    /// Has it a mark like an apostrophe?
+    pub(crate) shortened: bool,
     /// How much lower it stands than its line
     pub(crate) dy: f32,
 }
@@ -896,18 +898,9 @@ impl Chunk {
     /// little to be worth a letter. `known`: is it a word or a syllable?
     fn add_apostrophe(&mut self, strip: &Strip, baseline: f32, x: f32, known: impl Fn(&str) -> bool) {
         let pieces = || self.pieces.iter().map(|&i| &strip.pieces[i as usize - 1]);
-        // A period or a comma can stand below it, as in "goin’,".
-        let low = |p: &Piece| baseline - (p.y0 as f32) < 0.45 * x;
-        let alone = |p: &Piece| pieces().all(|o| o.id == p.id || low(o) || o.x1 <= p.x0 + 1 || p.x1 <= o.x0 + 1);
-        let high = |p: &&Piece| {
-            let (top, bottom) = (baseline - p.y0 as f32, baseline - p.y1 as f32);
-            (1.1 * x..1.8 * x).contains(&top)
-                && bottom > 0.6 * x
-                && p.height() > 0.3 * x
-                && p.width() < 0.6 * x
-                && alone(p)
-        };
-        let all: Vec<&Piece> = pieces().filter(high).collect();
+        let low = |p: &Piece| is_low(p, baseline, x);
+        let own: Vec<Piece> = pieces().copied().collect();
+        let all = apostrophes(&own, baseline, x);
         // Two of them are quotation marks.
         let (&[mark], false) = (all.as_slice(), self.text.contains('’')) else {
             return;
@@ -2740,6 +2733,23 @@ fn is_stubby(p: &Piece, baseline: f32, x: f32) -> bool {
         && (0.33..0.7).contains(&middle)
 }
 
+/// Can it be a period or a comma?
+fn is_low(p: &Piece, baseline: f32, x: f32) -> bool {
+    baseline - (p.y0 as f32) < 0.45 * x
+}
+
+/// The marks of a word that have the size and the place of an apostrophe
+fn apostrophes(pieces: &[Piece], baseline: f32, x: f32) -> Vec<Piece> {
+    // A period or a comma can stand below it, as in "goin’,".
+    let below = |o: &Piece, p: &Piece| o.x1 <= p.x0 + 1 || p.x1 <= o.x0 + 1 || is_low(o, baseline, x);
+    let alone = |p: &Piece| pieces.iter().all(|o| o.id == p.id || below(o, p));
+    let high = |p: &&Piece| {
+        let (top, bottom) = (baseline - p.y0 as f32, baseline - p.y1 as f32);
+        (1.1 * x..1.8 * x).contains(&top) && bottom > 0.6 * x && p.height() > 0.3 * x && p.width() < 0.6 * x && alone(p)
+    };
+    pieces.iter().filter(high).copied().collect()
+}
+
 /// Splits a text line at its gaps and hyphens.
 fn chunks(
     strip: &Strip,
@@ -2881,6 +2891,7 @@ fn chunks(
                 Chunk {
                     x0,
                     x1,
+                    shortened: apostrophes(&g, baseline, x).len() == 1,
                     follows: None,
                     mark,
                     around,
@@ -3517,6 +3528,20 @@ mod tests {
     }
 
     #[test]
+    fn apostrophes_stand_high_and_alone() {
+        // The baseline is at 50, and small letters are 20 high.
+        let shortened = |mark: (Range<usize>, Range<usize>)| {
+            let word = drawn(&[(10..15, 20..50), (24..39, 30..50), mark]);
+            let found = chunks(&word, (50.0, None), 20.0, 0.34, &[], 20.0);
+            found[0].shortened
+        };
+        assert!(shortened((18..21, 21..30)));
+        // The dot of an i, and a comma
+        assert!(!shortened((29..34, 20..25)));
+        assert!(!shortened((41..44, 46..55)));
+    }
+
+    #[test]
     fn marks_can_stand_apart_from_their_word() {
         // The baseline is at 50, and small letters are 20 high.
         let word = [(10..25, 30..50), (30..45, 30..50)];
@@ -3870,6 +3895,7 @@ mod tests {
         Chunk {
             x0,
             x1,
+            shortened: false,
             follows: None,
             mark: None,
             around: (None, None),
