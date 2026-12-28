@@ -8,6 +8,7 @@ use crate::barlines::Barline;
 use crate::durations::{beams_between, detect_durations};
 use crate::heads::{Known, NoteHead, StemDirection};
 use crate::rests::Rest;
+use crate::rhythm::{Event, events};
 use crate::symbols::CleanStaff;
 use crate::systems::System;
 
@@ -112,6 +113,42 @@ pub(crate) fn groups_between(
             for &h in &group {
                 heads[h].voice_staff = Some(staff);
                 heads[h].voice_stem = Some(stem);
+            }
+        }
+    }
+}
+
+/// A voice that begins with one note in the neighboring staff, while the notes there last for the whole measure: the note
+/// belongs to the staff whose measure would begin too late without it.
+pub(crate) fn first_notes_beside(staves: &[CleanStaff], systems: &[System], rests: &[Rest], heads: &mut [NoteHead]) {
+    let pairs = systems.iter().flat_map(|s| {
+        let near = s.staves.clone().flat_map(|i| [(i, i + 1), (i + 1, i)]);
+        near.filter(|&(a, b)| s.parts.iter().any(|p| p.contains(&a) && p.contains(&b)))
+    });
+    for (late, beside) in pairs {
+        let last = heads.iter().filter(|h| h.staff == late).map(|h| h.measure).max();
+        for measure in 0..=last.unwrap_or(0) {
+            let [own, others] = [late, beside].map(|i| events(&staves[i].staff, i, measure, heads, rests));
+            let plain = |e: &Event| e.rest.is_none() && !e.grace && !e.cue && e.stem.is_some();
+            if own.is_empty() || !own.iter().chain(&others).all(plain) {
+                continue;
+            }
+            let s = staves[late].staff.spacing_at(own[0].x);
+            let with = |d: StemDirection| -> Vec<&Event> { others.iter().filter(|e| e.stem == Some(d)).collect() };
+            let (first, rest) = match (with(StemDirection::Up), with(StemDirection::Down)) {
+                (a, b) if a.len() == 1 && b.len() > 1 => (a[0], b),
+                (a, b) if b.len() == 1 && a.len() > 1 => (b[0], a),
+                _ => continue,
+            };
+            let in_turn = own.windows(2).all(|w| w[1].x - w[0].x >= s);
+            let before = own[0].x - first.x >= s && (first.x - rest[0].x).abs() < s;
+            let whole: u32 = rest.iter().map(|e| e.duration).sum();
+            let filled = first.duration + own.iter().map(|e| e.duration).sum::<u32>() == whole;
+            if in_turn && before && filled {
+                let stem = own[0].stem;
+                for &h in &first.heads {
+                    (heads[h].voice_staff, heads[h].voice_stem) = (Some(late), stem);
+                }
             }
         }
     }
@@ -303,5 +340,41 @@ mod tests {
         assert_eq!(beside(&[0]), notes(8, 1, Up));
         // Or they are another voice than the notes there.
         assert_eq!(beside(&[0, 1]), notes(8, 0, Down));
+    }
+
+    /// Values of the notes in the upper staff from the first beat on, with a note above the lower staff before them
+    fn voice_from_below(values: &[u32], first: u32) -> Vec<(usize, Option<usize>)> {
+        let page = Drawing::staff();
+        let staves = [page.views(), page.views()].concat();
+        let systems = System::from_joints(&[Joint::Part]);
+        let mut page = Drawing::staff();
+        page.head(200.0, 0, 1.0);
+        page.stem(200.0, 0, 1.0, page.y(7));
+        let example = detect_heads(&page.views(), &Known::default()).remove(0);
+        let note = |staff: usize, x: f32, value: u32, stem: StemDirection| {
+            let mut h = example.clone();
+            (h.staff, h.x, h.value, h.stem) = (staff, x, value, Some(stem));
+            h.tip = Some((x, if stem == StemDirection::Up { 0.0 } else { 400.0 }));
+            h
+        };
+        let mut heads = vec![note(1, 200.0, first, StemDirection::Up)];
+        for (k, &value) in values.iter().enumerate() {
+            heads.push(note(0, 250.0 + 100.0 * k as f32, value, StemDirection::Up));
+        }
+        for k in 0..4 {
+            heads.push(note(1, 200.0 + 100.0 * k as f32, 4, StemDirection::Down));
+        }
+        first_notes_beside(&staves, &systems, &[], &mut heads);
+        heads.iter().map(|h| (h.staff, h.voice_staff)).collect()
+    }
+
+    #[test]
+    fn voice_begins_in_the_other_staff() {
+        let moved = voice_from_below(&[4, 4, 4, 8], 8);
+        assert_eq!(moved[0], (1, Some(0)));
+        assert!(moved[1..].iter().all(|n| n.1.is_none()));
+        // The upper staff is complete, or something else is missing.
+        assert_eq!(voice_from_below(&[4, 4, 4, 4], 8)[0], (1, None));
+        assert_eq!(voice_from_below(&[4, 4, 4, 8], 4)[0], (1, None));
     }
 }
