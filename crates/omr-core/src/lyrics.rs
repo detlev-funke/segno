@@ -10,7 +10,8 @@ use crate::dynamics::Dynamic;
 use crate::heads::{Known, NoteHead, StemDirection};
 use crate::letters::{Font, Hit, Line, X_HEIGHT};
 use crate::reading::{
-    Again, Print, Typeset, is_known, is_word, name_strokes, read_prose_rows, read_rows, split_words, typical, whole_w,
+    Again, Print, Typeset, is_known, is_word, known_pairs, name_strokes, read_prose_rows, read_rows, split_words,
+    typical, whole_w,
 };
 use crate::staff::LINES;
 use crate::symbols::{CleanStaff, coverage};
@@ -1004,22 +1005,27 @@ fn join_torn(rows: &mut [Row], x: f32) {
     /// Largest gap, in x-heights
     const NEAR: f32 = 0.45;
     const SURE: f32 = 0.6;
+    /// A word can fall into so many parts.
+    const PARTS: usize = 3;
     let text = |c: &Chunk| bare(&c.text).to_lowercase();
     let whole = rows.iter().flat_map(|r| &r.chunks).filter(|c| c.sure > SURE);
     let whole: HashSet<String> = whole.map(text).collect();
+    let near = |p: &[Chunk]| {
+        let apart = p[0].hyphen || p[0].mark.is_some() || p[1].x0 - p[0].x1 > NEAR * x;
+        !apart && p[0].text.ends_with(char::is_alphabetic) && p[1].text.starts_with(char::is_alphabetic)
+    };
     for r in rows {
-        let mut out: Vec<Chunk> = Vec::new();
-        for c in std::mem::take(&mut r.chunks) {
-            let fits = |last: &&mut Chunk| {
-                let near = !last.hyphen && last.mark.is_none() && c.x0 - last.x1 < NEAR * x;
-                near && last.text.ends_with(char::is_alphabetic) && whole.contains(&(text(last) + &text(&c)))
+        let mut k = 0;
+        while k < r.chunks.len() {
+            let fits = |&n: &usize| {
+                let parts = r.chunks.get(k..k + n);
+                parts.is_some_and(|p| p.windows(2).all(near) && whole.contains(&p.iter().map(text).collect::<String>()))
             };
-            match out.last_mut().filter(fits) {
-                Some(last) if c.text.starts_with(char::is_alphabetic) => last.append(c),
-                _ => out.push(c),
-            }
+            let count = (2..=PARTS).rev().find(fits).unwrap_or(1);
+            let rest: Vec<Chunk> = r.chunks.drain(k + 1..k + count).collect();
+            rest.into_iter().for_each(|c| r.chunks[k].append(c));
+            k += 1;
         }
-        r.chunks = out;
     }
 }
 
@@ -1177,6 +1183,29 @@ fn with_sharp_s(before: &str, text: &str) -> String {
     out
 }
 
+/// A hyphen can be missing in print, or touch a letter. Two syllables of a known word, or of one that mostly has its hyphen on
+/// the page, belong together unless both are words themselves.
+fn add_hyphens(rows: &mut [Row]) {
+    let text = |c: &Chunk| bare(&c.text).replace('’', "'").to_lowercase();
+    // How often each pair has one, compared with those without
+    let mut divided: HashMap<(String, String), i32> = HashMap::new();
+    for p in rows.iter().flat_map(|r| r.chunks.windows(2)) {
+        *divided.entry((text(&p[0]), text(&p[1]))).or_default() += if p[0].hyphen { 1 } else { -1 };
+    }
+    for r in rows {
+        for k in 1..r.chunks.len() {
+            let (a, b) = (&r.chunks[k - 1], &r.chunks[k]);
+            if a.hyphen || a.mark.is_some() || !a.text.ends_with(char::is_alphabetic) {
+                continue;
+            }
+            let pair = (text(a), text(b));
+            // Behind a word, a syllable with a hyphen begins the next one, as in "to re-joice".
+            let words = is_word(&pair.0) && (b.hyphen || is_word(&pair.1));
+            r.chunks[k - 1].hyphen = !words && (known_pairs().contains(&pair) || divided[&pair] > 0);
+        }
+    }
+}
+
 /// The staves of a choir often sing the same words at the same time, and then all of them have the same hyphens. `place`: the
 /// staff of a strip and its system.
 fn agree_on_hyphens(rows: &mut [Row], x: f32, place: impl Fn(usize) -> (usize, usize)) {
@@ -1309,6 +1338,7 @@ pub(crate) fn read_text(
     }
     join_torn(&mut rows, x);
     join_parts(&mut rows, x);
+    add_hyphens(&mut rows);
     agree_on_hyphens(&mut rows, x, |strip| {
         let staff = strips[strip].staff;
         (staff, system[staff])
@@ -3248,6 +3278,12 @@ mod tests {
         };
         assert_eq!(torn(125.0), ["yea", "my"]);
         assert_eq!(torn(135.0), ["ye", "a", "my"]);
+        let mut three = vec![
+            row(&[("Yeah,", 0.0, 40.0), ("ah", 50.0, 60.0)]),
+            row(&[("Ye", 100.0, 120.0), ("a", 125.0, 135.0), ("h,", 140.0, 150.0)]),
+        ];
+        join_torn(&mut three, 20.0);
+        assert_eq!((three[1].chunks.len(), three[1].chunks[0].text.as_str()), (1, "Yeah,"));
         let mut other = vec![row(&[("ye", 100.0, 120.0), ("a", 125.0, 135.0)])];
         join_torn(&mut other, 20.0);
         assert_eq!(other[0].chunks.len(), 2);
@@ -3561,6 +3597,37 @@ mod tests {
         let found = chunks(&strip, (50.0, None), 20.0, 0.34, &[], 20.0);
         assert_eq!(found[0].around, (None, None));
         assert_eq!(found[0].pieces.len(), 4);
+    }
+
+    #[test]
+    fn syllables_of_one_word_get_a_hyphen() {
+        // A hyphen in the line stands for one that was seen.
+        let read = |line: &str| {
+            let word = |(i, text): (usize, &str)| {
+                let mut c = chunk(text.trim_end_matches('-'), 100.0 * i as f32, 100.0 * i as f32 + 50.0);
+                c.hyphen = text.ends_with('-');
+                c
+            };
+            let mut row = Row {
+                strip: 0,
+                baseline: 50.0,
+                own: None,
+                chunks: line.split(' ').enumerate().map(word).collect(),
+            };
+            add_hyphens(std::slice::from_mut(&mut row));
+            let shown = |c: &Chunk| c.text.clone() + if c.hyphen { "-" } else { "" };
+            row.chunks.iter().map(shown).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(read("vom Him mel hoch"), "vom Him- mel hoch");
+        // More than one syllable
+        assert_eq!(read("al ready"), "al- ready");
+        // Known from the same page only
+        assert_eq!(read("bla blub bla- blub bla- blub"), "bla- blub bla- blub bla- blub");
+        assert_eq!(read("bla bla bla- bla"), "bla bla bla- bla");
+        assert_eq!(read("Him, mel"), "Him, mel");
+        // Two words
+        assert_eq!(read("to re- joice"), "to re- joice");
+        assert_eq!(read("be fore a way"), "be- fore a way");
     }
 
     #[test]

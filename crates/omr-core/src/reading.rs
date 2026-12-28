@@ -817,6 +817,26 @@ pub(crate) fn is_word(text: &str) -> bool {
     known_syllables().any(|s| s.word && s.text == text)
 }
 
+/// Pairs of syllables that follow one another in a known word, and the beginning and the rest of each word, in small letters
+pub(crate) fn known_pairs() -> &'static HashSet<(String, String)> {
+    static PAIRS: LazyLock<HashSet<(String, String)>> = LazyLock::new(|| {
+        let mut pairs = HashSet::new();
+        // The parts of the word so far
+        let mut parts: Vec<String> = Vec::new();
+        for s in known_syllables() {
+            parts.push(s.text.to_lowercase());
+            if let Some(next) = s.next {
+                pairs.insert((s.text.to_lowercase(), next.to_lowercase()));
+                continue;
+            }
+            let parts = std::mem::take(&mut parts);
+            pairs.extend((1..parts.len()).map(|k| (parts[..k].concat(), parts[k..].concat())));
+        }
+        pairs
+    });
+    &PAIRS
+}
+
 /// Syllables that occur in many songs are more likely than others.
 #[derive(Clone)]
 struct Known {
