@@ -1156,12 +1156,16 @@ fn is_in_capitals(word: &str) -> bool {
     word.chars().filter(|c| c.is_uppercase()).count() > 2 && !word.contains(char::is_lowercase)
 }
 
-/// Combinations that no word has: an M with its middle down to the line looks like "AA", and the foot of an L like a period.
+/// Combinations that no word has: an M with its middle down to the line looks like "AA", the foot of an L like a period, and an
+/// H with a thin or broken middle like "I-l".
 fn capitals(word: &str) -> String {
     let mut all: Vec<char> = word.chars().collect();
     let first = all.iter().position(|c| c.is_alphabetic()).unwrap_or(0);
     if matches!(all[first..], ['A', 'A', c, ..] if c.is_alphabetic()) {
         all.splice(first..first + 2, ['M']);
+    }
+    if matches!(all[first..], ['I' | 'l', '-', 'I' | 'l', c, ..] if c.is_lowercase()) {
+        all.splice(first..first + 3, ['H']);
     }
     // The halves of a W
     if let Some(k) = all
@@ -1439,6 +1443,7 @@ mod tests {
         assert_eq!(corrected("ELlZABETH I"), "ELIZABETH I");
         assert_eq!(corrected("VVonder (VVV)"), "Wonder (VVV)");
         assert_eq!(corrected("Go there l"), "Go there l");
+        assert_eq!(corrected("Anna I-lill, (l-Iill) I-II"), "Anna Hill, (Hill) I-II");
         assert_eq!(corrected("BIue FIsh by AIma McInn"), "Blue Fish by Alma McInn");
         assert_eq!(
             corrected("(AAusik: Aaron, J.I.K. AAARIA"),
