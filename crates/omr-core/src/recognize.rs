@@ -35,7 +35,7 @@ use crate::margin::Margins;
 use crate::musicxml::{sounds, usual_meter};
 use crate::octaves::{OctaveLine, detect_octaves};
 use crate::ornaments::{detect_tremolos, detect_trills};
-use crate::pedals::is_pedal;
+use crate::pedals::{PedalLine, is_pedal};
 use crate::prose::{TextLine, known, read_prose};
 use crate::repeats::Repeats;
 use crate::rests::{
@@ -95,6 +95,9 @@ pub struct Page {
     pub texts: Vec<TextLine>,
     /// The digits 1 to 5 at the notes, for the fingers
     pub fingerings: Vec<Fingering>,
+    /// Brackets for the pedal below the staves
+    #[serde(default)]
+    pub pedal_lines: Vec<PedalLine>,
 }
 
 impl Page {
@@ -778,6 +781,7 @@ impl Recognizer {
             directions: Vec::new(),
             texts: Vec::new(),
             fingerings: Vec::new(),
+            pedal_lines: repeats.pedal_lines,
         };
         let directions = cache
             .directions

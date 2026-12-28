@@ -1,9 +1,12 @@
-//! Marks for the right pedal of a piano: "Ped." and the star where it is released. They are kept with the dynamics.
+//! Marks for the right pedal of a piano: "Ped." and the star where it is released, which are kept with the dynamics, and
+//! brackets below the staff.
 
 use crate::dynamics::Dynamic;
 use crate::glyphs;
-use crate::margin::{Blob, Margin, Picture};
+use crate::margin::{Blob, INK, Margin, Picture};
 use crate::symbols::CleanStaff;
+use crate::systems::System;
+use serde::{Deserialize, Serialize};
 
 /// [`Dynamic::mark`] where the pedal is pressed, and where it is released.
 pub const PEDAL: &str = "Ped.";
@@ -11,6 +14,214 @@ pub const RELEASE: &str = "*";
 
 pub(crate) fn is_pedal(mark: &str) -> bool {
     mark == PEDAL || mark == RELEASE
+}
+
+/// A line below the staff as long as the pedal is pressed. Its ends point up, and so do the tips where the pedal is released
+/// for a moment.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PedalLine {
+    pub staff: usize,
+    /// Ends of the line on the page
+    pub from: (f32, f32),
+    pub to: (f32, f32),
+    /// Tips of the line, from the left to the right
+    pub changes: Vec<f32>,
+    /// The pedal is pressed at its left end. Otherwise the line goes on from the one before.
+    pub opens: bool,
+    /// The pedal is released at its right end.
+    pub closes: bool,
+}
+
+/// Brackets for the pedal below the systems. `margins`: the paper beside the staves, with the staff above it
+pub(crate) fn detect_pedal_lines(
+    margins: &[(&Margin, usize)],
+    views: &[CleanStaff],
+    systems: &[System],
+) -> Vec<PedalLine> {
+    /// Without a tip, it could be any other bracket.
+    const MIN_LENGTH: f32 = 4.0;
+    const MIN_PLAIN: f32 = 12.0;
+    let mut out: Vec<PedalLine> = Vec::new();
+    for &(m, staff) in margins {
+        // The first margin of a page is above the staff.
+        let below = m.staff != staff || m.top > views[staff].step_y(0);
+        if !below || !systems.iter().any(|s| s.staves.end == staff + 1) {
+            continue;
+        }
+        let s = m.spacing;
+        for line in traces(m) {
+            let ((x0, y0), (x1, y1)) = (line.from, line.to);
+            let hooks = [line.opens, line.closes].iter().filter(|h| **h).count();
+            let long = x1 - x0 >= if line.tips.is_empty() { MIN_PLAIN } else { MIN_LENGTH } * s;
+            if !long || hooks == 0 && line.tips.is_empty() || line.tips.is_empty() && !line.opens {
+                continue;
+            }
+            let on_page = |x: f32, y: f32| m.to_page(views, x, y);
+            let new = [on_page(x0, y0), on_page(x1, y1)];
+            // The paper below a staff can also be above the next one.
+            let twin = |o: &PedalLine| {
+                let apart = (o.from.1 + o.to.1 - new[0].1 - new[1].1).abs() / 2.0;
+                o.staff == staff
+                    && o.from.0 < new[1].0
+                    && o.to.0 > new[0].0
+                    && apart < views[staff].staff.spacing_at(new[0].0)
+            };
+            if out.iter().any(twin) {
+                continue;
+            }
+            out.push(PedalLine {
+                staff,
+                from: new[0],
+                to: new[1],
+                changes: line.tips.iter().map(|&x| on_page(x, y0).0).collect(),
+                opens: line.opens,
+                closes: line.closes,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.from.0.total_cmp(&b.from.0)));
+    out
+}
+
+/// A thin line that is nearly level, in the pixels of a margin
+struct Trace {
+    from: (f32, f32),
+    to: (f32, f32),
+    tips: Vec<f32>,
+    opens: bool,
+    closes: bool,
+}
+
+fn traces(m: &Margin) -> Vec<Trace> {
+    const THIN: f32 = 0.3;
+    /// Of a hook or tip above the line
+    const HEIGHT: std::ops::Range<f32> = 0.45..1.6;
+    const TIP: std::ops::Range<f32> = 0.35..1.3;
+    /// Between two pieces of one line
+    const MAX_GAP: f32 = 0.8;
+    /// Shortest piece of the line
+    const PIECE: f32 = 0.8;
+    let (s, w) = (m.spacing, m.width as i32);
+    // The ink of this column that is connected with a row: its first row and the one after the last
+    let run = |x: i32, y: i32| {
+        let dark = |y: &i32| m.at(x, *y) >= INK;
+        let near = [0, -1, 1, -2, 2].map(|d| y + d).into_iter().find(dark)?;
+        let top = (0..=near).rev().take_while(dark).last()?;
+        let bottom = (near..).take_while(dark).last()? + 1;
+        Some((top, bottom))
+    };
+    let level = |x: i32, y: f32| {
+        let (top, bottom) = run(x, y.round() as i32)?;
+        let middle = (top + bottom - 1) as f32 / 2.0;
+        ((bottom - top) as f32 <= THIN * s && (middle - y).abs() <= 0.1 * s).then_some(middle)
+    };
+    // A level piece that begins here: its last column and the height there
+    let piece = |x: i32, y: f32| {
+        let (mut end, mut y) = ((x, level(x, y)?), y);
+        let mut missing = 0;
+        for x in x + 1..w {
+            match level(x, y) {
+                Some(v) => {
+                    // The line rises or falls slowly.
+                    y += 0.3 * (v - y);
+                    (end, missing) = ((x, y), 0);
+                }
+                None => {
+                    missing += 1;
+                    if missing > 2 {
+                        break;
+                    }
+                }
+            }
+        }
+        ((end.0 - x) as f32 >= PIECE * s).then_some(end)
+    };
+    // The highest ink above the line in these columns that is connected with it, and its middle
+    let above = |columns: std::ops::Range<i32>, y: f32| {
+        let mut open: Vec<(i32, i32)> = columns
+            .clone()
+            .flat_map(|x| (-2..=2).map(move |d| (x, y as i32 + d)))
+            .filter(|&(x, y)| m.at(x, y) >= INK)
+            .collect();
+        let mut seen: std::collections::HashSet<(i32, i32)> = open.iter().copied().collect();
+        while let Some((x, v)) = open.pop() {
+            for (a, b) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (x + dx, v + dy))) {
+                let inside = columns.contains(&a) && y - b as f32 <= 1.2 * HEIGHT.end * s && b as f32 - y < 0.3 * s;
+                if inside && m.at(a, b) >= INK && seen.insert((a, b)) {
+                    open.push((a, b));
+                }
+            }
+        }
+        let top = seen.iter().map(|p| p.1).min()?;
+        let peak: Vec<i32> = seen.iter().filter(|p| p.1 <= top + 1).map(|p| p.0).collect();
+        let height = (y - top as f32) / s;
+        let middle = peak.iter().sum::<i32>() as f32 / peak.len() as f32;
+        HEIGHT.contains(&height).then_some(middle)
+    };
+    let hook = |x: i32, y: f32, side: i32| {
+        // It stands alone at the end of the line.
+        let reach = (0.25 * s) as i32;
+        let stroke = |d: i32| {
+            let rows = (y - 0.45 * s) as i32..(y - 0.1 * s) as i32;
+            rows.clone().filter(|&v| m.at(x + d, v) >= INK).count() >= rows.len()
+        };
+        let beyond = (y - 0.4 * s) as i32..(y + 0.4 * s) as i32;
+        let clear = |d: i32| beyond.clone().filter(|&v| m.at(x + side * d, v) >= INK).count() <= 1;
+        let below = |d: i32| m.at(x + d, (y + 0.4 * s) as i32) < INK;
+        (-reach..=reach).any(stroke)
+            && clear((0.45 * s) as i32)
+            && (-reach..=reach).all(below)
+            && above(x - reach..x + reach + 1, y).is_some()
+    };
+    let mut out: Vec<Trace> = Vec::new();
+    for x in 0..w {
+        for y in 1..m.height as i32 {
+            // Only at the upper edge of ink
+            if m.at(x, y) < INK || m.at(x, y - 1) >= INK {
+                continue;
+            }
+            let start = match level(x, y as f32 + 1.0) {
+                Some(v) => (x, v),
+                None => continue,
+            };
+            let on = |t: &Trace| {
+                let along = (start.0 as f32 - t.from.0) / (t.to.0 - t.from.0);
+                (0.0..=1.0).contains(&along) && (t.from.1 + along * (t.to.1 - t.from.1) - start.1).abs() < 0.5 * s
+            };
+            if out.iter().any(on) {
+                continue;
+            }
+            let Some(mut end) = piece(start.0, start.1) else {
+                continue;
+            };
+            let mut tips = Vec::new();
+            loop {
+                let next = |d: i32| Some((end.0 + d, piece(end.0 + d, end.1)?));
+                let Some((x, far)) = (1..(TIP.end * s) as i32).find_map(next) else {
+                    break;
+                };
+                let gap = (x - end.0) as f32;
+                // The strokes of a tip leave the line between them empty.
+                let hollow = (end.0..x).filter(|&x| level(x, end.1).is_none()).count() as f32;
+                let tip = above(end.0 - 2..x + 3, end.1);
+                match tip.filter(|t| hollow >= 0.3 * TIP.start * s && gap >= TIP.start * s && *t < x as f32) {
+                    Some(tip) => tips.push(tip),
+                    None if gap <= MAX_GAP * s => (),
+                    None => break,
+                }
+                end = far;
+            }
+            let trace = Trace {
+                opens: hook(start.0, start.1, -1),
+                closes: hook(end.0, end.1, 1),
+                from: (start.0 as f32, start.1),
+                to: (end.0 as f32, end.1),
+                tips,
+            };
+            out.push(trace);
+        }
+    }
+    out
 }
 
 /// Height of the marks in staff spacings
@@ -241,5 +452,53 @@ mod tests {
             .collect();
         assert_eq!(places.len(), 4, "{xml}");
         assert!(places[0] < places[2] && places[2] < places[1] && places[1] < places[3]);
+    }
+
+    #[test]
+    fn brackets_below_the_staff() {
+        // `ends`: hooks at both ends, `tips`: places where the pedal is released for a moment
+        let read = |ends: [bool; 2], tips: &[f32], down: bool| {
+            let mut page = Drawing::staff();
+            for x in [400.0, 600.0, 800.0, 1000.0] {
+                page.head(x, 1, 1.0);
+                page.stem(x, 1, 1.0, page.y(8));
+            }
+            page.line((1200.0, page.y(4)), (1200.0, page.y(-4)), 4.0);
+            let (y, up) = (420.0, if down { -20.0 } else { 20.0 });
+            let mut x = 395.0;
+            for tip in tips {
+                page.line((x, y), (tip - 8.0, y), 3.0);
+                page.line((tip - 8.0, y), (*tip, y - up), 3.0);
+                page.line((*tip, y - up), (tip + 8.0, y), 3.0);
+                x = tip + 8.0;
+            }
+            page.line((x, y), (1100.0, y), 3.0);
+            for (hook, x) in ends.into_iter().zip([395.0, 1100.0]) {
+                if hook {
+                    page.line((x, y), (x, y - up), 3.0);
+                }
+            }
+            recognize(page.image())
+        };
+        let page = read([true, true], &[600.0, 1000.0], false);
+        let [line] = &page.pedal_lines[..] else {
+            panic!("{:?}", page.pedal_lines);
+        };
+        assert!(line.opens && line.closes);
+        assert!((line.from.0 - 395.0).abs() < 6.0 && (line.to.0 - 1100.0).abs() < 6.0);
+        assert!(
+            line.changes.len() == 2 && (line.changes[0] - 600.0).abs() < 6.0 && (line.changes[1] - 1000.0).abs() < 6.0
+        );
+        let xml = to_musicxml(&page);
+        let kinds = xml
+            .split("<pedal type=\"")
+            .skip(1)
+            .map(|t| t.split('"').next().unwrap());
+        assert_eq!(kinds.collect::<Vec<_>>(), ["start", "change", "change", "stop"]);
+        // One that goes on in the next line, a mere line and the bracket of an ending
+        let page = read([true, false], &[600.0], false);
+        assert!(page.pedal_lines.len() == 1 && !page.pedal_lines[0].closes);
+        assert_eq!(read([false, false], &[], false).pedal_lines, []);
+        assert_eq!(read([true, true], &[], true).pedal_lines, []);
     }
 }

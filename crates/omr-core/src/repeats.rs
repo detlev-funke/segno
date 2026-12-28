@@ -7,7 +7,7 @@ use crate::dynamics::Dynamic;
 use crate::endings::{Ending, choose_brackets, find_brackets};
 use crate::jumps::{Jump, JumpKind, Until, detect_jumps};
 use crate::margin::{Margin, Margins};
-use crate::pedals::detect_pedals;
+use crate::pedals::{PedalLine, detect_pedal_lines, detect_pedals};
 use crate::recognize::Page;
 use crate::rhythm::WHOLE;
 use crate::signatures::Clef;
@@ -21,6 +21,8 @@ pub(crate) struct Repeats {
     pub jumps: Vec<Jump>,
     /// Marks for the pedal
     pub pedals: Vec<Dynamic>,
+    /// Brackets for it
+    pub pedal_lines: Vec<PedalLine>,
 }
 
 impl Repeats {
@@ -38,6 +40,7 @@ impl Repeats {
                 endings: Vec::new(),
                 jumps: detect_da_capo(level, views, systems),
                 pedals: Vec::new(),
+                pedal_lines: Vec::new(),
             };
             return (found, None);
         }
@@ -46,6 +49,7 @@ impl Repeats {
             endings: find_brackets(&paper.above, views, clefs),
             jumps: detect_jumps(&paper.above, &paper.below, views, systems),
             pedals: detect_pedals(&with_staff(&paper), views),
+            pedal_lines: detect_pedal_lines(&with_staff(&paper), views, systems),
         };
         (found, Some(paper))
     }

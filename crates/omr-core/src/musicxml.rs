@@ -14,7 +14,7 @@ use crate::hairpins::{Hairpin, HairpinKind};
 use crate::heads::{NoteHead, StemDirection};
 use crate::lyrics::{Syllabic, Syllable};
 use crate::octaves::{AFTER, BEFORE, OctaveLine};
-use crate::pedals::{PEDAL, RELEASE};
+use crate::pedals::{PEDAL, PedalLine, RELEASE};
 use crate::recognize::Page;
 use crate::repeats::{self, Bracket};
 use crate::rhythm::{Event, WHOLE, events, voices};
@@ -219,6 +219,21 @@ fn resumed<'a>(page: &'a Page, hairpin: &Hairpin, next: bool) -> Option<&'a Hair
 fn goes_on([a, b]: [&Hairpin; 2], [end, start]: [f32; 2], dynamics: &[Dynamic], s: f32) -> bool {
     let marked = |d: &Dynamic| d.staff == a.staff && d.x > a.to.0 || d.staff == b.staff && d.x < b.from.0;
     a.kind == b.kind && a.to.0 >= end - s && b.from.0 < start && !dynamics.iter().any(marked)
+}
+
+/// Does a bracket for the pedal go on in the next line, or come from the one before?
+fn pedal_goes_on(page: &Page, line: &PedalLine, next: bool) -> bool {
+    let open = if next { !line.closes } else { !line.opens };
+    let Some(index) = page.systems.iter().position(|s| s.staves.contains(&line.staff)) else {
+        return false;
+    };
+    let other = if next { Some(index + 1) } else { index.checked_sub(1) };
+    let Some(other) = other.and_then(|i| page.systems.get(i)) else {
+        return false;
+    };
+    let mut own = page.pedal_lines.iter().filter(|l| other.staves.contains(&l.staff));
+    let nearest = if next { own.next() } else { own.next_back() };
+    open && nearest.is_some_and(|o| if next { !o.opens } else { !o.closes })
 }
 
 /// A hairpin or an octave line, seen from a measure where it starts or stops.
@@ -965,7 +980,29 @@ impl<'a> Writer<'a> {
             ),
             other => mark(d.x, d.y, format!("<dynamics><{other}/></dynamics>")),
         });
-        words.chain(dynamics).collect()
+        // The lines can end a little behind the last measure.
+        let bar = page.barlines.iter().filter(|b| b.staff == staff).map(|b| b.x);
+        let bar = bar.fold(0.0, f32::max);
+        let last = if page.heads.iter().any(|h| h.staff == staff && h.x > bar) {
+            f32::MAX
+        } else {
+            bar - 1.0
+        };
+        let lines = page.pedal_lines.iter().filter(|l| l.staff == staff);
+        let lines = lines.flat_map(|l| {
+            let [before, after] = [false, true].map(|next| pedal_goes_on(page, l, next));
+            let start = (!before).then_some((l.from.0, "start"));
+            let changes = l.changes.iter().map(|&x| (x, "change"));
+            start
+                .into_iter()
+                .chain(changes)
+                .chain((!after).then_some((l.to.0.min(last), "stop")))
+        });
+        let lines = lines.filter(|e| own(e.0, staff)).map(|(x, kind)| {
+            let xml = format!("<pedal type=\"{kind}\" line=\"yes\" sign=\"no\"/>");
+            (None, x, xml, false)
+        });
+        words.chain(dynamics).chain(lines).collect()
     }
 
     /// Ties of a head, and the notations for them and for the slurs of its `chord`.
@@ -1555,9 +1592,11 @@ fn pitches(page: &Page, events: &[Event], key: i32) -> HashMap<usize, (i32, i32)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::corrections::Joint;
     use crate::drawing::{Drawing, SPACING};
     use crate::heads::{Known, detect_heads};
     use crate::rests::Rest;
+    use crate::systems::System;
 
     #[test]
     fn hairpin_along_a_slur() {
@@ -1826,5 +1865,31 @@ mod tests {
             .map(|v| v.iter().map(|e| e.0 + e.2).max().unwrap())
             .collect();
         assert_eq!((heads.len(), ends), (3, vec![3 * WHOLE / 4; 2]));
+    }
+
+    #[test]
+    fn bracket_for_the_pedal_over_a_line_break() {
+        let line = |staff: usize, opens: bool, closes: bool| PedalLine {
+            staff,
+            from: (100.0, 300.0),
+            to: (900.0, 300.0),
+            changes: Vec::new(),
+            opens,
+            closes,
+        };
+        let goes_on = |lines: Vec<PedalLine>, k: usize, next: bool| {
+            let page = Page {
+                systems: System::from_joints(&[Joint::Part, Joint::Separate, Joint::Part]),
+                pedal_lines: lines,
+                ..Page::default()
+            };
+            pedal_goes_on(&page, &page.pedal_lines[k], next)
+        };
+        let both = || vec![line(1, true, false), line(3, false, true)];
+        assert!(goes_on(both(), 0, true) && goes_on(both(), 1, false));
+        assert!(!goes_on(both(), 0, false) && !goes_on(both(), 1, true));
+        // The next one is a bracket of its own.
+        assert!(!goes_on(vec![line(1, true, false), line(3, true, true)], 0, true));
+        assert!(!goes_on(vec![line(1, true, false)], 0, true));
     }
 }
