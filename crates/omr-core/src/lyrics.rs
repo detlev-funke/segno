@@ -1619,7 +1619,7 @@ pub(crate) fn is_vowel(c: char) -> bool {
 /// Adds single consonants to the syllable that they were torn from, and removes them if there is none.
 fn joined(words: Vec<Word>, near: f32) -> Vec<Word> {
     /// Confidence of a single letter that is a syllable
-    const NAMED: f32 = 0.7;
+    const NAMED: f32 = 0.5;
     let torn = |w: &Word| {
         let short = w.text.chars().filter(|c| c.is_alphabetic()).count() <= 2;
         let single = w.text.trim_matches(|c: char| !c.is_alphabetic()) == "i";
