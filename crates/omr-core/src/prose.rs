@@ -1185,7 +1185,34 @@ fn corrected(text: &str) -> String {
     {
         *first = "O".to_string();
     }
-    out.join(" ")
+    with_opened(&out.join(" "))
+}
+
+/// The bracket in front of years, as in "(1835–1921)", if another sign was read for it
+fn with_opened(text: &str) -> String {
+    let text = text.to_string();
+    let digits = |t: &str| t.chars().rev().take_while(char::is_ascii_digit).count();
+    let Some(end) = text
+        .find(')')
+        .filter(|&k| !text[..k].contains('(') && digits(&text[..k]) == 4)
+    else {
+        return text;
+    };
+    let years = |c: char| c.is_ascii_digit() || "–- ".contains(c);
+    let before = text[..end].trim_end_matches(years);
+    let after = text[before.len()..].trim_start();
+    // As a word of its own, or a sign that is no letter
+    let sign = |c: char| "+†".contains(c);
+    let name = match before.strip_suffix(|c| sign(c) || "tilf".contains(c)) {
+        Some(name) if name.ends_with(' ') || before.ends_with(sign) => name.trim_end(),
+        _ => return text,
+    };
+    let year = after.chars().take_while(char::is_ascii_digit).count() == 4;
+    if year && !name.is_empty() {
+        format!("{name} ({after}")
+    } else {
+        text
+    }
 }
 
 /// Several capital letters and no small ones
@@ -1517,6 +1544,10 @@ mod tests {
         assert_eq!(corrected("VVonder (VVV)"), "Wonder (VVV)");
         assert_eq!(corrected("Go there l"), "Go there l");
         assert_eq!(corrected("GOLDEN CHAIN I-"), "GOLDEN CHAIN!");
+        assert_eq!(corrected("Anna Hill t 1835–1921)"), "Anna Hill (1835–1921)");
+        assert_eq!(corrected("Anna Hill+1835 1921)"), "Anna Hill (1835 1921)");
+        assert_eq!(corrected("(Anna Hill t 1835)"), "(Anna Hill t 1835)");
+        assert_eq!(corrected("Annat 1835–1921)"), "Annat 1835–1921)");
         assert_eq!(corrected("Anna I-lill, (l-Iill) I-II"), "Anna Hill, (Hill) I-II");
         assert_eq!(corrected("BIue FIsh by AIma McInn"), "Blue Fish by Alma McInn");
         assert_eq!(
