@@ -2241,8 +2241,13 @@ fn events(staff: usize, views: &[CleanStaff], heads: &[NoteHead], curves: &[Curv
                 CurveKind::Slur => c.staff == staff && c.from != head && after && before && h.stem == from.stem,
             }
         });
+        // The heads of a second stand beside one another, with their stems in the middle.
+        let second = |last: &Sung| {
+            let o = &heads[last.head];
+            is_second((o.stem, o.step), (h.stem, h.step), (x - last.x) / view.spacing)
+        };
         match out.last_mut() {
-            Some(last) if x - last.x < SAME_TIME * view.spacing => {
+            Some(last) if x - last.x < SAME_TIME * view.spacing || second(last) => {
                 if above && upper(head) && !upper(last.head) {
                     *last = Sung { x, head, held };
                 } else if !above || upper(head) {
@@ -2258,6 +2263,13 @@ fn events(staff: usize, views: &[CleanStaff], heads: &[NoteHead], curves: &[Curv
         }
     }
     out
+}
+
+/// Do two voices form a second? `distance`: of the heads, in staff spacings
+fn is_second(left: (Option<StemDirection>, i32), right: (Option<StemDirection>, i32), distance: f32) -> bool {
+    const WIDEST: f32 = 1.5;
+    let stems = (left.0, right.0) == (Some(StemDirection::Up), Some(StemDirection::Down));
+    stems && (left.1 - right.1).abs() == 1 && distance < WIDEST
 }
 
 /// The note of each syllable, both from left to right. `words`: left and right end.
@@ -4820,6 +4832,15 @@ mod tests {
         // The bar of an "H", and letters that touch at their feet
         assert_eq!(parts((30..40, 32..37)), [(10.0, 60.0, false)]);
         assert_eq!(parts((30..40, 47..50)), [(10.0, 60.0, false)]);
+    }
+
+    #[test]
+    fn two_voices_can_form_a_second() {
+        let (up, down) = (Some(StemDirection::Up), Some(StemDirection::Down));
+        assert!(is_second((up, 2), (down, 1), 1.2));
+        // Two notes one after another
+        assert!(!is_second((up, 2), (down, 1), 2.0) && !is_second((up, 2), (up, 1), 1.2));
+        assert!(!is_second((up, 2), (down, 0), 1.2));
     }
 
     #[test]
