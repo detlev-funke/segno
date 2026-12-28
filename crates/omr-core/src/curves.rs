@@ -2899,6 +2899,17 @@ fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke, old: 
             to.1 = End::Chord(j - 1);
         }
     }
+    // A slur that begins below a grace note, clearly behind the note before, is its own.
+    if let (End::Chord(i), End::Chord(j)) = (from.1, to.1)
+        && let Some(g) = (i + 1..j).find(|&k| chords[k].grace)
+        && !chords[i].grace
+        && !above
+        && a.0 > chords[i].x + 0.9 * s
+        && (chords[g].x - a.0) < 1.2 * s
+        && (0.4 * s..2.0 * s).contains(&(a.1 - chords[g].bottom))
+    {
+        from.1 = End::Chord(g);
+    }
     // A slur from a grace note leads to its main note, even if it ends beside the stem of that note.
     if let End::Chord(i) = from.1
         && let Some(main) = chords[i]
@@ -5462,5 +5473,30 @@ mod tests {
         assert_eq!(from(StemDirection::Up, 1.3, 0.0), Some(End::Chord(1)));
         // Not if they are the two parts of one chord
         assert_eq!(from(StemDirection::Down, 0.5, 0.8), Some(End::Chord(1)));
+    }
+
+    #[test]
+    fn slur_of_a_grace_note_begins_behind_the_note_before() {
+        let from = |start: f32, grace: bool| {
+            let mut page = Drawing::staff();
+            for x in [400.0, 440.0, 474.0] {
+                page.head(x, 0, 1.0);
+                page.stem(x, 0, 1.0, page.y(-7));
+            }
+            let (views, mut chords, _) = chords_of(&page);
+            let (view, s) = (&views[0], views[0].spacing);
+            // It stands higher, with its stem up.
+            chords[1].grace = grace;
+            chords[1].stem = Some(StemDirection::Up);
+            chords[1].top -= s;
+            chords[1].bottom -= s;
+            let (a, b) = (chords[0].x + start * s, chords[2].x);
+            let y = view.step_y(0) + 0.7 * s;
+            let arc = bow_between((a, y), (b, y), 0.3 * s);
+            connect(view, 0, &chords, arc, true, true).map(|f| (f.from, f.to))
+        };
+        assert_eq!(from(1.0, true), Some((End::Chord(1), End::Chord(2))));
+        assert_eq!(from(0.3, true), Some((End::Chord(0), End::Chord(2))));
+        assert_eq!(from(1.0, false), Some((End::Chord(0), End::Chord(2))));
     }
 }
