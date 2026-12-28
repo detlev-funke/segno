@@ -4964,6 +4964,30 @@ impl<'a> StaffFinder<'a> {
         }
     }
 
+    /// Is the ink beside a head on a ledger line only the end of that line, which lies a little beside its step?
+    fn is_ledger_end(&self, t: &Template, step: i32, (x, y): (f32, f32), left: bool) -> bool {
+        const MAX_LINE: f32 = 0.35;
+        if t.size < 1.0 || step.abs() < 6 || step % 2 != 0 {
+            return false;
+        }
+        let area = if left { &t.left } else { &t.right };
+        let (x0, x1) = area
+            .iter()
+            .fold((i32::MAX, i32::MIN), |(a, b), p| (a.min(p.x0), b.max(p.x1)));
+        let reach = (0.6 * self.s) as i32;
+        let dark = |dy: &i32| {
+            self.staff
+                .cover
+                .mean_all(floor(x), floor(y) + dy, &[Span { dy: 0, x0, x1 }])
+                >= 0.3
+        };
+        let rows: Vec<i32> = (-reach..=reach).filter(dark).collect();
+        let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+            return false;
+        };
+        ((last - first + 1) as f32) <= MAX_LINE * self.s && first.abs().max(last.abs()) as f32 <= 0.45 * self.s
+    }
+
     /// `REACH`: enough columns for all positions that are tried.
     fn match_columns<const REACH: usize>(&self, t: &Template, step: i32, x: f32, far_left: bool, shift: f32) -> Hit {
         let y0 = self.staff.step_y(step) + shift;
@@ -5031,6 +5055,9 @@ impl<'a> StaffFinder<'a> {
                 if t.size < 1.0 && far > 0.0 && cores[i] >= 0.9 && self.beside_stem(x, y, far_left) {
                     far = 0.0;
                     corners *= 0.5;
+                }
+                if far > 0.3 && clear && self.is_ledger_end(t, step, (x, y), far_left) {
+                    far = 0.0;
                 }
                 let score = inside - 0.6 * far - 0.7 * corners - distance;
                 if score > best.score {
@@ -9831,5 +9858,25 @@ mod tests {
         assert!(fits(0.64, false, 120));
         // Other heads and darker lines prove less, and one end is not enough.
         assert!(!fits(0.64, true, 120) && !fits(0.64, false, 0) && !fits(0.55, false, 120));
+    }
+
+    #[test]
+    fn thick_ledger_line_beside_its_step() {
+        for (step, off) in [(8i32, 0.25), (-8, -0.25)] {
+            let mut page = Drawing::staff();
+            let (s, side) = (SPACING, step.signum());
+            let next = page.y(step - 2 * side);
+            page.line((200.0 - s, next), (200.0 + s, next), 2.0);
+            let y = page.y(step) + off * s;
+            page.line((200.0 - 1.1 * s, y), (200.0 + 1.1 * s, y), 5.0);
+            page.blot(200.0, page.y(step));
+            page.stem(200.0, step, 1.0, page.y(step - 8 * side));
+            let stem = if step > 0 {
+                StemDirection::Down
+            } else {
+                StemDirection::Up
+            };
+            assert_eq!(notes(&page, 150.0..250.0), [(step, 4, stem)]);
+        }
     }
 }
