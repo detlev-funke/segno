@@ -81,7 +81,7 @@ const CLEF_WIDTH: f32 = 2.6;
 const MIN_WITH_S: f32 = 0.7;
 /// The same for an "ff" of a book font in one piece and for two letters
 const MIN_LIGATURE: f32 = 0.7;
-const MIN_PAIR: f32 = 0.64;
+const MIN_PAIR: f32 = 0.63;
 /// An f of a book font is tall. Flags, words and heads are not.
 const MIN_TEXT_HEIGHT: f32 = 2.0;
 /// Width of the shortest mark with an s, in staff spacings
@@ -1954,5 +1954,34 @@ mod tests {
         assert_eq!(marks(0.9), ["p"]);
         // This is no accent.
         assert!(marks(2.0).is_empty());
+    }
+
+    #[test]
+    fn two_letters_f_of_a_book_font() {
+        let s = SPACING;
+        // Quality of the second letter
+        let read = |second: f32| {
+            let hit = |x: f32, score: f32| Hit {
+                name: 'f',
+                text: true,
+                size: 1.05,
+                x,
+                y: 100.0,
+                half: (0.8 * s, 1.1 * s),
+                score,
+            };
+            let rows = || (100 - s as u32..100 + s as u32).step_by(2);
+            let pixels = rows().flat_map(|y| (90..135).map(move |x| (x, y))).collect();
+            let blob = Blob {
+                x0: 90.0,
+                y0: 100.0 - s,
+                x1: 135.0,
+                y1: 100.0 + s,
+                pixels,
+            };
+            best_mark(&[hit(100.0, 0.68), hit(100.0 + 1.15 * s, second)], &blob, s, false).map(|b| b.0)
+        };
+        assert_eq!(read(0.635).as_deref(), Some("ff"));
+        assert_ne!(read(0.61).as_deref(), Some("ff"));
     }
 }
