@@ -58,8 +58,6 @@ const MIN_SINGLE: f32 = 0.675;
 const MIN_DOUBTFUL: f32 = 0.6;
 /// Stands for the quality of an f that needs another staff in the same way.
 const DOUBTFUL_F: f32 = 0.5;
-/// The same for a p that touches a line, see [`at_hairpin`].
-const DOUBTFUL_P: f32 = 0.5;
 /// The same for a "pp" that touches a stem: two heads look like one.
 const DOUBTFUL_PP: f32 = 0.4;
 /// The same for an f that also has the outline of one.
@@ -271,13 +269,8 @@ fn is_doubtful(d: &Dynamic) -> bool {
 }
 
 /// All voices often get the same mark at the same time: a doubtful p stays only if another staff of its system has a clear
-/// one at the same place, or if it stands at the point of a hairpin. Marks written by hand have another scale.
-pub(crate) fn settle_doubtful(
-    dynamics: &mut Vec<Dynamic>,
-    systems: &[System],
-    views: &[CleanStaff],
-    hairpins: &[Hairpin],
-) {
+/// one at the same place. Marks written by hand have another scale.
+pub(crate) fn settle_doubtful(dynamics: &mut Vec<Dynamic>, systems: &[System], views: &[CleanStaff]) {
     const REACH: f32 = 1.0;
     /// The same for a wide mark, relative to its width
     const WIDE: f32 = 0.8;
@@ -289,7 +282,7 @@ pub(crate) fn settle_doubtful(
         let fits = |mark: &str| mark == d.mark || d.mark == "f" && mark == "sf";
         let same =
             |o: &Dynamic| fits(&o.mark) && o.staff != d.staff && system(o) == system(d) && (o.x - d.x).abs() < reach;
-        is_certain(d) || certain.iter().any(same) || at_hairpin(d, hairpins, views)
+        is_certain(d) || certain.iter().any(same)
     });
     // If only a few dots are left of the s before an f, another staff can tell what they are.
     for d in dynamics.iter_mut().filter(|d| d.mark == "f" && !views[d.staff].written) {
@@ -310,15 +303,43 @@ pub(crate) fn settle_doubtful(
     }
 }
 
-/// Is it a p that touches the point of a hairpin?
-fn at_hairpin(d: &Dynamic, hairpins: &[Hairpin], views: &[CleanStaff]) -> bool {
-    let s = views[d.staff].staff.spacing_at(d.x);
-    let right = d.x + d.half_width;
-    let touches = |h: &Hairpin| {
-        let level = (h.from.1 - d.y).abs() < d.half_height;
-        h.kind == HairpinKind::Crescendo && level && (right - 0.5 * s..right + s).contains(&h.from.0)
-    };
-    d.mark == "p" && d.score == DOUBTFUL_P && hairpins.iter().any(touches)
+/// Marks that touch the point of a hairpin, which can be thick or connected with a slur below it. Known are those at `known`.
+pub(crate) fn marks_at_hairpins(hairpins: &[Hairpin], known: &[Dynamic], views: &[CleanStaff]) -> Vec<Dynamic> {
+    /// Largest size of a mark, in staff spacings
+    const WIDTH: f32 = 4.5;
+    const HEIGHT: f32 = 2.5;
+    const REACH: f32 = 0.6;
+    let mut out: Vec<Dynamic> = Vec::new();
+    for h in hairpins.iter().filter(|h| h.kind == HairpinKind::Crescendo) {
+        let view = &views[h.staff];
+        let (s, ink) = (view.spacing, &view.ink);
+        let (x, y) = view.geometry.from_page(h.from.0, h.from.1);
+        let beside = |d: &Dynamic| {
+            let reach = view.staff.spacing_at(d.x);
+            (d.y - h.from.1).abs() < 2.0 * reach && (h.from.0 - reach..h.from.0 + reach).contains(&(d.x + d.half_width))
+        };
+        if view.written || x < WIDTH * s || known.iter().any(beside) {
+            continue;
+        }
+        // Where the hairpin begins is not certain to the pixel.
+        for cut in [-0.2, 0.0, 0.2].map(|d| x + d * s) {
+            let place = |u: f32, v: f32| (cut - WIDTH * s..cut).contains(&u) && (v - y).abs() < HEIGHT * s;
+            let left = BinaryImage::from_fn(ink.width(), ink.height(), |u, v| {
+                place(u as f32, v as f32) && ink.get(u, v)
+            });
+            let touches =
+                |d: &Dynamic| beside(d) && view.geometry.from_page(d.x + d.half_width, d.y).0 > cut - REACH * s;
+            let found = on_staff(view, &left, &letters(), h.staff, Search::Stemless, true);
+            let best = found
+                .into_iter()
+                .filter(|d| d.score >= CLEAR_P && d.mark != NO_MARK && touches(d));
+            if let Some(mark) = best.max_by(|a, b| a.score.total_cmp(&b.score)) {
+                out.push(mark);
+                break;
+            }
+        }
+    }
+    out
 }
 
 /// Left edge of the remains of a letter right before an f, if there is nothing else
@@ -762,8 +783,6 @@ fn on_staff(
             let read = |b: &Blob| match read(b) {
                 // The f alone, whose upper end the beam hides
                 Some(d) if d.mark == "f" && d.score >= MIN_SLANTED => Some(Dynamic { score: DOUBTFUL_F, ..d }),
-                // Alone, it could be a note at a thin beam.
-                Some(d) if d.mark == "p" && d.score >= CLEAR_P => Some(Dynamic { score: DOUBTFUL_P, ..d }),
                 other => other.filter(sure),
             };
             found.extend(clusters(more, s).iter().filter(is_cut).filter_map(read));
@@ -1559,7 +1578,7 @@ mod tests {
                 manual: false,
             };
             let hairpins = if hairpin { vec![point] } else { Vec::new() };
-            settle_doubtful(&mut found, &System::from_joints(&[]), &views, &hairpins);
+            found.extend(marks_at_hairpins(&hairpins, &found, &views));
             found.into_iter().map(|d| d.mark).collect::<Vec<_>>()
         };
         assert_eq!(marks(true, false), ["fp"]);
@@ -1691,7 +1710,7 @@ mod tests {
         ];
         let left = |joints: [Joint; 2]| {
             let mut all = all.clone();
-            settle_doubtful(&mut all, &System::from_joints(&joints), &views, &[]);
+            settle_doubtful(&mut all, &System::from_joints(&joints), &views);
             all.iter().map(|d| (d.staff, d.x)).collect::<Vec<_>>()
         };
         // The one at 700 stands above a clear one of another system.
@@ -1829,7 +1848,7 @@ mod tests {
                 score: 0.9,
             };
             let mut all = vec![mark(0, "f"), mark(1, other)];
-            settle_doubtful(&mut all, &System::from_joints(&[Joint::System]), &views, &[]);
+            settle_doubtful(&mut all, &System::from_joints(&[Joint::System]), &views);
             all.remove(0).mark
         };
         assert_eq!(read(true, "sf"), "sf");
@@ -1850,7 +1869,7 @@ mod tests {
                 score,
             };
             let mut all = vec![mark(0, "f", score), mark(1, other, 0.9)];
-            settle_doubtful(&mut all, &System::from_joints(&[Joint::System]), &views, &[]);
+            settle_doubtful(&mut all, &System::from_joints(&[Joint::System]), &views);
             all.len() == 2
         };
         assert!(read(DOUBTFUL_F, "sf") && read(DOUBTFUL_F, "f") && read(0.9, "p"));
@@ -1910,7 +1929,7 @@ mod tests {
         // How far the one of the other staff is shifted, in staff spacings
         let left = |shift: f32| {
             let mut all = vec![mark(0, 500.0, DOUBTFUL_PP), mark(1, 500.0 + shift * SPACING, 0.8)];
-            settle_doubtful(&mut all, &System::from_joints(&[Joint::System]), &views, &[]);
+            settle_doubtful(&mut all, &System::from_joints(&[Joint::System]), &views);
             all.len()
         };
         assert_eq!([left(0.0), left(1.3), left(2.0)], [2, 2, 1]);

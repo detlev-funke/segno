@@ -17,7 +17,7 @@ use crate::curves::{Curve, CurveKind, OpenCurve, detect_curves, is_inside};
 use crate::dewarp::DewarpOptions;
 use crate::directions::{Direction, detect_directions, without_marks, without_terms};
 use crate::durations::{detect_durations, dots_of_rests, join_beams};
-use crate::dynamics::{Dynamic, detect_dynamics, detect_inside, is_flag, settle_doubtful};
+use crate::dynamics::{Dynamic, detect_dynamics, detect_inside, is_flag, marks_at_hairpins, settle_doubtful};
 use crate::endings::Ending;
 use crate::faint::find_staves;
 use crate::fingerings::{Digit, Fingering, assign_digits, detect_digits};
@@ -452,7 +452,8 @@ impl Recognizer {
         let mut dynamics = cache.dynamics.get((), |_| detect_dynamics(all_views(), old));
         dynamics.retain(|d| !on_chord(d.x, d.y));
         let hairpins = cache.hairpins.get(old, |&old| detect_hairpins(all_views(), old));
-        settle_doubtful(&mut dynamics, &systems, views, &hairpins);
+        settle_doubtful(&mut dynamics, &systems, views);
+        dynamics.extend(marks_at_hairpins(&hairpins, &dynamics, views));
 
         let input = (barlines.clone(), old);
         let mut rests = cache.rests.get(input, |(bars, old)| detect_rests(views, bars, *old));
