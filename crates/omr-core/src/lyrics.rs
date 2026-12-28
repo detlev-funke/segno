@@ -2777,7 +2777,8 @@ fn bracket(strip: &Strip, p: &Piece, baseline: f32, x: f32) -> Option<char> {
     /// How far the ends stand aside, in x-heights
     const BENT: f32 = 0.07;
     let above = |y: usize| (baseline - y as f32) / x;
-    let long = above(p.y0) > 1.3 && above(p.y1) < -0.05 && p.height() > 1.5 * x && p.width() < 0.7 * x;
+    // In some prints, it only reaches down to the baseline.
+    let long = above(p.y0) > 1.3 && above(p.y1) < 0.1 && p.height() > 1.5 * x && p.width() < 0.7 * x;
     if !long {
         return None;
     }
@@ -2995,6 +2996,13 @@ fn is_low(p: &Piece, baseline: f32, x: f32) -> bool {
     baseline - (p.y0 as f32) < 0.45 * x
 }
 
+/// Does it have the size and the place of a period or a comma?
+fn is_low_mark(p: &Piece, baseline: f32, x: f32) -> bool {
+    let above = |y: usize| (baseline - y as f32) / x;
+    let size = p.width() < 0.45 * x && p.height() > 0.15 * x;
+    size && (0.12..0.45).contains(&above(p.y0)) && (-0.6..0.15).contains(&above(p.y1))
+}
+
 /// The marks of a word that have the size and the place of an apostrophe
 fn apostrophes(pieces: &[Piece], baseline: f32, x: f32) -> Vec<Piece> {
     // A period or a comma can stand below it, as in "goin’,".
@@ -3019,6 +3027,7 @@ fn chunks(
     /// From the end of a word to that of its mark, in x-heights. The space in front of a "!" can be wide.
     const MARK_BEHIND: f32 = 1.4;
     const STROKE_BEHIND: f32 = 2.1;
+    const PERIOD_BEHIND: f32 = 0.9;
     /// Smallest gap if the words belong to different notes, in x-heights, and how close they have to be to these, in staff spacings.
     const SMALL_GAP: f32 = 0.22;
     const NEAR: f32 = 0.6;
@@ -3038,6 +3047,14 @@ fn chunks(
         let others = pieces.iter().enumerate().filter(|(k, o)| *k != i && !speck(o));
         is_stubby(&pieces[i], baseline, x) && { others }.all(|(_, o)| apart(o))
     };
+    let marks: Vec<bool> = pieces
+        .iter()
+        .map(|p| {
+            // Not the dot of an exclamation mark
+            let above = |o: &Piece| o.x0 < p.x1 && p.x0 < o.x1 && o.y1 <= p.y0;
+            is_low_mark(p, baseline, x) && !pieces.iter().any(above)
+        })
+        .collect();
     let hyphens: Vec<bool> = (0..pieces.len()).map(|i| flat(&pieces[i]) || stubby(i)).collect();
     // Lines at the baseline show how long the last syllable is held.
     let extender = |p: &Piece| {
@@ -3047,7 +3064,7 @@ fn chunks(
     };
     let mut groups: Vec<(Vec<Piece>, bool)> = Vec::new();
     let mut end = f32::MIN;
-    for (p, hyphen) in pieces.into_iter().zip(hyphens) {
+    for ((p, hyphen), mark) in pieces.into_iter().zip(hyphens).zip(marks) {
         let above = |o: &Piece| o.x0 < p.x1 && p.x0 < o.x1 && !speck(o);
         if hyphen || extender(&p) {
             let covered = groups.last().is_some_and(|g| g.0.iter().any(above));
@@ -3067,7 +3084,9 @@ fn chunks(
             .and_then(|g| g.0.last())
             .is_none_or(|o| groups.last().is_some_and(|g| g.0[0].x0 as f32 - o.x1 as f32 > 3.0 * x));
         let numbered = first && groups.last().is_some_and(|g| is_number(&g.0, &p, baseline, x));
-        if p.x0 as f32 - end > gap * x
+        // Old prints have a space in front of a period or comma as well. Below notes, such dots can be specks.
+        let mark = mark && events.is_empty() && p.x0 as f32 - end < PERIOD_BEHIND * x;
+        if p.x0 as f32 - end > gap * x && !mark
             || numbered
             || groups.last().is_some_and(|g| ends_with_comma(&g.0, &p, baseline, x))
         {
@@ -3973,6 +3992,8 @@ mod tests {
             [(end.clone(), 20..28), (middle, 26..44), (end, 42..54)]
         };
         assert_eq!(read(&[bracket([24, 22]), bracket([70, 72])].concat()), "(word)");
+        let higher = |blocks: [(Range<usize>, Range<usize>); 3]| blocks.map(|(x, y)| (x, y.start - 4..y.end - 4));
+        assert_eq!(read(&higher(bracket([24, 22]))), "(word");
     }
 
     #[test]
@@ -4590,6 +4611,21 @@ mod tests {
     }
 
     const TEXT: &str = "the night and the day will come again for all of them";
+
+    #[test]
+    fn periods_can_stand_apart_from_their_word() {
+        // The baseline is at 50, and small letters are 20 high.
+        let end = |mark: (Range<usize>, Range<usize>)| {
+            let strip = drawn(&[(10..25, 30..50), (30..45, 30..50), mark]);
+            chunks(&strip, (50.0, None), 20.0, 0.34, &[], 20.0)[0].x1
+        };
+        assert_eq!((end((55..60, 45..50)), end((55..60, 45..57))), (60.0, 60.0));
+        // A dot above the line, and one that is too far
+        assert_eq!((end((55..60, 37..42)), end((65..70, 45..50))), (45.0, 45.0));
+        // An exclamation mark in italics
+        let strip = drawn(&[(10..25, 30..50), (30..45, 30..50), (59..65, 20..40), (55..60, 45..50)]);
+        assert_eq!(chunks(&strip, (50.0, None), 20.0, 0.34, &[], 20.0)[0].x1, 45.0);
+    }
 
     #[test]
     fn titles_can_be_bold() {
