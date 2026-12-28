@@ -1575,6 +1575,18 @@ pub(crate) fn read_text(
         ),
     };
     let mut rows: Vec<Row> = lines.iter().map(row).collect();
+    // Above the first staff, there is no other one whose strip has the words of its upper voice.
+    let upmost = strips.len();
+    if let Some((strip, own)) = words_above(
+        level,
+        views,
+        &taken(views, 0, heads, known, curves, chords),
+        &sung,
+        (x, gap),
+    ) {
+        strips.push(strip);
+        rows.extend(own.into_iter().map(|r| Row { strip: upmost, ..r }));
+    }
     if rows.is_empty() {
         return Text::default();
     }
@@ -1667,6 +1679,19 @@ pub(crate) fn read_text(
         let staff = strips[r.strip].staff;
         let mut words: Vec<&Chunk> = r.words().collect();
         let ends: Vec<(f32, f32)> = words.iter().map(|c| (c.x0, c.x1)).collect();
+        if r.strip == upmost {
+            let places = assign(&ends, &sung.above[staff].iter().collect::<Vec<_>>(), s);
+            if r.is_sung(&places, &sung.above[staff], typical) {
+                let words = words.iter().filter(|c| !c.is_guess(typical));
+                upper.push(TextLine {
+                    staff,
+                    verse: 0,
+                    y: strips[r.strip].top + r.baseline - 0.6 * x,
+                    words: joined(words.map(word).collect(), 0.7 * x),
+                });
+            }
+            continue;
+        }
         let mut places = assign(&ends, &sung.below[staff].iter().collect::<Vec<_>>(), s);
         let y = strips[r.strip].top + r.baseline - 0.6 * x;
         let next = staff + 1;
@@ -1753,6 +1778,48 @@ pub(crate) fn read_text(
     }
     drop_lonely(&mut lines);
     Text { x_height: x, lines }
+}
+
+/// The strip above the first staff and its lines, if these are certainly lyrics and no title: several syllables with hyphens
+/// that stand above the notes. `x`: height of the small letters; `gap`: see [`word_gap`]
+fn words_above(
+    level: &GrayImage,
+    views: &[CleanStaff],
+    taken: &[[f32; 4]],
+    sung: &Notes,
+    (x, gap): (f32, f32),
+) -> Option<(Strip, Vec<Row>)> {
+    /// Largest distance from the staff, in staff spacings
+    const HEIGHT: f32 = 8.0;
+    /// Letters are at most so high, as in [`Strip::new`].
+    const LETTER: f32 = 3.0;
+    let view = &views[0];
+    let (top, s) = (view.geometry.line_y(0), view.spacing);
+    let strip = Strip::between(level, view, 0, (top - HEIGHT * s, top - 0.3 * s), taken, LETTER)?;
+    let mut strips = [strip];
+    darken(&mut strips);
+    let [strip] = strips;
+    let row = |baseline: f32| Row {
+        strip: 0,
+        baseline,
+        own: None,
+        chunks: chunks(&strip, (baseline, None), x, gap, &sung.above[0], s),
+    };
+    let rows = baselines(&strip, x).into_iter().map(row);
+    let rows: Vec<Row> = rows.filter(|r| follows_notes(&r.chunks, &sung.above[0], s)).collect();
+    (!rows.is_empty()).then_some((strip, rows))
+}
+
+/// Are they certainly syllables, even before they are read? Nearly all have a note of their own, and some a hyphen.
+fn follows_notes(words: &[Chunk], events: &[Sung], s: f32) -> bool {
+    const MIN_WORDS: usize = 4;
+    const NEAR: f32 = 0.6;
+    let ends: Vec<(f32, f32)> = words.iter().map(|c| (c.x0, c.x1)).collect();
+    let events: Vec<&Sung> = events.iter().collect();
+    let places = assign(&ends, &events, s);
+    let near = |(e, p): (&(f32, f32), &Option<usize>)| p.is_some_and(|p| events[p].distance(e.0, e.1, s) < NEAR);
+    let count = ends.iter().zip(&places).filter(|w| near(*w)).count();
+    words.len() >= MIN_WORDS && 5 * count >= 4 * words.len() && words.iter().any(|c| c.hyphen)
 }
 
 /// Reads lines of text that is not sung, one in each strip in `which`, where the small letters are up to `x` high above the
@@ -4611,6 +4678,28 @@ mod tests {
     }
 
     const TEXT: &str = "the night and the day will come again for all of them";
+
+    #[test]
+    fn syllables_above_the_first_staff_follow_its_notes() {
+        let words = |gap: f32, hyphen: bool| {
+            let word = |i: usize| Chunk {
+                hyphen: hyphen && i == 1,
+                ..chunk("la", gap * i as f32, gap * i as f32 + 20.0)
+            };
+            (0..5).map(word).collect::<Vec<_>>()
+        };
+        let note = |i: usize| Sung {
+            x: 60.0 * i as f32 + 10.0,
+            head: i,
+            held: false,
+        };
+        let notes: Vec<Sung> = (0..5).map(note).collect();
+        assert!(follows_notes(&words(60.0, true), &notes, 20.0));
+        // A title without hyphens, one that stands anywhere, and a few words
+        assert!(!follows_notes(&words(60.0, false), &notes, 20.0));
+        assert!(!follows_notes(&words(40.0, true), &notes, 20.0));
+        assert!(!follows_notes(&words(60.0, true)[..3], &notes, 20.0));
+    }
 
     #[test]
     fn periods_can_stand_apart_from_their_word() {
