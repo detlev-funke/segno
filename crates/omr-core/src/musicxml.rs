@@ -1131,6 +1131,8 @@ fn placed(events: &[Event], length: u32, s: &Staff) -> Vec<Vec<(u32, usize, u32)
 fn onsets(events: &[Event], voices: &[Vec<usize>], length: u32, staff: &Staff) -> Vec<u32> {
     /// Largest distance of notes that begin together, in staff spacings
     const TOGETHER: f32 = 1.6;
+    /// So much further away is the next note from one that stands a little aside.
+    const ASIDE: f32 = 3.0;
     let mut out = vec![0; events.len()];
     for voice in voices {
         let mut t = 0;
@@ -1179,11 +1181,22 @@ fn onsets(events: &[Event], voices: &[Vec<usize>], length: u32, staff: &Staff) -
         let mut time = column.iter().map(begin).max().unwrap_or(0);
         // Notes further to the right begin later, when another one ends.
         if !fixed && let Some(before) = now.filter(|&t| time <= t) {
-            // They begin before the next note of a complete voice does, even if they stand a little aside.
-            let fixed = |d: &&usize| of(**d).is_some_and(|v| complete[v]) && !column.contains(d) && !done.contains(d);
-            let next = all.iter().filter(fixed).map(|&d| out[d]).min().unwrap_or(length);
-            let ends = done.iter().map(end).filter(|&t| t > before && t < next);
-            time = ends.min().unwrap_or(time);
+            time = done.iter().map(end).filter(|&t| t > before).min().unwrap_or(time);
+            // A little aside, they begin with the last ones, if all up to the next note of a complete voice have their time.
+            let fixed = |d: &usize| of(*d).is_some_and(|v| complete[v]);
+            let last = all.iter().rfind(|&d| fixed(d) && done.contains(d));
+            let next = all
+                .iter()
+                .find(|&d| fixed(d) && !done.contains(d) && events[*d].x > events[e].x);
+            if let (Some(&last), Some(&next)) = (last, next) {
+                let own = all.iter().filter(|&&d| of(d) == of(e) && !done.contains(&d));
+                let own = own.filter(|&&d| events[d].x < events[next].x);
+                let own: u32 = own.map(|&d| events[d].duration).sum();
+                let aside = ASIDE * distance(last, e) < distance(e, next);
+                if aside && time >= out[next] && out[last] + own <= out[next] {
+                    time = out[last];
+                }
+            }
             // The last note ends with the measure.
             let longest = column.iter().map(|&e| events[e].duration).max().unwrap_or(0);
             let latest = length.saturating_sub(longest);
@@ -1644,8 +1657,14 @@ mod tests {
         assert_eq!(voices[0], [(618.0, 2)]);
         assert_eq!(voices[1].iter().map(|n| n.1).collect::<Vec<_>>(), [0, 1, 2, 3]);
         // It stands a little aside, but begins before the next note.
-        let voices = begins(&[(300.0, 2), (340.0, -4), (450.0, 2), (600.0, 2), (750.0, 2)], 4);
+        let voices = begins(&[(300.0, 2), (340.0, -4), (480.0, 2), (600.0, 2), (750.0, 2)], 4);
         assert_eq!(voices[1], [(340.0, 0)]);
+        // There is no time for two of them.
+        let voices = begins(
+            &[(300.0, 2), (340.0, -4), (410.0, -4), (480.0, 2), (600.0, 2), (750.0, 2)],
+            4,
+        );
+        assert_eq!(voices[1][0], (340.0, 1));
     }
 
     #[test]
