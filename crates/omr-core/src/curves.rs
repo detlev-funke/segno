@@ -1441,6 +1441,87 @@ fn arcs(view: &CleanStaff, taken: &Taken) -> Vec<Stroke> {
     all
 }
 
+/// Does the line go on beyond an end of the arc and bend until it is upright? Someone drew a circle around notes.
+fn is_part_of_a_circle(view: &CleanStaff, chords: &[Chord], arc: &Stroke) -> bool {
+    const STEP: f32 = 0.1;
+    /// Largest change of the direction from step to step, and right at the end of the arc, whose last points are uncertain
+    const TURN: (f32, f32) = (0.12, 0.4);
+    /// So far does it go on at least, and so much does it bend there.
+    const LENGTH: f32 = 1.2;
+    const BEND: f32 = 0.35;
+    const UPRIGHT: f32 = 1.2;
+    const MAX_LENGTH: f32 = 4.0;
+    /// Only the short top of a circle looks like a slur, and it is steep at its end.
+    const WIDEST: f32 = 7.0;
+    const STEEP: f32 = 0.6;
+    /// Other signs can cross it, and staff lines
+    const MAX_MISSED: f32 = 0.4;
+    let s = view.spacing;
+    let (width, height) = (view.cover.width() as f32, view.cover.height() as f32);
+    let ink = |x: f32, y: f32| {
+        let inside = x >= 0.0 && y >= 0.0 && x < width && y < height;
+        if inside {
+            view.cover.at(x as usize, y as usize)
+        } else {
+            0.0
+        }
+    };
+    let down = arc.arch() < 0.0;
+    let narrow = arc.last().0 - arc.first().0 < WIDEST * s;
+    [false, true].into_iter().filter(|_| narrow).any(|right| {
+        let n = arc.points.len();
+        let place = |k: usize| if right { arc.points[n - 1 - k] } else { arc.points[k] };
+        let Some(before) = (0..n).find(|&k| (place(k).0 - place(0).0).abs() > 0.4 * s) else {
+            return false;
+        };
+        let (end, before) = (place(0), place(before));
+        // The angle to the horizontal, upwards or downwards as the arc bends
+        let (across, side) = (if right { 1.0 } else { -1.0 }, if down { 1.0 } else { -1.0 });
+        let first = ((end.1 - before.1) * side).atan2((end.0 - before.0) * across);
+        if first < STEEP {
+            return false;
+        }
+        let (mut angle, mut at, mut length, mut missed) = (first, end, 0.0, 0.0);
+        let (mut upright, mut clear, mut steps) = (0.0, 0, 0);
+        while length < MAX_LENGTH && missed <= MAX_MISSED {
+            let next = |turn: f32| {
+                let a = angle + turn;
+                let (dx, dy) = (a.cos() * across * STEP * s, a.sin() * side * STEP * s);
+                (a, (at.0 + dx, at.1 + dy))
+            };
+            // Ink there and a little farther on
+            let dark = |turn: f32| {
+                let (a, p) = next(turn);
+                let far = |k: f32| ink(p.0 + k * s * a.cos() * across, p.1 + k * s * a.sin() * side);
+                (far(0.0) + far(0.15) + far(0.3) + far(0.45)) / 4.0
+            };
+            let most = if length == 0.0 { TURN.1 } else { TURN.0 };
+            let turns = [0.0, 0.5, 1.0, -0.5, -1.0].map(|t| (dark(t * most), t * most));
+            let best = turns.into_iter().reduce(|a, b| if b.0 > a.0 + 0.01 { b } else { a });
+            let (seen, turn) = best.unwrap_or_default();
+            (angle, at) = next(turn);
+            length += STEP;
+            if seen < 0.4 {
+                missed += STEP;
+                continue;
+            }
+            missed = 0.0;
+            let beside = |k: f32| ink(at.0 - k * s * angle.sin() * across, at.1 + k * s * angle.cos() * side);
+            steps += 1;
+            clear += (beside(0.35).max(beside(-0.35)) < 0.4) as i32;
+            let on_stem = |c: &Chord| {
+                c.tip.is_some_and(|t| (t.0 - at.0).abs() < 0.3 * s)
+                    && c.top < at.1 + 4.0 * s
+                    && c.bottom > at.1 - 4.0 * s
+            };
+            if angle > UPRIGHT && !chords.iter().any(on_stem) {
+                upright = length;
+            }
+        }
+        upright >= LENGTH && angle - first >= BEND && 5 * clear > 2 * steps
+    })
+}
+
 /// Removes what is left of a staff line beside a slur over a beam: a short, level piece at the height of a line, behind a gap and
 /// beyond the end of the beam.
 fn cut_line_ends(view: &CleanStaff, chords: &[Chord], f: &mut Found) {
@@ -2424,7 +2505,7 @@ pub fn detect_curves(
                 open || at_grace(&f.arc, &taken, view.spacing) || !is_text(&f.arc, view.spacing)
             });
             own.retain(|f| !has_corner(&f.arc, view.spacing) && !across_letters(&f.arc, view.spacing));
-            own.retain(|f| !is_crossbar(view, &f.arc));
+            own.retain(|f| !is_crossbar(view, &f.arc) && !is_part_of_a_circle(view, &all[staff], &f.arc));
         }
         if !view.written && !known.old && !view.is_coarse() {
             for (arc, needed) in dashed_arcs(view, &taken) {
@@ -5773,6 +5854,28 @@ mod tests {
         assert!((read(Some(1.0), 1.0) - 1.0).abs() < 0.1);
         // The slur is flatter there than its ends tell.
         assert!((read(Some(0.8), 1.0) - 0.8).abs() < 0.1);
+    }
+
+    #[test]
+    fn circle_around_notes_is_no_slur() {
+        // `whole`: how much of a circle is drawn, `stem`: does a stem begin at the end?
+        let read = |whole: f32, stem: bool| {
+            let mut page = Drawing::staff();
+            let (middle, r) = ((500.0, page.y(6)), 3.0 * SPACING);
+            let at = |a: f32| (middle.0 + r * a.sin(), middle.1 - r * a.cos());
+            let place = |k: i32| at((k as f32 / 50.0 - 1.0) * whole);
+            (0..100).for_each(|k| page.line(place(k), place(k + 1), 3.0));
+            if stem {
+                page.line(at(whole), (at(whole).0, at(whole).1 + 3.5 * SPACING), 3.0);
+            }
+            let views = page.views();
+            let view = &views[0];
+            let points = (0..=60).map(|k| at((k as f32 / 30.0 - 1.0) * 0.9));
+            let points = points.map(|p| view.geometry.from_page(p.0, p.1)).collect();
+            is_part_of_a_circle(view, &[], &Stroke { points })
+        };
+        assert!(read(2.5, false));
+        assert!(!read(0.9, false) && !read(0.9, true) && !read(1.1, false));
     }
 
     #[test]
