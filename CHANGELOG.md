@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.8.12
+
+- **Notes:** half notes with a broken rim are read on the right line, whole notes right below a rest are found, and small chords below
+  large notes are read more completely.
+- **Rhythm:** notes under one beam stay in one voice when another voice joins in, so they no longer come half a beat late.
+- **Slurs and ties:** they are found more often where a staff line, a stem or another curve touches them, over a line break, and in
+  blurred photos. The end of a beam is no longer taken for part of a tie.
+- **Marks:** pale staccato dots and those right behind a beam, and "p" and "pp" that touch a stem or an accent.
+- **Hairpins:** they are found where a slur touches them and where one line fades away. In MusicXML, a hairpin that goes on in the next
+  line is a single one, and each one stops before the next one starts at the same note.
+- **Lyrics:** missing hyphens between the syllables of known words are added, also beside specks. Letters that are hard to tell apart
+  are compared with those of certain words on the same page, and closed ones are told from open ones, as in "Gaily". "I’m", "bar’" and
+  "X-mas" are read, and short lines behind a word are no longer taken for a period or a hyphen.
+- **Texts:** titles in capitals and copyright lines no longer mix in less plausible words of another reading.
+
 ## 0.8.11
 
 - **Rhythm:** measures with three voices, or with voices that pause without rests, get the right beginnings of their notes. The whole
