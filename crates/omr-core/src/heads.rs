@@ -861,6 +861,60 @@ pub(crate) struct Template {
     pub right_corners: Vec<Span>,
 }
 
+/// Heads are printed a little above or below their step, for example those that sit on a ledger line. Moves the ones without
+/// neighbors in a chord on the page to the middle of their ink.
+pub(crate) fn settle(heads: &mut [NoteHead], staves: &[CleanStaff]) {
+    const MIN_MOVE: f32 = 0.2;
+    let alone = |h: &NoteHead| {
+        let s = staves[h.staff].spacing;
+        !heads.iter().any(|o| {
+            let (dx, dy) = ((o.view.0 - h.view.0).abs(), (o.view.1 - h.view.1).abs());
+            o.staff == h.staff && dx < 1.4 * s && (0.3 * s..1.6 * s).contains(&dy)
+        })
+    };
+    let moved = |h: &NoteHead| {
+        let staff = &staves[h.staff];
+        let fixed = h.cross || h.manual || staff.written || !alone(h);
+        let dy = (!fixed).then(|| middle_of_ink(h, staff)).flatten()?;
+        (dy.abs() >= MIN_MOVE * staff.spacing).then(|| staff.geometry.to_page(h.view.0, h.view.1 + dy).1)
+    };
+    let places: Vec<Option<f32>> = heads.iter().map(moved).collect();
+    for (h, y) in heads.iter_mut().zip(places) {
+        h.y = y.unwrap_or(h.y);
+    }
+}
+
+/// Distance from the center of a head to the middle of the ink above and below it, if that is as high as a head
+fn middle_of_ink(head: &NoteHead, staff: &CleanStaff) -> Option<f32> {
+    const HEIGHT: std::ops::Range<f32> = 0.75..1.35;
+    const MIN_DARK: f32 = 0.5;
+    const MAX_BESIDE: f32 = 0.3;
+    let (s, x, y) = (staff.spacing, head.view.0 as i32, head.view.1 as i32);
+    let columns = |from: f32, to: f32| {
+        [Span {
+            dy: 0,
+            x0: (from * s) as i32,
+            x1: (to * s) as i32,
+        }]
+    };
+    let row = columns(-0.25, 0.25);
+    let beside = [columns(-0.8, -0.66), columns(0.66, 0.8)];
+    let end = |side: i32| {
+        let on_line = |k: &i32| {
+            let ink = beside.iter().map(|area| staff.cover.mean_all(x, y + side * k, area));
+            ink.sum::<f32>() >= 2.0 * MAX_BESIDE
+        };
+        let filled = |k: &i32| staff.cover_solid.mean_all(x, y + side * k, &row) >= MIN_DARK;
+        // The paper between the stem and its flag is no part of the head, and neither is its ledger line.
+        let dark = |k: &i32| staff.cover.mean_all(x, y + side * k, &row) >= MIN_DARK && !on_line(k);
+        let inside = (0..=(1.2 * s) as i32).take_while(filled);
+        inside.filter(dark).last()
+    };
+    let (above, below) = (end(-1)?, end(1)?);
+    let fits = HEIGHT.contains(&((above + below) as f32 / (s * head.size)));
+    fits.then_some((below - above) as f32 / 2.0)
+}
+
 /// Is the head hollow, and not a black one with many pores?
 pub(crate) fn is_open(head: &NoteHead, others: &[NoteHead], view: &CleanStaff) -> bool {
     const MIN_WHITE: f32 = 0.55;
@@ -9667,6 +9721,25 @@ mod tests {
         let heads = detect_heads(&page.views_with(11.4), &Known::default());
         let found: Vec<(i32, Option<StemDirection>)> = heads.iter().map(|h| (h.step, h.stem)).collect();
         assert_eq!(found, [(1, Some(StemDirection::Down)); 4]);
+    }
+
+    #[test]
+    fn tall_head_on_its_ledger_line_is_placed_in_the_middle_of_its_ink() {
+        let mut page = Drawing::staff();
+        let up = 0.45 * SPACING;
+        for (x, moved) in [(200.0, up), (300.0, 0.0)] {
+            page.head(x, 7, 1.0);
+            page.blot(x + 0.1 * moved, page.y(7) - moved);
+            page.stem(x, 7, 1.0, page.y(0));
+        }
+        let views = page.views();
+        let mut heads = detect_heads(&views, &Known::default());
+        let steps: Vec<i32> = heads.iter().map(|h| h.step).collect();
+        assert_eq!(steps, [7, 7]);
+        settle(&mut heads, &views);
+        let off = |h: &NoteHead, y: f32| (h.y - y).abs() / SPACING;
+        assert!(off(&heads[0], page.y(7) - up / 2.0) < 0.1, "{}", heads[0].y - page.y(7));
+        assert!(off(&heads[1], page.y(7)) < 0.1);
     }
 
     #[test]
