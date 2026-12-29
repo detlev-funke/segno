@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.16
+
+- **Notes:** in small, poor images flags, the ends of short beams and the white between beams are no longer read as notes, and neither is
+  the gap between a black note and its dot. Stems end before the text above or below them. Heads on ledger lines lie on the print, also
+  beside a slur or with a short line, and a head on top of a ledger line between other notes has the right pitch.
+- **Rhythm:** a dotted eighth with a sixteenth is recognized even if the dot is hidden.
+- **Slurs and ties:** slurs over an accidental in parentheses are drawn from where they begin. Ties go on behind a barline that breaks
+  them, and more ends of ties at the start of a line are found, also with two voices.
+- **Lyrics:** an "l" that is printed clearly is no longer read as an "i" below a dot of the line above, and a short word is no longer
+  replaced by the longer one of another verse.
+- **Texts:** small print in coarse images, such as copyright lines, is read better.
+
 ## 0.8.15
 
 - **Notes:** half notes in old prints are no longer read as small notes when their end looks like a small head, and all notes of a small
