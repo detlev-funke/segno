@@ -5468,5 +5468,19 @@ mod tests {
         assert_eq!(sure("so sing and dance all"), [false, true, true, true, true]);
         assert_eq!(sure("sing and dance we"), [false; 4]);
         assert_eq!(sure("and dance"), [false; 2]);
+        // Of the same words, one can be read wrongly.
+        let read = |text: &str| -> String {
+            let mut row = Row {
+                strip: 0,
+                baseline: 0.0,
+                own: None,
+                chunks: line(text).iter().map(|t| chunk(t, 0.0, 1.0)).collect(),
+            };
+            confirm(&mut row, &[line("we sing and dance all day!")]);
+            row.chunks.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(read("sing and ance all day"), "sing and dance all day");
+        assert_eq!(read("sing and run all day"), "sing and run all day");
+        assert_eq!(read("sing and ance ll day"), "sing and ance ll day");
     }
 }

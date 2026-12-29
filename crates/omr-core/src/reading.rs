@@ -675,14 +675,28 @@ pub(crate) fn confirm(line: &mut Row, others: &[Vec<String>]) {
     /// So many words in a row are no chance.
     const MIN_WORDS: usize = 4;
     const SURE: f32 = 0.6;
+    // No matter how well its letters explain the ink
+    let certain = |c: &mut Chunk| (c.sure, c.score) = (c.sure.max(SURE), c.score.max(SURE));
     let texts: Vec<String> = line.chunks.iter().map(Chunk::with_mark).collect();
     for i in 0..(texts.len() + 1).saturating_sub(MIN_WORDS) {
         let some = &texts[i..i + MIN_WORDS];
         if others.iter().any(|o| o.windows(MIN_WORDS).any(|w| w == some)) {
-            line.chunks[i..i + MIN_WORDS]
-                .iter_mut()
-                .for_each(|c| c.sure = c.sure.max(SURE));
+            line.chunks[i..i + MIN_WORDS].iter_mut().for_each(certain);
         }
+    }
+    // If the whole line is repeated, a word that lost some of its letters is the same one, too.
+    let bare = |t: &String| t.trim_matches(|c: char| !c.is_alphabetic()).to_string();
+    let own: Vec<String> = texts.iter().map(bare).collect();
+    let torn = |i: usize, word: &str| own[i] != word && !own[i].is_empty() && word.contains(&own[i]);
+    let same = others.iter().flat_map(|o| o.windows(own.len().max(1))).find_map(|w| {
+        let words: Vec<String> = w.iter().map(bare).collect();
+        let mut other = (0..own.len()).filter(|&i| own[i] != words[i]);
+        let i = other.next()?;
+        (own.len() > MIN_WORDS && other.next().is_none() && torn(i, &words[i])).then(|| (i, words[i].clone()))
+    });
+    if let Some((i, word)) = same {
+        line.chunks[i].text = word;
+        line.chunks.iter_mut().for_each(certain);
     }
 }
 
