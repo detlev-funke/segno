@@ -2182,9 +2182,10 @@ fn half_tie(view: &CleanStaff, taken: &Taken, head: (f32, f32), edge: Option<f32
 fn stub(view: &CleanStaff, head: (f32, f32), above: bool) -> Option<Stroke> {
     /// Distance from the middle of the head, to the left and to the side of the tie
     const BEFORE: Range<f32> = 0.8..2.6;
-    const HEIGHT: Range<f32> = 0.2..1.2;
+    const HEIGHT: Range<f32> = 0.0..1.2;
     const LENGTH: Range<f32> = 0.5..1.5;
     const MAX_THICK: f32 = 0.5;
+    /// Paper to the left of it
     const GAP: f32 = 0.4;
     let (s, side) = (view.spacing, if above { -1.0 } else { 1.0 });
     let rows = (HEIGHT.start * s) as i32..=(HEIGHT.end * s) as i32;
@@ -2210,7 +2211,7 @@ fn stub(view: &CleanStaff, head: (f32, f32), above: bool) -> Option<Stroke> {
             )
         })
     };
-    let from = (head.0 - BEFORE.end * s) as i32;
+    let from = (head.0 - (BEFORE.end + GAP) * s) as i32;
     let columns: Vec<Option<(f32, f32)>> = (from..(head.0 - BEFORE.start * s) as i32).map(center).collect();
     // The last one, with paper before it
     let end = columns.iter().rposition(|c| c.is_some())?;
@@ -6140,10 +6141,10 @@ mod tests {
     #[test]
     fn stub_of_a_tie_before_its_note() {
         // `draw`: length and distance of the mark from the note, `more`: is there something else?
-        let read = |(length, before): (f32, f32), more: bool, above: bool| {
+        let read_at = |(length, before, below): (f32, f32, f32), more: bool, above: bool| {
             let mut page = Drawing::staff();
             page.hollow_head(500.0, -1);
-            let (x, y) = (500.0 - before * SPACING, page.y(-1) + 0.6 * SPACING);
+            let (x, y) = (500.0 - before * SPACING, page.y(-1) + below * SPACING);
             page.line((x - length * SPACING, y), (x, y), 4.0);
             if more {
                 page.line((500.0 - 2.5 * SPACING, y), (500.0 - 1.95 * SPACING, y), 4.0);
@@ -6153,11 +6154,15 @@ mod tests {
             let head = view.geometry.from_page(500.0, page.y(-1));
             stub(view, head, above).map(|a| (a.last().0 - a.first().0) / view.spacing)
         };
+        let read = |(length, before), more, above| read_at((length, before, 0.6), more, above);
         let found = read((0.8, 1.0), false, false).unwrap();
         assert!((found - 0.8).abs() < 0.35, "{found}");
         assert!(read((0.8, 1.0), false, true).is_none());
         assert!(read((0.2, 1.0), false, false).is_none() && read((3.0, 1.0), false, false).is_none());
         assert!(read((0.8, 1.0), true, false).is_none());
+        // Farther away, and nearly as high as the note
+        assert!(read((1.1, 1.3), false, false).is_some_and(|l| (l - 1.1).abs() < 0.35));
+        assert!(read_at((0.8, 1.0, 0.08), false, false).is_some());
     }
 
     #[test]
