@@ -4312,9 +4312,11 @@ fn finish(
         {
             // The rest was not found, but the curve goes on at least to the first chord of the next line.
             let height = a.arc.first().1 - views[a.staff].step_y(0) + views[next].step_y(0);
-            let own = chords[a.staff]
-                .last()
-                .map(|c| c.heads.iter().map(|&h| heads[h].step).collect::<Vec<_>>());
+            let from = match a.from {
+                End::Chord(i) => chords[a.staff].get(i),
+                _ => chords[a.staff].last(),
+            };
+            let own = from.map(|c| c.heads.iter().map(|&h| heads[h].step).collect::<Vec<_>>());
             let tied = |h: &&usize| own.as_ref().is_some_and(|own| own.contains(&heads[**h].step));
             let to = chords[next][first].heads.iter().find(tied);
             let arc = to
@@ -5812,9 +5814,23 @@ mod tests {
 
     /// What is left of the curves that `found` gives for two lines with these notes, place on the page and step.
     fn joined(lines: [&[(f32, i32)]; 2], found: &dyn Fn(&CleanStaff) -> Vec<Found>) -> Vec<(CurveKind, usize, usize)> {
+        let out = drawn(lines, None, found);
+        out.iter().map(|c| (c.kind, c.from, c.to)).collect()
+    }
+
+    /// `mark`: the end of a tie, before and below a place
+    fn drawn(
+        lines: [&[(f32, i32)]; 2],
+        mark: Option<(f32, i32)>,
+        found: &dyn Fn(&CleanStaff) -> Vec<Found>,
+    ) -> Vec<Curve> {
         use crate::corrections::Joint;
         let line = |notes: &&[(f32, i32)]| {
             let mut page = Drawing::staff();
+            if let Some((x, step)) = mark {
+                let y = page.y(step) + 0.6 * SPACING;
+                page.line((x - 2.0 * SPACING, y), (x - 1.1 * SPACING, y), 3.0);
+            }
             for &(x, step) in *notes {
                 page.head(x, step, 1.0);
                 // The stem of the lower one of two notes that stand side by side points down.
@@ -5838,8 +5854,7 @@ mod tests {
             lines: &[vec![Some(0)], vec![Some(1)]],
             barlines: &[],
         };
-        let (out, _) = finish(&views, &page, &heads, &chords, (found(&views[0]), Vec::new()), false);
-        out.iter().map(|c| (c.kind, c.from, c.to)).collect()
+        finish(&views, &page, &heads, &chords, (found(&views[0]), Vec::new()), false).0
     }
 
     #[test]
@@ -5957,6 +5972,31 @@ mod tests {
         assert_eq!(to([300.0, 308.0]), Some((CurveKind::Tie, 3)));
         // One after the other
         assert_eq!(to([300.0, 400.0]), Some((CurveKind::Slur, 2)));
+    }
+
+    #[test]
+    fn end_of_a_tie_that_begins_beside_another_voice() {
+        // `other`: the note beside the tied one at the end of the line; is the end in the next line drawn?
+        let read = |other: i32, mark: bool| {
+            let last = [(300.0, 1), (1200.0, 1), (1208.0, other)];
+            let mark = mark.then_some((300.0, 1));
+            let found = drawn([&last, &[(300.0, 1), (1200.0, 1)]], mark, &|view| {
+                let (y, s) = (view.step_y(1) + 0.8 * view.spacing, view.spacing);
+                let x = view.geometry.from_page(1200.0, view.staff.center_y(1200.0)).0;
+                vec![Found {
+                    staff: 0,
+                    arc: bow_between((x, y), (x + 5.0 * s, y), 0.6 * s),
+                    from: End::Chord(1),
+                    to: End::Open,
+                    cost: 0.1,
+                    above: false,
+                    dashed: false,
+                }]
+            });
+            assert_eq!((found.len(), found[0].kind), (1, CurveKind::Tie));
+            found[0].parts.iter().filter(|p| p.len() > 1).count()
+        };
+        assert_eq!((read(5, true), read(5, false)), (2, 1));
     }
 
     #[test]
