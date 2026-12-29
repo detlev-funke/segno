@@ -6150,7 +6150,7 @@ mod tests {
             is_part_of_a_circle(view, &[], &Stroke { points })
         };
         assert!(read(1.75, 0.0) && !read(1.4, 0.0));
-        assert!(read(2.5, 1.2) && !read(2.5, 1.65));
+        assert!(read(2.5, 1.3) && !read(2.5, 1.45));
     }
 
     #[test]
