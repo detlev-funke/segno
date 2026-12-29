@@ -64,6 +64,47 @@ impl Piece {
 
 const INK: f32 = 0.45;
 
+/// Is it the sign of a coda? No letter has four holes, one in each quarter, and none is so high above and below the line.
+/// `width`: that of the strip
+fn is_crossed_ring(area: &[usize], p: &Piece, width: usize, s: f32) -> bool {
+    const HEIGHT: Range<f32> = 1.8..3.5;
+    const ROUND: Range<f32> = 0.75..1.33;
+    /// Least size of a hole compared with the box
+    const HOLE: f32 = 0.03;
+    if !HEIGHT.contains(&(p.height() / s)) || !ROUND.contains(&(p.width() / p.height())) {
+        return false;
+    }
+    let (w, h) = (p.x1 - p.x0, p.y1 - p.y0);
+    // Ink, and white that was counted
+    let mut seen = vec![false; w * h];
+    area.iter()
+        .for_each(|i| seen[(i / width - p.y0) * w + i % width - p.x0] = true);
+    // The white that is connected with a pixel, unless it is open
+    let mut hole = |from: usize| {
+        let (mut open, mut count, mut closed) = (vec![from], 0, true);
+        while let Some(i) = open.pop() {
+            if std::mem::replace(&mut seen[i], true) {
+                continue;
+            }
+            let (x, y) = (i % w, i / w);
+            count += 1;
+            if x == 0 || y == 0 || x + 1 == w || y + 1 == h {
+                closed = false;
+                continue;
+            }
+            open.extend([i - 1, i + 1, i - w, i + w]);
+        }
+        closed && count as f32 > HOLE * (w * h) as f32
+    };
+    let mut quarters = [0; 4];
+    for i in 0..w * h {
+        if hole(i) {
+            quarters[usize::from(i % w > w / 2) + 2 * usize::from(i / w > h / 2)] += 1;
+        }
+    }
+    quarters == [1; 4]
+}
+
 impl Strip {
     /// Strip below a staff. `whole`: down to the next staff, even if it is far away.
     fn new(level: &GrayImage, views: &[CleanStaff], staff: usize, whole: bool, taken: &[[f32; 4]]) -> Option<Strip> {
@@ -193,6 +234,9 @@ impl Strip {
                         }
                     }
                 }
+            }
+            if is_crossed_ring(&area, &p, w, s) {
+                continue;
             }
             for mut area in self.without_bars(area, &p, s) {
                 p = self.piece(&area);
@@ -4029,6 +4073,24 @@ mod tests {
         };
         assert_eq!(found(true), [3, 1]);
         assert_eq!(found(false), [0, 0]);
+    }
+
+    #[test]
+    fn sign_of_a_coda_is_no_letter() {
+        // A ring with a cross that is longer, beside a letter with four holes that is not so high
+        let sign = [(10..40, 14..17), (10..40, 33..36), (12..15, 14..36), (35..38, 14..36)];
+        let cross = [(5..45, 24..26), (24..26, 5..45)];
+        let letter = [
+            (60..90, 20..23),
+            (60..90, 37..40),
+            (60..90, 29..31),
+            (60..63, 20..40),
+            (74..76, 20..40),
+            (87..90, 20..40),
+        ];
+        let count = |parts: &[&[(Range<usize>, Range<usize>)]]| drawn(&parts.concat()).pieces.len();
+        assert_eq!(count(&[&sign, &cross, &letter]), 1);
+        assert_eq!(count(&[&sign, &letter]), 2);
     }
 
     #[test]
