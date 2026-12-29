@@ -514,7 +514,12 @@ pub fn check_rhythm(
         })
         .map(|m| (m.check.staff, m.check.measure))
         .collect();
-    let checks = measures.into_iter().zip(joined).map(|(m, joined)| {
+    let checks = measures.into_iter().zip(joined).map(|(mut m, joined)| {
+        // A measure that may be short is more likely so than that a clear flag is wrong.
+        let short = |n: u32| m.may_be_short && m.check.sum < n && !full_elsewhere(&m.check);
+        if length_of(&m.check).is_some_and(short) {
+            m.all.iter_mut().for_each(keep_flags);
+        }
         let place = |c: &&(usize, usize, Fit)| (c.0, c.1) == (m.check.staff, m.check.measure);
         let known = joined.or(completed.iter().find(place).map(|c| c.2));
         let fit = match length_of(&m.check) {
@@ -1077,6 +1082,14 @@ fn correct_until(
         }
     }
     true
+}
+
+/// Leaves out the values without the flag or beam that was clearly found.
+fn keep_flags(event: &mut Event) {
+    const CLEAR: u32 = 3;
+    let short = event.duration < WHOLE / 4;
+    let loses = |a: &Change| a.cost >= CLEAR && a.note.is_some_and(|n| n.value <= 4);
+    event.alternatives.retain(|a| !(short && loses(a)));
 }
 
 /// Calls `test` for all choices of alternatives (event, index) with exactly this total cost.
@@ -2715,6 +2728,41 @@ mod tests {
         };
         assert_eq!(first(true), 8);
         assert_eq!(first(false), 4);
+    }
+
+    #[test]
+    fn a_short_measure_keeps_its_flags() {
+        let mut page = Drawing::staff();
+        page.head(300.0, 1, 1.0);
+        page.stem(300.0, 1, 1.0, page.y(8));
+        let views = page.views();
+        let head = detect_heads(&views, &Known::default()).remove(0);
+        let staves = [views[0].staff.clone()];
+        let systems = [System {
+            staves: 0..1,
+            parts: vec![Range { start: 0, end: 1 }],
+        }];
+        // The second of three notes has a flag, but there is time for a quarter note.
+        let second = |cost: u32| {
+            let mut heads: Vec<NoteHead> = [(300.0, 4), (500.0, 8), (700.0, 4)]
+                .map(|(x, value)| NoteHead {
+                    x,
+                    value,
+                    tip: Some((x, 0.0)),
+                    alternatives: Vec::new(),
+                    ..head.clone()
+                })
+                .to_vec();
+            let (value, dots) = (4, 0);
+            heads[1].alternatives = vec![Alternative { value, dots, cost }];
+            let printed = Some(Printed {
+                length: 3 * WHOLE / 4,
+                certain: true,
+            });
+            check_rhythm(&staves, &systems, &[], &mut heads, &mut [], printed, Vec::new());
+            heads[1].value
+        };
+        assert_eq!((second(3), second(1)), (8, 4));
     }
 
     #[test]
