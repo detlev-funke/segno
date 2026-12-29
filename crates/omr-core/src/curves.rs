@@ -4470,7 +4470,11 @@ fn some(points: &[(f32, f32)], s: f32) -> Vec<(f32, f32)> {
     let near = |x: f32, end: (f32, f32)| (x - end.0).abs() < END * s;
     let kept = points.iter().enumerate().filter(|(i, p)| {
         let bent = near(p.0, points[0]) || near(p.0, points[points.len() - 1]);
-        i % if bent { step.min((0.2 * s) as usize) } else { step } == 0
+        i % if bent {
+            step.min((0.2 * s).max(1.0) as usize)
+        } else {
+            step
+        } == 0
     });
     kept.map(|p| *p.1).chain(points.last().copied()).collect()
 }
