@@ -2,7 +2,7 @@
 //! possible texts of each syllable. The same text usually stands below several staves and returns later, so that equal
 //! prints decide together.
 
-use crate::fitted::{Fitted, Lexicon, Look, Printer, Templates, atoms, read_fitted};
+use crate::fitted::{Atom, Fitted, Lexicon, Look, Printer, Templates, atoms, read_fitted};
 use crate::letters::{
     BLURRED, BOOK_FONTS, Fits, Font, HALO, Hit, LANGUAGES, Letter, Line, Shapes, Texts, X_HEIGHT, choose_capitals,
     explained, fonts, has_tail, known_syllables, known_words, mark_behind, printed, prose_fonts, read, read_as,
@@ -208,16 +208,20 @@ pub(crate) struct Typeset {
     printer: Printer,
 }
 
-/// How much more ink of the word the second text explains than the first one, if both are printed with the same letters. Then
-/// all letters that they share are equally right or wrong, and only the others count.
-pub(crate) fn difference(strip: &Strip, r: &Row, c: &Chunk, typeset: &Typeset, texts: [&str; 2]) -> Option<f32> {
+/// How much ink of the word two texts explain if both are printed with the same letters, and how much there is. All letters that
+/// they share are equally right or wrong then, and only the others count.
+pub(crate) fn gains(strip: &Strip, r: &Row, c: &Chunk, typeset: &Typeset, texts: [&str; 2]) -> Option<[f32; 3]> {
     let mut line = cut(strip, r, c, typeset.print.4);
     line.dy = c.line.dy;
-    likelier(&line, &typeset.font, texts)
+    let atoms = atoms_of(strip, r.baseline, c, (typeset.print.4, line.width));
+    let [first, second] = compared(&line, &typeset.font, texts, |words| {
+        read_fitted(&line, &atoms, &typeset.printer, &typeset.font, words)
+    })?;
+    Some([first, second, line.energy()])
 }
 
-/// See [`difference`]
-fn likelier(line: &Line, font: &Font, texts: [&str; 2]) -> Option<f32> {
+/// See [`gains`]. `fitted`: the readings with these words and letters that have a size of their own
+fn compared(line: &Line, font: &Font, texts: [&str; 2], fitted: impl Fn(&Lexicon) -> Vec<Fitted>) -> Option<[f32; 2]> {
     let index: HashMap<char, usize> = font
         .letters
         .iter()
@@ -225,19 +229,41 @@ fn likelier(line: &Line, font: &Font, texts: [&str; 2]) -> Option<f32> {
         .rev()
         .map(|(i, l)| (l.char, i))
         .collect();
-    let texts = [spelled(texts[0], &index)?, spelled(texts[1], &index)?];
+    let letters = [spelled(texts[0], &index)?, spelled(texts[1], &index)?];
     let fits = Fits::new(line, font, line.dy);
-    let [first, second] = texts.map(|t| {
+    let [first, second] = letters.map(|t| {
         let (_, hits) = read_as(line, font, &fits, &Texts::one(t), None, 1, 0.0).pop()?;
         Some(explained(line, font, &hits))
     });
-    Some(second? - first?)
+    let (first, second) = (first?, second?);
+    // One of them was often read with such letters. They explain more, so that both texts need them.
+    let words = texts.iter().flat_map(|t| t.split(|c: char| !c.is_alphabetic()));
+    let all = fitted(&Lexicon::new(words.filter(|w| !w.is_empty())));
+    let gain = |text: &str| {
+        let own = all.iter().filter(|f| f.text == text).map(|f| gain_of(line, f).0);
+        own.max_by(f32::total_cmp)
+    };
+    let both = gain(texts[0]).zip(gain(texts[1]));
+    Some(both.map_or([first, second], |b| [b.0.max(first), b.1.max(second)]))
+}
+
+/// The ink that a reading with letters of any size explains, and its font
+fn gain_of(line: &Line, f: &Fitted) -> (f32, Font) {
+    /// Price of each letter, because each one has its own size
+    const LETTER: f32 = 0.7;
+    let font = Font::with_prices(f.letters.clone(), true);
+    (explained(line, &font, &f.hits) - LETTER * f.stretched as f32, font)
+}
+
+/// The ink of the pieces of a word. `width`: that of its line
+fn atoms_of(strip: &Strip, baseline: f32, c: &Chunk, (x, width): (f32, usize)) -> Vec<Atom> {
+    let (x0, x1) = (c.x0 - MARGIN * x, c.x1 + MARGIN * x);
+    let ink = |i: &u32| strip.line(&[*i], x0, x1, baseline, x).ink;
+    atoms(c.pieces.iter().map(ink).collect(), width)
 }
 
 /// Reads a word again with letters whose size is independent of the others, see [`crate::fitted`].
 pub(crate) fn fit_letters(strip: &Strip, baseline: f32, c: &mut Chunk, typeset: &Typeset) {
-    /// Price of each letter, because each one has its own size
-    const LETTER: f32 = 0.7;
     /// Share of the ink that a known word explains if it is certainly right
     const GOOD: f32 = 0.7;
     /// More for each letter of known words that are longer. The paler the print, the more they count.
@@ -254,9 +280,7 @@ pub(crate) fn fit_letters(strip: &Strip, baseline: f32, c: &mut Chunk, typeset: 
     if c.score > GOOD && !figures && known.contains(&c.text) {
         return;
     }
-    let (x0, x1) = (c.x0 - MARGIN * x, c.x1 + MARGIN * x);
-    let ink = |i: &u32| strip.line(&[*i], x0, x1, baseline, x).ink;
-    let atoms = atoms(c.pieces.iter().map(ink).collect(), c.line.width);
+    let atoms = atoms_of(strip, baseline, c, (x, c.line.width));
     let unclear = (0.75 - c.score).clamp(0.0, 0.25);
     // The longer a word, the less likely it is a known one by chance.
     let bonus = |text: &str| {
@@ -267,8 +291,7 @@ pub(crate) fn fit_letters(strip: &Strip, baseline: f32, c: &mut Chunk, typeset: 
     };
     let own = c.gain + bonus(&c.text);
     let one = |f: Fitted| {
-        let font = Font::with_prices(f.letters, true);
-        let gain = explained(&c.line, &font, &f.hits) - LETTER * f.stretched as f32;
+        let (gain, font) = gain_of(&c.line, &f);
         (gain + bonus(&f.text), gain, f.text, f.hits, font)
     };
     let all = read_fitted(&c.line, &atoms, &typeset.printer, &typeset.font, &WORDS);
@@ -2593,7 +2616,10 @@ mod tests {
     #[test]
     fn two_words_are_compared_with_the_same_letters() {
         let font = Font::without_prices(printed(&prose_fonts()[0], 1.4, 1.2));
-        let differ = |shown: &str, texts: [&str; 2]| likelier(&drawn(&font, shown, shown).0, &font, texts).unwrap();
+        let differ = |shown: &str, texts: [&str; 2]| {
+            let [first, second] = compared(&drawn(&font, shown, shown).0, &font, texts, |_| Vec::new()).unwrap();
+            second - first
+        };
         assert!(differ("Budde", ["Rudde", "Budde"]) > 1.0);
         assert!(differ("Rudde", ["Rudde", "Budde"]) < -1.0);
         assert_eq!(differ("Rudde", ["Budde", "Budde"]), 0.0);
@@ -2601,7 +2627,27 @@ mod tests {
         let (mut line, _) = drawn(&font, "Budde", "Budde");
         line.ink = line.ink.chunks(line.width).flat_map(|r| r[..40].to_vec()).collect();
         line.width = 40;
-        assert_eq!(likelier(&line, &font, ["Rudde", "Budde"]), None);
+        assert_eq!(compared(&line, &font, ["Rudde", "Budde"], |_| Vec::new()), None);
+    }
+
+    #[test]
+    fn both_words_need_letters_of_any_size() {
+        let font = Font::with_prices(printed(&prose_fonts()[0], 1.4, 1.2), true);
+        let (line, hits) = drawn(&font, "Budde", "Budde");
+        // An "R" that looks like the "B"
+        let fitted = |text: &str| Fitted {
+            text: text.to_string(),
+            letters: font.letters.clone(),
+            hits: hits.clone(),
+            stretched: 0,
+        };
+        let differ = |found: &[&str]| {
+            let found = |_: &Lexicon| found.iter().map(|t| fitted(t)).collect();
+            let [first, second] = compared(&line, &font, ["Rudde", "Budde"], found).unwrap();
+            second - first
+        };
+        assert!(differ(&["Rudde", "Budde"]).abs() < 0.5);
+        assert!(differ(&["Rudde"]) > 1.0);
     }
 
     #[test]

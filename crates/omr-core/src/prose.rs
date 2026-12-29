@@ -4,7 +4,7 @@
 use crate::dewarp::sample;
 use crate::letters::is_prose_word;
 use crate::lyrics::{Chunk, Piece, Row, Strip, darken, read_lines, with_signs};
-use crate::reading::{Print, Typeset, difference, fit_letters};
+use crate::reading::{Print, Typeset, fit_letters, gains};
 use crate::recognize::Page;
 use crate::staff::Staff;
 use image::{GrayImage, Luma};
@@ -544,7 +544,7 @@ pub fn read_prose(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]]) -> Ve
     let reader = || Reader {
         best: found.iter().map(|_| None).collect(),
         others: vec![Vec::new(); found.len()],
-        typesets: vec![None; found.len()],
+        typesets: vec![Vec::new(); found.len()],
         found: &found,
         strips: &strips,
     };
@@ -1197,8 +1197,8 @@ struct Reader<'a> {
     best: Vec<Option<Reading>>,
     /// The other readings of each line. Are they printed with the same font?
     others: Vec<Vec<(Row, bool)>>,
-    /// How the best reading of each line is printed
-    typesets: Vec<Option<Rc<Typeset>>>,
+    /// How each line can be printed. The better words can come from another reading.
+    typesets: Vec<Vec<Rc<Typeset>>>,
 }
 
 struct Reading {
@@ -1242,8 +1242,8 @@ impl Reader<'_> {
             let worth = |r: &Option<Reading>| r.as_ref().map(|r| r.line.worth());
             if worth(&other) > worth(best) {
                 std::mem::swap(best, &mut other);
-                self.typesets[strip] = Some(typeset.clone());
             }
+            self.typesets[strip].push(typeset.clone());
             self.others[strip].extend(other.map(|o| (o.row, true)));
         }
     }
@@ -1295,13 +1295,18 @@ impl Reader<'_> {
                 continue;
             }
             let i = sharp.row.strip;
-            // Compares both words at the places of `row`.
-            let print = |row: &Row, own: &Words, texts: [&Words; 2], typeset: &Option<Rc<Typeset>>| -> Option<f32> {
-                let pairs = texts[0].chunks.iter().zip(texts[1].chunks);
-                let one = |(c, (a, b)): (&Chunk, (&Chunk, &Chunk))| {
-                    difference(&again.strips[i], row, c, typeset.as_deref()?, [&a.text, &b.text])
-                };
-                own.chunks.iter().zip(pairs).map(one).sum()
+            // Compares both words at the places of `row`, with the letters that fit best.
+            let print = |row: &Row, own: &Words, texts: [&Words; 2], typesets: &[Rc<Typeset>]| -> Option<f32> {
+                let pairs = || texts[0].chunks.iter().zip(texts[1].chunks);
+                let all = typesets.iter().filter_map(|t| {
+                    let one = |(c, (a, b)): (&Chunk, (&Chunk, &Chunk))| {
+                        gains(&again.strips[i], row, c, t, [&a.text, &b.text])
+                    };
+                    let all: Vec<[f32; 3]> = own.chunks.iter().zip(pairs()).map(one).collect::<Option<_>>()?;
+                    let sum = |k: usize| all.iter().map(|g| g[k]).sum::<f32>();
+                    Some((sum(0).max(sum(1)) / sum(2).max(1.0), sum(1) - sum(0)))
+                });
+                all.max_by(|a, b| a.0.total_cmp(&b.0)).map(|b| b.1)
             };
             let differ = |a: &Words, b: &Words| {
                 let same = a.chunks.len() == b.chunks.len();
