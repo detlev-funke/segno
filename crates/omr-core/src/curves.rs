@@ -5857,6 +5857,30 @@ mod tests {
     }
 
     #[test]
+    fn circle_goes_on_upright_with_nothing_beside_it() {
+        // How far the circle is drawn, and how far another line beside it, as angles from the top
+        let read = |whole: f32, beside: f32| {
+            let mut page = Drawing::staff();
+            let (middle, r) = ((500.0, page.y(6)), 3.0 * SPACING);
+            let at = |a: f32, r: f32| (middle.0 + r * a.sin(), middle.1 - r * a.cos());
+            for (r, end) in [(r, whole), (r + 0.35 * SPACING, beside)] {
+                for side in [-1.0, 1.0] {
+                    let angles = (0..100).map(|k| side * k as f32 / 40.0);
+                    let seen = angles.filter(|a: &f32| a.abs() < end && (r == 3.0 * SPACING || a.abs() > 0.9));
+                    seen.for_each(|a| page.line(at(a, r), at(a + side / 40.0, r), 3.0));
+                }
+            }
+            let views = page.views();
+            let view = &views[0];
+            let points = (0..=60).map(|k| at((k as f32 / 30.0 - 1.0) * 0.9, r));
+            let points = points.map(|p| view.geometry.from_page(p.0, p.1)).collect();
+            is_part_of_a_circle(view, &[], &Stroke { points })
+        };
+        assert!(read(1.75, 0.0) && !read(1.4, 0.0));
+        assert!(read(2.5, 1.2) && !read(2.5, 1.65));
+    }
+
+    #[test]
     fn small_piece_behind_a_visible_gap_is_not_drawn() {
         // Pieces of an arc above the staff as shares of its length
         let read = |pieces: &[(f32, f32)]| {
