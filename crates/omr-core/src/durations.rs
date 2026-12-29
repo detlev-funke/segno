@@ -1048,13 +1048,19 @@ impl Marks<'_> {
             // In small images the outermost beam is often too pale, and the one that was found is the second.
             let start = if self.coarse { self.offset(0, stem.size) } else { start };
             let mut last = start + count.saturating_sub(1) as f32 * BEAM_DISTANCE * stem.size * s;
+            let printed = !self.old && !self.staff.written;
             // The head at the end of a short stem is not a beam.
             let room = (stem.head - stem.tip).abs() - 0.75 * stem.size * s;
             while count > 0 && (count as usize) < MAX_BEAMS {
                 let hook = |side: f32, slope: f32| {
                     let (x0, x1) = (stem.x + side * 0.2 * s, stem.x + side * 0.7 * s * stem.size);
                     let at = |x: f32, d: f32| stem.tip + stem.sign * d + slope * (x - stem.x);
-                    let band = |d: &f32| *d < room && self.is_band((x0, at(x0, *d)), (x1, at(x1, *d)), stem.size);
+                    let band = |d: &f32| {
+                        let is_band = self.is_band((x0, at(x0, *d)), (x1, at(x1, *d)), stem.size);
+                        *d < room
+                            && is_band
+                            && !(printed && self.is_line_beside(x0.min(x1)..x0.max(x1), at(x0, *d), at(x0, start)))
+                    };
                     let next = last + BEAM_DISTANCE * stem.size * s;
                     let step = |i: i32| next + i as f32 * 0.06 * s;
                     // Thick beams are further apart, but then the space between them has to be visible.
@@ -1480,6 +1486,21 @@ impl Marks<'_> {
             return 0.0;
         }
         columns.clone().map(|x| cover.at(x, y as usize)).sum::<f32>() / columns.len() as f32
+    }
+
+    /// Is this short beam only a blurred staff line? Then it is thinner than the outermost beam and no ink goes beyond the
+    /// rows of the line. `y`, `beam`: middle of both in these columns
+    fn is_line_beside(&self, columns: std::ops::Range<f32>, y: f32, beam: f32) -> bool {
+        const MAX_SHARE: f32 = 0.7;
+        let dark = |y: &i32| self.ink_in_row(columns.start..columns.end + 1.0, *y) >= DARK;
+        let rows = |y: f32| {
+            let up = (0..).map(|d| floor(y) - d).take_while(dark);
+            let down = (1..).map(|d| floor(y) + d).take_while(dark);
+            up.chain(down).collect::<Vec<i32>>()
+        };
+        let own = rows(y);
+        let hidden = own.iter().all(|&y| !self.staff.cover.known(y as usize));
+        hidden && (own.len() as f32) < MAX_SHARE * rows(beam).len() as f32
     }
 
     /// Is this only a blurred staff line, which is just as thick further to the right?
@@ -2558,6 +2579,36 @@ mod tests {
         };
         assert_eq!(read(true, 0.55), 16);
         assert_eq!(read(false, 0.55), 8);
+    }
+
+    #[test]
+    fn blurred_line_inside_a_beam_is_no_short_beam() {
+        // Values of two notes whose beam is right above a staff line, which has this thickness at the second one
+        let read = |line: f32, hook: bool| {
+            let mut page = Drawing::staff();
+            let (s, y) = (SPACING, page.y(2));
+            let tip = y - 0.95 * s;
+            let xs = [400.0, 500.0].map(|x| {
+                page.head(x, -5, 1.0);
+                page.stem(x, -5, 1.0, tip)
+            });
+            for step in [-4, -2, 0, 2, 4] {
+                page.line((40.0, page.y(step)), (1360.0, page.y(step)), 0.3 * s);
+            }
+            page.line((xs[1] - 1.2 * s, y), (xs[1], y), line * s);
+            page.line((xs[0], tip + 0.3 * s), (xs[1], tip + 0.3 * s), 0.6 * s);
+            if hook {
+                page.line((xs[1] - s, tip + s), (xs[1], tip + s), 0.5 * s);
+            }
+            let (views, mut known) = (page.views(), Known::default());
+            let mut heads = detect_heads(&views, &known);
+            detect_durations(&views, &mut known, &mut heads);
+            heads.sort_by(|a, b| a.x.total_cmp(&b.x));
+            heads.iter().map(|h| h.value).collect::<Vec<_>>()
+        };
+        assert_eq!(read(0.36, false), [8, 8]);
+        assert_eq!(read(0.36, true), [8, 16]);
+        assert_eq!(read(0.1, true), [8, 16]);
     }
 
     #[test]
