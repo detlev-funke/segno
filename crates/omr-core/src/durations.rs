@@ -1472,6 +1472,34 @@ impl Marks<'_> {
         dark as f32 >= min_share * n as f32
     }
 
+    /// Mean ink in a part of a row, which may be hidden by a line
+    fn ink_in_row(&self, columns: std::ops::Range<f32>, y: i32) -> f32 {
+        let cover = &self.staff.cover;
+        let columns = columns.start.max(0.0) as usize..(columns.end as usize).min(cover.width());
+        if !(0..cover.height() as i32).contains(&y) || columns.is_empty() {
+            return 0.0;
+        }
+        columns.clone().map(|x| cover.at(x, y as usize)).sum::<f32>() / columns.len() as f32
+    }
+
+    /// Is this only a blurred staff line, which is just as thick further to the right?
+    fn is_blurred_line(&self, (x, y): (f32, f32)) -> bool {
+        const MORE: f32 = 0.05;
+        let (s, cover) = (self.staff.spacing, &self.staff.cover);
+        let reach = (0.3 * BEAM * s) as i32;
+        let on_line = (-reach..=reach).any(|d| {
+            let y = floor(y) + d;
+            (0..cover.height() as i32).contains(&y) && !cover.known(y as usize)
+        });
+        // Dark rows around it, from here to a little further away
+        let thickness = |from: f32, to: f32| {
+            let rows = floor(y - 0.4 * s)..floor(y + 0.4 * s);
+            let ink = |y: i32| self.ink_in_row(x + from * s..x + to * s, y);
+            rows.filter(|&y| ink(y) >= DARK).count() as f32
+        };
+        !self.old && !self.coarse && on_line && thickness(0.0, 0.25) <= thickness(0.7, 1.4) + MORE * s
+    }
+
     /// Number of flags to the right of the free end of a stem, and the number that is possible as well if they are
     /// blurred. They follow each other from the tip on.
     fn flags(&self, stem: &Stem) -> (u32, Option<u32>) {
@@ -1680,8 +1708,22 @@ impl Marks<'_> {
         if !self.old && count == 1 && other.is_none() && !(0..4).any(wide) && goes_away() {
             return (count, Some(0));
         }
+        // Even a pale flag leaves some ink between the staff lines, unlike a blurred line beside the tip.
+        let only_line = || {
+            const MIN_INK: f32 = 0.25;
+            let x = stem.x + 0.25 * s;
+            let ink = |y: i32| self.ink_in_row(x..stem.x + 0.6 * s, y);
+            let known = |y: i32| (0..cover.height() as i32).contains(&y) && cover.known(y as usize);
+            let rows = (0..length as i32).map(|d| (stem.tip + stem.sign * d as f32) as i32);
+            // Not right beside a line, which can be thicker here than elsewhere
+            let edge = (0.15 * s) as i32;
+            let between = rows.clone().filter(|&y| (-edge..=edge).all(|d| known(y + d)));
+            let empty = (between.filter(|&y| ink(y) >= MIN_INK).count() as f32) < 0.1 * s;
+            let mut on_lines = rows.filter(|&y| !known(y) && ink(y) >= DARK_FLAG);
+            empty && on_lines.all(|y| self.is_blurred_line((x, y as f32)))
+        };
         // Whatever goes on at the left is a dash or a hairpin.
-        if counts_left[3] >= count {
+        if counts_left[3] >= count || !self.old && count == 1 && only_line() {
             return (0, Some(count));
         }
         // Lyrics written by hand often touch the stem.
@@ -2584,6 +2626,27 @@ mod tests {
         assert_eq!(read(true), (8, vec![]));
         // Something else at the tip is only a doubtful flag.
         assert_eq!(read(false), (8, vec![4]));
+    }
+
+    #[test]
+    fn blurred_line_at_the_tip_is_no_flag() {
+        let s = SPACING;
+        let read = |line: f32, flag: bool| {
+            let mut page = Drawing::staff();
+            page.head(700.0, -2, 1.0);
+            let y = page.y(4);
+            let x = page.stem(700.0, -2, 1.0, y - 0.85 * s);
+            page.line((x + 2.0, y), (x + 3.0 * s, y), line);
+            if flag {
+                page.line((x, y - 0.7 * s), (x + 0.7 * s, y + 0.8 * s), 0.35 * s);
+            }
+            let (views, mut known) = (page.views(), Known::default());
+            let mut heads = detect_heads(&views, &known);
+            detect_durations(&views, &mut known, &mut heads);
+            heads[0].value
+        };
+        assert_eq!(read(0.35 * s, false), 4);
+        assert_eq!(read(0.35 * s, true), 8);
     }
 
     #[test]
