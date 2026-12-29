@@ -734,11 +734,20 @@ impl Strip {
         (held as f32 > MIN_LINE * x && rest > REST * x && !foot).then(|| (p.x1 - held, false))
     }
 
-    /// The middles of all hyphens on a line, also of those that touch the letter before them
+    /// The middles of all pieces of a line that can be hyphens, also of those that touch the letter before them. They count only
+    /// where a syllable is known to have one, so that they can be small and blurred.
     fn hyphens(&self, baseline: f32, x: f32) -> Vec<(f32, f32)> {
+        const LENGTH: Range<f32> = 0.2..0.85;
+        const HEIGHT: Range<f32> = 0.14..0.6;
+        const MIDDLE: Range<f32> = 0.3..0.75;
         let middle = |a: usize, b: usize| (a + b) as f32 / 2.0;
+        let small = |p: &Piece| {
+            let above = (baseline - middle(p.y0, p.y1)) / x;
+            let size = LENGTH.contains(&(p.width() / x)) && HEIGHT.contains(&(p.height() / x));
+            size && p.width() >= p.height() && MIDDLE.contains(&above)
+        };
         let one = |p: &Piece| {
-            if is_flat(p, baseline, x) || is_stubby(p, baseline, x) {
+            if is_flat(p, baseline, x) || is_stubby(p, baseline, x) || small(p) {
                 return Some((middle(p.x0, p.x1), middle(p.y0, p.y1)));
             }
             let (start, _) = self.attached_hyphen(p, baseline, x).filter(|a| a.1)?;
@@ -4033,6 +4042,16 @@ mod tests {
             (140..155, 30..50),
         ]);
         assert_eq!(strip.hyphens(50.0, 20.0), [(60.0, 41.5), (120.5, 41.0)]);
+        // A pale one and a thick one, but no period, which is lower
+        let strip = drawn(&[
+            (30..45, 30..50),
+            (55..59, 38..42),
+            (75..90, 30..50),
+            (95..102, 45..50),
+            (115..130, 30..50),
+            (140..155, 35..45),
+        ]);
+        assert_eq!(strip.hyphens(50.0, 20.0), [(57.0, 40.0), (147.5, 40.0)]);
         // The parts of a bent line have baselines of their own.
         let word = |dy: f32| Chunk {
             dy,
