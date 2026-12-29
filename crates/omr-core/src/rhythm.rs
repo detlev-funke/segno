@@ -1182,11 +1182,13 @@ fn set_value(head: &mut NoteHead, other: Alternative) {
 /// With the normal duration of the notes.
 fn triplet_groups(events: &[Event]) -> Vec<(Vec<usize>, u32)> {
     let mut out: Vec<Vec<usize>> = Vec::new();
-    for direction in [StemDirection::Up, StemDirection::Down] {
+    // Small notes do not share a beam with the others.
+    let kinds = [StemDirection::Up, StemDirection::Down].map(|d| [(d, false), (d, true)]);
+    for (direction, cue) in kinds.into_iter().flatten() {
         // A whole voice of equal notes and rests, where beams were missed
         let voice = |i: &usize| {
             let e = &events[*i];
-            e.stem == Some(direction) || e.rest.is_some() && !e.full_rest
+            e.cue == cue && (e.stem == Some(direction) || e.rest.is_some() && !e.full_rest)
         };
         let voice: Vec<usize> = (0..events.len()).filter(voice).collect();
         let first = voice.first().map(|&i| events[i].duration);
@@ -1198,7 +1200,8 @@ fn triplet_groups(events: &[Event]) -> Vec<(Vec<usize>, u32)> {
             continue;
         }
         let mut group: Vec<usize> = Vec::new();
-        for i in (0..events.len()).filter(|&i| events[i].stem == Some(direction) && events[i].bracket == 0) {
+        let beamed = |e: &Event| e.cue == cue && e.stem == Some(direction) && e.bracket == 0;
+        for i in (0..events.len()).filter(|&i| beamed(&events[i])) {
             group.push(i);
             if !events[i].joined {
                 out.push(std::mem::take(&mut group));
@@ -2511,6 +2514,20 @@ mod tests {
         events.extend(beam(&[16, 16, 16]));
         events.extend(beam(&[8, 8]));
         assert!(choose_triplets(&events, 9 * WHOLE / 16).is_none());
+    }
+
+    #[test]
+    fn small_notes_do_not_share_a_beam_with_others() {
+        // Four small sixteenth notes above the quarter note of another voice, three of them behind its stem
+        let up = Some(StemDirection::Up);
+        let small = |joined: bool| Event {
+            cue: true,
+            joined,
+            ..event(up, 16, 0)
+        };
+        let events = [small(true), event(up, 4, 0), small(true), small(true), small(false)];
+        assert_eq!(triplet_groups(&events), []);
+        assert_eq!(triplet_groups(&events[2..]), [(vec![0, 1, 2], WHOLE / 16)]);
     }
 
     #[test]
