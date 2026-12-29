@@ -4150,6 +4150,16 @@ impl Around<'_> {
         (x - 1..=x + 1).any(|x| self.dark(x, y) && high(x))
     }
 
+    /// Is this beside a head outside the staff, where its ledger lines are?
+    fn has_ledger(&self, p: (f32, f32)) -> bool {
+        const BESIDE: f32 = 1.6;
+        let s = self.view.spacing;
+        let line = |i: usize| self.view.geometry.line_y(i);
+        let outside = p.1 < line(0) - 0.7 * s || p.1 > line(LINES - 1) + 0.7 * s;
+        let near = |h: &(f32, f32, f32)| (h.0 - p.0).abs() < BESIDE * s && (h.1 - p.1).abs() < 0.7 * s;
+        outside && self.heads.iter().any(near)
+    }
+
     fn is_bar(&self, x: i32) -> bool {
         let line = |i: usize| self.view.geometry.line_y(i) as i32;
         let rows = (line(0)..=line(LINES - 1)).filter(|&y| is_clear(self.view, y));
@@ -4370,6 +4380,8 @@ fn grown(view: &CleanStaff, part: &[(f32, f32)], heads: &[(f32, f32, f32)]) -> O
     const ASTRAY: f32 = 3.0;
     const BENT: (f32, f32) = (0.4, 0.3);
     const APART: f32 = 0.2;
+    /// Largest height and least width of a part along a ledger line, and the slope before it
+    const LEDGER: (f32, f32, f32) = (0.12, 0.5, 0.2);
     /// Most of its width that an end can add
     const GROWTH: f32 = 0.4;
     /// An end so close to a head lies along its edge.
@@ -4437,7 +4449,15 @@ fn grown(view: &CleanStaff, part: &[(f32, f32)], heads: &[(f32, f32, f32)]) -> O
             .partition_point(|p| (p.0 - end).abs() > ASTRAY * s)
             .max(12)
             .min(k);
-        let bend = (first..=k).rev().max_by(|&a, &b| steep(a).total_cmp(&steep(b)))?;
+        // The part along a ledger line, which begins behind the bend, is none of the curve.
+        let ledger = (first..k)
+            .rev()
+            .take_while(|&i| (points[i].1 - points[k].1).abs() < LEDGER.0 * s)
+            .last()
+            .filter(|&i| (points[k].0 - points[i].0).abs() >= LEDGER.1 * s && ink.has_ledger(points[k]));
+        let along = ledger.filter(|&i| (first..=i).any(|i| steep(i) >= LEDGER.2));
+        let (last, outside) = (along.unwrap_or(k), along.unwrap_or(outside));
+        let bend = (first..=last).rev().max_by(|&a, &b| steep(a).total_cmp(&steep(b)))?;
         let astray = steep(bend) >= BENT.0 && steep(k) < steep(bend) - BENT.1;
         let other = astray
             .then(|| ink.way_on(points[bend], slope(bend), out, sign))
@@ -4447,6 +4467,15 @@ fn grown(view: &CleanStaff, part: &[(f32, f32)], heads: &[(f32, f32, f32)]) -> O
                 seen(way) && way.iter().filter(apart).any(|p| ink.dark(p.0, p.1))
             });
         let (k, way) = match other {
+            None if along.is_some() => {
+                // Its own ink leaves that line before the drawn curve reaches it.
+                let far = |i: &usize| (points[last].0 - points[*i].0).abs() >= SLOPE * s;
+                let before = (first..last).rev().find(far).unwrap_or(first);
+                match ink.way_on(points[before], slope(before), out, sign) {
+                    way if seen(&way) => (before, way),
+                    _ => (last, Vec::new()),
+                }
+            }
             Some(way) => (bend, way),
             None if astray || ink.in_head(points[k].0, points[k].1, CLOSE) => (k, Vec::new()),
             None => (k, ink.way_on(points[k], slope(k), out, sign)),
@@ -7552,6 +7581,39 @@ mod tests {
         path(&mut page, &found, 3.0);
         let end = ends_of(&page, &found, &[]);
         assert!(end.is_none_or(|e| e[1].0 > 565.0));
+    }
+
+    #[test]
+    fn curve_ends_before_a_ledger_line() {
+        // Last place of a curve that was followed along the line beside a head at this step, and the height of the line
+        let end = |step: i32, down: f32, heads: &[(f32, i32)]| {
+            let mut page = Drawing::staff();
+            let y = page.y(step);
+            let real = [
+                (400.0, y + 9.0),
+                (416.0, y - 5.0),
+                (430.0, y - 9.0),
+                (520.0, y - 9.0),
+                (532.0, y - 6.0),
+                (532.0 + down, y - 6.0 + down),
+            ];
+            path(&mut page, &real, 3.0);
+            page.line((546.0, y), (580.0, y), 2.0);
+            let mut found = real[..5].to_vec();
+            found.extend([(538.0, y), (560.0, y)]);
+            let end = ends_of(&page, &found, heads).map_or(found[6], |e| e[1]);
+            (end.0, end.1 - y)
+        };
+        let head = [(575.0, 8)];
+        let (x, y) = end(8, 10.0, &head);
+        assert!(x < 545.0 && y > 1.0, "{x} {y}");
+        // The end of the curve is hidden by that line.
+        assert!(end(8, 5.0, &head).0 < 545.0);
+        // Another line
+        assert!(end(8, 5.0, &[]).0 > 555.0);
+        assert!(end(8, 5.0, &[(575.0, 5)]).0 > 555.0);
+        // Within the staff
+        assert!(end(1, 5.0, &[(575.0, 1)]).0 > 555.0);
     }
 
     #[test]
