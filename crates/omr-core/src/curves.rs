@@ -3935,11 +3935,58 @@ fn centered(view: &CleanStaff, points: &mut [(f32, f32)]) {
     }
 }
 
+/// Without the ends that lie on paper, as behind a staff line at which the curve ends
+fn trimmed(view: &CleanStaff, points: &mut Vec<(f32, f32)>) {
+    const PAPER: f32 = 0.15;
+    const INK: f32 = 0.4;
+    /// So much paper is there at least; more than the longest end is no mistake at the end.
+    const LEAST: f32 = 0.25;
+    const LONGEST: f32 = 1.5;
+    const FAINT: f32 = 0.5;
+    let s = view.spacing;
+    let ink = |p: &(f32, f32)| {
+        let rows = (p.1 as i32 - 1).max(0) as usize..=(p.1 as i32 + 1).max(0) as usize;
+        let x = p.0.max(0.0) as usize;
+        if x >= view.cover.width()
+            || *rows.end() >= view.cover.height()
+            || !rows.clone().all(|y| is_clear(view, y as i32))
+        {
+            return None;
+        }
+        if is_upright(view, p.0 as i32, p.1 as i32) {
+            return None;
+        }
+        Some(rows.map(|y| view.cover.at(x, y)).fold(0.0, f32::max))
+    };
+    for _ in 0..2 {
+        points.reverse();
+        let end = points[points.len() - 1].0;
+        let Some(k) = points.iter().rposition(|p| ink(p).is_some_and(|v| v >= INK)) else {
+            continue;
+        };
+        let paper = points[k..].iter().filter(|p| ink(p).is_some_and(|v| v < PAPER)).count() as f32;
+        if paper >= LEAST * s && (points[k].0 - end).abs() <= LONGEST * s && k > 2 {
+            points.truncate(k + 1);
+            continue;
+        }
+        // The other side of a staff line has to be nearly as dark.
+        if let Some(line) = points[k..].iter().position(|p| ink(p).is_none()) {
+            let limit = FAINT * ink(&points[k]).unwrap_or(0.0);
+            let faint = points[k + line..].iter().filter_map(ink).all(|v| v < limit);
+            let beyond = points[k + line..].iter().any(|p| ink(p).is_some());
+            if faint && beyond && (LEAST * s..=LONGEST * s).contains(&(points[k].0 - end).abs()) && k > 2 {
+                points.truncate(k + line);
+            }
+        }
+    }
+}
+
 /// Some points of an arc on the page.
 fn on_page(view: &CleanStaff, arc: &Stroke) -> Vec<(f32, f32)> {
     let mut points = filled(view, arc);
     if !view.written && points.len() > 3 {
         centered(view, &mut points);
+        trimmed(view, &mut points);
     }
     let step = (points.len() / 24).max(1);
     let some = points.iter().step_by(step).chain(points.last());
@@ -6770,6 +6817,58 @@ mod tests {
             .is_some()
         };
         assert_eq!([read(false), read(true)], [true, false]);
+    }
+
+    #[test]
+    fn end_of_a_curve_on_paper_is_cut() {
+        // Where a curve ends whose print ends at 500, with a faint end if `gray` tells one
+        let read = |gray: Option<u8>| {
+            let mut page = Drawing::staff();
+            let y = page.y(-12);
+            page.line((400.0, y), (500.0, y), 3.0);
+            if let Some(gray) = gray {
+                page.pale(gray, |p| p.line((500.0, y), (520.0, y), 3.0));
+            }
+            let views = page.views();
+            let view = &views[0];
+            let place = |x: i32| view.geometry.from_page(x as f32 + 0.5, y);
+            let mut points: Vec<(f32, f32)> = (402..520).map(place).collect();
+            trimmed(view, &mut points);
+            let ends = [points[0], points[points.len() - 1]];
+            ends.map(|p| view.geometry.to_page(p.0, p.1).0)
+        };
+        let [first, last] = read(None);
+        assert!((first - 402.0).abs() < 1.5 && (last - 500.0).abs() < 3.0);
+        assert!(read(Some(170))[1] > 518.0);
+    }
+
+    #[test]
+    fn end_of_a_curve_behind_a_line_is_cut() {
+        // Where a curve ends that begins below the lowest line; `gray`: its part above that, which is longer if it is `long`
+        let read = |gray: u8, long: bool| {
+            let mut page = Drawing::staff();
+            let y = page.y(-4);
+            let (a, b) = (
+                (400.0, y + 20.0),
+                if long { (560.0, y - 12.0) } else { (450.0, y - 12.0) },
+            );
+            let at = |y: f32| (a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0), y);
+            page.line(a, at(y), 3.0);
+            page.pale(gray, |p| p.line(at(y), b, 3.0));
+            let views = page.views();
+            let view = &views[0];
+            let place = |x: i32| {
+                let x = x as f32 + 0.5;
+                view.geometry.from_page(x, a.1 + (x - a.0) / (b.0 - a.0) * (b.1 - a.1))
+            };
+            let mut points: Vec<(f32, f32)> = (402..b.0 as i32).map(place).collect();
+            trimmed(view, &mut points);
+            let end = points[points.len() - 1];
+            view.geometry.to_page(end.0, end.1).0 - at(y).0
+        };
+        let paper = 180;
+        assert!(read(paper, false) < 6.0);
+        assert!(read(120, false) > 16.0 && read(paper, true) > 50.0);
     }
 
     #[test]
