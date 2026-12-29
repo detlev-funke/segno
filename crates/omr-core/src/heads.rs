@@ -865,6 +865,7 @@ pub(crate) struct Template {
 /// neighbors in a chord on the page to the middle of their ink, and the ones on a ledger line to its row.
 pub(crate) fn settle(heads: &mut [NoteHead], staves: &[CleanStaff]) {
     const MIN_MOVE: f32 = 0.2;
+    const MIN_NEXT: f32 = 0.4;
     let alone = |h: &NoteHead| {
         let s = staves[h.staff].spacing;
         !heads.iter().any(|o| {
@@ -879,12 +880,19 @@ pub(crate) fn settle(heads: &mut [NoteHead], staves: &[CleanStaff]) {
         }
         let ink = alone(h).then(|| middle_of_ink(h, staff)).flatten();
         let ink = ink.filter(|dy| dy.abs() >= MIN_MOVE * staff.spacing);
-        let dy = ink.or_else(|| own_ledger_line(h, staff))?;
-        (dy.abs() >= MIN_MOVE * staff.spacing).then(|| staff.geometry.to_page(h.view.0, h.view.1 + dy).1)
+        let line = || own_ledger_line(h, staff);
+        if let Some(dy) = ink.is_none().then(line).flatten().filter(|dy| !crosses(h, staff, *dy)) {
+            // The head is only above or below the line.
+            let next = dy.abs() >= MIN_NEXT * staff.spacing;
+            return next.then(|| (h.y, h.step + dy.signum() as i32));
+        }
+        let dy = ink.or_else(line)?;
+        let y = || staff.geometry.to_page(h.view.0, h.view.1 + dy).1;
+        (dy.abs() >= MIN_MOVE * staff.spacing).then(|| (y(), h.step))
     };
-    let places: Vec<Option<f32>> = heads.iter().map(moved).collect();
-    for (h, y) in heads.iter_mut().zip(places) {
-        h.y = y.unwrap_or(h.y);
+    let places: Vec<Option<(f32, i32)>> = heads.iter().map(moved).collect();
+    for (h, place) in heads.iter_mut().zip(places) {
+        (h.y, h.step) = place.unwrap_or((h.y, h.step));
     }
 }
 
@@ -956,6 +964,21 @@ fn end_before_letters(staff: &CleanStaff, x: f32, last: f32, tip: f32) -> Option
     let alone = lonely[end..].iter().filter(|&&l| l).count();
     let letters = (rows.len() - end) as f32 >= MIN_BEYOND * s && alone as f32 <= MAX_LONELY * (rows.len() - end) as f32;
     letters.then_some(rows[end] as f32)
+}
+
+/// Is there ink of the head beyond the line at this distance from its center, too?
+fn crosses(head: &NoteHead, staff: &CleanStaff, line: f32) -> bool {
+    const MIN_DARK: f32 = 0.5;
+    let s = staff.spacing;
+    let middle = [Span {
+        dy: 0,
+        x0: (-0.25 * s) as i32,
+        x1: (0.25 * s) as i32,
+    }];
+    ((0.2 * s) as i32..=(0.45 * s) as i32).any(|d| {
+        let y = (head.view.1 + line) as i32 + line.signum() as i32 * d;
+        staff.cover.mean_all(head.view.0 as i32, y, &middle) >= MIN_DARK
+    })
 }
 
 /// Distance from the center of a head to the ends of its ledger line on both sides, if it lies clearly beside it
@@ -10273,6 +10296,7 @@ mod tests {
             let mut page = Drawing::staff();
             let (x, s) = (300.0, SPACING);
             page.stem(x, 6, 1.0, page.y(14));
+            page.blot(x, page.y(8) + left * s);
             page.line((x - 1.2 * s, page.y(6)), (x + 1.2 * s, page.y(6)), 2.0);
             for (side, away) in [(-1.0, left), (1.0, right)] {
                 let y = page.y(8) + away * s;
@@ -10333,6 +10357,48 @@ mod tests {
         (heads[own].y, heads[own].view.1) = (page.y(5), views[0].step_y(5));
         settle(&mut heads, &views);
         assert!((heads[own].y - page.y(6)).abs() < 0.1 * s);
+    }
+
+    #[test]
+    fn head_that_only_touches_its_ledger_line_is_one_step_further() {
+        // Step and height above the line of a head read on the second ledger line, if it is drawn so far above it
+        let read = |up: f32| {
+            let mut page = Drawing::staff();
+            let (x, s) = (300.0, SPACING);
+            for step in [6, 8] {
+                page.line((x - 1.2 * s, page.y(step)), (x + 1.2 * s, page.y(step)), 2.0);
+            }
+            page.blot(x, page.y(8) - up * s);
+            // Next to another head, the ink says nothing.
+            page.blot(x + 1.3 * s, page.y(8) + 0.5 * s);
+            let views = page.views();
+            let known = Known::default();
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let mut heads: Vec<NoteHead> = [(0.0, 8), (1.3, 7)]
+                .iter()
+                .map(|&(right, step)| {
+                    let place = (x + right * s, page.y(9));
+                    let (u, y) = views[0].geometry.from_page(place.0, place.1);
+                    let hit = Hit {
+                        step,
+                        x: u,
+                        y,
+                        score: 0.9,
+                    };
+                    let head = finder.note(&hit, &finder.normal, Some(StemDirection::Down));
+                    NoteHead {
+                        x: place.0,
+                        y: place.1,
+                        ..head
+                    }
+                })
+                .collect();
+            heads[1].view.1 += finder.s;
+            settle(&mut heads, &views);
+            (heads[0].step, ((page.y(8) - heads[0].y) / s * 10.0).round() / 10.0)
+        };
+        assert_eq!(read(0.0), (8, 0.0));
+        assert_eq!(read(0.55), (9, 0.5));
     }
 
     #[test]
