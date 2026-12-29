@@ -4009,15 +4009,16 @@ fn on_page(view: &CleanStaff, arc: &Stroke) -> Vec<(f32, f32)> {
     filled(view, arc).into_iter().map(to_page).collect()
 }
 
+/// Points on the page in the view. The way there and back is not exact, but a point has to stay in its pixel.
+fn in_view(view: &CleanStaff, points: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    let exact = |v: f32| (v * 64.0).round() / 64.0;
+    let place = |p: &(f32, f32)| view.geometry.from_page(p.0, p.1);
+    points.iter().map(place).map(|p| (exact(p.0), exact(p.1))).collect()
+}
+
 /// Some points of a curve, all of them on the page, moved to the middle of its ink and without the ends on paper.
 fn redrawn(view: &CleanStaff, points: &[(f32, f32)]) -> Vec<(f32, f32)> {
-    // The way to the page and back is not exact, but a point has to stay in its pixel.
-    let exact = |v: f32| (v * 64.0).round() / 64.0;
-    let from_page = |p: &(f32, f32)| {
-        let (x, y) = view.geometry.from_page(p.0, p.1);
-        (exact(x), exact(y))
-    };
-    let mut points: Vec<(f32, f32)> = points.iter().map(from_page).collect();
+    let mut points = in_view(view, points);
     if !view.written && points.len() > 3 {
         centered(view, &mut points);
         trimmed(view, &mut points);
@@ -6984,6 +6985,79 @@ mod tests {
             points.iter().map(distance).sum::<f32>() / points.len() as f32
         };
         assert!(off(0.0) < 0.8 && off(2.5) < 1.0, "{} {}", off(0.0), off(2.5));
+    }
+
+    #[test]
+    fn points_stay_in_their_pixels_on_the_way_from_the_page() {
+        let view = &Drawing::staff().views_with(13.0)[0];
+        let points: Vec<(f32, f32)> = (50..1000).map(|x| (x as f32, (60 + x % 90) as f32)).collect();
+        let page: Vec<(f32, f32)> = points.iter().map(|p| view.geometry.to_page(p.0, p.1)).collect();
+        assert_eq!(in_view(view, &page), points);
+    }
+
+    #[test]
+    fn curve_beside_other_ink_on_a_line_stays_there() {
+        let mut page = Drawing::staff();
+        let y = page.y(4);
+        // It lies on the line in the middle, where something else is right below that.
+        let real = [(400.0, y - 12.0), (430.0, y - 3.0), (490.0, y - 3.0), (520.0, y - 12.0)];
+        real.windows(2).for_each(|w| page.line(w[0], w[1], 3.0));
+        page.line((436.0, y + 3.0), (484.0, y + 3.0), 3.0);
+        let views = page.views();
+        let view = &views[0];
+        // The ends are drawn too low.
+        let low = |x: f32| if (425.0..495.0).contains(&x) { 0.0 } else { 1.8 };
+        let place = |x: i32| {
+            view.geometry
+                .from_page(x as f32, height_at(&real, x as f32) + low(x as f32))
+        };
+        let mut points: Vec<(f32, f32)> = (402..518).map(place).collect();
+        centered(view, &mut points);
+        let off = |p: &(f32, f32)| {
+            let q = view.geometry.to_page(p.0, p.1);
+            (q.0, q.1 - height_at(&real, q.0))
+        };
+        let off: Vec<(f32, f32)> = points.iter().map(off).collect();
+        let inside = off.iter().filter(|p| (440.0..480.0).contains(&p.0));
+        assert!(inside.map(|p| p.1.abs()).fold(0.0, f32::max) < 0.5);
+        let left = off.iter().filter(|p| p.0 < 424.0);
+        assert!(left.map(|p| p.1.abs()).fold(0.0, f32::max) < 0.5);
+    }
+
+    #[test]
+    fn curve_does_not_leave_its_ink_at_a_corner() {
+        // Is a curve above it moved into this corner?
+        let moved = |steep: f32| {
+            let mut page = Drawing::staff();
+            let y = page.y(-10);
+            let real = [(400.0, y), (420.0, y + 20.0 * steep), (440.0, y)];
+            real.windows(2).for_each(|w| page.line(w[0], w[1], 2.0));
+            let views = page.views();
+            let view = &views[0];
+            let place = |x: i32| view.geometry.from_page(x as f32, height_at(&real, x as f32) - 1.6);
+            let points: Vec<(f32, f32)> = (402..438).map(place).collect();
+            let mut new = points.clone();
+            centered(view, &mut new);
+            new != points
+        };
+        assert!(moved(1.0) && !moved(2.0));
+    }
+
+    #[test]
+    fn tie_that_a_line_hides_is_not_followed() {
+        // Is the ink of a tie of this height found that begins on the line?
+        let found = |high: f32| {
+            let mut page = Drawing::staff();
+            let y = page.y(4);
+            let real = bow_between((410.0, y), (460.0, y), -high).points;
+            real.windows(2).for_each(|p| page.line(p[0], p[1], 3.0));
+            let views = page.views();
+            let view = &views[0];
+            let place = |x: f32, y: f32| view.geometry.from_page(x, y);
+            let guess = bow_between(place(410.0, y - 6.0), place(460.0, y - 6.0), -8.0);
+            followed(view, &guess.points, [place(392.0, y + 30.0), place(478.0, y + 30.0)]).is_some()
+        };
+        assert!(found(6.0) && !found(2.0));
     }
 
     #[test]
