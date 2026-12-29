@@ -1507,6 +1507,12 @@ impl Marks<'_> {
         /// Handwritten flags are sometimes as small as those of cue notes.
         const SMALL: f32 = 0.75;
         let (count, other) = self.flags_up_to_tip(stem);
+        if let Some(tip) = self.end_before_line(stem).filter(|_| !self.old) {
+            let more = self.flags_up_to_tip(&Stem { tip, ..stem.clone() });
+            if more.0 > count {
+                return more;
+            }
+        }
         if stem.small && count == 0 {
             let mut small = stem.clone();
             small.size *= SMALL;
@@ -1739,6 +1745,27 @@ impl Marks<'_> {
             return (0, Some(1));
         }
         (count, other)
+    }
+
+    /// A blurred staff line behind the end of a stem can seem to prolong it. Where does it end before that?
+    fn end_before_line(&self, stem: &Stem) -> Option<f32> {
+        const MIN_INK: f32 = 0.3;
+        const MIN_LENGTH: f32 = 2.5;
+        let (s, cover) = (self.staff.spacing, &self.staff.cover);
+        let ink = |d: &i32| {
+            let y = stem.tip + stem.sign * (*d as f32 + 0.5);
+            let inside = y >= 0.0 && (y as usize) < cover.height();
+            inside && cover.known(y as usize) && {
+                let columns = (stem.x as usize).saturating_sub(2)..(stem.x as usize + 3).min(cover.width());
+                columns.into_iter().any(|x| cover.at(x, y as usize) >= MIN_INK)
+            }
+        };
+        let most = ((stem.head - stem.tip).abs() - MIN_LENGTH * s) as i32;
+        // Not only the blurred edge of a line
+        let first = (0..most).find(|d| ink(d) && ink(&(d + 1)))?;
+        // The rows of the line itself say nothing.
+        let empty = (0..first).filter(|&d| cover.known((stem.tip + stem.sign * (d as f32 + 0.5)) as usize));
+        (empty.count() as f32 >= 0.2 * s).then_some(stem.tip + stem.sign * first as f32)
     }
 
     /// Letters, hairpins and other symbols in line with the stem can seem to prolong it. Cuts it off at a gap.
@@ -2457,6 +2484,45 @@ mod tests {
         };
         assert!((length(true) - 3.5).abs() < 0.15, "{}", length(true));
         assert!((length(false) - 5.0).abs() < 0.15, "{}", length(false));
+    }
+
+    #[test]
+    fn blurred_line_behind_a_stem_does_not_prolong_it() {
+        // Where the stem ends that seems to reach over a staff line to `seen`, but is only printed up to `end`
+        let tip = |end: f32, seen: f32| {
+            let mut page = Drawing::staff();
+            let s = SPACING;
+            let (x, middle) = (600.0, page.y(0));
+            page.line((x, middle - 3.0 * s), (x, middle + end * s), 2.0);
+            let views = page.views();
+            let view = &views[0];
+            let marks = Marks {
+                staff: view,
+                bars: &[],
+                old: false,
+                coarse: false,
+            };
+            let stem = Stem {
+                x: view.geometry.from_page(x, middle).0,
+                tip: view.step_y(0) + seen * view.spacing,
+                head: view.step_y(5),
+                sign: -1.0,
+                size: 1.0,
+                small: false,
+                heads: vec![0],
+            };
+            marks
+                .end_before_line(&stem)
+                .map(|tip| (tip - view.step_y(0)) / view.spacing)
+        };
+        assert!(
+            tip(0.7, 1.4).is_some_and(|end| (end - 0.7).abs() < 0.15),
+            "{:?}",
+            tip(0.7, 1.4)
+        );
+        assert_eq!(tip(1.4, 1.4), None);
+        // The rows of the line hide the end.
+        assert_eq!(tip(0.9, 1.05), None);
     }
 
     #[test]
