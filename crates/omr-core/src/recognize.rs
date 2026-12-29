@@ -25,9 +25,9 @@ use crate::fingerings::{Digit, Fingering, assign_digits, detect_digits};
 use crate::graces::{mark_graces, slashed_graces};
 use crate::hairpins::{Hairpin, assign_hairpins, detect_hairpins};
 use crate::heads::{
-    HeadKind, Known, NoteHead, StemDirection, add_written_signs, has_crosses, heads_on_staff, is_open, merge_heads,
-    move_to_heads, settle, wholes_in_empty_measures, without_chords, without_sign_stems, without_unread_keys,
-    without_written_heads, without_written_lyrics, without_written_meter, without_written_stems,
+    HeadKind, Known, NoteHead, StemDirection, add_written_signs, end_stems_at_letters, has_crosses, heads_on_staff,
+    is_open, merge_heads, move_to_heads, settle, wholes_in_empty_measures, without_chords, without_sign_stems,
+    without_unread_keys, without_written_heads, without_written_lyrics, without_written_meter, without_written_stems,
 };
 use crate::jumps::Jump;
 use crate::key_changes::{KeyChange, detect_key_changes, key_at, take_signs};
@@ -692,6 +692,7 @@ impl Recognizer {
             lengths,
         );
         join_beams(views, &known.barlines, old, &mut heads);
+        end_stems_at_letters(&mut heads, views);
         known.rests.retain(|r| !r.doubtful);
         known
             .rests

@@ -888,6 +888,76 @@ pub(crate) fn settle(heads: &mut [NoteHead], staves: &[CleanStaff]) {
     }
 }
 
+/// Letters right behind the end of a stem make it too long. Only for notes without flags and beams, whose stems end somewhere
+/// around the usual length.
+pub(crate) fn end_stems_at_letters(heads: &mut [NoteHead], staves: &[CleanStaff]) {
+    let end = |h: &NoteHead| {
+        let plain = matches!(h.value, 2 | 4) && !h.beam && !h.cross && !h.manual && h.grace.is_none();
+        let (x, tip) = h.tip.filter(|_| plain && h.voice_staff.is_none())?;
+        let up = h.stem? == StemDirection::Up;
+        let chord = heads
+            .iter()
+            .filter(|o| o.staff == h.staff && o.stem == h.stem && o.tip == h.tip);
+        let ys = chord.map(|o| o.view.1);
+        let last = if up {
+            ys.fold(f32::MAX, f32::min)
+        } else {
+            ys.fold(f32::MIN, f32::max)
+        };
+        let y = end_before_letters(&staves[h.staff], x, last, tip)?;
+        Some(((x, y), staves[h.staff].geometry.to_page(x, y)))
+    };
+    let ends: Vec<_> = heads.iter().map(end).collect();
+    for (h, end) in heads.iter_mut().zip(ends) {
+        if let Some((tip, on_page)) = end {
+            (h.tip, h.stem_end) = (Some(tip), Some(on_page));
+        }
+    }
+}
+
+/// Where the stem from `last` to `tip` meets something wider or stops for a moment, if it does not go on alone after that
+fn end_before_letters(staff: &CleanStaff, x: f32, last: f32, tip: f32) -> Option<f32> {
+    const USUAL: f32 = 3.5;
+    const MIN_BEYOND: f32 = 0.4;
+    const MIN_LENGTH: f32 = 2.4;
+    /// So many rows in staff spacings that are not a lonely line are the end.
+    const MIN_ROWS: f32 = 0.1;
+    const MAX_LONELY: f32 = 0.4;
+    const MAX_WIDTH: f32 = 0.4;
+    /// White on both sides of the stem
+    const ROOM: f32 = 0.45;
+    let (s, cover) = (staff.spacing, &staff.cover);
+    let sign = (tip - last).signum();
+    let usual = (sign * (staff.step_y(0) - last)).max(USUAL * s);
+    let outside = |y: f32| y < staff.step_y(4) - 0.2 * s || y > staff.step_y(-4) + 0.2 * s;
+    if (tip - last).abs() < usual + MIN_BEYOND * s || !outside(tip) {
+        return None;
+    }
+    let far = (0..=((tip - last).abs() - MIN_LENGTH * s) as i32).map(|d| last + sign * (MIN_LENGTH * s + d as f32));
+    let rows = far.filter(|&y| y >= 0.0 && (y as usize) < cover.height() && cover.known(y as usize) && outside(y));
+    let rows: Vec<usize> = rows.map(|y| y as usize).collect();
+    // Is there a single thin line in the row? Some lean a little.
+    let mut x = x as i32;
+    let mut lonely = |y: usize| {
+        let dark = |x: i32| x >= 0 && (x as usize) < cover.width() && cover.at(x as usize, y) >= 0.5;
+        let end = |from: i32, side: i32| (0..).map(|k| from + side * k).find(|&x| !dark(x + side));
+        let nearest = (0..=(0.15 * s) as i32).flat_map(|d| [x - d, x + d]).find(|&x| dark(x));
+        let Some((left, right)) = nearest.and_then(|x| end(x, -1).zip(end(x, 1))) else {
+            return false;
+        };
+        let free = (2..=(ROOM * s) as i32).all(|d| !dark(left - d) && !dark(right + d));
+        let thin = (right - left + 1) as f32 <= MAX_WIDTH * s;
+        x = if thin && free { (left + right) / 2 } else { x };
+        thin && free
+    };
+    let lonely: Vec<bool> = rows.iter().map(|&y| lonely(y)).collect();
+    let least = (MIN_ROWS * s).ceil() as usize;
+    let end = (0..rows.len().saturating_sub(least)).find(|&k| !lonely[k..k + least].contains(&true))?;
+    let alone = lonely[end..].iter().filter(|&&l| l).count();
+    let letters = (rows.len() - end) as f32 >= MIN_BEYOND * s && alone as f32 <= MAX_LONELY * (rows.len() - end) as f32;
+    letters.then_some(rows[end] as f32)
+}
+
 /// Distance from the center of a head to the ends of its ledger line on both sides, if it lies clearly beside it
 fn own_ledger_line(head: &NoteHead, staff: &CleanStaff) -> Option<f32> {
     const MIN_DARK: f32 = 0.4;
@@ -10226,5 +10296,34 @@ mod tests {
         (heads[own].y, heads[own].view.1) = (page.y(5), views[0].step_y(5));
         settle(&mut heads, &views);
         assert!((heads[own].y - page.y(6)).abs() < 0.1 * s);
+    }
+
+    #[test]
+    fn stem_ends_before_the_letters_above_it() {
+        // Length of a stem in staff spacings that goes on after 3.2, with a cross stroke there and maybe a letter beside it
+        let length = |letter: bool, value: u32| {
+            let mut page = Drawing::staff();
+            let (x, s) = (200.0, SPACING);
+            let y = page.y(-2);
+            page.stem(x, -2, 1.0, y - 4.7 * s);
+            page.blot(x, y);
+            let side = x + 0.55 * s;
+            page.line((side - 0.5 * s, y - 3.4 * s), (side + 0.5 * s, y - 3.4 * s), 3.0);
+            if letter {
+                page.line((side + 0.45 * s, y - 3.4 * s), (side + 0.45 * s, y - 4.7 * s), 3.0);
+            }
+            let views = page.views();
+            let mut heads = detect_heads(&views, &Known::default());
+            assert_eq!(heads.len(), 1);
+            heads[0].value = value;
+            end_stems_at_letters(&mut heads, &views);
+            let end = heads[0].stem_end.unwrap().1;
+            assert!((views[0].geometry.to_page(x, heads[0].tip.unwrap().1).1 - end).abs() < 1.0);
+            (heads[0].y - end) / s
+        };
+        assert!((length(true, 4) - 3.3).abs() < 0.2, "{}", length(true, 4));
+        assert!((length(false, 4) - 4.7).abs() < 0.2);
+        // Flags are at the end of the stem.
+        assert!((length(true, 8) - 4.7).abs() < 0.2);
     }
 }
