@@ -14,7 +14,8 @@
   staves of a choir also agree on hyphens after a misread word was corrected.
 - **Texts:** titles in capitals, lines on curved paper and names in less common fonts are read better, and colons, periods and brackets
   are kept more often.
-- **Fixed:** reading a page could stop with an error if a speck stood in front of the word "I".
+- **Fixed:** reading a page could stop with an error if a speck stood in front of the word "I". Lyrics that were removed by hand no longer
+  come back as a wrong line of text when the page is opened again.
 
 ## 0.8.13
 

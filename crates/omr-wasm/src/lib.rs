@@ -6,8 +6,8 @@ use image::GrayImage;
 use omr_core::{
     AccidentalKind, ArticulationKind, BarlineKind, Clef, ClefKind, Corrections, CurveKind, Cut, Fit, Grace,
     HairpinKind, HeadKind, MeterSymbol, Page, Recognizer, Sheets, Staff, StemDirection, TextLine, chord_places,
-    confidence, cut, document_to_musicxml, find_sheets, harmony, instruments, is_german, known_places, read_prose,
-    sounds, to_musicxml, turned, turns,
+    confidence, cut, document_to_musicxml, find_sheets, harmony, instruments, is_german, read_prose, sounds,
+    to_musicxml, turned, turns,
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -184,13 +184,14 @@ pub extern "C" fn prose_save() -> usize {
     let index = PAGE.with_borrow(|p| p.0);
     let saved = PAGE.with_borrow(|(_, open)| {
         PAGES.with_borrow(|pages| {
-            let (page, level) = (pages.get(index)?.as_ref()?, open.as_ref()?.level());
+            let (page, open) = (pages.get(index)?.as_ref()?, open.as_ref()?);
+            let level = open.level();
             let source = (
                 level.width(),
                 level.height(),
                 level.as_raw(),
                 &page.staves,
-                known_places(page),
+                open.known_places(page),
             );
             postcard::to_allocvec(&source).ok()
         })

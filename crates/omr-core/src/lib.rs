@@ -91,7 +91,7 @@ pub use lyrics::{Syllabic, Syllable};
 pub use musicxml::{ChordPlace, Sound, chord_places, sounds};
 pub use octaves::OctaveLine;
 pub use pedals::{PEDAL, PedalLine, RELEASE};
-pub use prose::{TextKind, TextLine, known as known_places, read_prose};
+pub use prose::{TextKind, TextLine, read_prose};
 pub use recognize::{Page, Recognizer, recognize};
 pub use rests::{Rest, detect_rests};
 pub use rhythm::{Fit, LocalLength, MeasureCheck, Printed, Rhythm, check_rhythm};

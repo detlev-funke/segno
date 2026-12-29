@@ -98,3 +98,27 @@ fn song_sheet() {
     assert_eq!(changed.staves.len(), page.staves.len() - 1);
     assert_eq!(changed.texts.len(), next.texts.len());
 }
+
+#[test]
+fn removed_lyrics_are_no_other_text() {
+    let none = Corrections::default();
+    let mut recognizer = Recognizer::new(&sheet());
+    let mut page = recognizer.run(&none);
+    recognizer.read_texts(&mut page, &none);
+    // As when a page is opened again whose lyrics and notes were removed
+    let mut by_hand = Corrections::default();
+    for (x, y) in page.lyrics.iter().map(|l| (l.x, l.y)) {
+        let at = Some((x, y));
+        by_hand.lyrics.push(Change { at, new: None });
+    }
+    for (x, y) in page.heads.iter().map(|h| (h.x, h.y)) {
+        let at = Some((x, y));
+        by_hand.notes.push(Change { at, new: None });
+    }
+    let mut recognizer = Recognizer::new(&sheet());
+    let mut again = recognizer.run(&by_hand);
+    recognizer.read_texts(&mut again, &by_hand);
+    assert!(again.lyrics.is_empty() && again.heads.is_empty() && !page.lyrics.is_empty());
+    let texts = |p: &Page| p.texts.iter().map(|l| l.text.clone()).collect::<Vec<_>>();
+    assert_eq!(texts(&again), texts(&page));
+}

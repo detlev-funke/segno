@@ -221,7 +221,7 @@ fn blobs(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]], s: f32) -> Vec
 }
 
 /// Boxes of the symbols that were recognized
-pub fn known(page: &Page) -> Vec<[f32; 4]> {
+pub(crate) fn places(page: &Page) -> Vec<[f32; 4]> {
     let around = |x: f32, y: f32, w: f32, h: f32| [x - w, y - h, x + w, y + h];
     let s = |i: usize, x: f32| page.staves[i].spacing_at(x);
     let mut out: Vec<[f32; 4]> = Vec::new();

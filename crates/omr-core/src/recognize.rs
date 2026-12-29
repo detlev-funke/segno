@@ -37,7 +37,7 @@ use crate::musicxml::{sounds, usual_meter};
 use crate::octaves::{OctaveLine, detect_octaves};
 use crate::ornaments::{detect_tremolos, detect_trills};
 use crate::pedals::{PedalLine, is_pedal, pedals_in_words};
-use crate::prose::{TextLine, known, read_prose};
+use crate::prose::{TextLine, places, read_prose};
 use crate::repeats::Repeats;
 use crate::rests::{
     Rest, confirm_above_small_notes, confirm_together, detect_rests, free_doubtful, rests_in_empty_measures,
@@ -216,6 +216,8 @@ struct Cache {
     digits: Option<Vec<Digit>>,
     /// See [`Recognizer::read_texts`]
     texts: Option<Vec<TextLine>>,
+    /// See [`Recognizer::known_places`]
+    known: Option<Vec<[f32; 4]>>,
 }
 
 type ClefInput = (Vec<System>, Vec<Barline>, Vec<Clef>);
@@ -334,9 +336,15 @@ impl Recognizer {
     /// one adds it as well. It takes about half as long as the notes, and they do not depend on it.
     pub fn read_texts(&mut self, page: &mut Page, by_hand: &Corrections) {
         if self.cache.texts.is_none() {
-            self.cache.texts = Some(read_prose(&self.level, &page.staves, &known(page)));
+            self.cache.texts = Some(read_prose(&self.level, &page.staves, &self.known_places(page)));
         }
         self.add_texts(page, by_hand);
+    }
+
+    /// Boxes of the symbols of the page, around which the other text is read. They are those that were recognized, so that
+    /// the text does not depend on the corrections: a syllable that was removed is still no title.
+    pub fn known_places(&self, page: &Page) -> Vec<[f32; 4]> {
+        self.cache.known.clone().unwrap_or_else(|| places(page))
     }
 
     /// Takes over the text if it was read elsewhere, with [`read_prose`].
@@ -846,6 +854,9 @@ impl Recognizer {
             c.kind = CurveKind::Slur;
         }
         add_written_meters(&mut page, views, &key_signs, by_hand.meter.is_none());
+        if *by_hand == untouched {
+            self.cache.known = Some(places(&page));
+        }
         self.add_texts(&mut page, by_hand);
         page
     }
