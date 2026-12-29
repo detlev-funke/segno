@@ -281,15 +281,15 @@ pub(crate) fn fit_letters(strip: &Strip, baseline: f32, c: &mut Chunk, typeset: 
         let mark = mark_behind(&c.line, &font, word, hits.get(word.len())).flatten();
         c.set(gain, hits, &font);
         c.set_measured(mark);
-        c.text = with_bowls(&c.line, &font, &c.hits, &c.text);
+        c.text = by_shape(&c.line, &font, &c.hits, &c.text);
     } else {
-        c.text = with_bowls(&c.line, &typeset.font, &c.hits, &c.text);
+        c.text = by_shape(&c.line, &typeset.font, &c.hits, &c.text);
     }
 }
 
-/// The text with a "B" for each capital that looks like one, but has no two bowls in contrast to the ink. In fonts that are
-/// less common, they have other proportions.
-fn with_bowls(line: &Line, font: &Font, hits: &[Hit], text: &str) -> String {
+/// The text with a "B" for each capital that looks like one, but has no two bowls in contrast to the ink, and with a "j" for
+/// each "i" whose stem goes on below the line. In fonts that are less common, they have other proportions.
+fn by_shape(line: &Line, font: &Font, hits: &[Hit], text: &str) -> String {
     const LIKE: &str = "SFRPKß";
     /// White that is closed even by dark ink only
     const DARK: f32 = 0.2;
@@ -300,12 +300,39 @@ fn with_bowls(line: &Line, font: &Font, hits: &[Hit], text: &str) -> String {
         (LIKE.contains(c) || c == '8' && digits == 1 && letters) && found().len() == 2
     };
     let mut hits = hits.iter();
-    text.chars()
-        .map(|c| match hits.next().is_some_and(|h| is_b(c, h)) {
-            true => 'B',
-            false => c,
-        })
-        .collect()
+    let one = |c: char| match hits.next() {
+        Some(h) if is_b(c, h) => 'B',
+        Some(h) if c == 'i' && stem_goes_below(line, &font.letters[h.letter], h.x) => 'j',
+        _ => c,
+    };
+    text.chars().map(one).collect()
+}
+
+/// Does the stem of a letter go on below the line?
+fn stem_goes_below(line: &Line, letter: &Letter, x: usize) -> bool {
+    /// Rows of the stem above the line and of the tail below it, in x-heights
+    const STEM: Range<f32> = 0.3..0.7;
+    const TAIL: Range<f32> = -0.35..-0.1;
+    /// Least ink of the tail, compared with that of the stem
+    const FILLED: f32 = 0.6;
+    let columns = x + HALO..(x + letter.width).saturating_sub(HALO).min(line.width);
+    let (stem, tail) = (darkest(line, &columns, &STEM), darkest(line, &columns, &TAIL));
+    let least = tail.iter().copied().fold(f32::MAX, f32::min);
+    !tail.is_empty() && least * stem.len() as f32 > FILLED * stem.iter().sum::<f32>()
+}
+
+/// The darkest pixel of these columns in each row. `part`: heights above the line in x-heights
+fn darkest(line: &Line, columns: &Range<usize>, part: &Range<f32>) -> Vec<f32> {
+    let base = (line.baseline + line.dy) as f32;
+    let (from, to) = (base - part.end * X_HEIGHT, base - part.start * X_HEIGHT);
+    let rows = from.max(0.0) as usize..(to.max(0.0) as usize).min(line.height);
+    let row = |y: usize| {
+        columns
+            .clone()
+            .map(|x| line.ink[y * line.width + x])
+            .fold(0.0, f32::max)
+    };
+    rows.map(row).collect()
 }
 
 /// The lines most of whose words are explained much worse than those of the others
@@ -2098,20 +2125,7 @@ fn without_dot(line: &Line, font: &Font, known: &Known, results: &[(f32, f32, &s
     let letter = |h: &Hit| &font.letters[h.letter];
     let filled = |h: &Hit| {
         let columns = h.x + HALO..(h.x + letter(h).width - HALO).min(line.width);
-        let base = (line.baseline + line.dy) as f32;
-        // The darkest pixel of each row
-        let rows = |part: &Range<f32>| -> Vec<f32> {
-            let (from, to) = (base - part.end * X_HEIGHT, base - part.start * X_HEIGHT);
-            let rows = from.max(0.0) as usize..(to.max(0.0) as usize).min(line.height);
-            let dark = |y: usize| {
-                columns
-                    .clone()
-                    .map(|x| line.ink[y * line.width + x])
-                    .fold(0.0, f32::max)
-            };
-            rows.map(dark).collect()
-        };
-        let (stem, gap) = (rows(&STEM), rows(&GAP));
+        let (stem, gap) = (darkest(line, &columns, &STEM), darkest(line, &columns, &GAP));
         let least = gap.iter().copied().fold(f32::MAX, f32::min);
         !gap.is_empty() && least * stem.len() as f32 > FILLED * stem.iter().sum::<f32>()
     };
@@ -2599,11 +2613,26 @@ mod tests {
             let (mut line, hits) = drawn(&font, print, read);
             // Dark print
             line.ink.iter_mut().for_each(|v| *v *= 3.0);
-            with_bowls(&line, &font, &hits, read)
+            by_shape(&line, &font, &hits, read)
         };
         assert_eq!((read("BIN", "SIN"), read("SIN", "SIN")), ("BIN".into(), "SIN".into()));
         assert_eq!((read("BIN", "8IN"), read("RIN", "RIN")), ("BIN".into(), "RIN".into()));
         assert_eq!(read("B8", "88"), "88");
+    }
+
+    #[test]
+    fn a_j_goes_below_the_line() {
+        let font = Font::without_prices(printed(&prose_fonts()[0], 0.35, 1.0));
+        let read = |print: &str, read: &str| {
+            let (line, hits) = drawn(&font, print, read);
+            by_shape(&line, &font, &hits, read)
+        };
+        assert_eq!(
+            (read("naja", "naia"), read("naia", "naia")),
+            ("naja".into(), "naia".into())
+        );
+        // The tails of others reach to the left only.
+        assert_eq!((read("iyi", "iyi"), read("igi", "igi")), ("iyi".into(), "igi".into()));
     }
 
     #[test]
