@@ -1468,6 +1468,7 @@ impl<'a> StaffFinder<'a> {
         let small: Vec<(f32, f32)> = found.iter().filter(|h| h.size < 1.0).filter_map(|h| h.tip).collect();
         found.retain(|h| !hollow(h) || !self.inside_sign(h.x, h.y, &small));
         if !known.old {
+            self.join_parts_of_stems(&mut found);
             self.divide_mixed_chords(&mut found);
             // Only now: the dot shows that the chord is hollow.
             found.retain(|h| !self.is_dot_of_half(h));
@@ -2426,6 +2427,38 @@ impl<'a> StaffFinder<'a> {
                 let ends = chord.iter().filter_map(|&i| found[i].tip);
                 let end = ends.min_by(|a, b| (sign * a.1).total_cmp(&(sign * b.1)));
                 chord.iter().for_each(|&i| found[i].tip = end);
+            }
+        }
+    }
+
+    /// The heads of a chord whose stem is broken at each of them: every part reaches the next head on the way to the end.
+    fn join_parts_of_stems(&self, found: &mut [NoteHead]) {
+        const REACH: f32 = 0.8;
+        let s = self.s;
+        for direction in [StemDirection::Up, StemDirection::Down] {
+            let sign = if direction == StemDirection::Up { 1.0 } else { -1.0 };
+            let mut own: Vec<usize> = (0..found.len())
+                .filter(|&i| found[i].stem == Some(direction) && found[i].size == 1.0)
+                .collect();
+            // From the free end on
+            own.sort_by(|&a, &b| (sign * found[a].y).total_cmp(&(sign * found[b].y)));
+            for k in 1..own.len() {
+                let head = &found[own[k]];
+                let next = |&&i: &&usize| {
+                    let other = &found[i];
+                    let (Some(end), Some(tip)) = (other.tip, head.tip) else {
+                        return false;
+                    };
+                    let same = other.kind[0].value == head.kind[0].value && (end.0 - tip.0).abs() < 0.2 * s;
+                    let beyond = (0.8 * s..5.0 * s).contains(&(sign * (head.y - other.y)));
+                    let reaches = sign * (tip.1 - other.y) <= REACH * s && sign * (tip.1 - end.1) > 0.1 * s;
+                    // The stem may be pale between the two if it goes on beside the other head.
+                    let passes = sign * (tip.1 - other.y) <= 0.0;
+                    same && beyond && reaches && (passes || self.is_joined(head, other))
+                };
+                if let Some(&i) = own[..k].iter().rev().find(next) {
+                    found[own[k]].tip = found[i].tip;
+                }
             }
         }
     }
@@ -10000,5 +10033,49 @@ mod tests {
         assert_eq!(read(false, 0.7), (1.0, -4));
         assert_eq!(read(true, 0.7), (0.75, -4));
         assert_eq!(read(false, 0.99), (0.75, -4));
+    }
+
+    #[test]
+    fn stem_broken_at_each_head_of_a_chord() {
+        // Rows where the stems of the heads end, from the lowest head on
+        let ends = |second: f32| {
+            let mut page = Drawing::staff();
+            let (s, x) = (SPACING, 400.0 + 0.55 * SPACING);
+            for step in [-6, -1, 4] {
+                page.head(400.0, step, 1.0);
+            }
+            page.line((x, page.y(-6)), (x, page.y(8)), 3.0);
+            let (views, known) = (page.views(), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let place = |x: f32, y: f32| finder.staff.geometry.from_page(x, y);
+            let head = |step: i32, end: f32| {
+                let (u, y) = place(400.0, page.y(step));
+                let hit = Hit {
+                    step,
+                    x: u,
+                    y,
+                    score: 0.95,
+                };
+                let tip = Some(place(x, end));
+                NoteHead {
+                    tip,
+                    ..finder.note(&hit, &finder.normal, Some(StemDirection::Up))
+                }
+            };
+            let mut found = vec![
+                head(-6, page.y(-1) + second * s),
+                head(-1, page.y(4) - 1.3 * s),
+                head(4, page.y(8)),
+            ];
+            finder.join_parts_of_stems(&mut found);
+            let end = place(x, page.y(8)).1;
+            found
+                .iter()
+                .map(|h| h.tip.is_some_and(|t| (t.1 - end).abs() < 1.0))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ends(0.6), [true, true, true]);
+        // The stem of another voice ends before the head.
+        assert_eq!(ends(1.2), [false, true, true]);
     }
 }
