@@ -2421,7 +2421,22 @@ pub fn detect_curves(
     hairpins: &[Hairpin],
     rhythm: &Rhythm,
 ) -> (Vec<Curve>, Vec<OpenCurve>) {
-    let (mut curves, open) = curves_in(views, systems, heads, known, hairpins, rhythm);
+    let (mut curves, mut open) = curves_in(views, systems, heads, known, hairpins, rhythm);
+    let drawn = |views: &[CleanStaff], c: &Curve| -> Vec<Vec<(f32, f32)>> {
+        let staves = [c.staff, heads[c.to].staff];
+        let one_line = systems.iter().any(|y| staves.iter().all(|i| y.staves.contains(i)));
+        let part = |part: &Vec<(f32, f32)>| {
+            // Of a curve over a line break, each part belongs to its own line.
+            let (x, y) = part[part.len() / 2];
+            let far = |i: usize| (views[i].staff.center_y(x) - y).abs();
+            let there = !one_line && far(staves[1]) < far(staves[0]);
+            redrawn(&views[staves[there as usize]], part)
+        };
+        c.parts.iter().map(part).collect()
+    };
+    curves.iter_mut().for_each(|c| c.parts = drawn(views, c));
+    open.iter_mut()
+        .for_each(|c| c.points = redrawn(&views[c.staff], &c.points));
     if views.iter().any(|v| v.written) {
         return (curves, open);
     }
@@ -2436,7 +2451,8 @@ pub fn detect_curves(
         for curve in curves_in(&clear, systems, heads, known, hairpins, rhythm).0 {
             let s = views[curve.staff].staff.spacing_at(curve.middle().0);
             let ends = [curve.from, curve.to].map(|h| (heads[h].x, heads[h].y));
-            add_or_complete(&mut curves, curve, ends, s);
+            let parts = drawn(&clear, &curve);
+            add_or_complete(&mut curves, curve, parts, ends, s);
         }
         curves.sort_by_key(|c| (c.from, c.to));
     }
@@ -2444,14 +2460,24 @@ pub fn detect_curves(
 }
 
 /// Adds a curve that was found on the edges of the staff lines if it is a clear bow and nothing else is there, or takes its place
-/// for a shorter part of it. `ends`: places of its notes
-fn add_or_complete(curves: &mut Vec<Curve>, new: Curve, ends: [(f32, f32); 2], s: f32) {
+/// for a shorter part of it. Its points are those that were found, while `drawn` can already have moved to other ink nearby.
+/// `ends`: places of its notes
+fn add_or_complete(curves: &mut Vec<Curve>, found: Curve, drawn: Vec<Vec<(f32, f32)>>, ends: [(f32, f32); 2], s: f32) {
     const MIN_ARCH: f32 = 0.35;
     const ROUGH: f32 = 0.1;
     /// So much longer it has to be to belong to other notes than the known part.
     const LONGER: f32 = 0.5;
     const PLAY: f32 = 0.3;
     const SAME: f32 = 0.7;
+    let smooth = |part: &Vec<(f32, f32)>| part.len() < 3 || parabola(part, part[0].0).1 <= ROUGH * s;
+    let (smooth, arch) = (
+        found.parts.iter().all(smooth),
+        Stroke {
+            points: found.parts[0].clone(),
+        }
+        .arch(),
+    );
+    let new = Curve { parts: drawn, ..found };
     let sides = |c: &Curve| c.parts.iter().map(|p| (p[0].0, p[p.len() - 1].0)).collect::<Vec<_>>();
     let width = |c: &Curve| sides(c).iter().map(|e| e.1 - e.0).sum::<f32>();
     let same = |c: &&mut Curve| (c.from, c.to, c.kind, c.above) == (new.from, new.to, new.kind, new.above);
@@ -2465,11 +2491,10 @@ fn add_or_complete(curves: &mut Vec<Curve>, new: Curve, ends: [(f32, f32); 2], s
         let beyond = [first - ends[0].1, last - ends[1].1]
             .iter()
             .any(|&d| if new.above { d > 0.0 } else { d < 0.0 });
-        let smooth = |part: &Vec<(f32, f32)>| part.len() < 3 || parabola(part, part[0].0).1 <= ROUGH * s;
         for c in known {
             let along = c.parts.len() == new.parts.len()
                 && c.parts.iter().zip(&new.parts).all(|(old, new)| goes_along(new, old, s));
-            if along && !beyond && width(&new) >= width(c) && new.parts.iter().all(smooth) {
+            if along && !beyond && width(&new) >= width(c) && smooth {
                 c.parts = new.parts;
                 break;
             }
@@ -2502,7 +2527,7 @@ fn add_or_complete(curves: &mut Vec<Curve>, new: Curve, ends: [(f32, f32); 2], s
         c.kind == CurveKind::Tie && c.staff == new.staff && sides(c).iter().any(along)
     };
     let confirmed = new.kind == CurveKind::Tie && curves.iter().any(beside);
-    if arc.arch().abs() < MIN_ARCH * s && !confirmed || parabola(&arc.points, a).1 > ROUGH * s {
+    if arch.abs() < MIN_ARCH * s && !confirmed || !smooth {
         return;
     }
     match others[..] {
@@ -2686,11 +2711,12 @@ fn curves_in(
         if !view.written && !known.old && !view.is_coarse() {
             own.retain(|f| !within_beam(&f.arc, view, &beams));
         }
-        if view.is_coarse() {
-            own.retain(|f| {
-                !on_bracket(f, &all[staff], heads, view.spacing) && !among_stems(f, &all[staff], view.spacing)
-            });
-        }
+        // Brackets and stems are thin enough in a small picture.
+        let is_other = |f: &Found| {
+            let s = view.spacing;
+            view.is_coarse() && (on_bracket(f, &all[staff], heads, s) || among_stems(f, &all[staff], s))
+        };
+        own.retain(|f| !is_other(f));
         if !view.written && !known.old {
             own.retain(|f| {
                 // Hardly anything is left of some ties that lead into the next line, but there are no words between the lines.
@@ -2711,7 +2737,7 @@ fn curves_in(
             let s = view.spacing;
             let tie = |f: &Found| lined.iter().any(|t| t.staff == staff && overlap(&t.arc, &f.arc, s));
             let lying = slurs_on_line(view, &taken, staff, &all[staff]);
-            for (f, round) in lying.into_iter().filter(|l| !tie(&l.0)) {
+            for (f, round) in lying.into_iter().filter(|l| !tie(&l.0) && !is_other(&l.0)) {
                 // Its own ends are certain if both of them are visible, while the other way of following a curve can lose
                 // its way along the line.
                 let (a, b) = (f.arc.first().0, f.arc.last().0);
@@ -3981,9 +4007,16 @@ fn trimmed(view: &CleanStaff, points: &mut Vec<(f32, f32)>) {
     }
 }
 
-/// Some points of an arc on the page.
+/// The points of an arc on the page.
 fn on_page(view: &CleanStaff, arc: &Stroke) -> Vec<(f32, f32)> {
-    let mut points = filled(view, arc);
+    let to_page = |p: (f32, f32)| view.geometry.to_page(p.0, p.1);
+    filled(view, arc).into_iter().map(to_page).collect()
+}
+
+/// Some points of a curve, all of them on the page, moved to the middle of its ink and without the ends on paper.
+fn redrawn(view: &CleanStaff, points: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    let from_page = |p: &(f32, f32)| view.geometry.from_page(p.0, p.1);
+    let mut points: Vec<(f32, f32)> = points.iter().map(from_page).collect();
     if !view.written && points.len() > 3 {
         centered(view, &mut points);
         trimmed(view, &mut points);
@@ -6580,7 +6613,8 @@ mod tests {
         };
         let read_at = |new: Curve, notes: [(f32, f32); 2]| {
             let mut all = vec![curve((1, 2), (100.0, 160.0), 12.0)];
-            add_or_complete(&mut all, new, notes, 20.0);
+            let drawn = new.parts.clone();
+            add_or_complete(&mut all, new, drawn, notes, 20.0);
             let ends = |c: &Curve| {
                 (
                     c.from,
@@ -6620,6 +6654,14 @@ mod tests {
         // Where nothing was: a bow or a line
         assert_eq!(read(curve((5, 6), (300.0, 350.0), 10.0)), [old, (5, 6, 300.0, 350.0)]);
         assert_eq!(read(curve((5, 6), (300.0, 350.0), 4.0)), [old]);
+        // Whatever its points move to later, those that were found decide.
+        let moved = |found: f32, drawn: f32| {
+            let [found, drawn] = [found, drawn].map(|high| curve((5, 6), (300.0, 350.0), high));
+            let mut all = Vec::new();
+            add_or_complete(&mut all, found, drawn.parts, [(80.0, 120.0), (360.0, 120.0)], 20.0);
+            all.len()
+        };
+        assert_eq!([moved(4.0, 10.0), moved(10.0, 4.0)], [0, 1]);
         // A flat tie needs another one beside it.
         let flat = |tied: bool| {
             let tie = |ends, y: f32| {
@@ -6632,7 +6674,9 @@ mod tests {
             };
             let mut all: Vec<Curve> = tied.then(|| tie((5, 7), 40.0)).into_iter().collect();
             let known = all.len();
-            add_or_complete(&mut all, tie((6, 8), 0.0), [(290.0, 120.0), (340.0, 120.0)], 20.0);
+            let tie = tie((6, 8), 0.0);
+            let drawn = tie.parts.clone();
+            add_or_complete(&mut all, tie, drawn, [(290.0, 120.0), (340.0, 120.0)], 20.0);
             all.len() > known
         };
         assert!(flat(true) && !flat(false));
@@ -6737,6 +6781,49 @@ mod tests {
             slurs_on_line(&views[0], &taken, 0, &chords).len()
         };
         assert_eq!([read(true, true), read(true, false), read(false, true)], [0, 1, 1]);
+    }
+
+    #[test]
+    fn bracket_above_the_staff_in_a_small_picture_is_no_slur() {
+        let mut page = Drawing::staff();
+        let top = page.y(4);
+        for x in [300.0, 380.0] {
+            page.head(x, -4, 1.0);
+            page.stem(x, -4, 1.0, page.y(0));
+        }
+        page.line((305.0, top - 8.0), (375.0, top - 8.0), 3.0);
+        page.line((375.0, top - 8.0), (375.0, top + 9.0), 3.0);
+        let views = page.small_views();
+        let system = System {
+            staves: 0..1,
+            parts: vec![0..1],
+        };
+        let clef = Clef {
+            staff: 0,
+            kind: ClefKind::G,
+            step: -2,
+            x: 0.0,
+            y: 0.0,
+            half_width: 1.0,
+            score: 1.0,
+            old: false,
+            end: 0.0,
+            rows: [0.0; 2],
+        };
+        let known = Known {
+            clefs: vec![clef],
+            ..Known::default()
+        };
+        let mut heads = detect_heads(&views, &known);
+        assert_eq!(heads.len(), 2);
+        let mut read = |bracket: u32| {
+            heads.iter_mut().for_each(|h| h.bracket = bracket);
+            let (systems, known) = (std::slice::from_ref(&system), &known);
+            detect_curves(&views, systems, &heads, known, &[], &Rhythm::default())
+                .0
+                .len()
+        };
+        assert_eq!([read(0), read(1)], [1, 0]);
     }
 
     #[test]
