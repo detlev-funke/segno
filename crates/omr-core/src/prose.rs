@@ -526,23 +526,24 @@ pub fn read_prose(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]]) -> Ve
             _ => groups.push(vec![i]),
         }
     }
-    let mut reader = Reader {
+    let reader = || Reader {
         best: found.iter().map(|_| None).collect(),
         others: vec![Vec::new(); found.len()],
         found: &found,
         strips: &strips,
     };
+    let (mut reader, mut blurred) = (reader(), reader());
     let mut prints = Vec::new();
     for g in &groups {
         let mut print = None;
-        reader.read(g, SIZES[0], &mut print);
+        reader.read(g, SIZES[0], None, &mut print);
         for k in &SIZES[1..] {
-            reader.read(&reader.poor(g), *k, &mut print);
+            reader.read(&reader.poor(g), *k, None, &mut print);
         }
         // Some of them can be printed in another type.
         let rest = reader.hard(g);
         if !rest.is_empty() && rest.len() < g.len() {
-            reader.read(&rest, 1.0, &mut None);
+            reader.read(&rest, 1.0, None, &mut None);
         }
         prints.push(print);
     }
@@ -560,7 +561,7 @@ pub fn read_prose(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]]) -> Ve
                     .filter(|&i| reader.is_good(i))
                     .take(TEACHERS),
             );
-            reader.read(&which, 1.0, &mut prints[most]);
+            reader.read(&which, 1.0, None, &mut prints[most]);
         }
     }
     let first = staves.iter().map(|s| s.y_at(-2.0, (s.x0 + s.x1) / 2.0));
@@ -569,8 +570,25 @@ pub fn read_prose(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]]) -> Ve
         let head = g.iter().copied().filter(|&i| found[i].line[0] < first);
         reader.read_smaller(&head.collect::<Vec<usize>>(), print);
     }
-    let lines = reader.with_better_words().into_iter().map(|b| b.line);
-    let mut out: Vec<TextLine> = lines.filter(TextLine::is_text).collect();
+    // Small letters can be blurred.
+    for (g, sharp) in groups.iter().zip(&prints) {
+        let poor = reader.poor(g);
+        if sharp.is_none() || !are_small(poor.iter().map(|&i| found[i].x)) {
+            continue;
+        }
+        let mut print = None;
+        blurred.read(&poor, SIZES[0], *sharp, &mut print);
+        if print.is_some() {
+            for k in &SIZES[1..] {
+                blurred.read(&blurred.poor(&poor), *k, *sharp, &mut print);
+            }
+        }
+    }
+    let mut out: Vec<TextLine> = reader
+        .with_blurred(blurred)
+        .into_iter()
+        .filter(TextLine::is_text)
+        .collect();
     out.iter_mut().for_each(|l| l.score = l.worth().min(1.0));
     out.sort_by(|a, b| a.y.total_cmp(&b.y));
     classify(&mut out, staves);
@@ -1009,6 +1027,60 @@ fn are_small(heights: impl Iterator<Item = f32>) -> bool {
     small.len() > others.len()
 }
 
+/// The words of a line that was read with sharp letters and with blurred ones, `shown` as in [`better_words`]. How much ink they
+/// explain says nothing, because more of it fits blurred letters, also wrong ones.
+fn sharp_or_blurred(sharp: &[Chunk], blurred: &[Chunk], shown: [&[Chunk]; 2], x: f32) -> Vec<Chunk> {
+    /// How well a blurred word that is better known, or one that is not, has to fit compared with the sharp one
+    const KNOWN: f32 = 0.92;
+    const UNKNOWN: f32 = 0.97;
+    let (sharp, blurred) = (Words::groups(sharp, shown[0]), Words::groups(blurred, shown[1]));
+    // Signs within a word show that some of its letters were misread, however well its parts are known. So does a single bracket.
+    let is_torn = |w: &Words| {
+        let core = w.text.trim_matches(|c: char| !c.is_alphanumeric());
+        core.contains(|c: char| !c.is_alphanumeric() && !"’-.".contains(c)) || core.contains("..")
+    };
+    let known = |w: &Words| if is_torn(w) { 0.0 } else { w.known };
+    let brackets = |b: char| sharp.iter().map(|w| w.count(|c| c == b)).sum::<usize>();
+    let has_brackets = brackets('(') == brackets(')');
+    let share = |all: &[Words]| {
+        let letters = |w: &Words| w.count(char::is_alphanumeric) as f32;
+        all.iter().map(|w| known(w) * letters(w)).sum::<f32>() / all.iter().map(letters).sum::<f32>().max(1.0)
+    };
+    // How well a word fits compared with the whole line that was read with the same letters
+    let line = |all: &[Words]| {
+        let sum = |of: fn(&Chunk) -> f32| all.iter().flat_map(|w| w.chunks).map(of).sum::<f32>();
+        sum(|c| c.gain) / sum(|c| c.line.energy()).max(1.0)
+    };
+    let usual = [line(&sharp), line(&blurred)];
+    let capitals = consists_of_capitals(&sharp);
+    let begins_large = |w: &Words| w.text.starts_with(char::is_uppercase);
+    let is_better = |blurred: &Words, sharp: &Words| {
+        let lost = is_torn(sharp) || !has_brackets && sharp.count(|c| "()".contains(c)) > 0;
+        let fit = blurred.worth(false) * usual[0] / (sharp.worth(false) * usual[1]).max(0.01);
+        let same = lost || known(blurred) == known(sharp) && known(sharp) < 0.99;
+        let is_name = begins_large(blurred) || !begins_large(sharp);
+        !is_torn(blurred)
+            && (lost || blurred.is_plausible_for(sharp, capitals))
+            && (known(blurred) > known(sharp) && fit > KNOWN || same && is_name && fit > UNKNOWN)
+    };
+    // Other words have no counterpart, because they were divided in another way.
+    let (own, others, is_blurred) = match share(&blurred) >= share(&sharp) {
+        true => (&blurred, &sharp, true),
+        false => (&sharp, &blurred, false),
+    };
+    let word = |own: &Words| {
+        let same = others.iter().find(|o| is_same_place(own.chunks, o.chunks, x));
+        let (first, second) = (own, same.unwrap_or(own));
+        let better = if is_blurred {
+            !is_better(first, second)
+        } else {
+            is_better(second, first)
+        };
+        (if same.is_some() && better { second } else { first }).chunks.to_vec()
+    };
+    own.iter().flat_map(word).collect()
+}
+
 /// Reads the lines several times and keeps the best text of each.
 struct Reader<'a> {
     found: &'a [Found],
@@ -1038,15 +1110,10 @@ impl Reader<'_> {
         line(&self.found[i], &row, &bullets(&self.strips[i], &row, x), x)
     }
 
-    /// `k`: height of the small letters compared with the measured one
-    fn read(&mut self, which: &[usize], k: f32, print: &mut Option<Print>) {
+    /// `k`: height of the small letters compared with the measured one; `sharp`, `print`: see [`read_lines`]
+    fn read(&mut self, which: &[usize], k: f32, sharp: Option<Print>, print: &mut Option<Print>) {
         let x = k * X;
-        let Some((rows, typeset)) = read_lines(
-            self.strips,
-            which,
-            (ABOVE * X, x, are_small(which.iter().map(|&i| self.found[i].x))),
-            print,
-        ) else {
+        let Some((rows, typeset)) = read_lines(self.strips, which, (ABOVE * X, x, sharp), print) else {
             return;
         };
         for other in &typeset.others {
@@ -1087,6 +1154,33 @@ impl Reader<'_> {
         out
     }
 
+    /// The best lines with those of the same reader for blurred letters
+    fn with_blurred(self, blurred: Reader) -> Vec<TextLine> {
+        /// Specks that are taken for blurred letters are seldom so many.
+        const MIN_LETTERS: usize = 6;
+        let again = Reader {
+            best: Vec::new(),
+            others: Vec::new(),
+            ..self
+        };
+        let mut blurred: Vec<Reading> = blurred.with_better_words();
+        let mut out = Vec::new();
+        for sharp in self.with_better_words() {
+            let same = blurred.iter().position(|b| b.row.strip == sharp.row.strip);
+            let Some(mut other) = same.map(|i| blurred.swap_remove(i)) else {
+                out.push(sharp.line);
+                continue;
+            };
+            let shown = |r: &Reading| with_signs(&again.strips[r.row.strip], &r.row, r.x).chunks;
+            let shown = [shown(&sharp), shown(&other)];
+            other.row.chunks = sharp_or_blurred(&sharp.row.chunks, &other.row.chunks, [&shown[0], &shown[1]], sharp.x);
+            let line = again.line(&other.row, sharp.x);
+            let is_text = line.is_text() && (sharp.line.is_text() || line.letters() >= MIN_LETTERS);
+            out.push(if is_text { line } else { sharp.line });
+        }
+        out
+    }
+
     /// Part of a title can be printed in smaller letters. Words that are hardly explained are read again as such.
     fn read_smaller(&mut self, which: &[usize], print: &mut Option<Print>) {
         const SMALLER: f32 = 0.78;
@@ -1100,12 +1194,7 @@ impl Reader<'_> {
         };
         let which: Vec<usize> = which.iter().copied().filter(mixed).collect();
         let x = SMALLER * X;
-        let Some((rows, typeset)) = read_lines(
-            self.strips,
-            &which,
-            (ABOVE * X, x, are_small(which.iter().map(|&i| self.found[i].x))),
-            print,
-        ) else {
+        let Some((rows, typeset)) = read_lines(self.strips, &which, (ABOVE * X, x, None), print) else {
             return;
         };
         for mut small in rows {
@@ -1667,6 +1756,33 @@ mod tests {
         assert_eq!(text([59, 43, 67, 51], true), "Haus-Garten");
         // Not in front of the first word
         assert_eq!(text([4, 43, 12, 51], false), "Haus Garten");
+    }
+
+    #[test]
+    fn blurred_words_have_to_fit_as_well_as_the_line() {
+        // All blurred ones explain more ink.
+        let read = |sharp: &str, blurred: &str, score: f32| {
+            let line = |word: &str, share: f32, usual: f32| -> Vec<Chunk> {
+                let all = [(word, share), ("garden", usual), ("garden", usual), ("garden", usual)];
+                let chunk = |(k, &(text, share)): (usize, &(&str, f32))| Chunk {
+                    gain: 100.0 * share,
+                    ..chunk(text, 100.0 * k as f32, 100.0 * k as f32 + 90.0)
+                };
+                all.iter().enumerate().map(chunk).collect()
+            };
+            let (a, b) = (line(sharp, 0.5, 0.5), line(blurred, score, 0.7));
+            sharp_or_blurred(&a, &b, [&a, &b], 20.0)[0].text.clone()
+        };
+        // A known word, and names that nobody knows
+        assert_eq!(read("Gardon", "Garden", 0.69), "Garden");
+        assert_eq!(read("Garden", "Gardon", 0.75), "Garden");
+        assert_eq!(read("Gardon", "Garden", 0.6), "Gardon");
+        assert_eq!(read("Haozel", "Haczel", 0.7), "Haczel");
+        assert_eq!(read("Haozel", "Haczel", 0.65), "Haozel");
+        assert_eq!(read("Haozel", "haczel", 0.7), "Haozel");
+        // A torn one, though its parts are known
+        assert_eq!(read("HE/SUN", "HOLBUN", 0.7), "HOLBUN");
+        assert_eq!(read("Haczel", "HE/SUN", 0.8), "Haczel");
     }
 
     #[test]

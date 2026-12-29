@@ -2049,11 +2049,11 @@ fn follows_notes(words: &[Chunk], events: &[Sung], s: f32) -> bool {
 }
 
 /// Reads lines of text that is not sung, one in each strip in `which`, where the small letters are up to `x` high above the
-/// `baseline`. The result has one row for each strip with text. `print`: see [`read_prose_rows`]
+/// `baseline`. The result has one row for each strip with text. `sharp`, `print`: see [`read_prose_rows`]
 pub(crate) fn read_lines(
     strips: &[Strip],
     which: &[usize],
-    (baseline, x, soft): (f32, f32, bool),
+    (baseline, x, sharp): (f32, f32, Option<Print>),
     print: &mut Option<Print>,
 ) -> Option<(Vec<Row>, Typeset)> {
     let row = |&strip: &usize| {
@@ -2068,7 +2068,7 @@ pub(crate) fn read_lines(
     };
     let mut rows: Vec<Row> = which.iter().map(row).collect();
     rows.retain(|r| !r.chunks.is_empty());
-    let typeset = read_prose_rows(strips, &mut rows, (x, soft), print)?;
+    let typeset = read_prose_rows(strips, &mut rows, (x, sharp), print)?;
     Some((rows, typeset))
 }
 
@@ -5223,7 +5223,7 @@ mod tests {
         let bold = |font: usize| {
             let page = typeset(&[("WINTER HILL", 20, 60, font)]);
             let mut print = None;
-            super::read_lines(&[page], &[0], (60.0, 18.0, true), &mut print).unwrap();
+            super::read_lines(&[page], &[0], (60.0, 18.0, None), &mut print).unwrap();
             print.unwrap().0 >= crate::letters::BOOK_FONTS
         };
         assert!(bold(crate::letters::BOOK_FONTS) && !bold(0) && !bold(4));
@@ -5256,20 +5256,32 @@ mod tests {
             "Eslingen",
             "Berndorf",
         ];
-        // How many words are read right, and is the print blurred?
-        let read = |page: Strip, soft: bool| {
-            let mut print = None;
-            let (rows, _) = super::read_lines(&[page], &[0], (57.0, 18.0, soft), &mut print).unwrap();
-            let words = rows[0].chunks.iter().filter(|c| text.contains(&c.text.as_str()));
-            (words.count(), print.unwrap().2 >= crate::letters::BLURRED)
+        // How many words are read right, and those that are read as blurred ones if they can be
+        let read = |page: Strip| {
+            let words = |rows: &[Row]| {
+                let words = rows[0].chunks.iter().filter(|c| text.contains(&c.text.as_str()));
+                words.count()
+            };
+            let mut sharp = None;
+            let page = [page];
+            let (rows, _) = super::read_lines(&page, &[0], (57.0, 18.0, None), &mut sharp).unwrap();
+            let blurred = super::read_lines(&page, &[0], (57.0, 18.0, sharp), &mut None);
+            (words(&rows), blurred.map(|b| words(&b.0)))
         };
-        let page = || typeset(&[(&text.join(" "), 20, 60, 4)]);
-        let (sharp, soft) = (read(coarse(page()), false), read(coarse(page()), true));
-        assert!(soft.1 && !sharp.1 && soft.0 >= 5 && sharp.0 <= 2, "{sharp:?} {soft:?}");
+        let page = |text: &str| typeset(&[(text, 20, 60, 4)]);
+        let all = text.join(" ");
+        let (sharp, blurred) = read(coarse(page(&all)));
+        assert!(sharp <= 2 && blurred.is_some_and(|b| b >= 5), "{sharp} {blurred:?}");
         // A single word fits by chance.
-        assert!(!read(coarse(typeset(&[(text[0], 20, 60, 4)])), true).1);
+        assert!(read(coarse(page(text[0]))).1.is_none());
         // Clear print is not blurred.
-        assert!(!read(page(), true).1);
+        assert!(read(page(&all)).1.is_none());
+        // Mirrored ones are not read either, although blurred letters explain more of them than sharp ones.
+        let mut mirrored = coarse(page(&all));
+        let width = mirrored.width;
+        mirrored.ink.chunks_mut(width).for_each(<[f32]>::reverse);
+        let sharp = Some((4, 0.9, 0.7, 1.3, 18.0));
+        assert!(super::read_lines(&[mirrored], &[0], (57.0, 18.0, sharp), &mut None).is_none());
     }
 
     #[test]
