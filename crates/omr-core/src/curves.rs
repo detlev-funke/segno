@@ -2706,7 +2706,8 @@ fn curves_in(
                 dashed.extend(found.map(|f| (Found { dashed: true, ..f }, needed)));
             }
         }
-        if known.old {
+        // In a small picture, a line hides as much as one of an old print does.
+        if known.old || view.is_coarse() {
             let s = view.spacing;
             let tie = |f: &Found| lined.iter().any(|t| t.staff == staff && overlap(&t.arc, &f.arc, s));
             let lying = slurs_on_line(view, &taken, staff, &all[staff]);
@@ -2718,7 +2719,7 @@ fn curves_in(
                     let common = b.min(o.arc.last().0) - a.max(o.arc.first().0);
                     o.above == f.above && common > 0.5 * (b - a) && overlap(&o.arc, &f.arc, s)
                 };
-                if round {
+                if round && known.old {
                     own.retain(|o| !same(o));
                 }
                 if !own.iter().any(same) {
@@ -4044,6 +4045,10 @@ fn slurs_on_line(view: &CleanStaff, taken: &Taken, staff: usize, chords: &[Chord
     const MIN_OUTSIDE: f32 = 1.7;
     /// Longest end inside of the staff
     const MAX_END: f32 = 1.6;
+    /// So far does an end go into the staff at least.
+    const MIN_DEPTH: f32 = 0.27;
+    /// Largest part of the distance of two notes before and behind it
+    const MAX_ROOM: f32 = 0.33;
     let s = view.spacing;
     let cover = &view.cover;
     let ink = |x: usize, y: f32| y >= 0.0 && cover.known(y as usize) && cover.at(x, y as usize) >= 0.5;
@@ -4112,6 +4117,10 @@ fn slurs_on_line(view: &CleanStaff, taken: &Taken, staff: usize, chords: &[Chord
                 {
                     points.truncate(gap + 1);
                 }
+                // The edge of an uneven line stays close to it.
+                if points.iter().all(|p| side * (y0 - p.1) < MIN_DEPTH * s) {
+                    points.clear();
+                }
                 points
             };
             let (left, right) = (follow(start, -1), follow(end, 1));
@@ -4138,7 +4147,15 @@ fn slurs_on_line(view: &CleanStaff, taken: &Taken, staff: usize, chords: &[Chord
             let mut consider = |i: usize, j: usize, p: f32, q: f32| {
                 let (before, after) = ((a - p) / s, (q - b) / s);
                 let cost = before.abs() + after.abs();
-                if before > -0.5 && before < 1.6 && after > -0.5 && after < 1.2 && best.is_none_or(|b| cost < b.0) {
+                // In a small picture, this can be the beam itself, with the stems as ends.
+                let beamed = chords[i].beam && above == (chords[i].stem == Some(StemDirection::Up));
+                if view.is_coarse() && beamed {
+                    return;
+                }
+                // In the middle between distant notes, there can be more room.
+                let between = (before - after).abs() < 0.6 && before.max(after) < MAX_ROOM * (q - p) / s;
+                let near = before < 1.6 && after < 1.2 || between;
+                if before.min(after) > -0.5 && near && best.is_none_or(|b| cost < b.0) {
                     best = Some((cost, i, j));
                 }
             };
@@ -6388,6 +6405,26 @@ mod tests {
     }
 
     #[test]
+    fn beam_on_the_line_in_a_small_picture_is_no_slur() {
+        // Number of slurs on the line between two notes whose stems point up there
+        let read = |small: bool, beam: bool| {
+            let mut page = Drawing::staff();
+            let top = page.y(4);
+            for x in [300.0, 380.0] {
+                page.head(x, 0, 1.0);
+                page.stem(x, 0, 1.0, page.y(-7));
+            }
+            page.line((310.0, top - 8.0), (360.0, top - 9.0), 3.0);
+            page.line((360.0, top - 9.0), (375.0, top + 9.0), 3.0);
+            let (views, mut chords, taken) = chords_of(&page);
+            (chords[0].beam, chords[0].stem) = (beam, Some(StemDirection::Up));
+            let views = if small { page.small_views() } else { views };
+            slurs_on_line(&views[0], &taken, 0, &chords).len()
+        };
+        assert_eq!([read(true, true), read(true, false), read(false, true)], [0, 1, 1]);
+    }
+
+    #[test]
     fn slur_in_the_views_of_two_staves() {
         let arc = |low: f32| bow_between((100.0, 80.0 + low), (240.0, 80.0 + low), -12.0).points;
         let wide = crossing_slur(0, 0, 4, vec![arc(0.0)]);
@@ -6398,6 +6435,36 @@ mod tests {
         assert!(!is_same_print(&wide, &same, SPACING));
         // Another one below it, and one of the same staff
         assert!(!is_same_print(&wide, &other(1, 10.0), SPACING) && !is_same_print(&wide, &other(0, 1.0), SPACING));
+    }
+
+    #[test]
+    fn short_slur_on_the_line_between_distant_notes() {
+        // Where the slur between two notes begins, if it is moved, and whether an edge of the line is thicker before it
+        let read = |x: f32, thicker: bool| {
+            let mut page = Drawing::staff();
+            let top = page.y(4);
+            for (x, step) in [(300.0, 2), (450.0, 0)] {
+                page.head(x, step, 1.0);
+                page.stem(x, step, 1.0, page.y(step - 7));
+            }
+            page.line((x, top - 8.0), (x + 55.0, top - 9.0), 3.0);
+            page.line((x + 55.0, top - 9.0), (x + 70.0, top + 9.0), 3.0);
+            if thicker {
+                page.line((x - 25.0, top + 2.0), (x, top + 2.0), 4.0);
+            }
+            let (views, chords, taken) = chords_of(&page);
+            let found = slurs_on_line(&views[0], &taken, 0, &chords);
+            found.first().map(|f| {
+                assert!(f.0.from == End::Chord(0) && f.0.to == End::Chord(1));
+                views[0].geometry.to_page(f.0.arc.first().0, top).0 - x
+            })
+        };
+        assert!(read(338.0, false).is_some_and(|d| d.abs() < 3.0));
+        assert!(read(338.0, true).is_some_and(|d| d.abs() < 3.0));
+        // Close to one of them
+        assert!(read(365.0, false).is_none());
+        // Not in the middle
+        assert!(read(348.0, false).is_none());
     }
 
     #[test]
