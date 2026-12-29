@@ -3178,6 +3178,7 @@ fn connect(view: &CleanStaff, staff: usize, chords: &[Chord], arc: Stroke, old: 
 /// voice on its side if its other end has the same pitch.
 fn from_note_beside(mut f: Found, chords: &[Chord], heads: &[NoteHead], s: f32) -> Found {
     const BESIDE: f32 = 1.4;
+    const SHARED: f32 = 0.3;
     let (End::Chord(i), End::Chord(j)) = (f.from, f.to) else {
         return f;
     };
@@ -3195,6 +3196,22 @@ fn from_note_beside(mut f: Found, chords: &[Chord], heads: &[NoteHead], s: f32) 
         let free = chords[k].stem == opposite && chords[other].stem == own && !chords[k].grace && !same(i, j);
         (0..chords.len()).filter(near).find(fits).filter(|_| free)
     };
+    // Two voices that share a note: it is that of the voice on the side of the curve, if the other end belongs to this too.
+    let shared = |k: usize| {
+        let same = |&o: &usize| {
+            let c = &chords[o];
+            c.stem == own && !c.grace && (c.x - chords[k].x).abs() < SHARED * s && same(o, k)
+        };
+        if chords[k].stem == own {
+            Some(k)
+        } else {
+            (0..chords.len()).find(same)
+        }
+    };
+    if let (Some(a), Some(b)) = (shared(i), shared(j)) {
+        (f.from, f.to) = (End::Chord(a), End::Chord(b));
+        return f;
+    }
     let (from, to) = (beside(i, j), beside(j, i));
     f.from = End::Chord(from.unwrap_or(i));
     f.to = End::Chord(to.unwrap_or(j));
@@ -5947,6 +5964,48 @@ mod tests {
         assert!(united(&left, &part(40, 100, 0..0, 30.0), 20.0).is_none());
         // One within the other
         assert!(united(&left, &part(10, 40, 0..0, 0.0), 20.0).is_none());
+    }
+
+    #[test]
+    fn slur_of_a_shared_note_belongs_to_the_voice_on_its_side() {
+        let mut page = Drawing::staff();
+        for x in [400.0, 500.0] {
+            page.head(x, 0, 1.0);
+            page.stem(x, 0, 1.0, page.y(7));
+        }
+        let (views, mut known) = (page.views(), Known::default());
+        let mut heads = detect_heads(&views, &known);
+        detect_durations(&views, &mut known, &mut heads);
+        let (chords, s) = (chords(&views[0], 0, &heads, &[], WHOLE), views[0].spacing);
+        heads[1].step = -2;
+        let stem = |c: &Chord, up: bool| Chord {
+            stem: Some(if up { StemDirection::Up } else { StemDirection::Down }),
+            grace: false,
+            heads: c.heads.clone(),
+            ..*c
+        };
+        let read = |above: bool, last: bool| {
+            let mut all: Vec<Chord> = chords.iter().flat_map(|c| [stem(c, true), stem(c, false)]).collect();
+            if !last {
+                all.truncate(3);
+            }
+            let y = views[0].step_y(-6);
+            let found = Found {
+                staff: 0,
+                arc: bow_between((all[0].x, y), (all[2].x, y), 0.5 * s),
+                from: End::Chord(if above { 1 } else { 0 }),
+                to: End::Chord(if above { 3 } else { 2 }),
+                cost: 0.1,
+                above,
+                dashed: false,
+            };
+            let f = from_note_beside(found, &all, &heads, s);
+            (f.from, f.to)
+        };
+        assert_eq!(read(false, true), (End::Chord(1), End::Chord(3)));
+        assert_eq!(read(true, true), (End::Chord(0), End::Chord(2)));
+        // The other end is only in the upper voice.
+        assert_eq!(read(false, false), (End::Chord(0), End::Chord(2)));
     }
 
     #[test]
