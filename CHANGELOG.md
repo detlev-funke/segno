@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.18
+
+- **Clapping:** staves of a single line are read, with crossed notes, rests and barlines, also in systems of two measures. They are written
+  to MusicXML with a percussion clef. The panel of a staff has a switch for five lines or one.
+- **Notes:** in blurred scans and photos, sixteenths with two flags or a short steep beam are read more often. Blurred staff lines are no
+  longer taken for a second beam, and flags no longer for small heads.
+- **Signs:** naturals with a short right stroke are no longer missed.
+- **Slurs and ties:** they are drawn to their ends, also where a staff line, a barline or a bend hides them, and no longer run into note
+  heads or along lines.
+- **Lyrics:** small, pale and thick hyphens are found, and in photos with bent lines they lie on the print.
+- **Texts:** "j" and "i" are told apart, as in "Alleluja", and "ei" at the end of a syllable is no longer read as "e:". The coda sign is
+  no longer read as letters. Titles and footers whose text was corrected keep the places of their words.
+
 ## 0.8.17
 
 - **Notes:** in blurred scans, black heads that touch a line are no longer put one step too low, and merged flags are no second head.
