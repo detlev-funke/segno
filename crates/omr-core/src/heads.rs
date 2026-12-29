@@ -1529,7 +1529,8 @@ impl<'a> StaffFinder<'a> {
                 other && a.tip.zip(b.tip).is_some_and(|(a, b)| within(b.0, b.1, a))
             };
             for head in self.with_broken_stem() {
-                if !found.iter().any(|h| near(h, &head) || shares_stem(&head, h)) {
+                let other = |h: &NoteHead| near(h, &head) || shares_stem(&head, h) || is_in_flag(&head, h, self.s);
+                if !found.iter().any(other) {
                     self.merge(&mut found, head);
                 }
             }
@@ -6616,6 +6617,9 @@ impl<'a> StaffFinder<'a> {
         if self.coarse && filled && main.iter().filter(|h| !short(h)).filter(beyond_doubt).count() >= 2 {
             main.retain(|h| !short(h) || clear(h));
         }
+        if !self.known.old && filled && t.size == 1.0 {
+            main = without_flag(main, free, s);
+        }
         if t.size == 1.0 && main.iter().any(|h| short(h) && !clear(h)) {
             return Vec::new();
         }
@@ -7764,6 +7768,34 @@ fn are_twins(a: &Stem, b: &Stem, s: f32, old: bool) -> bool {
     let longest = if shift < 0.35 * s && !old { 3.6 } else { 3.2 };
     let short = |m: &Stem| m.bottom - m.top < longest * s;
     (0.3 * s..0.8 * s).contains(&(a.x - b.x).abs()) && overlap > 1.2 * s && shift < 0.8 * s && short(a) && short(b)
+}
+
+/// Is this head with a stem up the black place where the flags of the other note begin? Their outer side does not go on
+/// beyond that note.
+fn is_in_flag(head: &NoteHead, note: &NoteHead, s: f32) -> bool {
+    let ways = (head.stem, note.stem) == (Some(StemDirection::Up), Some(StemDirection::Down));
+    let sure = note.size == 1.0 && note.kind[0].value == HeadKind::Filled && note.score >= 0.95;
+    let (Some(own), Some(other), true) = (head.tip, note.tip, ways && sure) else {
+        return false;
+    };
+    let below = note.view.1 + 0.8 * s..other.1 + 0.3 * s;
+    let beside = (0.5 * s..1.4 * s).contains(&(own.0 - other.0));
+    beside && own.1 > note.view.1 - 0.6 * s && below.contains(&head.view.1)
+}
+
+/// The black place where two flags begin looks like another head of a single note, but a less perfect one near the free end
+/// of the stem.
+fn without_flag(heads: Vec<Hit>, free: f32, s: f32) -> Vec<Hit> {
+    const PERFECT: f32 = 0.95;
+    const MIN_STEPS: i32 = 3;
+    const MIN_LENGTH: f32 = 2.8;
+    let rest = |h: &Hit| (h.y - free).abs() / s;
+    let [a, b] = heads.as_slice() else { return heads };
+    let (first, last) = if rest(a) > rest(b) { (a, b) } else { (b, a) };
+    let single = first.score >= PERFECT && rest(first) >= MIN_LENGTH && (first.step - last.step).abs() >= MIN_STEPS;
+    // Stems of chords are hardly ever so short.
+    let flag = rest(last) < 1.6 && last.score <= first.score - 0.06 || rest(last) < 2.2 && last.score < 0.88;
+    if single && flag { vec![*first] } else { heads }
 }
 
 /// Drops the strokes of sharps and naturals.
@@ -10610,6 +10642,52 @@ mod tests {
         assert!(stays(up, 0.8, (-1, Down, [0.5, -8.0]), Hollow, 0.95));
         assert!(stays(up, 0.8, (-1, Down, [0.5, -4.0]), Filled, 0.95));
         assert!(stays(up, 1.8, (-1, Down, [0.5, -4.0]), Hollow, 0.95));
+    }
+
+    #[test]
+    fn flag_at_the_stem_of_a_single_note_is_no_head() {
+        // Steps that are left of a perfect head at the beginning of a stem and another one, whose rest of the stem is so long
+        let steps = |first: f32, step: i32, score: f32, rest: f32| {
+            let hit = |step: i32, y: f32, score: f32| Hit {
+                step,
+                x: 300.0,
+                y,
+                score,
+            };
+            let y = 100.0 + (5 - step) as f32 * 10.0;
+            let heads = vec![hit(5, 100.0, first), hit(step, y, score)];
+            let left = without_flag(heads, y + rest * 20.0, 20.0);
+            left.iter().map(|h| h.step).collect::<Vec<_>>()
+        };
+        assert_eq!(steps(0.99, 1, 0.85, 1.9), [5]);
+        assert_eq!(steps(0.99, 1, 0.9, 1.4), [5]);
+        // Chords
+        assert_eq!(steps(0.99, 1, 0.85, 2.5), [5, 1]);
+        assert_eq!(steps(0.99, 1, 0.9, 1.9), [5, 1]);
+        assert_eq!(steps(0.99, 3, 0.85, 1.9), [5, 3]);
+        assert_eq!(steps(0.9, 1, 0.85, 1.9), [5, 1]);
+    }
+
+    #[test]
+    fn head_whose_stem_is_the_side_of_a_flag() {
+        use HeadKind::Filled;
+        use StemDirection::{Down, Up};
+        let views = Drawing::staff().views();
+        let known = Known::default();
+        let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+        // The stem of the second head stands so far beside the other one and ends at this step.
+        let in_flag = |away: f32, end: f32, step: i32| {
+            let all = [
+                (0.0, 1, Down, [1.0, -6.6], Filled, 0.99),
+                (away, step, Up, [end, step as f32], Filled, 0.94),
+            ];
+            let chords = chords_of(&finder, &all);
+            is_in_flag(&chords[1].1[0], &chords[0].1[0], finder.s)
+        };
+        assert!(in_flag(0.95, -0.5, -4));
+        assert!(!in_flag(0.95, 3.0, -4));
+        assert!(!in_flag(1.6, -0.5, -4));
+        assert!(!in_flag(0.95, -0.5, -9));
     }
 
     #[test]
