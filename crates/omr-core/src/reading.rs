@@ -687,7 +687,12 @@ pub(crate) fn confirm(line: &mut Row, others: &[Vec<String>]) {
     // If the whole line is repeated, a word that lost some of its letters is the same one, too.
     let bare = |t: &String| t.trim_matches(|c: char| !c.is_alphabetic()).to_string();
     let own: Vec<String> = texts.iter().map(bare).collect();
-    let torn = |i: usize, word: &str| own[i] != word && !own[i].is_empty() && word.contains(&own[i]);
+    // Two verses can differ in "my" and "myth".
+    let clear = |i: usize| {
+        let (c, text) = (&line.chunks[i], own[i].to_lowercase());
+        c.sure >= SURE && (is_word(&text) || c.part && is_known(&text))
+    };
+    let torn = |i: usize, word: &str| !clear(i) && !own[i].is_empty() && word.contains(&own[i]);
     let same = others.iter().flat_map(|o| o.windows(own.len().max(1))).find_map(|w| {
         let words: Vec<String> = w.iter().map(bare).collect();
         let mut other = (0..own.len()).filter(|&i| own[i] != words[i]);

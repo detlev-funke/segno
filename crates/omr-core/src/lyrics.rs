@@ -5469,18 +5469,24 @@ mod tests {
         assert_eq!(sure("sing and dance we"), [false; 4]);
         assert_eq!(sure("and dance"), [false; 2]);
         // Of the same words, one can be read wrongly.
-        let read = |text: &str| -> String {
+        let read_with = |text: &str, sure: f32, other: &str| -> String {
             let mut row = Row {
                 strip: 0,
                 baseline: 0.0,
                 own: None,
                 chunks: line(text).iter().map(|t| chunk(t, 0.0, 1.0)).collect(),
             };
-            confirm(&mut row, &[line("we sing and dance all day!")]);
+            row.chunks.iter_mut().for_each(|c| c.sure = sure);
+            confirm(&mut row, &[line(other)]);
             row.chunks.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join(" ")
         };
+        let read = |text: &str| read_with(text, 0.9, "we sing and dance all day!");
         assert_eq!(read("sing and ance all day"), "sing and dance all day");
         assert_eq!(read("sing and run all day"), "sing and run all day");
         assert_eq!(read("sing and ance ll day"), "sing and ance ll day");
+        // Another verse can have a shorter word, unless it is hardly readable.
+        let other = "we sing and then all day";
+        assert_eq!(read_with("sing and the all day", 0.9, other), "sing and the all day");
+        assert_eq!(read_with("sing and the all day", 0.3, other), "sing and then all day");
     }
 }
