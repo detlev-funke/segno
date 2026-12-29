@@ -4,12 +4,13 @@
 use crate::dewarp::sample;
 use crate::letters::is_prose_word;
 use crate::lyrics::{Chunk, Piece, Row, Strip, darken, read_lines, with_signs};
-use crate::reading::{Print, Typeset, fit_letters};
+use crate::reading::{Print, Typeset, difference, fit_letters};
 use crate::recognize::Page;
 use crate::staff::Staff;
 use image::{GrayImage, Luma};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
+use std::rc::Rc;
 
 /// What a line of text is about
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -537,6 +538,7 @@ pub fn read_prose(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]]) -> Ve
     let reader = || Reader {
         best: found.iter().map(|_| None).collect(),
         others: vec![Vec::new(); found.len()],
+        typesets: vec![None; found.len()],
         found: &found,
         strips: &strips,
     };
@@ -977,6 +979,11 @@ impl<'a> Words<'a> {
     /// Can it stand for the other one? That is less certain than any difference in the ink. `capitals`: does the line consist
     /// of them?
     fn is_plausible_for(&self, own: &Words, capitals: bool) -> bool {
+        self.has_signs_of(own, capitals) && self.known >= own.known.min(0.99)
+    }
+
+    /// See [`Words::is_plausible_for`]. Those that the other one lacks or has in addition say more than its letters.
+    fn has_signs_of(&self, own: &Words, capitals: bool) -> bool {
         // Without the signs that were seen, there is less to explain, but they are hardly there by chance. Periods are.
         let signs = |w: &Words| w.text.chars().filter(|c| "():".contains(*c)).collect::<String>();
         let period = |c: char| c == '.';
@@ -987,7 +994,6 @@ impl<'a> Words<'a> {
         let small = |c: char| c.is_lowercase() && !"cosvwxzl".contains(c);
         signs(self) == signs(own)
             && self.count(period) <= own.count(period)
-            && self.known >= own.known.min(0.99)
             && (own.count(digit) > 0 || self.count(digit) == 0 || is_single(self) && is_single(own))
             && !(capitals && self.count(small) > own.count(small))
     }
@@ -1036,9 +1042,18 @@ fn are_small(heights: impl Iterator<Item = f32>) -> bool {
 }
 
 /// The words of a line that was read with sharp letters and with blurred ones, `shown` as in [`better_words`]. How much ink they
-/// explain says nothing, because more of it fits blurred letters, also wrong ones.
-fn sharp_or_blurred(sharp: &[Chunk], blurred: &[Chunk], shown: [&[Chunk]; 2], x: f32) -> Vec<Chunk> {
-    /// How well a blurred word that is better known, or one that is not, has to fit compared with the sharp one
+/// explain says nothing, because more of it fits blurred letters, also wrong ones. `differ`: how much more ink the blurred word
+/// explains than the sharp one if both are printed the same way, first with sharp and then with blurred letters
+fn sharp_or_blurred(
+    [sharp, blurred]: [&[Chunk]; 2],
+    shown: [&[Chunk]; 2],
+    x: f32,
+    differ: impl Fn(&Words, &Words) -> Option<f32>,
+) -> Vec<Chunk> {
+    /// Smaller differences are by chance. That a word is known says less than the ink, because many wrong ones are as well.
+    const CLEAR: f32 = 0.5;
+    /// How well a blurred word that is better known, or one that is not, has to fit compared with the sharp one if they cannot be
+    /// printed the same way
     const KNOWN: f32 = 0.92;
     const UNKNOWN: f32 = 0.97;
     let (sharp, blurred) = (Words::groups(sharp, shown[0]), Words::groups(blurred, shown[1]));
@@ -1067,8 +1082,17 @@ fn sharp_or_blurred(sharp: &[Chunk], blurred: &[Chunk], shown: [&[Chunk]; 2], x:
         let fit = blurred.worth(false) * usual[0] / (sharp.worth(false) * usual[1]).max(0.01);
         let same = lost || known(blurred) == known(sharp) && known(sharp) < 0.99;
         let is_name = begins_large(blurred) || !begins_large(sharp);
-        !is_torn(blurred)
-            && (lost || blurred.is_plausible_for(sharp, capitals))
+        if blurred.text == sharp.text || is_torn(blurred) || !lost && !blurred.has_signs_of(sharp, capitals) {
+            return false;
+        }
+        // An m looks almost like that, so that the ink does not decide.
+        if known(blurred) > known(sharp) && sharp.text.replace("rn", "m") == blurred.text {
+            return true;
+        }
+        if let Some(ink) = differ(sharp, blurred) {
+            return ink > CLEAR;
+        }
+        (lost || known(blurred) >= known(sharp).min(0.99))
             && (known(blurred) > known(sharp) && fit > KNOWN || same && is_name && fit > UNKNOWN)
     };
     // Other words have no counterpart, because they were divided in another way.
@@ -1096,6 +1120,8 @@ struct Reader<'a> {
     best: Vec<Option<Reading>>,
     /// The other readings of each line. Are they printed with the same font?
     others: Vec<Vec<(Row, bool)>>,
+    /// How the best reading of each line is printed
+    typesets: Vec<Option<Rc<Typeset>>>,
 }
 
 struct Reading {
@@ -1127,6 +1153,7 @@ impl Reader<'_> {
         for other in &typeset.others {
             self.others[other.strip].push((other.clone(), false));
         }
+        let typeset = Rc::new(typeset);
         for mut row in rows {
             let strip = row.strip;
             if !self.is_good(row.strip) {
@@ -1138,6 +1165,7 @@ impl Reader<'_> {
             let worth = |r: &Option<Reading>| r.as_ref().map(|r| r.line.worth());
             if worth(&other) > worth(best) {
                 std::mem::swap(best, &mut other);
+                self.typesets[strip] = Some(typeset.clone());
             }
             self.others[strip].extend(other.map(|o| (o.row, true)));
         }
@@ -1169,8 +1197,10 @@ impl Reader<'_> {
         let again = Reader {
             best: Vec::new(),
             others: Vec::new(),
+            typesets: Vec::new(),
             ..self
         };
+        let typesets = [self.typesets.clone(), blurred.typesets.clone()];
         let mut blurred: Vec<Reading> = blurred.with_better_words();
         let mut out = Vec::new();
         for sharp in self.with_better_words() {
@@ -1181,10 +1211,31 @@ impl Reader<'_> {
             };
             let shown = |r: &Reading| with_signs(&again.strips[r.row.strip], &r.row, r.x).chunks;
             let shown = [shown(&sharp), shown(&other)];
-            other.row.chunks = sharp_or_blurred(&sharp.row.chunks, &other.row.chunks, [&shown[0], &shown[1]], sharp.x);
+            // A line that could not be read at all with sharp letters has nothing to keep.
+            if !sharp.line.is_text() {
+                let is_text = other.line.is_text() && other.line.letters() >= MIN_LETTERS;
+                out.push(if is_text { other.line } else { sharp.line });
+                continue;
+            }
+            let i = sharp.row.strip;
+            // Compares both words at the places of `row`.
+            let print = |row: &Row, own: &Words, texts: [&Words; 2], typeset: &Option<Rc<Typeset>>| -> Option<f32> {
+                let pairs = texts[0].chunks.iter().zip(texts[1].chunks);
+                let one = |(c, (a, b)): (&Chunk, (&Chunk, &Chunk))| {
+                    difference(&again.strips[i], row, c, typeset.as_deref()?, [&a.text, &b.text])
+                };
+                own.chunks.iter().zip(pairs).map(one).sum()
+            };
+            let differ = |a: &Words, b: &Words| {
+                let same = a.chunks.len() == b.chunks.len();
+                let sharp = print(&sharp.row, a, [a, b], &typesets[0][i]).filter(|_| same);
+                let blurred = print(&other.row, b, [a, b], &typesets[1][i]).filter(|_| same);
+                (sharp.is_some() || blurred.is_some()).then(|| sharp.unwrap_or(0.0) + blurred.unwrap_or(0.0))
+            };
+            let chunks = [&sharp.row.chunks[..], &other.row.chunks];
+            other.row.chunks = sharp_or_blurred(chunks, [&shown[0], &shown[1]], sharp.x, differ);
             let line = again.line(&other.row, sharp.x);
-            let is_text = line.is_text() && (sharp.line.is_text() || line.letters() >= MIN_LETTERS);
-            out.push(if is_text { line } else { sharp.line });
+            out.push(if line.is_text() { line } else { sharp.line });
         }
         out
     }
@@ -1793,7 +1844,7 @@ mod tests {
                 all.iter().enumerate().map(chunk).collect()
             };
             let (a, b) = (line(sharp, 0.5, 0.5), line(blurred, score, 0.7));
-            sharp_or_blurred(&a, &b, [&a, &b], 20.0)[0].text.clone()
+            sharp_or_blurred([&a, &b], [&a, &b], 20.0, |_, _| None)[0].text.clone()
         };
         // A known word, and names that nobody knows
         assert_eq!(read("Gardon", "Garden", 0.69), "Garden");
@@ -1805,6 +1856,25 @@ mod tests {
         // A torn one, though its parts are known
         assert_eq!(read("HE/SUN", "HOLBUN", 0.7), "HOLBUN");
         assert_eq!(read("Haczel", "HE/SUN", 0.8), "Haczel");
+    }
+
+    #[test]
+    fn blurred_words_have_to_explain_more_with_the_same_letters() {
+        let read = |sharp: &str, blurred: &str, ink: f32| {
+            let words = |word: &str| vec![chunk(word, 0.0, 90.0), chunk("garden", 100.0, 190.0)];
+            let (a, b) = (words(sharp), words(blurred));
+            sharp_or_blurred([&a, &b], [&a, &b], 20.0, |_, _| Some(ink))[0]
+                .text
+                .clone()
+        };
+        assert_eq!(read("Haozel", "Haczel", 1.0), "Haczel");
+        assert_eq!(read("Haozel", "Haczel", 0.1), "Haozel");
+        // However well the words are known
+        assert_eq!(read("Gardon", "Garden", 0.1), "Gardon");
+        assert_eq!(read("Garden", "Gardon", 1.0), "Gardon");
+        // An m looks like r and n.
+        assert_eq!(read("warrn", "warm", -1.0), "warm");
+        assert_eq!(read("worn", "wom", -1.0), "worn");
     }
 
     #[test]

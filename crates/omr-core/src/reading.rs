@@ -208,6 +208,32 @@ pub(crate) struct Typeset {
     printer: Printer,
 }
 
+/// How much more ink of the word the second text explains than the first one, if both are printed with the same letters. Then
+/// all letters that they share are equally right or wrong, and only the others count.
+pub(crate) fn difference(strip: &Strip, r: &Row, c: &Chunk, typeset: &Typeset, texts: [&str; 2]) -> Option<f32> {
+    let mut line = cut(strip, r, c, typeset.print.4);
+    line.dy = c.line.dy;
+    likelier(&line, &typeset.font, texts)
+}
+
+/// See [`difference`]
+fn likelier(line: &Line, font: &Font, texts: [&str; 2]) -> Option<f32> {
+    let index: HashMap<char, usize> = font
+        .letters
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(i, l)| (l.char, i))
+        .collect();
+    let texts = [spelled(texts[0], &index)?, spelled(texts[1], &index)?];
+    let fits = Fits::new(line, font, line.dy);
+    let [first, second] = texts.map(|t| {
+        let (_, hits) = read_as(line, font, &fits, &Texts::one(t), None, 1, 0.0).pop()?;
+        Some(explained(line, font, &hits))
+    });
+    Some(second? - first?)
+}
+
 /// Reads a word again with letters whose size is independent of the others, see [`crate::fitted`].
 pub(crate) fn fit_letters(strip: &Strip, baseline: f32, c: &mut Chunk, typeset: &Typeset) {
     /// Price of each letter, because each one has its own size
@@ -2533,6 +2559,20 @@ mod tests {
             ink,
         };
         (line, hits)
+    }
+
+    #[test]
+    fn two_words_are_compared_with_the_same_letters() {
+        let font = Font::without_prices(printed(&prose_fonts()[0], 1.4, 1.2));
+        let differ = |shown: &str, texts: [&str; 2]| likelier(&drawn(&font, shown, shown).0, &font, texts).unwrap();
+        assert!(differ("Budde", ["Rudde", "Budde"]) > 1.0);
+        assert!(differ("Rudde", ["Rudde", "Budde"]) < -1.0);
+        assert_eq!(differ("Rudde", ["Budde", "Budde"]), 0.0);
+        // Words that are too wide cannot stand there.
+        let (mut line, _) = drawn(&font, "Budde", "Budde");
+        line.ink = line.ink.chunks(line.width).flat_map(|r| r[..40].to_vec()).collect();
+        line.width = 40;
+        assert_eq!(likelier(&line, &font, ["Rudde", "Budde"]), None);
     }
 
     #[test]
