@@ -862,7 +862,7 @@ pub(crate) struct Template {
 }
 
 /// Heads are printed a little above or below their step, for example those that sit on a ledger line. Moves the ones without
-/// neighbors in a chord on the page to the middle of their ink.
+/// neighbors in a chord on the page to the middle of their ink, and the ones on a ledger line to its row.
 pub(crate) fn settle(heads: &mut [NoteHead], staves: &[CleanStaff]) {
     const MIN_MOVE: f32 = 0.2;
     let alone = |h: &NoteHead| {
@@ -874,14 +874,45 @@ pub(crate) fn settle(heads: &mut [NoteHead], staves: &[CleanStaff]) {
     };
     let moved = |h: &NoteHead| {
         let staff = &staves[h.staff];
-        let fixed = h.cross || h.manual || staff.written || !alone(h);
-        let dy = (!fixed).then(|| middle_of_ink(h, staff)).flatten()?;
+        if h.cross || h.manual || staff.written {
+            return None;
+        }
+        let ink = alone(h).then(|| middle_of_ink(h, staff)).flatten();
+        let ink = ink.filter(|dy| dy.abs() >= MIN_MOVE * staff.spacing);
+        let dy = ink.or_else(|| own_ledger_line(h, staff))?;
         (dy.abs() >= MIN_MOVE * staff.spacing).then(|| staff.geometry.to_page(h.view.0, h.view.1 + dy).1)
     };
     let places: Vec<Option<f32>> = heads.iter().map(moved).collect();
     for (h, y) in heads.iter_mut().zip(places) {
         h.y = y.unwrap_or(h.y);
     }
+}
+
+/// Distance from the center of a head to the ends of its ledger line on both sides, if it lies clearly beside it
+fn own_ledger_line(head: &NoteHead, staff: &CleanStaff) -> Option<f32> {
+    const MIN_DARK: f32 = 0.4;
+    const MAX_THICK: f32 = 0.35;
+    const MAX_SLOPE: f32 = 0.15;
+    const AWAY: std::ops::Range<f32> = 0.25..0.55;
+    if head.size != 1.0 || head.step.abs() < 6 || head.step % 2 != 0 {
+        return None;
+    }
+    let (s, x, y) = (staff.spacing, head.view.0 as i32, head.view.1 as i32);
+    let row = |from: f32, to: f32| {
+        let area = [Span {
+            dy: 0,
+            x0: (from * s) as i32,
+            x1: (to * s) as i32,
+        }];
+        let reach = (0.7 * s) as i32;
+        let dark = |dy: &i32| staff.cover.mean_all(x, y + dy, &area) >= MIN_DARK;
+        let rows: Vec<i32> = (-reach..=reach).filter(dark).collect();
+        let (first, last) = (*rows.first()?, *rows.last()?);
+        ((last - first + 1) as f32 <= MAX_THICK * s).then_some((first + last) as f32 / 2.0)
+    };
+    let (left, right) = (row(-1.0, -0.8)?, row(0.8, 1.0)?);
+    let middle = (left + right) / 2.0;
+    ((left - right).abs() <= MAX_SLOPE * s && AWAY.contains(&(middle.abs() / s))).then_some(middle)
 }
 
 /// Distance from the center of a head to the middle of the ink above and below it, if that is as high as a head
@@ -10119,5 +10150,49 @@ mod tests {
         assert_eq!(size([2.4, 2.9], 420.0), 1.0);
         assert_eq!(size([3.5, 3.5], 420.0), 1.0);
         assert_eq!(size([2.8, 2.8], 500.0), 1.0);
+    }
+
+    #[test]
+    fn heads_of_a_chord_are_placed_on_their_ledger_lines() {
+        // How far the outer head of a chord moves if the line at its step lies there, in staff spacings
+        let moved = |right: f32, left: f32| {
+            let mut page = Drawing::staff();
+            let (x, s) = (300.0, SPACING);
+            page.stem(x, 6, 1.0, page.y(14));
+            page.line((x - 1.2 * s, page.y(6)), (x + 1.2 * s, page.y(6)), 2.0);
+            for (side, away) in [(-1.0, left), (1.0, right)] {
+                let y = page.y(8) + away * s;
+                page.line((x + 0.6 * side * s, y), (x + 1.2 * side * s, y), 2.0);
+            }
+            let views = page.views();
+            let known = Known::default();
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let mut heads: Vec<NoteHead> = [6, 8]
+                .iter()
+                .map(|&step| {
+                    let (u, y) = views[0].geometry.from_page(x, page.y(step));
+                    let hit = Hit {
+                        step,
+                        x: u,
+                        y,
+                        score: 0.9,
+                    };
+                    let head = finder.note(&hit, &finder.normal, Some(StemDirection::Up));
+                    NoteHead {
+                        x,
+                        y: page.y(step),
+                        ..head
+                    }
+                })
+                .collect();
+            settle(&mut heads, &views);
+            assert!((heads[0].y - page.y(6)).abs() < 0.1 * s);
+            (heads[1].y - page.y(8)) / s
+        };
+        assert!((moved(0.4, 0.4) - 0.4).abs() < 0.1);
+        assert_eq!(moved(0.1, 0.1), 0.0);
+        // Another line, and one that is on one side only
+        assert_eq!(moved(0.7, 0.7), 0.0);
+        assert_eq!(moved(0.4, -0.1), 0.0);
     }
 }
