@@ -3,12 +3,13 @@
 
 use crate::dewarp::sample;
 use crate::letters::is_prose_word;
-use crate::lyrics::{Chunk, Row, Strip, darken, read_lines, with_signs};
+use crate::lyrics::{Chunk, Piece, Row, Strip, darken, read_lines, with_signs};
 use crate::reading::{Print, Typeset, fit_letters};
 use crate::recognize::Page;
 use crate::staff::Staff;
 use image::{GrayImage, Luma};
 use serde::{Deserialize, Serialize};
+use std::ops::Range;
 
 /// What a line of text is about
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1024,7 +1025,8 @@ impl Reader<'_> {
 
     fn line(&self, row: &Row, x: f32) -> TextLine {
         let i = row.strip;
-        line(&self.found[i], &with_signs(&self.strips[i], row, x), x)
+        let row = with_signs(&self.strips[i], row, x);
+        line(&self.found[i], &row, &bullets(&self.strips[i], &row, x), x)
     }
 
     /// `k`: height of the small letters compared with the measured one
@@ -1334,11 +1336,49 @@ fn is_within_number(before: &str, after: &str, gap: f32) -> bool {
     matches!(ends, (Some(a), Some(b)) if a == '1' || b == '1') && gap < WIDEST
 }
 
-/// `x`: height of the small letters in the row
-fn line(f: &Found, r: &Row, x: f32) -> TextLine {
+/// Places of the round dots at half the height of the letters that stand between the words, as in "Garden • Harbor".
+/// `x`: height of the small letters
+fn bullets(strip: &Strip, r: &Row, x: f32) -> Vec<f32> {
+    /// Width and height, and height of the middle above the baseline, in x-heights
+    const SIZE: Range<f32> = 0.18..0.62;
+    const MIDDLE: Range<f32> = 0.4..0.9;
+    const ROUND: f32 = 1.5;
+    /// Least gap to the words. Blurred hyphens stand closer to them.
+    const GAP: f32 = 0.36;
+    let dot = |p: &&Piece| {
+        let (w, h) = (p.width() / x, p.height() / x);
+        let middle = (r.baseline - (p.y0 + p.y1) as f32 / 2.0) / x;
+        SIZE.contains(&w) && SIZE.contains(&h) && MIDDLE.contains(&middle) && w.max(h) < ROUND * w.min(h)
+    };
+    let apart = |p: &&Piece| {
+        let near = |o: &Piece| {
+            let height = (r.baseline - 1.6 * x..r.baseline).contains(&((o.y0 + o.y1) as f32 / 2.0));
+            let gap = (o.x0 as f32 - p.x1 as f32).max(p.x0 as f32 - o.x1 as f32);
+            o.id != p.id && height && gap < GAP * x
+        };
+        !strip.pieces.iter().any(near)
+    };
+    let words = || r.chunks.iter().filter(|c| c.text.contains(char::is_alphabetic));
+    let between = |at: &f32| words().any(|c| c.x1 < *at) && words().any(|c| c.x0 > *at);
+    let dots = strip.pieces.iter().filter(dot).filter(apart);
+    let mut out: Vec<f32> = dots.map(|p| (p.x0 + p.x1) as f32 / 2.0).filter(between).collect();
+    out.sort_by(f32::total_cmp);
+    out
+}
+
+/// `bullets`: see [`bullets`], `x`: height of the small letters in the row
+fn line(f: &Found, r: &Row, bullets: &[f32], x: f32) -> TextLine {
     let mut text = String::new();
     let mut end = 0.0;
-    for c in &r.chunks {
+    for (i, c) in r.chunks.iter().enumerate() {
+        // Something else can have been read there.
+        if bullets.iter().any(|&b| (c.x0..c.x1).contains(&b)) && !c.text.chars().any(char::is_alphanumeric) {
+            continue;
+        }
+        if i > 0 && bullets.iter().any(|&b| (end..c.x0).contains(&b)) {
+            text.truncate(text.trim_end_matches('-').len());
+            text.push_str(" •");
+        }
         let within = is_within_number(&text, &c.text, (c.x0 - end) / x);
         end = c.x1;
         if !text.is_empty() && !text.ends_with('-') && !within {
@@ -1452,12 +1492,11 @@ mod tests {
         assert_eq!(known_share("Haus Gritner", true), 4.0 / 11.0);
     }
 
-    #[test]
-    fn the_better_words_of_two_readings_are_kept() {
-        let chunk = |(k, (text, share, hyphen)): (usize, &(&str, f32, bool))| Chunk {
+    fn chunk(text: &str, x0: f32, x1: f32) -> Chunk {
+        Chunk {
             text: text.to_string(),
-            x0: 100.0 * k as f32,
-            x1: 100.0 * k as f32 + 90.0,
+            x0,
+            x1,
             line: Line {
                 width: 100,
                 height: 1,
@@ -1466,11 +1505,11 @@ mod tests {
                 ink: vec![1.0; 100],
                 faint: Vec::new(),
             },
-            gain: 100.0 * share,
-            hyphen: *hyphen,
+            gain: 70.0,
+            hyphen: false,
             pieces: Vec::new(),
             hits: Vec::new(),
-            score: *share,
+            score: 0.7,
             sure: 0.0,
             part: false,
             shortened: false,
@@ -1480,6 +1519,71 @@ mod tests {
             mark: None,
             around: (None, None),
             dy: 0.0,
+        }
+    }
+
+    /// Boxes with their left, upper, right and lower edge
+    fn drawn(boxes: &[[u32; 4]]) -> Strip {
+        let image = GrayImage::from_fn(200, 100, |x, y| {
+            let ink = boxes
+                .iter()
+                .any(|b| (b[0]..b[2]).contains(&x) && (b[1]..b[3]).contains(&y));
+            Luma([if ink { 0 } else { 255 }])
+        });
+        Strip::of_image(&image, 0, (0.0, 20.0), &[], 3.0)
+    }
+
+    #[test]
+    fn round_dots_can_stand_between_words() {
+        // Letters 20 pixels high on a line at 60
+        let text = |sign: [u32; 4], hyphen: bool| {
+            let strip = drawn(&[
+                [20, 40, 34, 60],
+                [38, 40, 52, 60],
+                [90, 40, 104, 60],
+                [108, 40, 122, 60],
+                sign,
+            ]);
+            let words = [chunk("Haus", 20.0, 52.0), chunk("Garten", 90.0, 122.0)];
+            let mut row = Row {
+                strip: 0,
+                baseline: 60.0,
+                own: None,
+                chunks: words.to_vec(),
+            };
+            row.chunks[0].hyphen = hyphen;
+            let blobs = vec![Blob {
+                x0: 20.0,
+                y0: 40.0,
+                x1: 122.0,
+                y1: 60.0,
+            }];
+            let found = Found {
+                line: [60.0, 0.0, 0.0],
+                x: 20.0,
+                blobs,
+            };
+            super::line(&found, &row, &bullets(&strip, &row, 20.0), 20.0).text
+        };
+        assert_eq!(text([67, 43, 75, 51], false), "Haus • Garten");
+        assert_eq!(text([67, 43, 75, 51], true), "Haus • Garten");
+        // A hyphen, a period, a letter, and a dot that touches the word nearly
+        assert_eq!(text([65, 47, 77, 51], true), "Haus-Garten");
+        assert_eq!(text([67, 52, 75, 60], false), "Haus Garten");
+        assert_eq!(text([64, 40, 78, 60], false), "Haus Garten");
+        assert_eq!(text([55, 43, 63, 51], false), "Haus Garten");
+        assert_eq!(text([59, 43, 67, 51], true), "Haus-Garten");
+        // Not in front of the first word
+        assert_eq!(text([4, 43, 12, 51], false), "Haus Garten");
+    }
+
+    #[test]
+    fn the_better_words_of_two_readings_are_kept() {
+        let chunk = |(k, (text, share, hyphen)): (usize, &(&str, f32, bool))| Chunk {
+            gain: 100.0 * share,
+            score: *share,
+            hyphen: *hyphen,
+            ..chunk(text, 100.0 * k as f32, 100.0 * k as f32 + 90.0)
         };
         let words = |all: &[(&str, f32, bool)]| all.iter().enumerate().map(chunk).collect::<Vec<_>>();
         let first = words(&[
