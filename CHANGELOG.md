@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.17
+
+- **Notes:** in blurred scans, black heads that touch a line are no longer put one step too low, and merged flags are no second head.
+  Stems no longer run into the lyrics or past their beam.
+- **Signs:** flats right behind or above another head and pale sharps of small notes are found.
+- **Rhythm:** a blurred staff line beside the end of a stem is no longer read as a flag, short measures keep notes with a clear flag as
+  eighths, and a sixteenth right before a barline no longer turns it into a repeat.
+- **Slurs and ties:** ties that a flag crosses, or whose ends have different heights, are drawn on their print. Thick slurs on a staff
+  line are drawn in their middle, and curves no longer go on behind the end of their print. Slurs on the top or bottom line are also
+  found in small pictures, and a slur between two staves is no longer read twice.
+- **Lyrics:** hyphens are drawn where they are printed, also several of them in a wide gap.
+- **Texts:** the words of titles, names and footers are drawn where they are printed, also in slanted lines. Fewer words in small print
+  are misread.
+
 ## 0.8.16
 
 - **Notes:** in small, poor images flags, the ends of short beams and the white between beams are no longer read as notes, and neither is
