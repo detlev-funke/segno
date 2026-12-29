@@ -875,6 +875,8 @@ pub struct Syllable {
     pub syllabic: Syllabic,
     /// Is there a hyphen before the next one?
     pub hyphen: bool,
+    /// The printed ones on the page, more than one in a wide gap. None if it touches the letters or was added.
+    pub hyphens: Vec<[f32; 2]>,
     pub x: f32,
     pub y: f32,
     pub half_width: f32,
@@ -1175,6 +1177,8 @@ pub(crate) struct Text {
     /// Height of the small letters in the views.
     x_height: f32,
     lines: Vec<TextLine>,
+    /// What looks like a hyphen on their height, on the page
+    hyphens: Vec<[f32; 2]>,
 }
 
 /// One verse below one staff.
@@ -1823,6 +1827,7 @@ pub(crate) fn read_text(
                     y: strips[r.strip].top + r.baseline - 0.6 * x,
                     words: joined(words.map(word).collect(), 0.7 * x),
                 });
+                read.push((r.strip, r.baseline, r.ends()));
             }
             continue;
         }
@@ -2003,7 +2008,23 @@ pub(crate) fn read_text(
         lines.push(l);
     }
     drop_lonely(&mut lines);
-    Text { x_height: x, lines }
+    // Two staves can share a line.
+    read.dedup();
+    let hyphens = |&(i, baseline, _): &(usize, f32, (f32, f32))| {
+        let strip = &strips[i];
+        let own = on_line(strip, baseline, x, None).into_iter();
+        own.filter(move |p| is_flat(p, baseline, x) || is_stubby(p, baseline, x))
+            .map(|p| {
+                let (u, v) = ((p.x0 + p.x1) as f32 / 2.0, (p.y0 + p.y1) as f32 / 2.0);
+                views[strip.staff].geometry.to_page(u, strip.top + v).into()
+            })
+            .collect::<Vec<[f32; 2]>>()
+    };
+    Text {
+        x_height: x,
+        lines,
+        hyphens: read.iter().flat_map(hyphens).collect(),
+    }
 }
 
 /// The strip above the first staff and its lines, if these are certainly lyrics and no title: several syllables with hyphens
@@ -2215,10 +2236,17 @@ fn joined(words: Vec<Word>, near: f32) -> Vec<Word> {
 
 impl Text {
     fn syllables(&self, views: &[CleanStaff]) -> Vec<Syllable> {
-        let one = |l: &TextLine, w: &Word| {
+        let one = |l: &TextLine, w: &Word, next: Option<&Word>| {
             let (x, y) = views[l.staff].geometry.to_page((w.x0 + w.x1) / 2.0, l.y + w.dy);
             let zoom = views[l.staff].staff.spacing_at(x) / views[l.staff].spacing;
+            let half_width = (w.x1 - w.x0) / 2.0 * zoom;
+            let end = next.map_or(f32::MAX, |n| views[l.staff].geometry.to_page(n.x0, l.y).0);
+            let behind = |p: &&[f32; 2]| {
+                let near = (p[1] - y).abs() < 0.5 * self.x_height * zoom;
+                w.hyphen && near && (x + half_width..end).contains(&p[0])
+            };
             Syllable {
+                hyphens: self.hyphens.iter().filter(behind).copied().collect(),
                 staff: l.staff,
                 verse: l.verse,
                 text: w.text.clone(),
@@ -2226,7 +2254,7 @@ impl Text {
                 hyphen: w.hyphen,
                 x,
                 y,
-                half_width: (w.x1 - w.x0) / 2.0 * zoom,
+                half_width,
                 half_height: self.x_height * zoom,
                 head: None,
                 score: w.score,
@@ -2236,7 +2264,10 @@ impl Text {
                 extender: None,
             }
         };
-        let all = self.lines.iter().flat_map(|l| l.words.iter().map(move |w| one(l, w)));
+        let all = self.lines.iter().flat_map(|l| {
+            let words = l.words.iter().enumerate();
+            words.map(move |(i, w)| one(l, w, l.words.get(i + 1)))
+        });
         all.collect()
     }
 
@@ -3401,6 +3432,12 @@ fn is_number(first: &[Piece], next: &Piece, baseline: f32, x: f32) -> bool {
     tall(&digit) && digit.width() < 1.4 * x && period && dot.x0 + 1 >= digit.x1 && dot.x1 <= next.x0 && tall(next)
 }
 
+/// Does it have the shape and the height of a hyphen?
+fn is_flat(p: &Piece, baseline: f32, x: f32) -> bool {
+    let middle = baseline - (p.y0 + p.y1) as f32 / 2.0;
+    p.height() < 0.4 * x && p.width() > 1.4 * p.height() && (0.2 * x..0.8 * x).contains(&middle)
+}
+
 /// Is it a hyphen that is hardly longer than high, as in old prints? The dots that show there how long a syllable is held
 /// stand on the baseline, and those of an i are higher.
 fn is_stubby(p: &Piece, baseline: f32, x: f32) -> bool {
@@ -3456,10 +3493,6 @@ fn chunks(
     /// Largest width of a period or a comma. Even short lines behind held syllables are longer.
     const MARK: f32 = 0.4;
     let pieces = on_line(strip, baseline, x, own);
-    let flat = |p: &Piece| {
-        let middle = baseline - (p.y0 + p.y1) as f32 / 2.0;
-        p.height() < 0.4 * x && p.width() > 1.4 * p.height() && (0.2 * x..0.8 * x).contains(&middle)
-    };
     let speck = |p: &Piece| p.height() < SPECK * x && p.width() < SPECK * x;
     let stubby = |i: usize| {
         let apart =
@@ -3475,7 +3508,9 @@ fn chunks(
             is_low_mark(p, baseline, x) && !pieces.iter().any(above)
         })
         .collect();
-    let hyphens: Vec<bool> = (0..pieces.len()).map(|i| flat(&pieces[i]) || stubby(i)).collect();
+    let hyphens: Vec<bool> = (0..pieces.len())
+        .map(|i| is_flat(&pieces[i], baseline, x) || stubby(i))
+        .collect();
     // Lines at the baseline show how long the last syllable is held.
     let extender = |p: &Piece| {
         let low = baseline - (p.y0 as f32) < 0.35 * x;
@@ -3888,6 +3923,42 @@ mod tests {
         // Something else, and at another place
         assert_eq!(place("often", 0.4), None);
         assert_eq!(place("wirs", 0.3), None);
+    }
+
+    #[test]
+    fn all_hyphens_up_to_the_next_syllable_are_known() {
+        let views = crate::drawing::Drawing::staff().views();
+        let word = |text: &str, x0: f32, hyphen: bool| Word {
+            dy: 0.0,
+            x0,
+            x1: x0 + 20.0,
+            text: text.to_string(),
+            score: 1.0,
+            hyphen,
+        };
+        let on_page = |(u, v): (f32, f32)| <[f32; 2]>::from(views[0].geometry.to_page(u, v));
+        let found = |hyphen: bool| {
+            let line = TextLine {
+                staff: 0,
+                verse: 0,
+                y: 200.0,
+                words: vec![word("mor", 100.0, hyphen), word("ning", 300.0, hyphen)],
+            };
+            let text = Text {
+                x_height: 12.0,
+                lines: vec![line],
+                // Two between them, one of another verse and one behind the last syllable of the line
+                hyphens: [(160.0, 200.0), (230.0, 201.0), (230.0, 230.0), (400.0, 200.0)]
+                    .map(on_page)
+                    .to_vec(),
+            };
+            text.syllables(&views)
+                .iter()
+                .map(|s| s.hyphens.len())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(found(true), [2, 1]);
+        assert_eq!(found(false), [0, 0]);
     }
 
     #[test]

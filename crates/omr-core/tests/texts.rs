@@ -31,6 +31,20 @@ fn song_sheet() {
         of(&page, TextKind::Rights),
         ["© 2004 by Garden Music, London. All rights reserved."]
     );
+    // Each word has a place of its own, one behind the other.
+    for l in &page.texts {
+        let places = l.places().unwrap_or_else(|| panic!("{}", l.text));
+        assert!(
+            places.windows(2).all(|p| p[0][0] + p[0][2] < p[1][0] - p[1][2]),
+            "{}",
+            l.text
+        );
+        for p in places {
+            // A comma at the end can stand a bit further out.
+            let beyond = (p[0] - l.x).abs() + p[2] - l.half_width;
+            assert!(beyond < l.half_height && (p[1] - l.y).abs() < 3.0, "{}", l.text);
+        }
+    }
     let verses = page.texts.iter().filter(|l| l.kind == TextKind::Verse);
     let verses: Vec<(Option<u32>, &str)> = verses.map(|l| (l.verse, l.text.as_str())).collect();
     let expected = [

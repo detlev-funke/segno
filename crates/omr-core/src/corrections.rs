@@ -729,6 +729,7 @@ pub(crate) fn texts(items: &mut Vec<TextLine>, changes: &[Change<TextAt>], stave
             half_height,
             score: 1.0,
             manual: true,
+            words: Vec::new(),
             text,
         })
     };
@@ -1197,6 +1198,7 @@ pub(crate) fn lyrics(
             text: text.to_string(),
             syllabic: Syllabic::Single,
             hyphen: new.hyphen,
+            hyphens: printed.filter(|_| new.hyphen).map_or(Vec::new(), |o| o.hyphens.clone()),
             x,
             y,
             half_width,

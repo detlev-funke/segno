@@ -173,6 +173,7 @@ mod tests {
             text: "in".to_string(),
             syllabic: Syllabic::Single,
             hyphen: false,
+            hyphens: Vec::new(),
             x,
             y: 188.0,
             half_width: 20.0,

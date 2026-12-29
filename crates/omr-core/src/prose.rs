@@ -43,9 +43,17 @@ pub struct TextLine {
     pub score: f32,
     /// Changed or added by hand
     pub manual: bool,
+    /// See [`TextLine::places`]
+    pub words: Vec<[f32; 3]>,
 }
 
 impl TextLine {
+    /// Where the words between the spaces of the text are on the page: center, x and y, and half the width of each. Nothing if
+    /// that is not known, because the text was changed.
+    pub fn places(&self) -> Option<&[[f32; 3]]> {
+        (self.words.len() == self.text.split(' ').count()).then_some(&self.words)
+    }
+
     fn known(&self) -> f32 {
         known_share(&self.text, true)
     }
@@ -1520,12 +1528,15 @@ fn add_ellipses(strip: &Strip, r: &mut Row, x: f32) {
 fn line(f: &Found, r: &Row, bullets: &[f32], x: f32) -> TextLine {
     let mut text = String::new();
     let mut end = 0.0;
+    // Left and right end of each word of the text
+    let mut words: Vec<(f32, f32)> = Vec::new();
     for (i, c) in r.chunks.iter().enumerate() {
         // Something else can have been read there.
         if bullets.iter().any(|&b| (c.x0..c.x1).contains(&b)) && !c.text.chars().any(char::is_alphanumeric) {
             continue;
         }
-        if i > 0 && bullets.iter().any(|&b| (end..c.x0).contains(&b)) {
+        if let Some(&b) = bullets.iter().find(|&&b| i > 0 && (end..c.x0).contains(&b)) {
+            words.push((b - 0.3 * x, b + 0.3 * x));
             text.truncate(text.trim_end_matches('-').len());
             text.push_str(" •");
         }
@@ -1533,6 +1544,10 @@ fn line(f: &Found, r: &Row, bullets: &[f32], x: f32) -> TextLine {
         end = c.x1;
         if !text.is_empty() && !text.ends_with('-') && !within {
             text.push(' ');
+        }
+        match words.last_mut() {
+            Some(word) if !text.is_empty() && !text.ends_with(' ') => word.1 = c.x1,
+            _ => words.push((c.x0, c.x1)),
         }
         text.push_str(&c.text);
         if c.hyphen {
@@ -1543,7 +1558,13 @@ fn line(f: &Found, r: &Row, bullets: &[f32], x: f32) -> TextLine {
     let gain: f32 = r.chunks.iter().map(|c| c.gain).sum();
     let (x0, x1) = f.ends();
     let middle = (x0 + x1) / 2.0;
+    let k = f.x / X;
+    let place = |(u0, u1): (f32, f32)| {
+        let center = x0 + ((u0 + u1) / 2.0 - BESIDE * X) * k;
+        [center, f.y_at(center) - 0.72 * f.x, (u1 - u0) / 2.0 * k]
+    };
     TextLine {
+        words: words.into_iter().map(place).collect(),
         text: corrected(&tidy(&text)),
         kind: TextKind::Other,
         verse: None,
@@ -1574,6 +1595,7 @@ mod tests {
             half_height: 10.0,
             score: 1.0,
             manual: false,
+            words: Vec::new(),
         }
     }
 

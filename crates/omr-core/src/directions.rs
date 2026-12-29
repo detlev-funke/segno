@@ -1436,6 +1436,7 @@ mod tests {
             text: "la".to_string(),
             syllabic: crate::lyrics::Syllabic::Single,
             hyphen: false,
+            hyphens: Vec::new(),
             x,
             y: height(x, above),
             half_width: 15.0,

@@ -429,7 +429,8 @@ pub fn to_json(page: &Page) -> String {
         .iter()
         .zip(&sure.texts)
         .map(|(t, &c)| {
-            json!({"sure": percent(c), "manual": t.manual, "x": round(t.x), "y": round(t.y), "w": round(t.half_width), "h": round(t.half_height), "text": t.text, "kind": t.kind, "verse": t.verse})
+            json!({"sure": percent(c), "manual": t.manual, "x": round(t.x), "y": round(t.y), "w": round(t.half_width), "h": round(t.half_height), "text": t.text, "kind": t.kind, "verse": t.verse,
+                "words": t.places().map(|all| all.iter().map(|p| p.map(round)).collect::<Vec<_>>())})
         })
         .collect();
     let titles = &page.titles;
@@ -512,6 +513,7 @@ pub fn to_json(page: &Page) -> String {
         let syllabic = format!("{:?}", s.syllabic).to_lowercase();
         json!({"sure": percent(s.score), "manual": s.manual, "added": s.added, "written": s.is_certain(), "staff": s.staff, "verse": s.verse,
             "x": round(s.x), "y": round(s.y), "w": round(s.half_width), "h": round(s.half_height), "text": s.text, "hyphen": s.hyphen,
+            "hyphens": s.hyphens.iter().map(|p| p.map(round)).collect::<Vec<_>>(),
             "held": s.held, "line": s.extender.map(|line| line.map(round)),
             "syllabic": syllabic, "note": s.head})
     });
