@@ -537,6 +537,7 @@ fn clef_kind(name: &str) -> (ClefKind, i32) {
     let kind = match name.as_bytes().first() {
         Some(b'F') => ClefKind::F,
         Some(b'C') => ClefKind::C,
+        Some(b'P') => ClefKind::Percussion,
         _ => ClefKind::G,
     };
     let line = name.get(1..).and_then(|l| l.parse::<i32>().ok()).unwrap_or(2);

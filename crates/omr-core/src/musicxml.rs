@@ -19,7 +19,7 @@ use crate::recognize::Page;
 use crate::repeats::{self, Bracket};
 use crate::rhythm::{Event, WHOLE, events, voices};
 use crate::signatures::{Clef, ClefKind, Meter, MeterChange, MeterSymbol, key_letters};
-use crate::staff::Staff;
+use crate::staff::{LINES, Staff};
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::ops::Range;
@@ -52,7 +52,9 @@ pub fn sounds(page: &Page) -> Vec<Sound> {
             let last = page.heads.iter().filter(own).map(|h| h.measure).max();
             for measure in 0..last.map_or(0, |m| m + 1) {
                 let events = events(&page.staves[staff], staff, measure, &page.heads, &page.rests);
-                let pitches = pitches(page, &events, page.key_at(index, measure));
+                let pitched = page.clefs[staff].kind != ClefKind::Percussion;
+                let key = if pitched { page.key_at(index, measure) } else { 0 };
+                let pitches = pitches(page, &events, key);
                 for event in &events {
                     chord += 1;
                     for h in &event.heads {
@@ -341,6 +343,8 @@ pub(crate) struct Before {
     clefs: Vec<(ClefKind, i32)>,
     /// Staves that are left out.
     hidden: Vec<bool>,
+    /// Staves of a single line
+    single: Vec<bool>,
 }
 
 impl Before {
@@ -523,7 +527,13 @@ impl<'a> Writer<'a> {
                 } else if !begins.is_empty() {
                     self.barline("left", None, &begins, None);
                 }
-                let key = page.key_at(index, measure.index);
+                let clefs = lines.iter().zip(&before.clefs);
+                let mut kinds = clefs.map(|(s, usual)| s.map_or(usual.0, |s| page.clefs[s].kind));
+                let key = if kinds.all(|kind| kind == ClefKind::Percussion) {
+                    0
+                } else {
+                    page.key_at(index, measure.index)
+                };
                 let here = |c: &MeterChange| (c.system, c.measure) == (index, measure.index);
                 let changed = changed || page.meter_changes.iter().any(here);
                 // It is usually not printed again on later pages.
@@ -723,6 +733,18 @@ impl<'a> Writer<'a> {
                 xml.push_str(&clef_xml(i, clef));
             }
             *usual = clef;
+        }
+        before.single.resize(lines.len(), false);
+        for (i, (staff, usual)) in lines.iter().zip(&mut before.single).enumerate() {
+            let single = staff.map_or(*usual, |s| page.staves[s].single);
+            if *usual != single {
+                let (number, count) = (i + 1, if single { 1 } else { LINES });
+                let _ = write!(
+                    xml,
+                    "<staff-details number=\"{number}\"><staff-lines>{count}</staff-lines></staff-details>"
+                );
+            }
+            *usual = single;
         }
         before.hidden.resize(lines.len(), false);
         for (i, (staff, hidden)) in lines.iter().zip(&mut before.hidden).enumerate() {
@@ -1121,11 +1143,18 @@ impl<'a> Writer<'a> {
         });
         for (i, (h, head)) in heads.iter().enumerate() {
             let Sound { pitch, alter, .. } = self.sounds[*h];
-            let letter = LETTERS[pitch.rem_euclid(7) as usize];
+            let (letter, octave) = (LETTERS[pitch.rem_euclid(7) as usize], pitch.div_euclid(7));
             let alter = if alter == 0 {
                 String::new()
             } else {
                 format!("<alter>{alter}</alter>")
+            };
+            let pitch = if page.clef_at(head.staff, head.x).kind == ClefKind::Percussion {
+                format!(
+                    "<unpitched><display-step>{letter}</display-step><display-octave>{octave}</display-octave></unpitched>"
+                )
+            } else {
+                format!("<pitch><step>{letter}</step>{alter}<octave>{octave}</octave></pitch>")
             };
             let accidental = head.accidental.map_or("", |a| match a {
                 AccidentalKind::Flat => "<accidental>flat</accidental>",
@@ -1157,11 +1186,10 @@ impl<'a> Writer<'a> {
             );
             let _ = writeln!(
                 self.out,
-                "<note id=\"{}note-{h}\">{grace}{}<pitch><step>{letter}</step>{alter}<octave>{}</octave></pitch>{duration}{tie}\
+                "<note id=\"{}note-{h}\">{grace}{}{pitch}{duration}{tie}\
                  <voice>{voice}</voice>{}{accidental}{}{stem}{}<staff>{staff}</staff>{}{notations}{}</note>",
                 self.prefix,
                 if i > 0 { "<chord/>" } else { "" },
-                pitch.div_euclid(7),
                 kind(
                     if alternating {
                         (head.value / 2).max(1)
@@ -1528,8 +1556,11 @@ fn harmony_xml(symbol: &ChordSymbol, meaning: &Harmony) -> String {
 
 /// Clef of the staff with this index within its instrument.
 fn clef_xml(staff: usize, (kind, step): (ClefKind, i32)) -> String {
-    let (sign, line) = (["G", "F", "C"][kind as usize], 3 + step / 2);
     let number = staff + 1;
+    if kind == ClefKind::Percussion {
+        return format!("<clef number=\"{number}\"><sign>percussion</sign></clef>");
+    }
+    let (sign, line) = (["G", "F", "C"][kind as usize], 3 + step / 2);
     format!("<clef number=\"{number}\"><sign>{sign}</sign><line>{line}</line></clef>")
 }
 

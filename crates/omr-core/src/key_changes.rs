@@ -4,7 +4,7 @@
 use crate::accidentals::{Accidental, AccidentalKind, best_sign, shapes};
 use crate::barlines::{Barline, BarlineKind};
 use crate::shapes::Shapes;
-use crate::signatures::{Clef, key_letters, key_step};
+use crate::signatures::{Clef, key_letters, key_step, with_signature};
 use crate::symbols::CleanStaff;
 use crate::systems::System;
 use serde::{Deserialize, Serialize};
@@ -44,14 +44,14 @@ pub(crate) fn detect_key_changes(
     let mut out: Vec<KeyChange> = Vec::new();
     for (index, (system, &first)) in systems.iter().zip(keys).enumerate() {
         let mut key = first;
-        let bars: Vec<Vec<&Barline>> = system
-            .staves
-            .clone()
-            .map(|i| barlines.iter().filter(|b| b.staff == i).collect())
+        let lines = with_signature(system, views);
+        let bars: Vec<Vec<&Barline>> = lines
+            .iter()
+            .map(|&i| barlines.iter().filter(|b| b.staff == i).collect())
             .collect();
         let count = bars.iter().map(Vec::len).min().unwrap_or(0);
         for measure in 1..=count {
-            let places = system.staves.clone().zip(&bars).map(|(staff, bars)| {
+            let places = lines.iter().zip(&bars).map(|(&staff, bars)| {
                 let bar = bars[measure - 1];
                 let before = changes.iter().rfind(|c| c.staff == staff && c.x < bar.x);
                 Place {
@@ -64,8 +64,8 @@ pub(crate) fn detect_key_changes(
             let places: Vec<Place> = places.collect();
             let last = bars.iter().all(|b| b.len() == measure);
             if let Some((new, own)) = change(&places, signs, &shapes, key, last) {
-                let staff = &views[system.staves.start].staff;
-                let of_first = own.iter().filter(|a| a.staff == system.staves.start);
+                let staff = &views[lines[0]].staff;
+                let of_first = own.iter().filter(|a| a.staff == lines[0]);
                 let left = of_first.clone().map(|a| a.x - a.half_width).fold(f32::MAX, f32::min);
                 let right = of_first.map(|a| a.x + a.half_width).fold(f32::MIN, f32::max);
                 let x = (left + right) / 2.0;

@@ -2634,6 +2634,7 @@ mod tests {
             x1: WIDTH * 10.0,
             thickness: 1.0,
             confidence: 1.0,
+            single: false,
         };
         let system = |i: usize| System {
             staves: i..i + 1,

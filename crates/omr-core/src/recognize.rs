@@ -49,6 +49,7 @@ use crate::signatures::{
     Clef, Meter, MeterChange, MeterSymbol, WrittenMeter, detect_clef_changes, detect_clefs, detect_keys, detect_meter,
     detect_meter_changes, written_meter,
 };
+use crate::single_lines::add_single_lines;
 use crate::small_rests::rests_of_small_voices;
 use crate::staff::Staff;
 use crate::symbols::{CleanStaff, TALLER, clean_staves};
@@ -313,6 +314,7 @@ impl Recognizer {
             leveled = level(&sharp, Binarization::Auto);
             detected = find_staves(&sharp, &leveled);
         }
+        detected = add_single_lines(&BinaryImage::from_level(&leveled), detected);
         Self {
             views: clean_staves(&leveled, &detected),
             staves: detected.clone(),
@@ -997,6 +999,8 @@ mod tests {
     use super::*;
     use crate::accidentals::AccidentalKind;
     use crate::drawing::{Drawing, SPACING};
+    use crate::glyphs;
+    use crate::signatures::ClefKind;
 
     /// So far from both staves that the views of both of them end in the middle of it
     #[test]
@@ -1015,6 +1019,55 @@ mod tests {
             found.iter().map(|d| (d.mark.as_str(), d.staff)).collect::<Vec<_>>(),
             [("f", 1)]
         );
+    }
+
+    /// Clapping is printed smaller, on a line of its own below the staff.
+    #[test]
+    fn clapping_on_a_single_line() {
+        const STEP: i32 = -20;
+        const SMALL: f32 = 0.75;
+        let mut page = Drawing::staff();
+        let (middle, s) = (page.y(STEP), SMALL * SPACING);
+        page.line((40.0, middle), (1360.0, middle), 2.0);
+        for x in [40.0, 370.0, 700.0, 1030.0, 1360.0] {
+            page.line((x, page.y(4)), (x, page.y(-4)), 3.0);
+            page.line((x, middle - 2.0 * s), (x, middle + 2.0 * s), 3.0);
+        }
+        page.line((40.0, page.y(4)), (40.0, middle), 3.0);
+        page.symbol((glyphs::COMMON.0, &glyphs::COMMON.1), 140.0, 0, 1.0);
+        for x in (0..4)
+            .flat_map(|m| (0..4).map(move |k| (120 + 330 * m + 70 * k) as f32))
+            .skip(1)
+        {
+            page.head(x, -1, 1.0);
+            page.stem(x, -1, 1.0, page.y(6));
+        }
+        for x in (0..4).map(|m| (120 + 330 * m) as f32) {
+            for x in [x, x + 140.0] {
+                page.symbol((glyphs::REST_QUARTER.0, &glyphs::REST_QUARTER.1), x, STEP, SMALL);
+            }
+            for x in [x + 70.0, x + 210.0] {
+                let arm = 0.42 * s;
+                page.line((x - arm, middle - arm), (x + arm, middle + arm), 2.5);
+                page.line((x - arm, middle + arm), (x + arm, middle - arm), 2.5);
+                page.line((x - arm, middle + arm), (x - arm, middle + 3.4 * s), 2.0);
+            }
+        }
+        let read = Recognizer::new(page.image()).run(&Corrections::default());
+        assert_eq!(read.staves.iter().map(|s| s.single).collect::<Vec<_>>(), [false, true]);
+        assert_eq!(read.systems.len(), 1);
+        assert_eq!(read.clefs[1].kind, ClefKind::Percussion);
+        // The line has no time signature.
+        assert!(read.meter.as_ref().is_some_and(|m| m.score > 0.6));
+        let own: Vec<_> = read.heads.iter().filter(|h| h.staff == 1).collect();
+        assert!(own.iter().all(|h| h.cross && (h.step, h.value) == (0, 4)));
+        assert_eq!((own.len(), read.rests.iter().filter(|r| r.staff == 1).count()), (8, 8));
+        let xml = crate::to_musicxml(&read);
+        let count = |tag: &str| xml.matches(tag).count();
+        assert_eq!(count("<unpitched><display-step>E</display-step><display-octave>4"), 8);
+        assert_eq!(count("<pitch>"), 15);
+        assert_eq!(count("<sign>percussion</sign>"), 1);
+        assert_eq!(count("<staff-lines>1</staff-lines>"), 1);
     }
 
     /// Chords with one stem each, whose heads have white pores in the second reading

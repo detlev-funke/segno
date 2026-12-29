@@ -266,7 +266,13 @@ fn accidental(kind: AccidentalKind) -> &'static str {
 }
 
 fn clef_name(clef: &Clef) -> String {
-    format!("{:?}{}", clef.kind, 3 + clef.step / 2)
+    let kind = match clef.kind {
+        ClefKind::G => "G",
+        ClefKind::F => "F",
+        ClefKind::C => "C",
+        ClefKind::Percussion => "P",
+    };
+    format!("{kind}{}", 3 + clef.step / 2)
 }
 
 pub fn to_json(page: &Page) -> String {
@@ -296,7 +302,7 @@ pub fn to_json(page: &Page) -> String {
             };
             json!({"sure": percent(sure.staves[i]), "lines": staff_lines(s), "s": round(s.spacing_at((s.x0 + s.x1) / 2.0)), "system": system,
                 "joint": joint, "clef": clef_name(clef),
-                "changes": page.clef_changes.iter().filter(|c| c.staff == i).map(|c| json!({"x": round(c.x), "clef": clef_name(c)})).collect::<Vec<_>>(), "key": page.keys[system]})
+                "changes": page.clef_changes.iter().filter(|c| c.staff == i).map(|c| json!({"x": round(c.x), "clef": clef_name(c)})).collect::<Vec<_>>(), "key": page.keys[system], "single": s.single})
         })
         .collect();
     let barlines: Vec<Value> = page
@@ -485,6 +491,7 @@ pub fn to_json(page: &Page) -> String {
                 (ClefKind::F, _) => "Bass clef",
                 (ClefKind::C, 2) => "Tenor clef",
                 (ClefKind::C, _) => "Alto clef",
+                (ClefKind::Percussion, _) => "Percussion clef",
             };
             let y = page.staves[c.staff].center_y(c.x);
             json!({"sure": percent(clef), "staff": c.staff, "x": round(c.x), "y": round(y), "w": round(c.half_width),

@@ -355,6 +355,7 @@ pub(crate) fn straight(frame: &StaffFrame) -> Staff {
         x1: r.0,
         thickness: 0.12 * spacing(l).1,
         confidence: 1.0,
+        single: false,
     }
 }
 

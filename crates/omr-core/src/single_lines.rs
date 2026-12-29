@@ -1,0 +1,284 @@
+//! Staves of a single line, for clapping and other sounds without a pitch.
+//!
+//! They get the five lines of the usual staff with only the middle one printed, so that everything else can measure in
+//! staff spacings as always. What tells such a line from extenders, brackets, underlines and what is left of a torn staff:
+//! it is as long as the staff next to it, there is no other line beside it, and the same barlines cross it.
+
+use crate::binarize::BinaryImage;
+use crate::runs::ColumnRuns;
+use crate::staff::{LINES, Polyline, Staff};
+use std::ops::Range;
+
+/// Adds the staves of a single line to the others, from top to bottom.
+pub(crate) fn add_single_lines(img: &BinaryImage, staves: Vec<Staff>) -> Vec<Staff> {
+    let runs = ColumnRuns::new(img);
+    let finder = Finder { runs, staves: &staves };
+    let middle = |s: &Staff| s.center_y((s.x0 + s.x1) / 2.0);
+    let mut found: Vec<Staff> = Vec::new();
+    for (i, below) in (0..staves.len()).flat_map(|i| [(i, true), (i, false)]) {
+        for line in finder.lines_beside(i, below) {
+            let same = |o: &Staff| (middle(o) - middle(&line)).abs() < line.spacing_at(line.x0);
+            if !found.iter().any(same) {
+                found.push(line);
+            }
+        }
+    }
+    if found.is_empty() {
+        return staves;
+    }
+    found.extend(staves);
+    found.sort_by(|a, b| middle(a).total_cmp(&middle(b)));
+    found
+}
+
+struct Finder<'a> {
+    runs: ColumnRuns,
+    staves: &'a [Staff],
+}
+
+impl Finder<'_> {
+    /// Lines between a staff and the next one
+    fn lines_beside(&self, i: usize, below: bool) -> Vec<Staff> {
+        /// Lyrics can be in between.
+        const FAR: f32 = 16.0;
+        const NEAR: f32 = 3.5;
+        const SEEDS: usize = 7;
+        let staff = &self.staves[i];
+        let next = if below { i.checked_add(1) } else { i.checked_sub(1) };
+        let next = next.and_then(|k| self.staves.get(k));
+        let bars = self.barlines(staff);
+        let mut out: Vec<Staff> = Vec::new();
+        for k in 1..=SEEDS {
+            let x = staff.x0 + (staff.x1 - staff.x0) * k as f32 / (SEEDS + 1) as f32;
+            let side = if below { 1.0 } else { -1.0 };
+            let within = |y: f32| {
+                let away = side * (y - staff.center_y(x)) / staff.spacing_at(x);
+                let free = next.is_none_or(|n| side * (n.y_at(-side * NEAR, x) - y) > 0.0);
+                (NEAR..FAR).contains(&away) && free
+            };
+            let ys: Vec<f32> = self.thin(staff, x).filter(|&y| within(y)).collect();
+            for y in ys {
+                if out.iter().any(|o| (o.center_y(x) - y).abs() < o.spacing_at(x)) {
+                    continue;
+                }
+                let line = self.traced(staff, (x, y));
+                out.extend(line.and_then(|line| Some(sized(&line, self.size(staff, &line, &bars)?))));
+            }
+        }
+        out
+    }
+
+    /// Heights of the runs of a column that are as thin as the lines of a staff
+    fn thin(&self, staff: &Staff, x: f32) -> impl Iterator<Item = f32> {
+        let most = (1.8 * staff.thickness + 1.0).round() as u32;
+        let column = (x.max(0.0) as usize).min(self.runs.width() - 1);
+        let runs = self.runs.column(column).iter();
+        runs.filter(move |r| r.len <= most).map(|r| r.center())
+    }
+
+    /// Follows a line to both ends. Only if it is as long as the staff and alone. All five lines are still the same.
+    fn traced(&self, staff: &Staff, start: (f32, f32)) -> Option<Staff> {
+        const MAX_AWAY: f32 = 0.15;
+        /// Symbols on the line hide it.
+        const MAX_GAP: f32 = 3.0;
+        const MIN_SHARE: f32 = 0.6;
+        const ENDS: f32 = 2.0;
+        /// In a staff of five lines, there is always another one in this distance.
+        const BESIDE: Range<f32> = 0.7..1.3;
+        const MAX_BESIDE: f32 = 0.3;
+        let s = staff.spacing_at(start.0);
+        let step = (0.25 * s).max(1.0);
+        let mut points = vec![start];
+        for side in [-1.0, 1.0] {
+            let (mut last, mut slope, mut x) = (start, staff.slope_at(start.0), start.0);
+            loop {
+                x += side * step;
+                if (x - last.0).abs() > MAX_GAP * s || x < staff.x0 - ENDS * s || x > staff.x1 + ENDS * s {
+                    break;
+                }
+                let y = last.1 + slope * (x - last.0);
+                let near = self.thin(staff, x);
+                let near = near.min_by(|a, b| (a - y).abs().total_cmp(&(b - y).abs()));
+                if let Some(near) = near.filter(|near| (near - y).abs() <= MAX_AWAY * s) {
+                    slope += 0.1 * ((near - last.1) / (x - last.0) - slope).clamp(-0.05, 0.05);
+                    last = (x, near);
+                    points.push(last);
+                }
+            }
+        }
+        points.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (x0, x1) = (points[0].0, points[points.len() - 1].0);
+        let share = points.len() as f32 * step / (staff.x1 - staff.x0);
+        if share < MIN_SHARE || (x0 - staff.x0).abs() > ENDS * s || (x1 - staff.x1).abs() > ENDS * s {
+            return None;
+        }
+        let beside = |side: f32| {
+            let one = |&&(x, y): &&(f32, f32)| self.thin(staff, x).any(|o| BESIDE.contains(&(side * (o - y) / s)));
+            points.iter().filter(one).count() as f32 / points.len() as f32
+        };
+        if beside(-1.0).max(beside(1.0)) > MAX_BESIDE {
+            return None;
+        }
+        // Medians, since symbols that touch the line move it
+        let middle = |part: &[(f32, f32)]| {
+            let mut ys: Vec<f32> = part.iter().map(|p| p.1).collect();
+            ys.sort_by(f32::total_cmp);
+            (
+                part.iter().map(|p| p.0).sum::<f32>() / part.len() as f32,
+                ys[ys.len() / 2],
+            )
+        };
+        let points: Vec<(f32, f32)> = points.chunks(8).map(middle).collect();
+        Some(Staff {
+            spacing: points.iter().map(|&(x, _)| (x, staff.spacing_at(x))).collect(),
+            lines: std::array::from_fn(|_| Polyline { points: points.clone() }),
+            x0,
+            x1,
+            thickness: staff.thickness,
+            confidence: share.min(1.0),
+            single: true,
+        })
+    }
+
+    /// Columns of the strokes through all lines of a staff, without those at its ends
+    fn barlines(&self, staff: &Staff) -> Vec<f32> {
+        let s = staff.spacing_at(staff.x0);
+        let (from, to) = ((staff.x0 + 2.0 * s) as usize, (staff.x1 - 2.0 * s).max(0.0) as usize);
+        let through = |x: &usize| {
+            let y = |t: f32| staff.y_at(t, *x as f32);
+            self.stroke(*x, y(-1.8), y(1.8)).is_some()
+        };
+        let columns: Vec<usize> = (from..to.min(self.runs.width())).filter(through).collect();
+        let groups = columns.chunk_by(|a, b| b - a <= 2);
+        groups.map(|g| (g[0] + g[g.len() - 1]) as f32 / 2.0 + 0.5).collect()
+    }
+
+    /// Length of the run of a column that covers these rows
+    fn stroke(&self, x: usize, top: f32, bottom: f32) -> Option<f32> {
+        let mut runs = self.runs.column(x).iter();
+        let own = runs.find(|r| r.start as f32 <= top && (r.start + r.len) as f32 >= bottom);
+        own.map(|r| r.len as f32)
+    }
+
+    /// Staff spacing compared with the one of the staff next to it. Clapping is often printed smaller, but the barlines
+    /// always go on for two spacings above and below the line. `None` if those of the other staff do not cross it.
+    fn size(&self, staff: &Staff, line: &Staff, bars: &[f32]) -> Option<f32> {
+        const MIN_COMMON: usize = 2;
+        const MIN_SHARE: f32 = 0.5;
+        const REACH: f32 = 0.7;
+        const SIZES: Range<f32> = 0.5..1.15;
+        let length = |x: &f32| {
+            let s = staff.spacing_at(*x);
+            let slant = -staff.slope_at(*x) * (line.center_y(*x) - staff.center_y(*x));
+            let x = *x + slant;
+            let columns = (x - REACH * s) as usize..((x + REACH * s) as usize + 1).min(self.runs.width());
+            let lengths = columns.filter_map(|x| {
+                let y = line.center_y(x as f32);
+                self.stroke(x, y - REACH * s, y + REACH * s)
+            });
+            lengths.max_by(f32::total_cmp).map(|n| (n - line.thickness) / s)
+        };
+        let mut found: Vec<f32> = bars.iter().filter_map(length).collect();
+        if found.len() < MIN_COMMON || (found.len() as f32) < MIN_SHARE * bars.len() as f32 {
+            return None;
+        }
+        found.sort_by(f32::total_cmp);
+        let size = found[found.len() / 2] / (LINES - 1) as f32;
+        SIZES.contains(&size).then_some(size)
+    }
+}
+
+/// Puts the other four lines at their places.
+fn sized(line: &Staff, size: f32) -> Staff {
+    let spacing: Vec<(f32, f32)> = line.spacing.iter().map(|&(x, s)| (x, size * s)).collect();
+    let moved = |k: usize| {
+        let away = k as f32 - (LINES / 2) as f32;
+        let points = spacing.iter().map(|&(x, s)| (x, line.center_y(x) + away * s));
+        Polyline {
+            points: points.collect(),
+        }
+    };
+    Staff {
+        lines: std::array::from_fn(moved),
+        spacing: spacing.clone(),
+        ..line.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drawing::{Drawing, SPACING};
+    use crate::{Verticals, detect_staves};
+
+    const MIDDLE: f32 = 500.0;
+    /// The line is printed smaller.
+    const SMALL: f32 = 0.75 * SPACING;
+
+    /// Middle and spacing of what is found below a staff with four measures
+    fn found(draw: impl Fn(&mut Drawing)) -> Vec<(f32, f32)> {
+        let mut page = Drawing::staff();
+        for x in [340.0, 640.0, 940.0] {
+            page.line((x, page.y(4)), (x, page.y(-4)), 3.0);
+        }
+        draw(&mut page);
+        let img = BinaryImage::from_level(page.image());
+        let staves = add_single_lines(&img, detect_staves(&img));
+        assert!(!staves[0].single);
+        let own = staves[1..].iter().filter(|s| s.single);
+        own.map(|s| (s.center_y(700.0), s.spacing_at(700.0))).collect()
+    }
+
+    fn line(page: &mut Drawing, y: f32, end: f32) {
+        page.line((40.0, y), (end, y), 2.0);
+    }
+
+    fn bars(page: &mut Drawing) {
+        for x in [340.0, 640.0, 940.0] {
+            page.line((x, MIDDLE - 2.0 * SMALL), (x, MIDDLE + 2.0 * SMALL), 3.0);
+        }
+    }
+
+    #[test]
+    fn line_with_the_same_barlines() {
+        let read = found(|page| {
+            line(page, MIDDLE, 1360.0);
+            bars(page);
+        });
+        assert_eq!(read.len(), 1);
+        let (y, s) = read[0];
+        assert!((y - MIDDLE).abs() < 1.0 && (s - SMALL).abs() < 1.0, "{y} {s}");
+    }
+
+    #[test]
+    fn single_lines_tell_no_slant() {
+        let mut page = Drawing::staff();
+        line(&mut page, MIDDLE, 1360.0);
+        for x in (1..12).map(|k| 110.0 * k as f32) {
+            page.line((x, page.y(4)), (x, page.y(-4)), 3.0);
+            page.line((x + 1.5, MIDDLE - 2.0 * SMALL), (x - 1.5, MIDDLE + 2.0 * SMALL), 3.0);
+        }
+        let img = BinaryImage::from_level(page.image());
+        let staves = add_single_lines(&img, detect_staves(&img));
+        assert_eq!(staves.len(), 2);
+        let slope = |staves: &[Staff]| Verticals::estimate(&img, staves).slope_at(700.0, 400.0);
+        assert_eq!(slope(&staves), slope(&staves[..1]));
+    }
+
+    #[test]
+    fn other_lines_are_no_staves() {
+        let underline = found(|page| line(page, MIDDLE, 1360.0));
+        assert_eq!(underline, []);
+        let short = found(|page| {
+            line(page, MIDDLE, 1000.0);
+            bars(page);
+        });
+        assert_eq!(short, []);
+        let torn = found(|page| {
+            line(page, MIDDLE, 1360.0);
+            line(page, MIDDLE + SPACING, 1360.0);
+            bars(page);
+        });
+        assert_eq!(torn, []);
+    }
+}

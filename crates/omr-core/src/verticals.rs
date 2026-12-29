@@ -22,7 +22,8 @@ impl Verticals {
     pub fn estimate(img: &BinaryImage, staves: &[Staff]) -> Self {
         const WINDOW: f32 = 16.0; // in staff spacings
         let mut samples = Vec::new();
-        for staff in staves {
+        // Hardly any stroke crosses a single line.
+        for staff in staves.iter().filter(|s| !s.single) {
             let s = staff.spacing_at((staff.x0 + staff.x1) / 2.0);
             let mut x = staff.x0;
             while x < staff.x1 {

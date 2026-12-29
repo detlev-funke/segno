@@ -405,7 +405,8 @@ impl CleanStaff {
         let closed = BinaryImage::from_fn(w, h, |x, y| raw.get(x, y) || gray[y * w + x] >= 0.3);
         let (a, b) = (fill_holes(&raw, spacing), fill_holes(&closed, spacing));
         let filled = BinaryImage::from_fn(w, h, |x, y| a.get(x, y) || (b.get(x, y) && !closed.get(x, y)));
-        let solid = remove_lines(&filled, std::array::from_fn(|k| geometry.line_y(k)), thickness, spacing);
+        let line_y = |k: usize| geometry.line_y(if staff.single { LINES / 2 } else { k });
+        let solid = remove_lines(&filled, std::array::from_fn(line_y), thickness, spacing);
         let ink = BinaryImage::from_fn(w, h, |x, y| solid.get(x, y) && raw.get(x, y));
         let known = known_rows(staff, &geometry, 0.0);
         let cover = Cover::new(w, h, known.clone(), |x, y| gray[y * w + x]);
@@ -416,7 +417,7 @@ impl CleanStaff {
                 gray[y * w + x]
             }
         });
-        let line_widths = [0.3, 0.45].map(|limit| line_width(&cover, |k| geometry.line_y(k), limit));
+        let line_widths = [0.3, 0.45].map(|limit| line_width(&cover, line_y, limit));
         Self {
             line_widths,
             staff: staff.clone(),
@@ -458,6 +459,9 @@ fn known_rows(staff: &Staff, geometry: &StaffImage, ledger_offset: f32) -> Vec<b
     let known = |y: usize| {
         let t = (y as f32 + 0.5 - geometry.line_y(0)) / spacing;
         let outside = (-t).max(t - last);
+        if staff.single {
+            return (t - last / 2.0).abs() * spacing > half;
+        }
         if ledger_offset == 0.0 || outside * spacing <= half {
             return (t - t.round()).abs() * spacing > half;
         }
@@ -516,6 +520,9 @@ fn ledger_offsets(view: &CleanStaff) -> Vec<f32> {
     /// Above and below
     const BESIDE: f32 = 0.22;
     const REACH: f32 = 0.4;
+    if view.staff.single {
+        return Vec::new();
+    }
     let (s, cover) = (view.spacing, &view.cover);
     let (w, h) = (cover.width as i32, cover.height as i32);
     let dark = |x: i32, y: i32| (0..h).contains(&y) && cover.at(x as usize, y as usize) >= MIN_INK;

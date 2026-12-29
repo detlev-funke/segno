@@ -153,7 +153,8 @@ pub(crate) fn head_size(staves: &[CleanStaff]) -> (f32, bool) {
     let mut filled = 0;
     let mut sums = [0.0f32; SIZES.len()];
     let mut heads = 0;
-    for staff in staves {
+    // Staves of a single line can be printed smaller.
+    for staff in staves.iter().filter(|v| !v.staff.single) {
         let nothing = Known::default();
         // Only heads that are beyond doubt
         let finder = StaffFinder {
@@ -177,6 +178,7 @@ pub(crate) fn head_size(staves: &[CleanStaff]) -> (f32, bool) {
     // The usual outline is a bit larger than the template, which leaves room for small gaps in the ink.
     let coarse = staves
         .iter()
+        .filter(|v| !v.staff.single)
         .any(|v| v.staff.spacing_at((v.staff.x0 + v.staff.x1) / 2.0) < COARSE);
     let share = small as f32 / filled.max(1) as f32;
     let written = !coarse && filled >= MIN_WRITTEN && (MIN_SMALL..MAX_SMALL).contains(&share);

@@ -5083,6 +5083,7 @@ mod tests {
             x1: 2100.0,
             thickness: 8.0,
             confidence: 1.0,
+            single: false,
         };
         let views = crate::symbols::clean_staves(&page, &[staff]);
         let strip = Strip::new(&page, &views, 0, false, &[]).unwrap();

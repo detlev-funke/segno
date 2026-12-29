@@ -53,6 +53,9 @@ pub struct Staff {
     pub thickness: f32,
     /// Share of columns × lines where there actually is ink (0..1).
     pub confidence: f32,
+    /// Only the middle line is printed, see [`crate::single_lines`].
+    #[serde(default)]
+    pub single: bool,
 }
 
 impl Staff {
@@ -770,6 +773,7 @@ impl Model {
             x1,
             thickness,
             confidence: 0.0,
+            single: false,
         }
     }
 }

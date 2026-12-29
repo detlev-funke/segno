@@ -20,6 +20,8 @@ pub enum ClefKind {
     G,
     F,
     C,
+    /// For sounds without a pitch, in staves of a single line
+    Percussion,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -49,6 +51,8 @@ impl Clef {
             ClefKind::G => 32,
             ClefKind::F => 24,
             ClefKind::C => 28,
+            // They are written like the lowest line with a treble clef.
+            ClefKind::Percussion => 30,
         };
         pitch - self.step
     }
@@ -239,7 +243,7 @@ fn clef_like_others(staves: &[CleanStaff], i: usize, columns: Range<i32>, found:
     const MIN_LIKENESS: f32 = 0.55;
     const REACH: i32 = 3;
     let staff = &staves[i];
-    if staff.written || staff.is_coarse() {
+    if staff.written || staff.is_coarse() || staff.staff.single {
         return None;
     }
     let others = found.iter().flatten().filter(|c| !c.old);
@@ -302,6 +306,9 @@ pub fn detect_clefs(staves: &[CleanStaff], systems: &[System]) -> Vec<Clef> {
     let columns = |i: usize| (1.2 * staves[i].spacing) as i32..(5.0 * staves[i].spacing) as i32;
     let find = |i: usize| -> Option<Clef> {
         let staff = &staves[i];
+        if staff.staff.single {
+            return None;
+        }
         let columns = columns(i);
         let best = |&(kind, step, shape): &(ClefKind, i32, usize)| {
             Some((kind, shapes.best(staff, shape, step, columns.clone())?))
@@ -337,8 +344,11 @@ pub fn detect_clefs(staves: &[CleanStaff], systems: &[System]) -> Vec<Clef> {
         .map(|i| {
             found[i].unwrap_or_else(|| {
                 let model = clef_of_others(i, systems, &found);
-                let (kind, step) = model.map_or_else(
+                let (kind, step) = model.filter(|_| !staves[i].staff.single).map_or_else(
                     || {
+                        if staves[i].staff.single {
+                            return (ClefKind::Percussion, 0);
+                        }
                         let bass = staves[i].written && !below_staff(&staves[i]);
                         if bass { (ClefKind::F, 2) } else { (ClefKind::G, -2) }
                     },
@@ -397,6 +407,15 @@ fn aligned(clefs: &[Clef], staves: &[CleanStaff], systems: &[System]) -> Vec<Cle
     clefs.iter().enumerate().map(moved).collect()
 }
 
+/// The staves of a system that tell its key and its time signature, which are often missing at a single line for clapping.
+pub(crate) fn with_signature(system: &System, staves: &[CleanStaff]) -> Vec<usize> {
+    let all = system.staves.clone();
+    if all.clone().all(|i| staves[i].staff.single) {
+        return all.collect();
+    }
+    all.filter(|&i| !staves[i].staff.single).collect()
+}
+
 /// Key signature of each system as the number of sharps, negative for flats. The signs that belong to it are
 /// moved from `signs` to the second list. `fixed`: keys that are already known.
 pub fn detect_keys(
@@ -445,12 +464,11 @@ pub fn detect_keys(
     const MIN_ALIKE: f32 = 0.15;
     // Support of each system for each key, averaged over its staves.
     let support = |system: &System| -> Vec<f32> {
-        let n = system.staves.len() as f32;
+        let own = with_signature(system, staves);
+        let n = own.len() as f32;
         let sum = |key: i32| {
-            system
-                .staves
-                .clone()
-                .map(|i| agreement(&close[i], places(i, key), &clefs[i], key))
+            own.iter()
+                .map(|&i| agreement(&close[i], places(i, key), &clefs[i], key))
                 .sum::<f32>()
         };
         KEYS.map(|key| sum(key) / n).collect()
@@ -854,6 +872,11 @@ pub fn detect_meter(
     // Index in the order of `meter` and score.
     let mut best: Option<(usize, f32)> = None;
     let mut all: Vec<Vec<Vec<Reading>>> = Vec::new();
+    let mean = |system: &System, readings: &[Vec<Reading>], k: usize| {
+        let own = with_signature(system, staves);
+        let score = |i: &usize| readings[i - system.staves.start][k].score;
+        own.iter().map(score).sum::<f32>() / own.len() as f32
+    };
     for system in systems {
         let readings: Vec<Vec<Reading>> = system
             .staves
@@ -868,9 +891,8 @@ pub fn detect_meter(
                 read(&staves[i], &shapes, from as i32..to as i32)
             })
             .collect();
-        let n = readings.len() as f32;
         for k in 0..readings.first().map_or(0, Vec::len) {
-            let score = readings.iter().map(|r| r[k].score).sum::<f32>() / n;
+            let score = mean(system, &readings, k);
             if score >= best.map_or(MIN_METER, |b| b.1) {
                 best = Some((k, score));
             }
@@ -881,9 +903,7 @@ pub fn detect_meter(
     // Another verse or section can repeat it, and there it must not be read as notes.
     let mut places = Vec::new();
     for (system, readings) in systems.iter().zip(&all) {
-        let n = readings.len() as f32;
-        let mean = readings.iter().map(|r| r[k].score).sum::<f32>() / n;
-        if mean < MIN_REPEATED {
+        if mean(system, readings, k) < MIN_REPEATED {
             continue;
         }
         for (i, r) in system.staves.clone().zip(readings).filter(|(_, r)| r[k].score > 0.0) {
@@ -928,15 +948,15 @@ pub(crate) fn detect_meter_changes(
     let shapes = meter_shapes();
     let mut out = Vec::new();
     for (index, system) in systems.iter().enumerate() {
-        let own: Vec<Vec<&Barline>> = system
-            .staves
-            .clone()
-            .map(|i| barlines.iter().filter(|b| b.staff == i).collect())
+        let lines = with_signature(system, staves);
+        let own: Vec<Vec<&Barline>> = lines
+            .iter()
+            .map(|&i| barlines.iter().filter(|b| b.staff == i).collect())
             .collect();
         let count = own.iter().map(Vec::len).min().unwrap_or(0);
         for measure in 0..=count {
             let mut readings: Vec<Vec<Reading>> = Vec::new();
-            for (i, bars) in system.staves.clone().zip(&own) {
+            for (&i, bars) in lines.iter().zip(&own) {
                 let s = staves[i].spacing;
                 let from = match measure {
                     0 => {
@@ -957,7 +977,7 @@ pub(crate) fn detect_meter_changes(
                 }
                 readings.push(found);
             }
-            if readings.len() < system.staves.len() {
+            if readings.len() < lines.len() {
                 continue;
             }
             let mean = |k: usize| {
@@ -977,7 +997,7 @@ pub(crate) fn detect_meter_changes(
             if score < min || measure == 0 && same {
                 continue;
             }
-            let places = system.staves.clone().zip(&readings).map(|(i, r)| {
+            let places = lines.iter().zip(&readings).map(|(&i, r)| {
                 let staff = &staves[i];
                 let (x, y) = staff.geometry.to_page(r[k].x, staff.step_y(0));
                 let zoom = staff.staff.spacing_at(x);
@@ -1166,6 +1186,7 @@ mod tests {
                     ClefKind::G => (-2, glyphs::CLEF_G.0, &glyphs::CLEF_G.1),
                     ClefKind::F => (2, glyphs::CLEF_F.0, &glyphs::CLEF_F.1),
                     ClefKind::C => (2, glyphs::CLEF_C.0, &glyphs::CLEF_C.1),
+                    ClefKind::Percussion => unreachable!(),
                 };
                 page.symbol((origin, rows), x, step, size);
             }
