@@ -243,7 +243,10 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                     let flags_only = beams[k].count == 0 && count > 0;
                     // In old prints, two flags can merge.
                     let merged = (old && flags_only && count == 1).then_some((16, 2));
-                    let fewer = flags_only.then(|| (4 << (count - 1), if count > 1 { 1 } else { 3 }));
+                    // A single one that leaves the stem as a whole is not.
+                    let certain = count == 1 && marks.is_whole_flag(stem);
+                    let fewer = flags_only && !certain;
+                    let fewer = fewer.then(|| (4 << (count - 1), if count > 1 { 1 } else { 3 }));
                     // Short extra beams are easy to miss.
                     let likely = beams[k].pale || odd.contains(&k);
                     let more = (beams[k].count > 0).then(|| (4 << (count + 1), if likely { 1 } else { 2 }));
@@ -1459,6 +1462,35 @@ impl Marks<'_> {
         (count, if more == count + 1 { Some(more) } else { other })
     }
 
+    /// Is there ink in each column from the stem to the outermost part of a flag, the further away, the closer to the head?
+    fn is_whole_flag(&self, stem: &Stem) -> bool {
+        const MIN_RUN: f32 = 0.08;
+        let cover = &self.staff.cover;
+        let s = self.staff.spacing * stem.size;
+        if self.old || self.coarse || self.staff.written || stem.size < 1.0 {
+            return false;
+        }
+        let length = (stem.head - stem.tip).abs() - 0.6 * s;
+        // Where the ink next to the tip ends in a column, except for staff lines
+        let end = |k: i32| {
+            let x = (stem.x + (0.25 + 0.1 * k as f32) * s) as usize;
+            let rows = (0..length as i32).filter_map(|d| {
+                let y = stem.tip + stem.sign * d as f32;
+                let inside = y >= 0.0 && (y as usize) < cover.height() && x < cover.width();
+                inside.then(|| (d, cover.known(y as usize), cover.at(x, y as usize) >= DARK_FLAG))
+            });
+            let dark: Vec<(i32, bool)> = rows
+                .skip_while(|r| !(r.1 && r.2))
+                .take_while(|r| r.2)
+                .map(|r| (r.0, r.1))
+                .collect();
+            let last = dark.iter().rfind(|r| r.1)?;
+            (dark.len() as f32 >= MIN_RUN * s).then_some(last.0)
+        };
+        let ends: Option<Vec<i32>> = (0..6).map(end).collect();
+        ends.is_some_and(|e| e.windows(2).all(|w| w[1] >= w[0] - (0.1 * s) as i32) && e[5] - e[0] >= (0.4 * s) as i32)
+    }
+
     /// Two flags without a gap between them, as in old prints: a black area beside the stem at its end.
     fn has_merged_flags(&self, stem: &Stem) -> bool {
         const HEIGHT: std::ops::Range<f32> = 0.85..2.0;
@@ -1506,8 +1538,15 @@ impl Marks<'_> {
             let mut lines = 0;
             // Thick staff lines of old prints alone are no flag.
             let mut beyond_lines = 0.0;
-            let is_flag = |run: f32, beyond: f32| {
-                run >= 0.3 * s && !(self.old && (run > MAX_FLAG * s || beyond < MIN_BEYOND * s))
+            // Neither are those of photos below the first flag.
+            let is_flag = |run: f32, beyond: f32, runs: u32| {
+                let on_line = beyond < MIN_BEYOND * s;
+                let line = if self.old {
+                    on_line || run > MAX_FLAG * s
+                } else {
+                    on_line && runs > 0
+                };
+                run >= 0.3 * s && !line
             };
             for d in start..=length.max(0.0) as i32 {
                 let y = stem.tip + stem.sign * d as f32;
@@ -1520,7 +1559,7 @@ impl Marks<'_> {
                     run += 1.0;
                     beyond_lines += if cover.known(y as usize) { 1.0 } else { 0.0 };
                 } else {
-                    if is_flag(run, beyond_lines) {
+                    if is_flag(run, beyond_lines, runs) {
                         if beyond_lines > 0.0 || !small {
                             runs += 1;
                         } else {
@@ -1534,7 +1573,7 @@ impl Marks<'_> {
                     }
                 }
             }
-            let runs = runs + is_flag(run, beyond_lines) as u32;
+            let runs = runs + is_flag(run, beyond_lines, runs) as u32;
             if self.old || x as f32 > stem.x {
                 lines.max(runs)
             } else {
@@ -2424,6 +2463,37 @@ mod tests {
     #[test]
     fn single_flag_that_bends_back_to_its_stem() {
         assert_eq!(value_with_small_flag(0.65, 2.0), 8);
+    }
+
+    #[test]
+    fn blurred_corners_at_staff_lines_are_no_second_flag() {
+        let read = |flag: bool| {
+            let s = SPACING;
+            let mut page = Drawing::staff();
+            page.head(400.0, 6, 1.0);
+            let tip = page.y(-2);
+            let x = page.stem(400.0, 6, 1.0, tip);
+            for step in [-4, -2, 0, 2, 4] {
+                page.line((150.0, page.y(step)), (1250.0, page.y(step)), 0.2 * s);
+            }
+            for y in [page.y(0), page.y(2)] {
+                page.line((x, y), (x + 0.5 * s, y), 0.3 * s);
+            }
+            let curve =
+                [(0.0, 0.1), (0.35, 0.9), (0.8, 1.6), (0.85, 2.8)].map(|(right, up)| (x + right * s, tip - up * s));
+            for part in curve.windows(2).filter(|_| flag) {
+                page.line(part[0], part[1], 0.2 * s);
+            }
+            let (views, mut known) = (page.views(), Known::default());
+            let mut heads = detect_heads(&views, &known);
+            detect_durations(&views, &mut known, &mut heads);
+            assert_eq!((heads.len(), heads[0].step), (1, 6));
+            let others = heads[0].alternatives.iter().map(|a| a.value).collect::<Vec<_>>();
+            (heads[0].value, others)
+        };
+        assert_eq!(read(true), (8, vec![]));
+        // Something else at the tip is only a doubtful flag.
+        assert_eq!(read(false), (8, vec![4]));
     }
 
     #[test]
