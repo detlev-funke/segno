@@ -9,18 +9,29 @@ use crate::runs::ColumnRuns;
 use crate::staff::{LINES, Polyline, Staff};
 use std::ops::Range;
 
+/// So many barlines inside the staff have to cross a line. A system of two measures has only one: there it needs a line of
+/// the same size at the same side of another staff.
+const MIN_COMMON: usize = 2;
+const MAX_OTHER_SIZE: f32 = 0.1;
+
 /// Adds the staves of a single line to the others, from top to bottom.
 pub(crate) fn add_single_lines(img: &BinaryImage, staves: Vec<Staff>) -> Vec<Staff> {
     let runs = ColumnRuns::new(img);
     let finder = Finder { runs, staves: &staves };
     let middle = |s: &Staff| s.center_y((s.x0 + s.x1) / 2.0);
+    let beside = (0..staves.len()).flat_map(|i| [(i, true), (i, false)]);
+    let lines: Vec<Line> = beside.flat_map(|(i, below)| finder.lines_beside(i, below)).collect();
+    let (certain, short): (Vec<Line>, Vec<Line>) = lines.into_iter().partition(|l| l.bars >= MIN_COMMON);
+    let proven = |l: &Line| {
+        let same = |c: &Line| c.below == l.below && (c.size - l.size).abs() <= MAX_OTHER_SIZE;
+        certain.iter().any(same)
+    };
+    let short: Vec<Staff> = short.into_iter().filter(proven).map(|l| l.staff).collect();
     let mut found: Vec<Staff> = Vec::new();
-    for (i, below) in (0..staves.len()).flat_map(|i| [(i, true), (i, false)]) {
-        for line in finder.lines_beside(i, below) {
-            let same = |o: &Staff| (middle(o) - middle(&line)).abs() < line.spacing_at(line.x0);
-            if !found.iter().any(same) {
-                found.push(line);
-            }
+    for line in certain.into_iter().map(|l| l.staff).chain(short) {
+        let same = |o: &Staff| (middle(o) - middle(&line)).abs() < line.spacing_at(line.x0);
+        if !found.iter().any(same) {
+            found.push(line);
         }
     }
     if found.is_empty() {
@@ -31,6 +42,16 @@ pub(crate) fn add_single_lines(img: &BinaryImage, staves: Vec<Staff>) -> Vec<Sta
     found
 }
 
+/// A line below or above a staff
+struct Line {
+    staff: Staff,
+    below: bool,
+    /// Compared with the staff
+    size: f32,
+    /// Number of common barlines
+    bars: usize,
+}
+
 struct Finder<'a> {
     runs: ColumnRuns,
     staves: &'a [Staff],
@@ -38,7 +59,7 @@ struct Finder<'a> {
 
 impl Finder<'_> {
     /// Lines between a staff and the next one
-    fn lines_beside(&self, i: usize, below: bool) -> Vec<Staff> {
+    fn lines_beside(&self, i: usize, below: bool) -> Vec<Line> {
         /// Lyrics can be in between.
         const FAR: f32 = 16.0;
         const NEAR: f32 = 3.5;
@@ -47,7 +68,7 @@ impl Finder<'_> {
         let next = if below { i.checked_add(1) } else { i.checked_sub(1) };
         let next = next.and_then(|k| self.staves.get(k));
         let bars = self.barlines(staff);
-        let mut out: Vec<Staff> = Vec::new();
+        let mut out: Vec<Line> = Vec::new();
         for k in 1..=SEEDS {
             let x = staff.x0 + (staff.x1 - staff.x0) * k as f32 / (SEEDS + 1) as f32;
             let side = if below { 1.0 } else { -1.0 };
@@ -58,11 +79,21 @@ impl Finder<'_> {
             };
             let ys: Vec<f32> = self.thin(staff, x).filter(|&y| within(y)).collect();
             for y in ys {
-                if out.iter().any(|o| (o.center_y(x) - y).abs() < o.spacing_at(x)) {
+                if out
+                    .iter()
+                    .any(|o| (o.staff.center_y(x) - y).abs() < o.staff.spacing_at(x))
+                {
                     continue;
                 }
-                let line = self.traced(staff, (x, y));
-                out.extend(line.and_then(|line| Some(sized(&line, self.size(staff, &line, &bars)?))));
+                let Some(line) = self.traced(staff, (x, y)) else {
+                    continue;
+                };
+                out.extend(self.size(staff, &line, &bars).map(|(size, bars)| Line {
+                    staff: sized(&line, size),
+                    below,
+                    size,
+                    bars,
+                }));
             }
         }
         out
@@ -161,9 +192,9 @@ impl Finder<'_> {
     }
 
     /// Staff spacing compared with the one of the staff next to it. Clapping is often printed smaller, but the barlines
-    /// always go on for two spacings above and below the line. `None` if those of the other staff do not cross it.
-    fn size(&self, staff: &Staff, line: &Staff, bars: &[f32]) -> Option<f32> {
-        const MIN_COMMON: usize = 2;
+    /// always go on for two spacings above and below the line. With the number of those that cross it, or `None` if
+    /// most of them do not.
+    fn size(&self, staff: &Staff, line: &Staff, bars: &[f32]) -> Option<(f32, usize)> {
         const MIN_SHARE: f32 = 0.5;
         const REACH: f32 = 0.7;
         const SIZES: Range<f32> = 0.5..1.15;
@@ -179,12 +210,12 @@ impl Finder<'_> {
             lengths.max_by(f32::total_cmp).map(|n| (n - line.thickness) / s)
         };
         let mut found: Vec<f32> = bars.iter().filter_map(length).collect();
-        if found.len() < MIN_COMMON || (found.len() as f32) < MIN_SHARE * bars.len() as f32 {
+        if found.is_empty() || (found.len() as f32) < MIN_SHARE * bars.len() as f32 {
             return None;
         }
         found.sort_by(f32::total_cmp);
         let size = found[found.len() / 2] / (LINES - 1) as f32;
-        SIZES.contains(&size).then_some(size)
+        SIZES.contains(&size).then_some((size, found.len()))
     }
 }
 
@@ -224,8 +255,8 @@ mod tests {
         draw(&mut page);
         let img = BinaryImage::from_level(page.image());
         let staves = add_single_lines(&img, detect_staves(&img));
-        assert!(!staves[0].single);
-        let own = staves[1..].iter().filter(|s| s.single);
+        assert_eq!(staves.iter().filter(|s| !s.single).count(), 1);
+        let own = staves.iter().filter(|s| s.single);
         own.map(|s| (s.center_y(700.0), s.spacing_at(700.0))).collect()
     }
 
@@ -234,9 +265,17 @@ mod tests {
     }
 
     fn bars(page: &mut Drawing) {
+        bars_at(page, MIDDLE);
+    }
+
+    fn bars_at(page: &mut Drawing, middle: f32) {
         for x in [340.0, 640.0, 940.0] {
-            page.line((x, MIDDLE - 2.0 * SMALL), (x, MIDDLE + 2.0 * SMALL), 3.0);
+            bar(page, x, middle);
         }
+    }
+
+    fn bar(page: &mut Drawing, x: f32, middle: f32) {
+        page.line((x, middle - 2.0 * SMALL), (x, middle + 2.0 * SMALL), 3.0);
     }
 
     #[test]
@@ -248,6 +287,44 @@ mod tests {
         assert_eq!(read.len(), 1);
         let (y, s) = read[0];
         assert!((y - MIDDLE).abs() < 1.0 && (s - SMALL).abs() < 1.0, "{y} {s}");
+    }
+
+    #[test]
+    fn line_above_the_staff() {
+        const ABOVE: f32 = 120.0;
+        let read = found(|page| {
+            line(page, ABOVE, 1360.0);
+            bars_at(page, ABOVE);
+        });
+        assert_eq!(read.len(), 1);
+        assert!((read[0].0 - ABOVE).abs() < 1.0 && (read[0].1 - SMALL).abs() < 1.0);
+    }
+
+    /// A system with these barlines and a line below it that has the same ones
+    fn system(xs: &[f32]) -> Drawing {
+        let mut page = Drawing::staff();
+        line(&mut page, MIDDLE, 1360.0);
+        for &x in xs {
+            page.line((x, page.y(4)), (x, page.y(-4)), 3.0);
+            bar(&mut page, x, MIDDLE);
+        }
+        page
+    }
+
+    #[test]
+    fn two_measures_need_another_system() {
+        let singles = |systems: &[&[f32]]| {
+            let mut page = image::GrayImage::new(1400, 600 * systems.len() as u32);
+            for (i, xs) in systems.iter().enumerate() {
+                image::imageops::replace(&mut page, system(xs).image(), 0, 600 * i as i64);
+            }
+            let img = BinaryImage::from_level(&page);
+            let staves = add_single_lines(&img, detect_staves(&img));
+            staves.iter().map(|s| s.single).collect::<Vec<_>>()
+        };
+        assert_eq!(singles(&[&[700.0]]), [false]);
+        assert_eq!(singles(&[&[700.0], &[500.0]]), [false, false]);
+        assert_eq!(singles(&[&[700.0], &[340.0, 640.0]]), [false, true, false, true]);
     }
 
     #[test]

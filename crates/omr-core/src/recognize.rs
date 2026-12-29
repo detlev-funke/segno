@@ -1046,12 +1046,14 @@ mod tests {
             for x in [x, x + 140.0] {
                 page.symbol((glyphs::REST_QUARTER.0, &glyphs::REST_QUARTER.1), x, STEP, SMALL);
             }
-            for x in [x + 70.0, x + 210.0] {
-                let arm = 0.42 * s;
+            let arm = 0.42 * s;
+            for x in [x + 70.0, x + 105.0, x + 210.0] {
                 page.line((x - arm, middle - arm), (x + arm, middle + arm), 2.5);
                 page.line((x - arm, middle + arm), (x + arm, middle - arm), 2.5);
                 page.line((x - arm, middle + arm), (x - arm, middle + 3.4 * s), 2.0);
             }
+            let beam = middle + 3.4 * s - 0.25 * s;
+            page.line((x + 70.0 - arm, beam), (x + 105.0 - arm, beam), 0.5 * s);
         }
         let read = Recognizer::new(page.image()).run(&Corrections::default());
         assert_eq!(read.staves.iter().map(|s| s.single).collect::<Vec<_>>(), [false, true]);
@@ -1060,11 +1062,15 @@ mod tests {
         // The line has no time signature.
         assert!(read.meter.as_ref().is_some_and(|m| m.score > 0.6));
         let own: Vec<_> = read.heads.iter().filter(|h| h.staff == 1).collect();
-        assert!(own.iter().all(|h| h.cross && (h.step, h.value) == (0, 4)));
-        assert_eq!((own.len(), read.rests.iter().filter(|r| r.staff == 1).count()), (8, 8));
+        assert!(own.iter().all(|h| h.cross && h.step == 0));
+        let mut values: Vec<(u32, u32)> = own.iter().map(|h| (h.x as u32, h.value)).collect();
+        values.sort_unstable();
+        let values: Vec<u32> = values.into_iter().map(|v| v.1).collect();
+        assert_eq!(values, [8, 8, 4].repeat(4));
+        assert_eq!(read.rests.iter().filter(|r| r.staff == 1).count(), 8);
         let xml = crate::to_musicxml(&read);
         let count = |tag: &str| xml.matches(tag).count();
-        assert_eq!(count("<unpitched><display-step>E</display-step><display-octave>4"), 8);
+        assert_eq!(count("<unpitched><display-step>E</display-step><display-octave>4"), 12);
         assert_eq!(count("<pitch>"), 15);
         assert_eq!(count("<sign>percussion</sign>"), 1);
         assert_eq!(count("<staff-lines>1</staff-lines>"), 1);
