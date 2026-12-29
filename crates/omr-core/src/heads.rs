@@ -1988,14 +1988,27 @@ impl<'a> StaffFinder<'a> {
 
     /// Heads that could be large as well are only small beside others, or in a small voice with this direction of the stems.
     fn without_single_small(&self, found: &mut [NoteHead], voices: &[StemDirection]) {
+        const VOICE: f32 = 8.0;
+        const SHORT: f32 = 3.2;
         let small: Vec<(f32, f32)> = found
             .iter()
             .filter(|h| h.size < 1.0 && !self.is_usual_size(h))
             .map(|h| (h.x, h.y))
             .collect();
+        // The other notes of a small voice are further away, but their stems are just as short.
+        let length = |h: &NoteHead| h.tip.map(|t| (t.1 - h.y) / self.s);
+        let sure = found.iter().filter(|h| h.size < 1.0 && !self.is_usual_size(h));
+        let stems: Vec<(f32, f32)> = sure.filter_map(|h| Some((h.x, length(h)?))).collect();
+        let in_voice = |h: &NoteHead| {
+            let same = |&(x, l): &(f32, f32), own: f32| {
+                (h.x - x).abs() < VOICE * self.s && (l - own).abs() < 0.25 && l.abs().max(own.abs()) < SHORT
+            };
+            length(h).is_some_and(|own| stems.iter().any(|s| same(s, own)))
+        };
         for h in found.iter_mut().filter(|h| h.size < 1.0) {
             let near = |&(x, y): &(f32, f32)| (h.x - x).abs() < 3.0 * self.s && (h.y - y).abs() < 1.5 * self.s;
-            if !small.iter().any(near) && !h.stem.is_some_and(|d| voices.contains(&d)) {
+            let small = small.iter().any(near) || in_voice(h);
+            if !small && !h.stem.is_some_and(|d| voices.contains(&d)) {
                 h.size = 1.0;
             }
         }
@@ -10077,5 +10090,34 @@ mod tests {
         assert_eq!(ends(0.6), [true, true, true]);
         // The stem of another voice ends before the head.
         assert_eq!(ends(1.2), [false, true, true]);
+    }
+
+    #[test]
+    fn next_note_of_a_small_voice_is_small_as_well() {
+        // The second head could be large; both stems have these lengths.
+        let size = |lengths: [f32; 2], x: f32| {
+            let mut page = Drawing::staff();
+            for (x, size, length) in [(300.0, 0.7, lengths[0]), (x, 1.0, lengths[1])] {
+                page.head(x, 1, size);
+                page.stem(x, 1, size, page.y(1) + length * SPACING);
+            }
+            let (views, known) = (page.views(), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let mut heads = finder.find();
+            heads.sort_by(|a, b| a.x.total_cmp(&b.x));
+            assert_eq!(heads.len(), 2);
+            for h in &mut heads {
+                ((h.x, h.y), h.size) = (h.view, CUE_SIZE);
+                h.tip = h.stem_end.map(|(x, y)| finder.staff.geometry.from_page(x, y));
+            }
+            finder.without_single_small(&mut heads, &[]);
+            assert_eq!(heads[0].size, CUE_SIZE);
+            heads[1].size
+        };
+        assert_eq!(size([2.8, 2.8], 420.0), CUE_SIZE);
+        // Another length, the usual length, and too far away
+        assert_eq!(size([2.4, 2.9], 420.0), 1.0);
+        assert_eq!(size([3.5, 3.5], 420.0), 1.0);
+        assert_eq!(size([2.8, 2.8], 500.0), 1.0);
     }
 }
