@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.8.14
+
+- **Notes:** black heads right above a short flag and the last head of a chord on ledger lines are read on the right step. Heads on
+  short, pale or slightly shifted ledger lines are no longer missed, nor is a pale half note right below the black note of another
+  voice. In the editor, heads are drawn exactly over the print.
+- **Marks:** arpeggios are found in small photos.
+- **Rhythm:** a voice of a piano that begins in the other staff starts on the right beat.
+- **Slurs and ties:** they are drawn on their ink, also where a staff line hides them. Slurs in old prints end at their beam. Circles
+  that someone drew around notes are no longer read as slurs, and the tip of a slur is no staccato dot.
+- **Lyrics:** the lines that show how long a syllable is held are read, shown and written to MusicXML, and can be set by hand. Lyrics
+  above the first staff are read. Syllables right below a stem, initials, and a period behind a held syllable are no longer lost. The
+  staves of a choir also agree on hyphens after a misread word was corrected.
+- **Texts:** titles in capitals, lines on curved paper and names in less common fonts are read better, and colons, periods and brackets
+  are kept more often.
+- **Fixed:** reading a page could stop with an error if a speck stood in front of the word "I".
+
 ## 0.8.13
 
 - **Notes:** more grace notes with a stroke are found before whole notes, and the end of a beam in a small photo is no longer taken for
