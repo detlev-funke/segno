@@ -1,6 +1,6 @@
 // The recognized symbols on top of the image: drawing them, and finding the one at a point.
 import { keySigns, notation, wedge } from './notation.js';
-import { centerY, ends, lineY, spacingAt, stepY } from './geometry.js';
+import { centerY, ends, lineY, printed, spacingAt, stepY } from './geometry.js';
 
 export const LAYERS = [
   ['notes', 'Notes'],
@@ -42,7 +42,7 @@ const centered = (r) => box(r.x - r.w, r.y - r.h, 2 * r.w, 2 * r.h);
 export const SHAPES = {
   staves: (s) => {
     const g = el('g', { fill: 'none', 'stroke-width': Math.max(1.5, s.s * 0.14) });
-    g.append(...s.lines.map((l) => el('polyline', { points: l.join(' ') })));
+    g.append(...printed(s).map((l) => el('polyline', { points: l.join(' ') })));
     return g;
   },
   measures: ({ from: [x0, a, b], to: [x1, c, d] }) => el('polygon', { points: `${x0},${a} ${x1},${c} ${x1},${d} ${x0},${b}`, 'fill-opacity': 0.35 }),

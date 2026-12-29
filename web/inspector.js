@@ -16,7 +16,7 @@ const BARS = ['single', 'double', 'final', 'repeat start', 'repeat end', 'repeat
 const MARKS = ['pppp', 'ppp', 'pp', 'p', 'mp', 'mf', 'f', 'ff', 'fff', 'ffff', 'sf', 'sfz', 'sffz', 'fz', 'fp', BREATH, ...Object.keys(PEDALS)];
 const MARK_NAMES = { [BREATH]: 'Breath mark', 'Ped.': 'Pedal', '*': 'Pedal up' };
 export const ARTICULATIONS = { staccato: 'Staccato', tenuto: 'Tenuto', accent: 'Accent', marcato: 'Marcato', fermata: 'Fermata', arpeggio: 'Arpeggio', trill: 'Trill', tremolo: 'Tremolo' };
-const CLEFS = { G2: 'Treble', F4: 'Bass', C3: 'Alto', C4: 'Tenor', C1: 'Soprano', C2: 'Mezzo-soprano', F3: 'Baritone', G1: 'French violin' };
+const CLEFS = { G2: 'Treble', F4: 'Bass', C3: 'Alto', C4: 'Tenor', C1: 'Soprano', C2: 'Mezzo-soprano', F3: 'Baritone', G1: 'French violin', P3: 'Percussion' };
 const JUMPS = { segno: 'Segno (sign)', coda: 'Coda (sign)', 'To Coda': 'To Coda', Fine: 'Fine', 'D.C.': 'D.C.', 'D.C. al Fine': 'D.C. al Fine', 'D.C. al Coda': 'D.C. al Coda', 'D.S.': 'D.S.', 'D.S. al Fine': 'D.S. al Fine', 'D.S. al Coda': 'D.S. al Coda' };
 const METERS = ['C', 'C|', '2/2', '3/2', '4/2', '2/4', '3/4', '4/4', '5/4', '6/4', '7/4', '3/8', '6/8', '7/8', '9/8', '12/8'];
 const METER_NAMES = { C: 'C (common time)', 'C|': 'C with a stroke (cut time)' };
@@ -124,12 +124,12 @@ export function inspector(page, selection, act) {
   const { change, remove } = act;
   const save = (text, next) => act.syllable(text, next, selection);
   const own = selection.layer === 'notes' && page.lyrics.find((l) => page.notes[l.note]?.chord === item.chord);
+  const clapped = page.staves[item.staff]?.single;
   const forms = {
     notes: () => [
-
       heading(`${timed(item, 'note')} ${item.name}`, place(item)),
-      row(button('Higher', () => change({ step: item.step + 1 })), button('Lower', () => change({ step: item.step - 1 }))),
-      choice('Accidental', SIGNS, item.accidental ?? '', act.accidental),
+      !clapped && row(button('Higher', () => change({ step: item.step + 1 })), button('Lower', () => change({ step: item.step - 1 }))),
+      !clapped && choice('Accidental', SIGNS, item.accidental ?? '', act.accidental),
       value(item, change),
       dots(item, change),
       item.value > 1 &&
@@ -387,6 +387,15 @@ function staff(page, { index, measure }, act) {
         `${beats(problem.sum)} instead of ${beats(page.length)}: a note or rest is missing, too much or has the wrong value.`,
       ),
     heading(`Staff ${index + 1}`, 'Drag its corners if the lines are not where they should be.'),
+    choice(
+      'Lines',
+      [
+        [false, 'Five'],
+        [true, 'One, for clapping'],
+      ],
+      item.single,
+      act.lines,
+    ),
     select('Clef', Object.entries(clefs).map(([v, name]) => [v, `${name} clef`]), item.clef, (clef) => act.clef(clef, false)),
     select('Key signature', KEYS, item.key, (key) => act.key(Number(key), false)),
     page.staves.length > 1 && row(button('Use clef and key for all lines', () => act.everywhere(item.clef, item.key))),

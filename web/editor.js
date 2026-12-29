@@ -1,7 +1,7 @@
 // Shows a page with the recognized symbols, and changes them by hand.
 import { cropping } from './cropping.js';
 import { bookOf, helper, isAddress, readPages, slotOf } from './engine.js';
-import { centerY, clefAt, ends, on, pitchAt, pitchName, spacingAt, staffAt, stepAt } from './geometry.js';
+import { centerY, clefAt, ends, nameAt, on, pitchName, spacingAt, staffAt, stepAt, stepOn } from './geometry.js';
 import { ARTICULATIONS, inspector, keyName, piece } from './inspector.js';
 import { curveElements, element, elements, frame, headAt, hitEngraved, labelOf, lineAt, placeOn, preview, staffUnder } from './engraving.js';
 import { CORNERS, LAYERS, corner, draw, drawSelection, ghost, hit, shade, tips } from './overlay.js';
@@ -368,7 +368,7 @@ export function createEditor(host, root) {
     }
     const first = !page;
     page = placed(data.page, scan, scan.turns, scan.image);
-    for (const n of page.notes) n.name = pitchName(n.pitch, n.alter);
+    for (const n of page.notes) n.name = page.staves[n.staff].single ? 'without a pitch' : pitchName(n.pitch, n.alter);
     const time = first ? `, read in ${(data.ms / 1000).toFixed(1)} s` : '';
     const none = 'No staves found. The page should be sharp and evenly lit. You can also add the staves by hand.';
     const more = first && page.staves.length ? '. Reading the title and other text…' : '';
@@ -918,6 +918,7 @@ export function createEditor(host, root) {
     },
     clef: (clef) => commit([{ layer: 'clefs', on: here(), clef }], stay()),
     key: (value) => commit([{ layer: 'keys', on: here(), key: value }], stay()),
+    lines: (single) => commit([{ layer: 'staves', at: here(), new: { ...frameOf(page.staves[selection.index]), single } }], stay()),
     joint: (joint) => commit([{ layer: 'joints', on: here(), joint }], stay()),
     /** The clef of the selected staff for the same place in all systems, and the key for all of them. */
     everywhere(clef, value) {
@@ -1281,7 +1282,7 @@ export function createEditor(host, root) {
     if (layer === 'hairpins' || layer === 'octaves') return { staff, x, ...spread(staff, x, y) };
     if (layer === 'chords') return { staff: below(x, y, staff), x, y, label: last.chords.text };
     if (layer === 'rests') return { staff, x, step: Math.abs(step) < 5 ? 0 : 2 * Math.round(step / 2) };
-    return { staff, x, step, label: pitchName(pitchAt(s, step, x)) };
+    return { staff, x, step: stepOn(s, step), label: nameAt(s, step, x) };
   }
 
   /** Place of the dragged symbol. */
@@ -1307,11 +1308,11 @@ export function createEditor(host, root) {
     const other = staffAt(page, x, y, 2.6);
     if (other >= 0 && other !== item.staff) {
       const step = stepAt(page.staves[other], px, py);
-      return { staff: other, x: px, step: layer === 'rests' ? 0 : step, label: layer === 'rests' ? '' : pitchName(pitchAt(page.staves[other], step, px)) };
+      return { staff: other, x: px, step: layer === 'rests' ? 0 : stepOn(page.staves[other], step), label: layer === 'rests' ? '' : nameAt(page.staves[other], step, px) };
     }
     const steps = Math.round((-2 * (y - d.y)) / spacingAt(staff, x));
     const step = item.step + (layer === 'rests' ? 2 * Math.round(steps / 2) : steps);
-    return { staff: item.staff, x: px, step, label: layer === 'rests' ? '' : pitchName(pitchAt(staff, step, px)) };
+    return { staff: item.staff, x: px, step: layer === 'rests' ? step : stepOn(staff, step), label: layer === 'rests' ? '' : nameAt(staff, step, px) };
   }
 
   const frameOf = (staff) => {

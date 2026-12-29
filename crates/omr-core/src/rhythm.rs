@@ -2129,6 +2129,7 @@ mod tests {
         let frame = StaffFrame {
             left: (0.0, 100.0, 180.0),
             right: (2000.0, 100.0, 180.0),
+            single: None,
         };
         let place = |&(x, stem, value, dots): &(f32, Option<StemDirection>, u32, u32)| Event {
             x: 20.0 * x,

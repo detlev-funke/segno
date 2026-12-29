@@ -11,6 +11,10 @@ export function lineY(staff, line, x) {
 
 export const centerY = (staff, x) => lineY(staff, 2, x);
 export const spacingAt = (staff, x) => (lineY(staff, 4, x) - lineY(staff, 0, x)) / 4;
+/** The lines of a staff that are printed. */
+export const printed = (staff) => (staff.single ? [staff.lines[2]] : staff.lines);
+/** Notes for clapping stay on their line. */
+export const stepOn = (staff, step) => (staff.single ? 0 : step);
 export const ends = (staff) => [staff.lines[2][0][0], staff.lines[2].at(-1)[0]];
 
 /** Height of a step, counted in half staff spacings above the middle line. */
@@ -32,7 +36,7 @@ export function staffAt(page, x, y, reach) {
 /** Point on the middle line, which tells the recognition which staff is meant. */
 export const on = (page, staff, x) => [x, centerY(page.staves[staff], x)];
 
-const CLEF_MIDDLE = { G: 32, F: 24, C: 28 };
+const CLEF_MIDDLE = { G: 32, F: 24, C: 28, P: 30 };
 /** The clef that is valid at a place in a staff. */
 export const clefAt = (staff, x) => staff.changes.filter((c) => c.x < x).at(-1)?.clef ?? staff.clef;
 /** Diatonic number (7 * octave + step from C) of a step on a staff. */
@@ -41,3 +45,5 @@ export const pitchAt = (staff, step, x) => {
   return CLEF_MIDDLE[clef[0]] - 2 * (Number(clef.slice(1)) - 3) + step;
 };
 export const pitchName = (pitch, alter = 0) => `${'CDEFGAB'[((pitch % 7) + 7) % 7]}${{ '-1': '♭', 1: '♯' }[alter] ?? ''}${Math.floor(pitch / 7)}`;
+/** What a note at a place of a staff is called. */
+export const nameAt = (staff, step, x) => (staff.single ? '' : pitchName(pitchAt(staff, step, x)));

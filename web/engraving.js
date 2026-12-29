@@ -1,5 +1,5 @@
 // The new engraving as something to edit: which symbol or place of the page belongs to a point of the engraving.
-import { centerY, ends, pitchAt, pitchName, spacingAt } from './geometry.js';
+import { centerY, ends, nameAt, spacingAt, stepOn } from './geometry.js';
 import { BREATH, PEDALS } from './notation.js';
 import { arch, el } from './overlay.js';
 
@@ -191,7 +191,7 @@ export function placeOn(root, page, x, y) {
   const px = interpolate(anchors(root, page, m), x);
   const staff = page.staves[line.staff];
   const height = (y - line.y) / line.s;
-  return { staff: line.staff, x: px, y: centerY(staff, px) + height * spacingAt(staff, px), step: Math.round(-2 * height), measure: m.index, line };
+  return { staff: line.staff, x: px, y: centerY(staff, px) + height * spacingAt(staff, px), step: stepOn(staff, Math.round(-2 * height)), measure: m.index, line };
 }
 
 /** The given staff in the measure of the engraving around a point. */
@@ -465,4 +465,4 @@ export function frame(root, page, selection) {
 }
 
 /** Where a symbol of the page would be put when it is dropped on the screen. */
-export const labelOf = (page, { staff, step, x }) => pitchName(pitchAt(page.staves[staff], step, x));
+export const labelOf = (page, { staff, step, x }) => nameAt(page.staves[staff], step, x);

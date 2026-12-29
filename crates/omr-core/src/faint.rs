@@ -304,6 +304,7 @@ mod tests {
             straight(&StaffFrame {
                 left: (x0, y, y + 48.0),
                 right: (x1, y, y + 48.0),
+                single: None,
             })
         };
         let all = vec![

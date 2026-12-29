@@ -46,6 +46,8 @@ pub struct Change<T> {
 pub struct StaffFrame {
     pub left: (f32, f32, f32),
     pub right: (f32, f32, f32),
+    /// Only the middle line is printed. None: like before, or five lines in a new staff
+    pub single: Option<bool>,
 }
 
 /// How a staff belongs to the next one below.
@@ -327,6 +329,7 @@ pub(crate) fn staves(staves: &mut Vec<Staff>, changes: &[Change<StaffFrame>], im
         // New staves are drawn roughly; the lines in the image are more exact.
         valid.then(|| match old {
             Some(staff) => framed(staff, frame),
+            None if frame.single == Some(true) => straight(frame),
             None => snap_staff(image, frame).unwrap_or_else(|| straight(frame)),
         })
     };
@@ -355,7 +358,7 @@ pub(crate) fn straight(frame: &StaffFrame) -> Staff {
         x1: r.0,
         thickness: 0.12 * spacing(l).1,
         confidence: 1.0,
-        single: false,
+        single: frame.single.unwrap_or(false),
     }
 }
 
@@ -382,6 +385,7 @@ fn framed(staff: &Staff, frame: &StaffFrame) -> Staff {
         lines: std::array::from_fn(line),
         x0: l.0,
         x1: r.0,
+        single: frame.single.unwrap_or(staff.single),
         ..staff.clone()
     };
     out.spacing = xs.iter().map(|&x| (x, out.spacing_at(x))).collect();

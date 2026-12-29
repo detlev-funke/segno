@@ -136,6 +136,7 @@ pub struct TextLine {
 pub struct Frame {
     left: (f32, f32, f32),
     right: (f32, f32, f32),
+    single: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -354,6 +355,7 @@ pub fn corrections(edits: Vec<Edit>) -> Corrections {
             Edit::Staves { at, new } => out.staves.push(change(at, new, |f| StaffFrame {
                 left: f.left,
                 right: f.right,
+                single: f.single,
             })),
             Edit::Joints { on, joint } => {
                 let joint = match joint {

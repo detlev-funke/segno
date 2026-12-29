@@ -1,4 +1,5 @@
 // Draws the recognized symbols as notation in their places on the page, to compare them with the print or to replace it.
+import { printed } from './geometry.js';
 import { OUTLINES } from './shapes.js';
 
 const UNITS = 250;
@@ -226,7 +227,7 @@ export function notation(page, { inPlace = false, tint } = {}) {
     else text('chords', c.x, c.y - 1.25 * c.h, 2.4 * c.h, c.text, 'text-anchor="middle" font-weight="700"');
   }
   own = null;
-  for (const staff of page.staves) for (const l of staff.lines) put('staves', `<polyline points="${l.join(' ')}" stroke-width="${Math.max(1, staff.s * 0.08).toFixed(1)}"/>`);
+  for (const staff of page.staves) for (const l of printed(staff)) put('staves', `<polyline points="${l.join(' ')}" stroke-width="${Math.max(1, staff.s * 0.08).toFixed(1)}"/>`);
   for (const m of page.measures) {
     const { from: [x0, a, b], to: [x1, c, d] } = m;
     put('measures', `<polygon points="${x0},${a} ${x1},${c} ${x1},${d} ${x0},${b}"><title>The note values do not fill this measure</title></polygon>`);
@@ -259,11 +260,15 @@ export function notation(page, { inPlace = false, tint } = {}) {
       if (side) for (const dy of [-0.5, 0.5]) put('barlines', `<circle cx="${b.x + side * 0.85 * b.s}" cy="${b.y + dy * b.s}" r="${0.2 * b.s}"/>`);
     }
   }
+  /** The clef for notes without a pitch */
+  const strokes = (x, y, s) => [-0.35, 0.35].forEach((dx) => line('signatures', x + dx * s, y - s, x + dx * s, y + s, 0.35 * s));
   for (const c of page.signatures) {
     own = c;
     const s = spacing(c.staff, c.x);
     const sign = { 'Treble clef': ['clefG', 1], 'Bass clef': ['clefF', -1], 'Alto clef': ['clefC', 0], 'Tenor clef': ['clefC', -1], 'Common time': ['common', 0], 'Cut time': ['cut', 0] }[c.text];
-    if (sign) {
+    if (c.text === 'Percussion clef') {
+      strokes(c.x, c.y, s);
+    } else if (sign) {
       glyph('signatures', sign[0], c.x - c.w, c.y + sign[1] * s, s, c.text);
     } else {
       const [over, under] = c.text.replace('Time signature ', '').split('/');
@@ -275,7 +280,8 @@ export function notation(page, { inPlace = false, tint } = {}) {
     own = c;
     const s = spacing(c.staff, c.x);
     const name = { G: 'clefG', F: 'clefF', C: 'clefC' }[c.clef[0]];
-    glyph('signatures', name, c.x - c.w, c.y + (3 - Number(c.clef.slice(1))) * s, 0.78 * s, 'Clef change');
+    if (!name) strokes(c.x, c.y, s);
+    else glyph('signatures', name, c.x - c.w, c.y + (3 - Number(c.clef.slice(1))) * s, 0.78 * s, 'Clef change');
   }
   for (const r of page.rests) {
     own = r;

@@ -288,6 +288,7 @@ fn staves_can_be_removed_and_drawn_roughly() {
     let frame = StaffFrame {
         left: end(staff.x0 + 2.0 * s, 0.6 * s),
         right: end(staff.x1 - 3.0 * s, -0.5 * s),
+        single: None,
     };
     by_hand.staves.push(Change {
         at: None,
@@ -305,6 +306,7 @@ fn staves_can_be_removed_and_drawn_roughly() {
     let frame = StaffFrame {
         left: end(staff.x0, 3.0),
         right: end(staff.x1, 0.0),
+        single: None,
     };
     by_hand.staves.push(Change {
         at: Some(middle),
@@ -314,6 +316,17 @@ fn staves_can_be_removed_and_drawn_roughly() {
     let new = &moved.staves[4];
     assert!((new.y_at(-2.0, staff.x0) - frame.left.1).abs() < 0.1);
     assert!((new.y_at(2.0, staff.x1) - frame.right.2).abs() < 0.1);
+
+    // The number of its lines stays when it is moved again.
+    for (single, expected) in [(Some(true), true), (None, true), (Some(false), false)] {
+        by_hand.staves.push(Change {
+            at: Some(middle),
+            new: Some(StaffFrame { single, ..frame }),
+        });
+        let read = recognizer.run(&by_hand);
+        assert_eq!(read.staves[4].single, expected);
+        assert_eq!(read.clefs[4].kind == ClefKind::Percussion, expected);
+    }
 }
 
 /// What the recognizer keeps from other runs must not change the result.
