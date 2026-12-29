@@ -62,7 +62,7 @@ impl TextLine {
     }
 
     fn known(&self) -> f32 {
-        known_share(&self.text, true)
+        known_share(&self.text, true, SHORT)
     }
 
     /// Is the point within the line?
@@ -76,14 +76,14 @@ impl TextLine {
 
     /// Is it certain that this is text, and no part of a picture or a sign?
     fn is_text(&self) -> bool {
-        let known = self.known();
         match self.letters() {
             0..2 => false,
             // A number alone can be one of a page or measure.
-            2..6 => self.score > 0.6 && known_share(&self.text, false) > 0.5,
-            6..12 => self.score > 0.45 && self.score + 0.25 * known > 0.58,
+            2..6 => self.score > 0.6 && known_share(&self.text, false, SHORT) > 0.5,
+            // Two letters are easily a word by chance.
+            6..12 => self.score > 0.45 && self.score + 0.25 * known_share(&self.text, true, SHORT + 1) > 0.58,
             // Pictures and signs seldom look like so many letters side by side.
-            _ => self.score > 0.42 && self.score + 0.25 * known > 0.53,
+            _ => self.score > 0.42 && self.worth() > 0.53,
         }
     }
 
@@ -93,9 +93,12 @@ impl TextLine {
     }
 }
 
-/// Share of the letters in known words. `numbers`: do numbers count as known?
-fn known_share(text: &str, numbers: bool) -> f32 {
-    let is_known = |w: &str| w.chars().count() > 1 && is_prose_word(w);
+/// Letters of the shortest known words
+const SHORT: usize = 2;
+
+/// Share of the letters in known words of at least so many letters. `numbers`: do numbers count as known?
+fn known_share(text: &str, numbers: bool, least: usize) -> f32 {
+    let is_known = |w: &str| w.chars().count() >= least && is_prose_word(w);
     let is_name = |w: &str| w.starts_with(char::is_uppercase) && w.contains(char::is_lowercase);
     let (mut known, mut all) = (0, 0);
     for word in text.split_whitespace() {
@@ -1027,7 +1030,7 @@ impl<'a> Words<'a> {
         let text = corrected(&tidy(&text.join("-")));
         // One or two letters are easily known by chance, as in "Go." for "Co."
         let long = text.chars().filter(|c| c.is_alphanumeric()).count() > 2 || is_number(&text);
-        let known = if long { known_share(&text, true) } else { 0.0 };
+        let known = if long { known_share(&text, true, SHORT) } else { 0.0 };
         Words { chunks, text, known }
     }
 
@@ -1819,6 +1822,9 @@ mod tests {
         assert!(!is_text("zq iiii–ii"));
         assert!(!is_text("zq 1111–11"));
         assert!(!is_text("AB 5237i64"));
+        // Two letters beside a number are known by chance.
+        assert!(!is_text("zqx. to 66"));
+        assert!(is_text("zqx. two 66"));
         // The number of a page
         assert!(!line("l 26", 0.0).is_text());
         assert!(line("Oh, 2", 0.0).is_text());
@@ -1826,9 +1832,9 @@ mod tests {
 
     #[test]
     fn names_are_known_as_a_whole() {
-        assert_eq!(known_share("Haus-Gritner", true), 0.0);
-        assert_eq!(known_share("Haus-Garten", true), 1.0);
-        assert_eq!(known_share("Haus Gritner", true), 4.0 / 11.0);
+        assert_eq!(known_share("Haus-Gritner", true, SHORT), 0.0);
+        assert_eq!(known_share("Haus-Garten", true, SHORT), 1.0);
+        assert_eq!(known_share("Haus Gritner", true, SHORT), 4.0 / 11.0);
     }
 
     fn chunk(text: &str, x0: f32, x1: f32) -> Chunk {
