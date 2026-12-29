@@ -2520,6 +2520,14 @@ fn add_or_complete(curves: &mut Vec<Curve>, new: Curve, ends: [(f32, f32); 2], s
     }
 }
 
+/// Is this slur between notes of two staves, or above a group of the staff below, the same print as a curve that was found in the
+/// view of another staff, but with other notes?
+fn is_same_print(wide: &Curve, other: &Curve, s: f32) -> bool {
+    let whole = wide.parts.len() == 1 && other.parts.len() == 1;
+    let differ = wide.staff != other.staff && (wide.from, wide.to) != (other.from, other.to);
+    whole && differ && wide.above == other.above && goes_along(&wide.parts[0], &other.parts[0], s)
+}
+
 /// Does nearly all of the known part of a curve lie on this one?
 fn goes_along(new: &[(f32, f32)], old: &[(f32, f32)], s: f32) -> bool {
     const PLAY: f32 = 0.12;
@@ -2853,6 +2861,10 @@ fn curves_in(
             });
         }
     }
+    out.retain(|c| {
+        let s = views[c.staff].staff.spacing_at(c.middle().0);
+        !wide.iter().any(|w| is_same_print(w, c, s))
+    });
     out.extend(wide);
     for (f, from, to) in short {
         out.push(Curve {
@@ -6373,6 +6385,19 @@ mod tests {
         assert!(read(0.3, false, true) > 9.8);
         // Too far away, or nothing there
         assert!(read(1.0, false, true) < 7.5 && read(0.3, true, false) < 8.5);
+    }
+
+    #[test]
+    fn slur_in_the_views_of_two_staves() {
+        let arc = |low: f32| bow_between((100.0, 80.0 + low), (240.0, 80.0 + low), -12.0).points;
+        let wide = crossing_slur(0, 0, 4, vec![arc(0.0)]);
+        let other = |staff: usize, low: f32| crossing_slur(staff, 0, 5, vec![arc(low)[2..].to_vec()]);
+        assert!(is_same_print(&wide, &other(1, 1.0), SPACING));
+        // Both of them join the same notes.
+        let same = Curve { to: 4, ..other(1, 1.0) };
+        assert!(!is_same_print(&wide, &same, SPACING));
+        // Another one below it, and one of the same staff
+        assert!(!is_same_print(&wide, &other(1, 10.0), SPACING) && !is_same_print(&wide, &other(0, 1.0), SPACING));
     }
 
     #[test]
