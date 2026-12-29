@@ -2460,7 +2460,7 @@ pub fn detect_curves(
 }
 
 /// Adds a curve that was found on the edges of the staff lines if it is a clear bow and nothing else is there, or takes its place
-/// for a shorter part of it. Its points are those that were found, while `drawn` can already have moved to other ink nearby.
+/// for a shorter part of it. A new one has to be a bow where it was found, since `drawn` can have moved to other ink nearby.
 /// `ends`: places of its notes
 fn add_or_complete(curves: &mut Vec<Curve>, found: Curve, drawn: Vec<Vec<(f32, f32)>>, ends: [(f32, f32); 2], s: f32) {
     const MIN_ARCH: f32 = 0.35;
@@ -2470,13 +2470,9 @@ fn add_or_complete(curves: &mut Vec<Curve>, found: Curve, drawn: Vec<Vec<(f32, f
     const PLAY: f32 = 0.3;
     const SAME: f32 = 0.7;
     let smooth = |part: &Vec<(f32, f32)>| part.len() < 3 || parabola(part, part[0].0).1 <= ROUGH * s;
-    let (smooth, arch) = (
-        found.parts.iter().all(smooth),
-        Stroke {
-            points: found.parts[0].clone(),
-        }
-        .arch(),
-    );
+    let points = found.parts[0].clone();
+    let is_bow = smooth(&points);
+    let arch = Stroke { points }.arch();
     let new = Curve { parts: drawn, ..found };
     let sides = |c: &Curve| c.parts.iter().map(|p| (p[0].0, p[p.len() - 1].0)).collect::<Vec<_>>();
     let width = |c: &Curve| sides(c).iter().map(|e| e.1 - e.0).sum::<f32>();
@@ -2494,7 +2490,7 @@ fn add_or_complete(curves: &mut Vec<Curve>, found: Curve, drawn: Vec<Vec<(f32, f
         for c in known {
             let along = c.parts.len() == new.parts.len()
                 && c.parts.iter().zip(&new.parts).all(|(old, new)| goes_along(new, old, s));
-            if along && !beyond && width(&new) >= width(c) && smooth {
+            if along && !beyond && width(&new) >= width(c) && new.parts.iter().all(smooth) {
                 c.parts = new.parts;
                 break;
             }
@@ -2527,7 +2523,7 @@ fn add_or_complete(curves: &mut Vec<Curve>, found: Curve, drawn: Vec<Vec<(f32, f
         c.kind == CurveKind::Tie && c.staff == new.staff && sides(c).iter().any(along)
     };
     let confirmed = new.kind == CurveKind::Tie && curves.iter().any(beside);
-    if arch.abs() < MIN_ARCH * s && !confirmed || !smooth {
+    if arch.abs() < MIN_ARCH * s && !confirmed || !is_bow {
         return;
     }
     match others[..] {
@@ -4015,7 +4011,12 @@ fn on_page(view: &CleanStaff, arc: &Stroke) -> Vec<(f32, f32)> {
 
 /// Some points of a curve, all of them on the page, moved to the middle of its ink and without the ends on paper.
 fn redrawn(view: &CleanStaff, points: &[(f32, f32)]) -> Vec<(f32, f32)> {
-    let from_page = |p: &(f32, f32)| view.geometry.from_page(p.0, p.1);
+    // The way to the page and back is not exact, but a point has to stay in its pixel.
+    let exact = |v: f32| (v * 64.0).round() / 64.0;
+    let from_page = |p: &(f32, f32)| {
+        let (x, y) = view.geometry.from_page(p.0, p.1);
+        (exact(x), exact(y))
+    };
     let mut points: Vec<(f32, f32)> = points.iter().map(from_page).collect();
     if !view.written && points.len() > 3 {
         centered(view, &mut points);
@@ -6641,7 +6642,11 @@ mod tests {
         let mut bent = longer(0.0);
         let from = bent.parts[0][0];
         bent.parts[0].splice(0..0, (0..20).map(|k| (from.0 - 20.0 + k as f32, from.1)));
-        assert_eq!(read(bent), [old]);
+        assert_eq!(read(bent.clone()), [old]);
+        // Without that end, it is drawn all the same.
+        let mut all = vec![curve((1, 2), (100.0, 160.0), 12.0)];
+        add_or_complete(&mut all, bent, longer(0.0).parts, [(80.0, 120.0), (360.0, 120.0)], 20.0);
+        assert_eq!(all[0].parts[0][0].0.round(), 90.0);
         assert_eq!(read(curve((1, 2), (110.0, 150.0), 8.0)), [old]);
         // It leads to a farther note, and to a closer one.
         assert_eq!(read(curve((1, 3), (100.0, 190.0), 14.0)), [(1, 3, 100.0, 190.0)]);
