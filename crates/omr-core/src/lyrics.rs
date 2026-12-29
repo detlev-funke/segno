@@ -3762,6 +3762,7 @@ fn chunks(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reading::fit_row;
 
     /// Pieces of 10 pixels width side by side, with their distances from the baseline to the top and the bottom edge
     fn strip(edges: &[(i32, i32)]) -> Strip {
@@ -5333,6 +5334,35 @@ mod tests {
     }
 
     const TEXT: &str = "the night and the day will come again for all of them";
+
+    #[test]
+    fn words_that_run_together_are_divided() {
+        const X: f32 = 18.0;
+        let read = |second: &str, gap: usize| {
+            let first = typeset(&[("Himmel", 20, 100, 0)]);
+            let end = first.pieces.iter().map(|p| p.x1).max().unwrap();
+            let strips = [typeset(&[
+                (TEXT, 20, 200, 0),
+                ("Himmel", 20, 100, 0),
+                (second, end + gap, 100, 0),
+            ])];
+            let row = |baseline: f32, gap: f32| Row {
+                strip: 0,
+                baseline,
+                own: None,
+                chunks: chunks(&strips[0], (baseline, None), X, gap, &[], 20.0),
+            };
+            let mut rows = vec![row(200.0, 0.34), row(100.0, 1.0)];
+            let typeset = read_prose_rows(&strips, &mut rows, (X, None), &mut None).unwrap();
+            let mut row = rows.pop().unwrap();
+            assert_eq!(row.chunks.len(), 1);
+            fit_row(&strips[0], &mut row, &typeset);
+            row.chunks.iter().map(|c| c.text.clone()).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(read("Engel", 5), "Himmel Engel");
+        // No capital shows where the second one begins.
+        assert_eq!(read("engel", 5), "Himmelengel");
+    }
 
     #[test]
     fn syllables_above_the_first_staff_follow_its_notes() {

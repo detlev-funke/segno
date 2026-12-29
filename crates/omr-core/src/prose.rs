@@ -4,7 +4,7 @@
 use crate::dewarp::sample;
 use crate::letters::is_prose_word;
 use crate::lyrics::{Chunk, Piece, Row, Strip, darken, read_lines, with_signs};
-use crate::reading::{Print, Typeset, fit_letters, gains};
+use crate::reading::{Print, Typeset, fit_row, gains};
 use crate::recognize::Page;
 use crate::staff::Staff;
 use image::{GrayImage, Luma};
@@ -1369,9 +1369,7 @@ impl Reader<'_> {
 
     /// Reads the words again whose letters have other proportions than those of the font.
     fn fit(&self, row: &mut Row, typeset: &Typeset) {
-        for c in &mut row.chunks {
-            fit_letters(&self.strips[row.strip], row.baseline, c, typeset);
-        }
+        fit_row(&self.strips[row.strip], row, typeset);
     }
 
     /// The lines that are not clear yet. Pictures stay unreadable.

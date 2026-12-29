@@ -262,8 +262,103 @@ fn atoms_of(strip: &Strip, baseline: f32, c: &Chunk, (x, width): (f32, usize)) -
     atoms(c.pieces.iter().map(ink).collect(), width)
 }
 
+/// Reads the words of a line again, see [`fit_letters`], and divides those that run together.
+pub(crate) fn fit_row(strip: &Strip, r: &mut Row, typeset: &Typeset) {
+    let words = std::mem::take(&mut r.chunks);
+    for mut c in words {
+        fit_letters(strip, r.baseline, &mut c, typeset);
+        match divided(strip, r, &c, typeset) {
+            Some(parts) => r.chunks.extend(parts),
+            None => r.chunks.push(c),
+        }
+    }
+}
+
+/// The two parts of an unknown long word if they explain clearly more as words of their own, the second one with a capital.
+/// Beside a "v" and the like, the gap between two words is hardly wider than those between letters.
+fn divided(strip: &Strip, r: &Row, c: &Chunk, typeset: &Typeset) -> Option<[Chunk; 2]> {
+    /// Least number of letters, and least width of a part and of the gap in x-heights
+    const LONG: usize = 8;
+    const PART: f32 = 2.0;
+    const GAP: f32 = 0.06;
+    /// So many of the widest gaps are tried.
+    const TRIED: usize = 3;
+    /// How much more the two words have to explain
+    const CLEAR: f32 = 2.0;
+    let known = Known::prose();
+    let x = typeset.print.4;
+    if c.text.chars().filter(|c| c.is_alphabetic()).count() < LONG || known.contains(&c.text) {
+        return None;
+    }
+    let mut pieces: Vec<&Piece> = c.pieces.iter().map(|&i| &strip.pieces[i as usize - 1]).collect();
+    pieces.sort_by_key(|p| p.x0);
+    // The width of each gap, and the edges beside it
+    let mut end = pieces.first()?.x1;
+    let mut gaps: Vec<(f32, f32, f32)> = Vec::new();
+    for p in &pieces[1..] {
+        let edges = (end as f32, p.x0 as f32);
+        gaps.push(((edges.1 - edges.0) / x, edges.0, edges.1));
+        end = end.max(p.x1);
+    }
+    gaps.retain(|g| g.0 > GAP && g.1 - c.x0 > PART * x && c.x1 - g.2 > PART * x);
+    gaps.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let worth = |c: &Chunk| c.gain + known.bonus(&c.text, (false, false));
+    let part = |x0: f32, x1: f32| {
+        let own = c.pieces.iter().copied();
+        let mut part = Chunk {
+            pieces: own
+                .filter(|&i| (x0..x1).contains(&(strip.pieces[i as usize - 1].x0 as f32)))
+                .collect(),
+            x0,
+            x1,
+            text: String::new(),
+            hits: Vec::new(),
+            gain: 0.0,
+            score: 0.0,
+            ..c.clone()
+        };
+        part.line = cut(strip, r, &part, x);
+        part.line.dy = c.line.dy;
+        fit_letters(strip, r.baseline, &mut part, typeset);
+        part
+    };
+    let words = |g: &(f32, f32, f32)| {
+        let (first, second) = (part(c.x0, g.1), part(g.2, c.x1));
+        let first = Chunk {
+            hyphen: false,
+            mark: None,
+            around: (c.around.0, None),
+            ..first
+        };
+        [
+            first,
+            Chunk {
+                around: (None, c.around.1),
+                ..second
+            },
+        ]
+    };
+    // Within a word, there is no capital behind a small letter.
+    let ends = |c: &Chunk| c.text.ends_with(char::is_lowercase);
+    let begins = |c: &Chunk| c.text.starts_with(char::is_uppercase) && c.text.contains(char::is_lowercase);
+    let all = gaps.iter().take(TRIED).map(words);
+    // Signs like the colon and the hyphen divide words as well, but they get lost beside a gap.
+    let signs = |c: &Chunk| c.text.chars().filter(|c| "-–:.,;()".contains(*c)).count();
+    let all = all.filter(|w| !is_same_word(&c.text, [&w[0].text, &w[1].text]));
+    let all = all.filter(|w| ends(&w[0]) && begins(&w[1]) && signs(&w[0]) + signs(&w[1]) >= signs(c));
+    let best = all
+        .map(|w| (worth(&w[0]) + worth(&w[1]), w))
+        .max_by(|a, b| a.0.total_cmp(&b.0))?;
+    (best.0 > worth(c) + CLEAR).then_some(best.1)
+}
+
+/// Is a word the same as two others apart from the capital? A few of these look like the small letter, as in "Winter Sun".
+fn is_same_word(word: &str, parts: [&str; 2]) -> bool {
+    word != parts.concat() && word.to_lowercase() == parts.concat().to_lowercase()
+}
+
 /// Reads a word again with letters whose size is independent of the others, see [`crate::fitted`].
-pub(crate) fn fit_letters(strip: &Strip, baseline: f32, c: &mut Chunk, typeset: &Typeset) {
+fn fit_letters(strip: &Strip, baseline: f32, c: &mut Chunk, typeset: &Typeset) {
     /// Share of the ink that a known word explains if it is certainly right
     const GOOD: f32 = 0.7;
     /// More for each letter of known words that are longer. The paler the print, the more they count.
@@ -1223,6 +1318,10 @@ impl Known {
         let ends: Vec<usize> = word.char_indices().map(|(i, _)| i).collect();
         (MIN..=count - MIN).any(|i| {
             let (first, second) = word.split_at(ends[i]);
+            // These are two words that run together.
+            if second.starts_with(char::is_uppercase) {
+                return false;
+            }
             let mut chars = second.chars();
             let capital: String = chars
                 .next()
@@ -2679,6 +2778,18 @@ mod tests {
         assert_eq!((read("BIN", "SIN"), read("SIN", "SIN")), ("BIN".into(), "SIN".into()));
         assert_eq!((read("BIN", "8IN"), read("RIN", "RIN")), ("BIN".into(), "RIN".into()));
         assert_eq!(read("B8", "88"), "88");
+    }
+
+    #[test]
+    fn a_capital_alone_divides_no_word() {
+        assert!(is_same_word("Wintersun", ["Winter", "Sun"]));
+        assert!(!is_same_word("WinterSun", ["Winter", "Sun"]) && !is_same_word("Winterllat", ["Winter", "Hat"]));
+    }
+
+    #[test]
+    fn compounds_have_no_capital_within() {
+        let known = Known::prose();
+        assert!(known.is_compound("Himmelengel") && !known.is_compound("HimmelEngel"));
     }
 
     #[test]
