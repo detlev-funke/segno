@@ -1869,7 +1869,17 @@ pub(crate) fn read_text(
                 split = true;
             } else if fits && (elsewhere || closer && apart && count(&near) >= count(&places)) {
                 upper.push(to_next(0..words.len()));
-                continue;
+                if closer || ended.contains(&staff) || !sings_along(&places, &sung.below[staff]) {
+                    continue;
+                }
+                words = words
+                    .iter()
+                    .zip(&places)
+                    .filter(|w| w.1.is_some())
+                    .map(|w| *w.0)
+                    .collect();
+                places.retain(Option::is_some);
+                split = true;
             }
         }
         let running = footnotes && r.is_running(&sung.below[staff], x, s);
@@ -2049,6 +2059,14 @@ fn turns(above: &[Option<usize>], below: &[Option<usize>]) -> Option<(Range<usiz
     splits
         .filter(|(here, there)| clear(here, there))
         .max_by_key(|(here, there)| 2 * own(above, here) + there.len() - own(above, there))
+}
+
+/// Do both staves sing the words of a line for the staff below it? Then the one above it rests during the other words, but has
+/// a word for each of its notes.
+fn sings_along(places: &[Option<usize>], events: &[Sung]) -> bool {
+    const MIN_WORDS: usize = 3;
+    let sung = |i: usize| events[i].held || places.contains(&Some(i));
+    places.iter().flatten().count() >= MIN_WORDS && (0..events.len()).all(sung)
 }
 
 /// Usual distance between the lines of two verses.
@@ -4562,6 +4580,22 @@ mod tests {
         // Other text follows.
         assert_eq!(next_verse(&[50.0, 85.0, 145.0]), None);
         assert_eq!(next_verse(&[85.0, 120.0]), None);
+    }
+
+    #[test]
+    fn two_staves_can_share_a_line() {
+        let events = [0.0, 500.0, 600.0].map(note);
+        let places = [Some(0), None, None, Some(1), Some(2)];
+        assert!(sings_along(&places, &events));
+        // A note without a word
+        assert!(!sings_along(&[Some(0), None, None, None, Some(2)], &events));
+        assert!(!sings_along(&places, &[0.0, 500.0, 600.0, 700.0].map(note)));
+        // Within a slur
+        let mut held = [0.0, 500.0, 600.0, 700.0].map(note);
+        held[3].held = true;
+        assert!(sings_along(&places, &held));
+        // The words of the other staff can stand below a single note by chance.
+        assert!(!sings_along(&[None, Some(0), None, None], &events[..1]));
     }
 
     #[test]
