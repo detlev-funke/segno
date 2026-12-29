@@ -10276,7 +10276,7 @@ mod tests {
             page.line((x - 1.2 * s, page.y(6)), (x + 1.2 * s, page.y(6)), 2.0);
             for (side, away) in [(-1.0, left), (1.0, right)] {
                 let y = page.y(8) + away * s;
-                let end = if rough && side < 0.0 { 0.86 } else { 1.2 };
+                let end = if rough && side < 0.0 { 0.82 } else { 1.2 };
                 page.line((x + 0.6 * side * s, y), (x + end * side * s, y), 2.0);
             }
             // A curve at one side, and the other one is short
