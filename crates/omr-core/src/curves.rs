@@ -2420,6 +2420,127 @@ pub fn detect_curves(
     hairpins: &[Hairpin],
     rhythm: &Rhythm,
 ) -> (Vec<Curve>, Vec<OpenCurve>) {
+    let (mut curves, open) = curves_in(views, systems, heads, known, hairpins, rhythm);
+    if views.iter().any(|v| v.written) {
+        return (curves, open);
+    }
+    let clear: Vec<Option<CleanStaff>> = views.iter().map(CleanStaff::beside_lines).collect();
+    if clear.iter().any(Option::is_some) {
+        // What shows only on the edges of the lines can also be a line that is not level, so that it only adds something.
+        let clear: Vec<CleanStaff> = clear
+            .into_iter()
+            .zip(views)
+            .map(|(c, v)| c.unwrap_or_else(|| v.clone()))
+            .collect();
+        for curve in curves_in(&clear, systems, heads, known, hairpins, rhythm).0 {
+            let s = views[curve.staff].staff.spacing_at(curve.middle().0);
+            let ends = [curve.from, curve.to].map(|h| (heads[h].x, heads[h].y));
+            add_or_complete(&mut curves, curve, ends, s);
+        }
+        curves.sort_by_key(|c| (c.from, c.to));
+    }
+    (curves, open)
+}
+
+/// Adds a curve that was found on the edges of the staff lines if it is a clear bow and nothing else is there, or takes its place
+/// for a shorter part of it. `ends`: places of its notes
+fn add_or_complete(curves: &mut Vec<Curve>, new: Curve, ends: [(f32, f32); 2], s: f32) {
+    const MIN_ARCH: f32 = 0.35;
+    const ROUGH: f32 = 0.1;
+    /// So much longer it has to be to belong to other notes than the known part.
+    const LONGER: f32 = 0.5;
+    const PLAY: f32 = 0.3;
+    const SAME: f32 = 0.7;
+    let sides = |c: &Curve| c.parts.iter().map(|p| (p[0].0, p[p.len() - 1].0)).collect::<Vec<_>>();
+    let width = |c: &Curve| sides(c).iter().map(|e| e.1 - e.0).sum::<f32>();
+    let same = |c: &&mut Curve| (c.from, c.to, c.kind, c.above) == (new.from, new.to, new.kind, new.above);
+    let mut known = curves.iter_mut().filter(same).peekable();
+    if known.peek().is_some() {
+        // Beyond its note, it follows something else.
+        let (first, last) = (
+            new.parts[0][0].1,
+            new.parts[new.parts.len() - 1].last().map_or(0.0, |p| p.1),
+        );
+        let beyond = [first - ends[0].1, last - ends[1].1]
+            .iter()
+            .any(|&d| if new.above { d > 0.0 } else { d < 0.0 });
+        let smooth = |part: &Vec<(f32, f32)>| part.len() < 3 || parabola(part, part[0].0).1 <= ROUGH * s;
+        for c in known {
+            let along = c.parts.len() == new.parts.len()
+                && c.parts.iter().zip(&new.parts).all(|(old, new)| goes_along(new, old, s));
+            if along && !beyond && width(&new) >= width(c) && new.parts.iter().all(smooth) {
+                c.parts = new.parts;
+                break;
+            }
+        }
+        return;
+    }
+    if new.parts.len() != 1 || new.dashed {
+        return;
+    }
+    let arc = Stroke {
+        points: new.parts[0].clone(),
+    };
+    let (a, b) = (arc.first().0, arc.last().0);
+    // Only half of a curve, which leads to a note in another line
+    if !(ends[0].0..ends[1].0).contains(&((a + b) / 2.0)) {
+        return;
+    }
+    let near = |c: &Curve| {
+        let close = |p: &(f32, f32)| {
+            arc.points
+                .iter()
+                .any(|q| (p.0 - q.0).abs() < 0.3 * s && (p.1 - q.1).abs() < 0.6 * s)
+        };
+        c.from == new.from && c.to == new.to || c.parts.iter().flatten().any(close)
+    };
+    let others: Vec<usize> = (0..curves.len()).filter(|&i| near(&curves[i])).collect();
+    // The notes of a chord are tied together, so that a flat tie is one as well beside another.
+    let beside = |c: &Curve| {
+        let along = |e: &(f32, f32)| (e.0 - a).abs().max((e.1 - b).abs()) < SAME * s;
+        c.kind == CurveKind::Tie && c.staff == new.staff && sides(c).iter().any(along)
+    };
+    let confirmed = new.kind == CurveKind::Tie && curves.iter().any(beside);
+    if arc.arch().abs() < MIN_ARCH * s && !confirmed || parabola(&arc.points, a).1 > ROUGH * s {
+        return;
+    }
+    match others[..] {
+        [] => curves.push(new),
+        [i] => {
+            let c = &curves[i];
+            let (left, right) = sides(c)[0];
+            let covers = c.parts.len() == 1 && a <= left + PLAY * s && b >= right - PLAY * s;
+            let shared = (c.from == new.from) != (c.to == new.to) && c.above == new.above;
+            if covers && shared && b - a >= width(c) + LONGER * s {
+                curves[i] = new;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Does nearly all of the known part of a curve lie on this one?
+fn goes_along(new: &[(f32, f32)], old: &[(f32, f32)], s: f32) -> bool {
+    const PLAY: f32 = 0.12;
+    const SHARE: f32 = 0.8;
+    let height = |x: f32| {
+        let w = new.windows(2).find(|w| w[0].0 <= x && x <= w[1].0)?;
+        let t = (x - w[0].0) / (w[1].0 - w[0].0).max(0.01);
+        Some(w[0].1 + t * (w[1].1 - w[0].1))
+    };
+    let on = |p: &&(f32, f32)| height(p.0).is_some_and(|y| (y - p.1).abs() <= PLAY * s);
+    old.iter().filter(on).count() as f32 >= SHARE * old.len() as f32
+}
+
+/// See [`detect_curves`]
+fn curves_in(
+    views: &[CleanStaff],
+    systems: &[System],
+    heads: &[NoteHead],
+    known: &Known,
+    hairpins: &[Hairpin],
+    rhythm: &Rhythm,
+) -> (Vec<Curve>, Vec<OpenCurve>) {
     let all: Vec<Vec<Chord>> = (0..views.len())
         .map(|i| chords(&views[i], i, heads, &known.rests, rhythm.length_at(i).unwrap_or(WHOLE)))
         .collect();
@@ -6030,6 +6151,80 @@ mod tests {
         };
         assert!(read(1.75, 0.0) && !read(1.4, 0.0));
         assert!(read(2.5, 1.2) && !read(2.5, 1.65));
+    }
+
+    #[test]
+    fn curves_on_the_edges_of_lines_only_add_something() {
+        // Curve between two notes, over this width, with this height
+        let curve = |(from, to): (usize, usize), (a, b): (f32, f32), high: f32| Curve {
+            staff: 0,
+            kind: CurveKind::Slur,
+            above: true,
+            from,
+            to,
+            parts: vec![bow_between((a, 100.0), (b, 100.0), -high).points],
+            score: 0.5,
+            manual: false,
+            dashed: false,
+        };
+        let read_at = |new: Curve, notes: [(f32, f32); 2]| {
+            let mut all = vec![curve((1, 2), (100.0, 160.0), 12.0)];
+            add_or_complete(&mut all, new, notes, 20.0);
+            let ends = |c: &Curve| {
+                (
+                    c.from,
+                    c.to,
+                    c.parts[0][0].0.round(),
+                    c.parts[0].last().unwrap().0.round(),
+                )
+            };
+            all.iter().map(ends).collect::<Vec<_>>()
+        };
+        let read = |new: Curve| read_at(new, [(80.0, 120.0), (360.0, 120.0)]);
+        let old = (1, 2, 100.0, 160.0);
+        // The same one, complete or shorter
+        let longer = |off: f32| {
+            let mut c = curve((1, 2), (90.0, 170.0), 21.3);
+            c.parts[0].iter_mut().for_each(|p| p.1 += 9.3 + off);
+            c
+        };
+        assert_eq!(read(longer(0.0)), [(1, 2, 90.0, 170.0)]);
+        // Farther down than the last note
+        assert_eq!(read_at(longer(0.0), [(80.0, 120.0), (180.0, 105.0)]), [old]);
+        // That of another note of the chords, and one that goes on along something else
+        assert_eq!(read(longer(8.0)), [old]);
+        let mut bent = longer(0.0);
+        let from = bent.parts[0][0];
+        bent.parts[0].splice(0..0, (0..20).map(|k| (from.0 - 20.0 + k as f32, from.1)));
+        assert_eq!(read(bent), [old]);
+        assert_eq!(read(curve((1, 2), (110.0, 150.0), 8.0)), [old]);
+        // It leads to a farther note, and to a closer one.
+        assert_eq!(read(curve((1, 3), (100.0, 190.0), 14.0)), [(1, 3, 100.0, 190.0)]);
+        assert_eq!(read(curve((1, 3), (100.0, 150.0), 11.0)), [old]);
+        // The other note is in the next line.
+        assert_eq!(
+            read_at(curve((1, 3), (100.0, 190.0), 14.0), [(90.0, 120.0), (40.0, 400.0)]),
+            [old]
+        );
+        // Where nothing was: a bow or a line
+        assert_eq!(read(curve((5, 6), (300.0, 350.0), 10.0)), [old, (5, 6, 300.0, 350.0)]);
+        assert_eq!(read(curve((5, 6), (300.0, 350.0), 4.0)), [old]);
+        // A flat tie needs another one beside it.
+        let flat = |tied: bool| {
+            let tie = |ends, y: f32| {
+                let mut c = curve(ends, (300.0, 330.0), 4.0);
+                c.parts[0].iter_mut().for_each(|p| p.1 += y);
+                Curve {
+                    kind: CurveKind::Tie,
+                    ..c
+                }
+            };
+            let mut all: Vec<Curve> = tied.then(|| tie((5, 7), 40.0)).into_iter().collect();
+            let known = all.len();
+            add_or_complete(&mut all, tie((6, 8), 0.0), [(290.0, 120.0), (340.0, 120.0)], 20.0);
+            all.len() > known
+        };
+        assert!(flat(true) && !flat(false));
     }
 
     #[test]

@@ -37,6 +37,64 @@ pub struct CleanStaff {
 }
 
 impl CleanStaff {
+    /// The same with fewer hidden rows: the edges of a staff line are as gray as beside it nearly everywhere, so that
+    /// other ink shows on them. Not for lines that are too uneven.
+    pub(crate) fn beside_lines(&self) -> Option<Self> {
+        /// Darkest edge, and how much darker it can be in a quarter of the columns
+        const DARKEST: f32 = 0.55;
+        const UNEVEN: f32 = 0.15;
+        /// Half the width of the part of a line that tells how gray it is, in staff spacings
+        const NEAR: f32 = 4.0;
+        let (w, h, s) = (self.cover.width, self.cover.height, self.spacing);
+        let mut known = self.cover.known.clone();
+        let mut gray: Vec<Option<Vec<f32>>> = vec![None; h];
+        let share = |values: &mut Vec<f32>, k: f32| {
+            values.sort_by(f32::total_cmp);
+            values.get((k * values.len() as f32) as usize).copied().unwrap_or(1.0)
+        };
+        let (top, bottom) = (self.geometry.line_y(0) - 0.5 * s, self.geometry.line_y(4) + 0.5 * s);
+        for y in (0..h).filter(|&y| !self.cover.known[y] && (top..bottom).contains(&(y as f32))) {
+            let mut row: Vec<f32> = (0..w).map(|x| self.cover.at(x, y)).collect();
+            let middle = share(&mut row, 0.5);
+            if middle > DARKEST || share(&mut row, 0.75) - middle > UNEVEN {
+                continue;
+            }
+            let step = s as usize;
+            let near = |k: usize| {
+                let from = (k * step).saturating_sub((NEAR * s) as usize);
+                let mut part: Vec<f32> = (from..((k * step) + (NEAR * s) as usize).min(w))
+                    .map(|x| self.cover.at(x, y))
+                    .collect();
+                share(&mut part, 0.5).min(middle + UNEVEN)
+            };
+            let parts: Vec<f32> = (0..=w / step + 1).map(near).collect();
+            gray[y] = Some(
+                (0..w)
+                    .map(|x| {
+                        let t = x as f32 / step as f32;
+                        let k = t as usize;
+                        parts[k] + (parts[k + 1] - parts[k]) * (t - k as f32)
+                    })
+                    .collect(),
+            );
+            known[y] = true;
+        }
+        let value = |cover: &Cover, x: usize, y: usize| match &gray[y] {
+            Some(g) => ((cover.at(x, y) - g[x]) / (1.0 - g[x])).max(0.0),
+            None => cover.at(x, y),
+        };
+        gray.iter().any(Option::is_some).then(|| Self {
+            staff: self.staff.clone(),
+            geometry: self.geometry.clone(),
+            ink: self.ink.clone(),
+            cover: Cover::new(w, h, known.clone(), |x, y| value(&self.cover, x, y)),
+            cover_solid: Cover::without_area(w, h, known, |x, y| value(&self.cover_solid, x, y)),
+            components: self.components.clone(),
+            runs: OnceLock::new(),
+            ..*self
+        })
+    }
+
     /// The same without the ink in some areas: left, top, right and bottom edge each.
     pub(crate) fn without(&self, areas: &[[f32; 4]]) -> Self {
         let (w, h) = (self.cover.width, self.cover.height);
@@ -742,6 +800,32 @@ fn fill_holes(img: &BinaryImage, spacing: f32) -> BinaryImage {
 mod tests {
     use super::*;
     use crate::drawing::{Drawing, SPACING};
+
+    #[test]
+    fn other_ink_shows_on_the_edge_of_a_staff_line() {
+        let mut page = Drawing::staff();
+        let y = page.y(0) - 3.0;
+        page.line((500.0, y), (540.0, y), 3.0);
+        let views = page.views_with(0.93 * SPACING);
+        let (old, new) = (&views[0], views[0].beside_lines().unwrap());
+        let line = old.geometry.line_y(2);
+        let at = |x: f32| old.geometry.from_page(x * 0.93, page.y(0) * 0.93).0 as usize;
+        let rows = |v: &CleanStaff| {
+            let near = |y: &usize| (*y as f32 - line).abs() < 0.3 * v.spacing;
+            (0..v.cover.height())
+                .filter(near)
+                .filter(|&y| v.cover.known(y))
+                .collect::<Vec<_>>()
+        };
+        let (before, after) = (rows(old), rows(&new));
+        let more: Vec<usize> = after.into_iter().filter(|y| !before.contains(y)).collect();
+        assert!(!more.is_empty());
+        let darkest = |x: f32| more.iter().map(|&y| new.cover.at(at(x), y)).fold(0.0, f32::max);
+        assert!(darkest(520.0) > 0.5, "{}", darkest(520.0));
+        assert!(darkest(450.0) < 0.2 && darkest(700.0) < 0.2);
+        // The middle of the line stays hidden.
+        assert!(!new.cover.known(line as usize));
+    }
 
     #[test]
     fn line_removal_keeps_crossing_symbols() {
