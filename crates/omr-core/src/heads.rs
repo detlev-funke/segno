@@ -1233,6 +1233,7 @@ impl<'a> StaffFinder<'a> {
         }
         if !known.old {
             self.without_heads_in_flags(&mut chords);
+            self.without_whites_before_dots(&mut chords);
             self.without_dots_as_stems(&mut chords);
         }
         if self.coarse {
@@ -2628,6 +2629,26 @@ impl<'a> StaffFinder<'a> {
                 weak && own(h) && flags.iter().any(flag)
             };
             heads.retain(|h| !inside(h));
+        }
+    }
+
+    /// Between a black head and its dot, there is a white area. With the flag as its stem, it looks like a half note. Two notes
+    /// so close to each other with the same direction would share their stem.
+    fn without_whites_before_dots(&self, chords: &mut [Chord]) {
+        const MIN_BLACK: f32 = 0.85;
+        const APART: std::ops::Range<f32> = 0.4..1.1;
+        let hollow = |h: &NoteHead| h.kind[0].value == HeadKind::Hollow;
+        let black = |h: &&NoteHead| !hollow(h) && h.score >= MIN_BLACK && h.size == 1.0;
+        let all: Vec<NoteHead> = chords.iter().flat_map(|c| c.1.iter().filter(black).cloned()).collect();
+        let is_white = |h: &NoteHead| {
+            let before = |o: &NoteHead| {
+                let next = (o.step - h.step).abs() <= 1 && o.stem == h.stem && o.tip != h.tip;
+                next && APART.contains(&((h.x - o.x) / self.s))
+            };
+            hollow(h) && all.iter().any(before)
+        };
+        for (_, heads) in chords.iter_mut() {
+            heads.retain(|h| !is_white(h));
         }
     }
 
@@ -10325,5 +10346,40 @@ mod tests {
         assert!((length(false, 4) - 4.7).abs() < 0.2);
         // Flags are at the end of the stem.
         assert!((length(true, 8) - 4.7).abs() < 0.2);
+    }
+
+    #[test]
+    fn white_between_a_black_head_and_its_dot_is_no_half_note() {
+        let views = Drawing::staff().views();
+        let known = Known::default();
+        let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+        // Is there still a hollow head so far behind a black one with a stem down?
+        let stays = |away: f32, direction: StemDirection, black: HeadKind| {
+            let chord = |x: f32, direction: StemDirection, value: HeadKind| {
+                let hit = Hit {
+                    step: 5,
+                    x,
+                    y: views[0].step_y(5),
+                    score: 0.95,
+                };
+                let head = NoteHead {
+                    kind: vec![Candidate { value, p: 1.0 }],
+                    tip: Some((x, views[0].step_y(-2))),
+                    ..finder.note(&hit, &finder.normal, Some(direction))
+                };
+                let (top, bottom) = (hit.y, views[0].step_y(-2));
+                (Stem { x, top, bottom }, vec![head])
+            };
+            let first = chord(300.0, StemDirection::Down, black);
+            let mut chords = vec![first, chord(300.0 + away * finder.s, direction, HeadKind::Hollow)];
+            finder.without_whites_before_dots(&mut chords);
+            assert_eq!(chords[0].1.len(), 1);
+            !chords[1].1.is_empty()
+        };
+        assert!(!stays(0.7, StemDirection::Down, HeadKind::Filled));
+        // Two voices, two notes, and two half notes
+        assert!(stays(0.7, StemDirection::Up, HeadKind::Filled));
+        assert!(stays(1.4, StemDirection::Down, HeadKind::Filled));
+        assert!(stays(0.7, StemDirection::Down, HeadKind::Hollow));
     }
 }
