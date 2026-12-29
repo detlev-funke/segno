@@ -5197,6 +5197,30 @@ impl<'a> StaffFinder<'a> {
         }
     }
 
+    /// The end of a wide half note at its stem looks like a small head, but one with a large hole.
+    fn half_instead_of_small(&self, stem: &Stem, best: &mut (f32, Vec<NoteHead>)) {
+        const MIN_HOLE: f32 = 0.25;
+        let [head] = &best.1[..] else { return };
+        let Some(direction) = head.stem.filter(|_| head.size < 1.0) else {
+            return;
+        };
+        let (step, x, y, score) = (head.step, head.x, head.y, head.score);
+        if self.white(&Hit { step, x, y, score }, &self.cue) < MIN_HOLE {
+            return;
+        }
+        let hits = self.chord(stem, direction, &self.wide);
+        if let [hit] = &hits[..]
+            && hit.step == step
+            && hit.score > score
+        {
+            let half = NoteHead {
+                tip: head.tip,
+                ..self.note(hit, &self.wide, Some(direction))
+            };
+            *best = (hit.score, vec![half]);
+        }
+    }
+
     fn heads_on(&self, stem: &Stem) -> Vec<NoteHead> {
         const SURE: f32 = 0.88;
         const VAGUE: f32 = 0.76;
@@ -5268,6 +5292,7 @@ impl<'a> StaffFinder<'a> {
                 }
             }
         }
+        self.half_instead_of_small(stem, &mut best);
         if self.coarse {
             // The size of such small heads says nothing.
             for h in &mut best.1 {
@@ -9930,5 +9955,50 @@ mod tests {
         };
         assert_eq!(steps(0.7), [-2]);
         assert_eq!(steps(0.0), [0]);
+    }
+
+    #[test]
+    fn end_of_a_wide_half_note_is_no_small_head() {
+        const HALF: [&str; 13] = [
+            "..........############.",
+            "........###############",
+            ".....########.......###",
+            "....######..........###",
+            "...######...........###",
+            "..########.........####",
+            "#####..###############.",
+            "####...........########",
+            "..###.........######...",
+            "..###.......#######....",
+            "..####...#########.....",
+            "...################....",
+            ".....###########.......",
+        ];
+        // Size and step after a small head was found at the end of the stem
+        let read = |black: bool, score: f32| {
+            let mut page = Drawing::staff();
+            let s = SPACING;
+            if black {
+                page.head(400.0, -4, 0.75);
+            } else {
+                page.symbol((6.5, &HALF), 400.0 - 0.3 * s, -4, 1.55);
+            }
+            let x = 400.0 + 0.45 * s;
+            page.line((x, page.y(-4)), (x, page.y(2)), 3.0);
+            let (views, known) = (page.views(), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let place = |x: f32, y: f32| finder.staff.geometry.from_page(x, y);
+            let ((right, top), (_, bottom)) = (place(x, page.y(2)), place(x, page.y(-4)));
+            let stem = Stem { x: right, top, bottom };
+            let (x, y) = place(400.0, page.y(-4));
+            let hit = Hit { step: -4, x, y, score };
+            let small = finder.note(&hit, &finder.cue, Some(StemDirection::Up));
+            let mut best = (score, vec![small]);
+            finder.half_instead_of_small(&stem, &mut best);
+            (best.1[0].size, best.1[0].step)
+        };
+        assert_eq!(read(false, 0.7), (1.0, -4));
+        assert_eq!(read(true, 0.7), (0.75, -4));
+        assert_eq!(read(false, 0.99), (0.75, -4));
     }
 }
