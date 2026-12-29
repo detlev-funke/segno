@@ -2181,6 +2181,17 @@ fn better_closed(line: &Line, font: &Font, known: &Known, results: &[(f32, f32, 
     found.max_by(|a, b| a.1.1.total_cmp(&b.1.1)).map(|r| r.0 + 1)
 }
 
+/// The result with an "i" at its end where the best one has a colon, if it explains much more ink: that of the stem between the
+/// dots. Without its last letter, a syllable can be better known.
+fn with_stem(results: &[(f32, f32, &str, Vec<Hit>)]) -> Option<usize> {
+    /// Difference of the ink that the two texts explain
+    const CLEAR: f32 = 2.0;
+    let (first, others) = results.split_first()?;
+    let word = first.2.strip_suffix(':')?;
+    let better = |r: &(f32, f32, &str, Vec<Hit>)| r.2.strip_suffix('i') == Some(word) && r.1 > first.1 + CLEAR;
+    others.iter().position(better).map(|k| k + 1)
+}
+
 /// Letters in words of the page that were read with certainty. One print of a letter looks more like the others than like their
 /// mean, which misread words have changed as well.
 struct Seen {
@@ -2443,6 +2454,10 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
             results[k].0 = results[0].0 + TIE;
             results.swap(0, k);
         }
+        if let Some(k) = with_stem(&results) {
+            results[k].0 = results[0].0 + TIE;
+            results.swap(0, k);
+        }
         if last_round
             && !known.is_prose()
             && let Some(k) = better_closed(&chunks[i].line, font, known, &results)
@@ -2674,6 +2689,20 @@ mod tests {
         // Much less ink, or no known word
         assert_eq!(read("hell", ["heil", "hell"], 8.5), "heil");
         assert_eq!(read("wlnd", ["wind", "wlnd"], 9.5), "wind");
+    }
+
+    #[test]
+    fn stem_between_two_dots_makes_an_i() {
+        let font = Font::without_prices(printed(&crate::letters::fonts()[0], 0.35, 1.0));
+        let read = |print: &str| {
+            let line = drawn(&font, print, print).0;
+            let results = [(1.0, "ne:"), (0.0, "nei"), (0.0, "ne")].map(|(total, text)| {
+                let hits = drawn(&font, print, text).1;
+                (total, explained(&line, &font, &hits), text, hits)
+            });
+            with_stem(&results).map(|k| results[k].2)
+        };
+        assert_eq!((read("nei"), read("ne:")), (Some("nei"), None));
     }
 
     #[test]
