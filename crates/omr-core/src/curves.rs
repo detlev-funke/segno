@@ -3846,9 +3846,101 @@ fn followed(view: &CleanStaff, points: &[(f32, f32)], heads: [(f32, f32); 2]) ->
     (new.len() as f32 > MIN_SEEN * s).then_some(Stroke { points: new })
 }
 
+/// The points moved to the middle of the ink where a staff line hides an edge of it, so that only a part was seen.
+fn centered(view: &CleanStaff, points: &mut [(f32, f32)]) {
+    /// Above and below, and whether a line hides them
+    type Edges = (f32, f32, bool, bool);
+    const NEAR: f32 = 0.25;
+    const MAX_THICK: f32 = 0.6;
+    const FARTHEST: f32 = 0.3;
+    const LEAST: f32 = 0.06;
+    const LEVEL: f32 = 0.5;
+    const ROUGH: f32 = 0.03;
+    let s = view.spacing;
+    let (width, height) = (view.cover.width() as i32, view.cover.height() as i32);
+    let known = |y: i32| is_clear(view, y);
+    let dark = |x: i32, y: i32| known(y) && view.cover.at(x as usize, y as usize) >= 0.5;
+    // First and last row of the ink, also beyond a line, and whether a line hides its edges
+    let ink = |&(x, y): &(f32, f32)| {
+        let (x, y) = (x as i32, y as i32);
+        if !(0..width).contains(&x) {
+            return None;
+        }
+        let start = (0..=(NEAR * s) as i32)
+            .flat_map(|d| [y - d, y + d])
+            .find(|&y| dark(x, y))?;
+        let follow = |step: i32| {
+            let (mut at, mut last) = (start, start);
+            while dark(x, at + step) || (0..height).contains(&(at + step)) && !known(at + step) {
+                at += step;
+                if known(at) {
+                    last = at;
+                }
+            }
+            (last, at != last)
+        };
+        let ((top, above), (bottom, below)) = (follow(-1), follow(1));
+        ((bottom - top) as f32 + 1.0 <= MAX_THICK * s).then_some((top as f32, bottom as f32 + 1.0, above, below))
+    };
+    let all: Vec<_> = points.iter().map(ink).collect();
+    // Together with a line right beside it, the ink is thicker.
+    let free = |i: &Edges| (i.0 as i32..i.1 as i32).all(known);
+    let whole = |alone: bool| -> Vec<f32> {
+        let whole = all.iter().flatten().filter(|i| !i.2 && !i.3 && (!alone || free(i)));
+        whole.map(|i| i.1 - i.0).collect()
+    };
+    let mut thick = whole(true);
+    if thick.len() < 5 {
+        thick = whole(false);
+    }
+    if thick.len() < 5 {
+        return;
+    }
+    thick.sort_by(f32::total_cmp);
+    let half = thick[thick.len() / 2] / 2.0;
+    let middle = |(p, i): (&(f32, f32), &Option<Edges>)| {
+        let y = match *i {
+            Some(i @ (top, bottom, false, false)) if free(&i) || bottom - top < 3.0 * half => (top + bottom) / 2.0,
+            Some((_, bottom, true, false)) => bottom - half,
+            Some((top, _, false, true)) => top + half,
+            _ => return (*p, false),
+        };
+        let close = (y - p.1).abs() <= FARTHEST * s;
+        ((p.0, if close { y } else { p.1 }), close)
+    };
+    let moved: Vec<((f32, f32), bool)> = points.iter().zip(&all).map(middle).collect();
+    let far = moved
+        .iter()
+        .zip(&*points)
+        .filter(|(m, p)| (m.0.1 - p.1).abs() > LEAST * s);
+    if (far.count() as f32) < 0.25 * points.len() as f32 {
+        return;
+    }
+    let rough = |points: &[(f32, f32)]| parabola(points, points[0].0).1;
+    let before = points.to_vec();
+    for p in points.iter_mut() {
+        let near = moved.iter().filter(|m| m.1 && (m.0.0 - p.0).abs() <= LEVEL * s);
+        let near: Vec<(f32, f32)> = near.map(|m| m.0).collect();
+        if near.len() >= 6 {
+            p.1 = parabola(&near, p.0).0[0];
+        }
+    }
+    // On paper, it is not in the middle of anything.
+    let bare = |points: &[(f32, f32)]| {
+        let paper = |p: &&(f32, f32)| known(p.1 as i32) && !dark(p.0.max(0.0) as i32, p.1 as i32);
+        points.iter().filter(paper).count()
+    };
+    if rough(points) > rough(&before) + ROUGH * s || bare(points) > bare(&before) {
+        points.copy_from_slice(&before);
+    }
+}
+
 /// Some points of an arc on the page.
 fn on_page(view: &CleanStaff, arc: &Stroke) -> Vec<(f32, f32)> {
-    let points = filled(view, arc);
+    let mut points = filled(view, arc);
+    if !view.written && points.len() > 3 {
+        centered(view, &mut points);
+    }
     let step = (points.len() / 24).max(1);
     let some = points.iter().step_by(step).chain(points.last());
     some.map(|p| view.geometry.to_page(p.0, p.1)).collect()
@@ -6678,6 +6770,29 @@ mod tests {
             .is_some()
         };
         assert_eq!([read(false), read(true)], [true, false]);
+    }
+
+    #[test]
+    fn curve_lies_in_the_middle_of_its_ink_on_a_line() {
+        let mut page = Drawing::staff();
+        let y = page.y(4);
+        let real = bow_between((400.0, y + 8.0), (500.0, y + 8.0), -11.0).points;
+        real.windows(2).for_each(|w| page.line(w[0], w[1], 7.0));
+        let views = page.views();
+        let view = &views[0];
+        // As far below the middle as the visible part
+        let off = |low: f32| {
+            let mut points: Vec<(f32, f32)> = (402..498)
+                .map(|x| view.geometry.from_page(x as f32, height_at(&real, x as f32) + low))
+                .collect();
+            centered(view, &mut points);
+            let distance = |p: &(f32, f32)| {
+                let q = view.geometry.to_page(p.0, p.1);
+                (q.1 - height_at(&real, q.0)).abs()
+            };
+            points.iter().map(distance).sum::<f32>() / points.len() as f32
+        };
+        assert!(off(0.0) < 0.8 && off(2.5) < 1.0, "{} {}", off(0.0), off(2.5));
     }
 
     #[test]
