@@ -9,6 +9,7 @@ use crate::letters::{
     read_far, read_level, rise, similar, stretched, with_narrow_capitals,
 };
 use crate::lyrics::{Chunk, Piece, Row, Strip, Sung, is_vowel, take_brackets};
+use crate::prose::is_in_capitals;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
@@ -265,8 +266,20 @@ fn atoms_of(strip: &Strip, baseline: f32, c: &Chunk, (x, width): (f32, usize)) -
 /// Reads the words of a line again, see [`fit_letters`], and divides those that run together.
 pub(crate) fn fit_row(strip: &Strip, r: &mut Row, typeset: &Typeset) {
     let words = std::mem::take(&mut r.chunks);
-    for mut c in words {
-        fit_letters(strip, r.baseline, &mut c, typeset);
+    let fitted = |c: &Chunk, abbreviated: bool| {
+        let mut c = c.clone();
+        fit_letters(strip, r.baseline, &mut c, typeset, abbreviated);
+        c
+    };
+    let mut read: Vec<Chunk> = words.iter().map(|c| fitted(c, false)).collect();
+    // In titles, all words can have capitals.
+    let count = |is: fn(char) -> bool| read.iter().flat_map(|c| c.text.chars()).filter(|&c| is(c)).count();
+    if count(char::is_uppercase) < count(char::is_lowercase) {
+        for (c, own) in read.iter_mut().zip(&words).filter(|(c, _)| is_abbreviation(&c.text)) {
+            *c = fitted(own, true);
+        }
+    }
+    for c in read {
         match divided(strip, r, &c, typeset) {
             Some(parts) => r.chunks.extend(parts),
             None => r.chunks.push(c),
@@ -319,7 +332,7 @@ fn divided(strip: &Strip, r: &Row, c: &Chunk, typeset: &Typeset) -> Option<[Chun
         };
         part.line = cut(strip, r, &part, x);
         part.line.dy = c.line.dy;
-        fit_letters(strip, r.baseline, &mut part, typeset);
+        fit_letters(strip, r.baseline, &mut part, typeset, true);
         part
     };
     let words = |g: &(f32, f32, f32)| {
@@ -357,13 +370,36 @@ fn is_same_word(word: &str, parts: [&str; 2]) -> bool {
     word != parts.concat() && word.to_lowercase() == parts.concat().to_lowercase()
 }
 
-/// Reads a word again with letters whose size is independent of the others, see [`crate::fitted`].
-fn fit_letters(strip: &Strip, baseline: f32, c: &mut Chunk, typeset: &Typeset) {
-    /// Share of the ink that a known word explains if it is certainly right
-    const GOOD: f32 = 0.7;
+/// Three or four capitals
+fn is_abbreviation(word: &str) -> bool {
+    is_in_capitals(word) && word.chars().filter(|c| c.is_alphabetic()).count() <= 4
+}
+
+/// How likely the words of a text are, see [`Known::bonus`]. `unclear`: how much of the ink is not explained; `abbreviated`:
+/// see [`fit_letters`]
+fn bonus_of(text: &str, unclear: f32, abbreviated: bool) -> f32 {
     /// More for each letter of known words that are longer. The paler the print, the more they count.
     const LONGER: f32 = 2.4;
     const SHORT: usize = 3;
+    let known = Known::prose();
+    let word = |t: &&str| t.chars().count() > SHORT && known.kind(t).is_some_and(|k| k.word);
+    // The longer a word, the less likely it is a known one by chance.
+    let words = text.split(|c: char| !(c.is_alphabetic() || c == '’')).filter(word);
+    let more: usize = words.map(|t| t.chars().count() - SHORT).sum();
+    let all = known.bonus(text, (false, false)) + LONGER * unclear * more as f32;
+    // Abbreviations have any letters, so that they are easily one by chance, too.
+    if abbreviated && is_abbreviation(text) {
+        all.min(Known::PART)
+    } else {
+        all
+    }
+}
+
+/// Reads a word again with letters whose size is independent of the others, see [`crate::fitted`]. `abbreviated`: can it be an
+/// abbreviation if it has capitals?
+fn fit_letters(strip: &Strip, baseline: f32, c: &mut Chunk, typeset: &Typeset, abbreviated: bool) {
+    /// Share of the ink that a known word explains if it is certainly right
+    const GOOD: f32 = 0.7;
     static WORDS: LazyLock<Lexicon> = LazyLock::new(|| {
         let known = Known::prose();
         let words = known.all.iter().filter(|w| w.1.word && w.0.chars().count() > 1);
@@ -377,13 +413,7 @@ fn fit_letters(strip: &Strip, baseline: f32, c: &mut Chunk, typeset: &Typeset) {
     }
     let atoms = atoms_of(strip, baseline, c, (x, c.line.width));
     let unclear = (0.75 - c.score).clamp(0.0, 0.25);
-    // The longer a word, the less likely it is a known one by chance.
-    let bonus = |text: &str| {
-        let word = |t: &&str| t.chars().count() > SHORT && known.kind(t).is_some_and(|k| k.word);
-        let words = text.split(|c: char| !(c.is_alphabetic() || c == '’')).filter(word);
-        let more: usize = words.map(|t| t.chars().count() - SHORT).sum();
-        known.bonus(text, (false, false)) + LONGER * unclear * more as f32
-    };
+    let bonus = |text: &str| bonus_of(text, unclear, abbreviated);
     let own = c.gain + bonus(&c.text);
     let one = |f: Fitted| {
         let (gain, font) = gain_of(&c.line, &f);
@@ -2790,6 +2820,19 @@ mod tests {
     fn compounds_have_no_capital_within() {
         let known = Known::prose();
         assert!(known.is_compound("Himmelengel") && !known.is_compound("HimmelEngel"));
+    }
+
+    #[test]
+    fn abbreviations_have_any_letters() {
+        let bonus = |text: &str, abbreviated: bool| bonus_of(text, 0.2, abbreviated);
+        // In a line with small letters, "FIND" can be an abbreviation that only looks like the word.
+        assert_eq!(bonus("FIND", true), Known::PART);
+        assert!(bonus("FIND", false) > Known::PART);
+        assert!(
+            ["find", "FINDS", "NIGHT"]
+                .iter()
+                .all(|t| bonus(t, true) == bonus(t, false))
+        );
     }
 
     #[test]

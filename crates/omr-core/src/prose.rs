@@ -1465,7 +1465,7 @@ fn with_opened(text: &str) -> String {
 }
 
 /// Several capital letters and no small ones
-fn is_in_capitals(word: &str) -> bool {
+pub(crate) fn is_in_capitals(word: &str) -> bool {
     word.chars().filter(|c| c.is_uppercase()).count() > 2 && !word.contains(char::is_lowercase)
 }
 
