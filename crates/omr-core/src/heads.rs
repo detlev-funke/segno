@@ -968,28 +968,42 @@ fn own_ledger_line(head: &NoteHead, staff: &CleanStaff) -> Option<f32> {
         return None;
     }
     let (s, x, y) = (staff.spacing, head.view.0 as i32, head.view.1 as i32);
-    let row = |from: f32, to: f32| {
+    // The next line can be as close to a head that was read between both.
+    let expected = staff.step_y(head.step) - head.view.1;
+    let reach = (0.8 * s) as i32;
+    let lines = |from: f32, to: f32| {
         let area = [Span {
             dy: 0,
             x0: (from * s) as i32,
             x1: (to * s) as i32,
         }];
-        let reach = (0.8 * s) as i32;
         let dark: Vec<bool> = (-reach..=reach)
             .map(|dy| staff.cover.mean_all(x, y + dy, &area) >= MIN_DARK)
             .collect();
         // What reaches beyond the range is something else.
-        let lines = (1..dark.len())
-            .filter(|&k| dark[k] && !dark[k - 1])
-            .filter_map(|first| {
-                let last = (first..dark.len() - 1).find(|&k| !dark[k + 1])?;
-                ((last - first + 1) as f32 <= MAX_THICK * s).then_some((first + last) as f32 / 2.0 - reach as f32)
-            });
-        // The next line can be as close to a head that was read between both.
-        let expected = staff.step_y(head.step) - head.view.1;
-        lines.min_by(|a, b| (a - expected).abs().total_cmp(&(b - expected).abs()))
+        let starts = (1..dark.len()).filter(|&k| dark[k] && !dark[k - 1]);
+        let lines = starts.filter_map(|first| {
+            let last = (first..dark.len() - 1).find(|&k| !dark[k + 1])?;
+            ((last - first + 1) as f32 <= MAX_THICK * s).then_some((first + last) as f32 / 2.0 - reach as f32)
+        });
+        lines.collect::<Vec<f32>>()
     };
-    let (left, right) = (row(-1.0, -0.8)?, row(0.8, 1.0)?);
+    // One end can be short.
+    let end = |side: f32| {
+        let area = |near: f32| {
+            if side < 0.0 {
+                lines(-near - 0.2, -near)
+            } else {
+                lines(near, near + 0.2)
+            }
+        };
+        let away = |y: &f32| (y - expected).abs();
+        [0.8, 0.7]
+            .into_iter()
+            .flat_map(area)
+            .min_by(|a, b| away(a).total_cmp(&away(b)))
+    };
+    let (left, right) = (end(-1.0)?, end(1.0)?);
     let middle = (left + right) / 2.0;
     ((left - right).abs() <= MAX_SLOPE * s && AWAY.contains(&(middle.abs() / s))).then_some(middle)
 }
@@ -10255,16 +10269,18 @@ mod tests {
     #[test]
     fn heads_of_a_chord_are_placed_on_their_ledger_lines() {
         // How far the outer head of a chord moves if the line at its step lies there, in staff spacings
-        let moved = |right: f32, left: f32, slur: bool| {
+        let moved = |right: f32, left: f32, rough: bool| {
             let mut page = Drawing::staff();
             let (x, s) = (300.0, SPACING);
             page.stem(x, 6, 1.0, page.y(14));
             page.line((x - 1.2 * s, page.y(6)), (x + 1.2 * s, page.y(6)), 2.0);
             for (side, away) in [(-1.0, left), (1.0, right)] {
                 let y = page.y(8) + away * s;
-                page.line((x + 0.6 * side * s, y), (x + 1.2 * side * s, y), 2.0);
+                let end = if rough && side < 0.0 { 0.86 } else { 1.2 };
+                page.line((x + 0.6 * side * s, y), (x + end * side * s, y), 2.0);
             }
-            if slur {
+            // A curve at one side, and the other one is short
+            if rough {
                 let y = page.y(8) - 0.65 * s;
                 page.line((x + 0.7 * s, y), (x + 1.2 * s, y), 5.0);
             }
