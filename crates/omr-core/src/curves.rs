@@ -2422,16 +2422,8 @@ pub fn detect_curves(
     rhythm: &Rhythm,
 ) -> (Vec<Curve>, Vec<OpenCurve>) {
     let (mut curves, mut open) = curves_in(views, systems, heads, known, hairpins, rhythm);
-    let staff_of = |c: &Curve, part: &[(f32, f32)]| {
-        let staves = [c.staff, heads[c.to].staff];
-        let one_line = systems.iter().any(|y| staves.iter().all(|i| y.staves.contains(i)));
-        // Of a curve over a line break, each part belongs to its own line.
-        let (x, y) = part[part.len() / 2];
-        let far = |i: usize| (views[i].staff.center_y(x) - y).abs();
-        staves[(!one_line && far(staves[1]) < far(staves[0])) as usize]
-    };
     let drawn = |views: &[CleanStaff], c: &Curve| -> Vec<Vec<(f32, f32)>> {
-        let part = |part: &Vec<(f32, f32)>| redrawn(&views[staff_of(c, part)], part);
+        let part = |part: &Vec<(f32, f32)>| redrawn(&views[staff_of(views, systems, heads, c, part)], part);
         c.parts.iter().map(part).collect()
     };
     curves.iter_mut().for_each(|c| c.parts = drawn(views, c));
@@ -2456,6 +2448,30 @@ pub fn detect_curves(
         }
         curves.sort_by_key(|c| (c.from, c.to));
     }
+    (curves, open)
+}
+
+/// Staff of a part of a curve: over a line break, each part belongs to its own line.
+fn staff_of(views: &[CleanStaff], systems: &[System], heads: &[NoteHead], c: &Curve, part: &[(f32, f32)]) -> usize {
+    let staves = [c.staff, heads[c.to].staff];
+    let one_line = systems.iter().any(|y| staves.iter().all(|i| y.staves.contains(i)));
+    let (x, y) = part[part.len() / 2];
+    let far = |i: usize| (views[i].staff.center_y(x) - y).abs();
+    staves[(!one_line && far(staves[1]) < far(staves[0])) as usize]
+}
+
+/// Draws the curves up to the ends of their ink. Only the drawing changes, and not that of curves that are not
+/// printed.
+pub(crate) fn complete(
+    views: &[CleanStaff],
+    systems: &[System],
+    heads: &[NoteHead],
+    curves: &mut [Curve],
+    open: &mut [OpenCurve],
+) {
+    if views.iter().any(|v| v.written) {
+        return;
+    }
     let complete = |staff: usize, points: &mut Vec<(f32, f32)>| {
         let view = &views[staff];
         let part = in_view(view, points);
@@ -2464,15 +2480,15 @@ pub fn detect_curves(
             *points = whole.iter().map(|p| view.geometry.to_page(p.0, p.1)).collect();
         }
     };
-    for c in &mut curves {
-        let staves: Vec<usize> = c.parts.iter().map(|p| staff_of(c, p)).collect();
+    let by_hand = |c: &Curve| c.manual && c.parts == drawn(views, &heads[c.from], &heads[c.to], c.above);
+    for c in curves.iter_mut().filter(|c| !by_hand(c)) {
+        let staves: Vec<usize> = c.parts.iter().map(|p| staff_of(views, systems, heads, c, p)).collect();
         staves
             .into_iter()
             .zip(&mut c.parts)
             .for_each(|(staff, part)| complete(staff, part));
     }
     open.iter_mut().for_each(|c| complete(c.staff, &mut c.points));
-    (curves, open)
 }
 
 /// Adds a curve that was found on the edges of the staff lines if it is a clear bow and nothing else is there, or takes its place
@@ -4203,11 +4219,10 @@ impl Around<'_> {
             let mut next = vec![f32::MIN; score.len()];
             let mut back = vec![0; score.len()];
             let mut rest = vec![(0, 0); score.len()];
-            let all = (0..rows).map(|row| (x, start.1 as i32 + row - half));
-            let upright: Vec<bool> = all.clone().map(|(x, y)| self.is_upright(x, y)).collect();
-            let runs: Vec<Option<(i32, i32)>> = all
-                .map(|(x, y)| (self.dark(x, y) && !self.is_blob(x, y)).then(|| self.rows(x, y)))
-                .collect();
+            // Only few of the rows are reached.
+            let mut uprights: Vec<Option<bool>> = vec![None; rows as usize];
+            let mut runs: Vec<Option<Option<(i32, i32)>>> = vec![None; rows as usize];
+            let run = |y: i32| (self.dark(x, y) && !self.is_blob(x, y)).then(|| self.rows(x, y));
             for (row, m) in (0..rows).flat_map(|row| (-STEEPEST..=STEEPEST).map(move |m| (row, m))) {
                 let old = score[place(row, m)];
                 if old < best.0 - 4.0 {
@@ -4231,13 +4246,13 @@ impl Around<'_> {
                             continue;
                         } else if bar || !is_clear(view, y) {
                             (GAIN.2, (paper + skipped, hidden + 1))
-                        } else if upright[to as usize] {
+                        } else if *uprights[to as usize].get_or_insert_with(|| self.is_upright(x, y)) {
                             // It can lead across a stem, but not along it.
                             if n.abs() as f32 * TURN > 1.0 {
                                 continue;
                             }
                             (GAIN.2, (paper + skipped, hidden + 1))
-                        } else if let Some((above, below)) = runs[to as usize] {
+                        } else if let Some((above, below)) = *runs[to as usize].get_or_insert_with(|| run(y)) {
                             let limit = 1.6 * self.thick * (1.0 + (n as f32 * TURN).powi(2)).sqrt() + 2.0;
                             if (above + below) as f32 > limit.min(0.9 * s) {
                                 continue;
@@ -4460,23 +4475,26 @@ fn grown(view: &CleanStaff, part: &[(f32, f32)], heads: &[(f32, f32, f32)]) -> O
             changed |= points.len() < whole;
         }
     }
-    changed.then(|| some(&points, s))
+    changed.then(|| some(&points, part[part.len() / 2].0, s))
 }
 
-/// Some of the points of a curve, more of them close to its ends, which are bent
-fn some(points: &[(f32, f32)], s: f32) -> Vec<(f32, f32)> {
-    const END: f32 = 2.0;
-    let step = (points.len() / 24).max(1);
-    let near = |x: f32, end: (f32, f32)| (x - end.0).abs() < END * s;
-    let kept = points.iter().enumerate().filter(|(i, p)| {
-        let bent = near(p.0, points[0]) || near(p.0, points[points.len() - 1]);
-        i % if bent {
-            step.min((0.2 * s).max(1.0) as usize)
-        } else {
-            step
-        } == 0
-    });
-    kept.map(|p| *p.1).chain(points.last().copied()).collect()
+/// Some of the points of a curve, more of them close to its ends, which are bent. The one closest to `middle` is in the middle,
+/// since corrections by hand find the curve there.
+fn some(points: &[(f32, f32)], middle: f32, s: f32) -> Vec<(f32, f32)> {
+    const MOST: usize = 30;
+    /// Distance of the first two in staff spacings
+    const FIRST: f32 = 0.2;
+    let far = |i: &usize| (points[*i].0 - middle).abs();
+    let k = (0..points.len()).min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or(0);
+    let sides = [k, points.len() - 1 - k];
+    let n = (sides[0].min(sides[1]) / 2).clamp(1, MOST);
+    let step = |side: usize, i: usize| {
+        let bend = (side as f32 / (FIRST * s)).ln() / (n.max(2) as f32).ln();
+        (side as f32 * (i as f32 / n as f32).powf(bend.clamp(1.0, 2.0))).round() as usize
+    };
+    let left = (0..n).map(|i| step(sides[0], i));
+    let right = (0..n).rev().map(|i| points.len() - 1 - step(sides[1], i));
+    left.chain([k]).chain(right).map(|i| points[i]).collect()
 }
 
 /// Two straight lines with a corner between them: the line of a glissando with the ledger line that it leads to.
@@ -7534,6 +7552,63 @@ mod tests {
         path(&mut page, &found, 3.0);
         let end = ends_of(&page, &found, &[]);
         assert!(end.is_none_or(|e| e[1].0 > 565.0));
+    }
+
+    #[test]
+    fn curves_set_by_hand_keep_their_drawing() {
+        let mut page = Drawing::staff();
+        for x in [380.0, 575.0] {
+            page.head(x, -5, 1.0);
+            page.stem(x, -5, 1.0, page.y(2));
+        }
+        let heads = detect_heads(&page.views(), &Known::default());
+        assert_eq!(heads.len(), 2);
+        let by_hand = super::drawn(&page.views(), &heads[0], &heads[1], false);
+        // Only its middle is on ink.
+        let (l, r) = (
+            by_hand[0][0].0 as i32 + 24,
+            by_hand[0][by_hand[0].len() - 1].0 as i32 - 24,
+        );
+        let place = |x: i32| (x as f32, height_at(&by_hand[0], x as f32));
+        path(&mut page, &(l..r).map(place).collect::<Vec<_>>(), 3.0);
+        let real = bent(page.y(-14));
+        path(&mut page, &real, 3.0);
+        let views = page.views();
+        let changes = |parts: &[Vec<(f32, f32)>], manual: bool| {
+            let mut curves = [Curve {
+                staff: 0,
+                kind: CurveKind::Tie,
+                above: false,
+                from: 0,
+                to: 1,
+                parts: parts.to_vec(),
+                score: 1.0,
+                manual,
+                dashed: false,
+            }];
+            complete(&views, &[], &heads, &mut curves, &mut []);
+            curves[0].parts != parts
+        };
+        assert!(!changes(&by_hand, true));
+        assert!(changes(&by_hand, false));
+        // A printed one of which only the kind was changed
+        let printed: Vec<(f32, f32)> = (405..545).map(|x| (x as f32, height_at(&real, x as f32))).collect();
+        assert!(changes(&[printed], true));
+    }
+
+    #[test]
+    fn curve_that_grows_at_one_end_keeps_its_middle() {
+        let points: Vec<(f32, f32)> = (0..=1000).map(|x| (x as f32, 0.0)).collect();
+        for middle in [450.0, 500.0, 520.0] {
+            let some = some(&points, middle, 20.0);
+            assert_eq!(some[some.len() / 2].0, middle);
+            assert_eq!((some[0].0, some[some.len() - 1].0), (0.0, 1000.0));
+            assert!(some.windows(2).all(|w| w[0].0 < w[1].0));
+            // Closer together at the ends
+            let step = |i: usize| some[i + 1].0 - some[i].0;
+            let k = some.len() / 2;
+            assert!(2.0 * step(0) <= step(k - 1) && 2.0 * step(some.len() - 2) <= step(k));
+        }
     }
 
     #[test]

@@ -13,7 +13,7 @@ use crate::breaths::{BREATH, detect_breaths};
 use crate::chords::{ChordSymbol, detect_chords};
 use crate::corrections::{self, Change, Corrections, StaffFrame, Titles};
 use crate::cross_staff::{cross_staves, first_notes_beside, groups_between};
-use crate::curves::{Curve, CurveKind, OpenCurve, detect_curves, is_inside};
+use crate::curves::{Curve, CurveKind, OpenCurve, complete, detect_curves, is_inside};
 use crate::dewarp::DewarpOptions;
 use crate::directions::{Direction, detect_directions, without_marks, without_terms};
 use crate::durations::{detect_durations, dots_of_rests, join_beams};
@@ -861,6 +861,13 @@ impl Recognizer {
             self.cache.known = Some(places(&page));
         }
         self.add_texts(&mut page, by_hand);
+        complete(
+            views,
+            &page.systems,
+            &page.heads,
+            &mut page.curves,
+            &mut page.open_curves,
+        );
         page
     }
 }
