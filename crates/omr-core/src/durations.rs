@@ -184,6 +184,7 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             marks.end_at_beams(&mut stems);
         }
         let beams = marks.beams(&stems);
+        shorten_stems(staff, &stems, &beams, heads);
         if !old && !marks.coarse && !staff.written {
             let edge = |k: usize| {
                 let all = stems[k].heads.iter().map(|&h| edge_cover(staff, &stems[k], &heads[h]));
@@ -751,6 +752,39 @@ impl Stem {
         // Small notes can form a voice of their own above the others.
         let same_voice = self.is_small() == other.is_small() || (self.tip - other.tip).abs() < 2.5 * s;
         self.sign == other.sign && (other.x - self.x).abs() > 0.6 * s && same_voice
+    }
+}
+
+/// What seemed to prolong a stem beyond its beam or flag does not belong to it.
+fn shorten_stems(staff: &CleanStaff, stems: &[Stem], beams: &[Beams], heads: &mut [NoteHead]) {
+    const MIN_BEYOND: f32 = 0.6;
+    const PLAY: f32 = 0.5;
+    const MAX_SLOPE: f32 = 0.3;
+    const MAX_AWAY: f32 = 6.0;
+    let s = staff.spacing;
+    // A gap in the stem of a beamed note is not its end. The stems beside it are longer then.
+    let is_end = |k: &usize| {
+        let stem = &stems[*k];
+        let shares = |o: &usize| stems[*o].may_share_beam(stem, s);
+        let longer = |o: usize| {
+            let (other, away) = (&stems[o], (stems[o].x - stem.x).abs());
+            let beyond = stem.sign * (stem.tip - other.tip);
+            beams[o].count > 0 && away < MAX_AWAY * s && beyond > PLAY * s + MAX_SLOPE * away
+        };
+        let sides = [(0..*k).rev().find(shares), (*k + 1..stems.len()).find(shares)];
+        !sides.into_iter().flatten().any(longer)
+    };
+    for stem in (0..stems.len()).filter(is_end).map(|k| &stems[k]) {
+        for &h in &stem.heads {
+            let head = &mut heads[h];
+            let Some((x, tip)) = head.tip.filter(|_| !head.manual) else {
+                continue;
+            };
+            if stem.sign * (stem.tip - tip) >= MIN_BEYOND * s {
+                head.tip = Some((x, stem.tip));
+                head.stem_end = Some(staff.geometry.to_page(x, stem.tip));
+            }
+        }
     }
 }
 
@@ -2345,6 +2379,62 @@ mod tests {
         // Without a trace of a flag, or in the same voice
         assert_eq!(among_beamed(&[(2, 3)], true, 16), [(16, 1)]);
         assert_eq!(among_beamed(&[(8, 1)], false, 16), [(16, 1)]);
+    }
+
+    #[test]
+    fn stem_ends_at_its_beam_and_not_in_the_text() {
+        // Length of the second of two stems, which goes on beyond the beam
+        let length = |beam: bool| {
+            let mut page = Drawing::staff();
+            let s = SPACING;
+            let y = page.y(0);
+            let mut stems = [(500.0, 3.5), (600.0, 5.0)].map(|(x, length)| {
+                page.head(x, 0, 1.0);
+                page.stem(x, 0, 1.0, y - length * s)
+            });
+            stems.sort_by(f32::total_cmp);
+            if beam {
+                page.line((stems[0], y - 3.25 * s), (stems[1], y - 3.25 * s), 0.5 * s);
+            }
+            let views = page.views();
+            let mut heads = detect_heads(&views, &Known::default());
+            detect_durations(&views, &mut Known::default(), &mut heads);
+            assert_eq!(heads.len(), 2);
+            assert_eq!(heads[1].value, if beam { 8 } else { 4 });
+            (heads[1].y - heads[1].stem_end.unwrap().1) / s
+        };
+        assert!((length(true) - 3.5).abs() < 0.15, "{}", length(true));
+        assert!((length(false) - 5.0).abs() < 0.15, "{}", length(false));
+    }
+
+    #[test]
+    fn stem_does_not_end_at_a_gap_before_its_beam() {
+        let mut page = Drawing::staff();
+        for x in [500.0, 560.0] {
+            page.head(x, 0, 1.0);
+            page.stem(x, 0, 1.0, page.y(8));
+        }
+        let views = page.views();
+        let (view, s) = (&views[0], views[0].spacing);
+        let found = detect_heads(&views, &Known::default());
+        // Length of the second stem, which seems to end earlier
+        let length = |first: f32, count: u32| {
+            let mut heads = found.clone();
+            let mut stems = stems(view, 0, &heads);
+            (stems[0].tip, stems[1].tip) = (stems[0].head - first * s, stems[1].head - 2.0 * s);
+            let beams = [
+                Beams {
+                    count,
+                    ..Beams::default()
+                },
+                Beams::default(),
+            ];
+            shorten_stems(view, &stems, &beams, &mut heads);
+            (stems[1].head - heads[1].tip.unwrap().1) / s
+        };
+        assert!((length(4.0, 1) - 4.0).abs() < 0.2, "{}", length(4.0, 1));
+        assert!((length(2.8, 1) - 2.0).abs() < 0.1);
+        assert!((length(4.0, 0) - 2.0).abs() < 0.1);
     }
 
     #[test]

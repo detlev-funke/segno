@@ -934,6 +934,10 @@ fn end_before_letters(staff: &CleanStaff, x: f32, last: f32, tip: f32) -> Option
     const MAX_WIDTH: f32 = 0.5;
     /// White on both sides of the stem
     const ROOM: f32 = 0.65;
+    const MAX_GAP: f32 = 0.5;
+    const MIN_ASIDE: f32 = 0.12;
+    /// Height of the part of a letter above the others
+    const TALL: f32 = 1.3;
     let (s, cover) = (staff.spacing, &staff.cover);
     let sign = (tip - last).signum();
     let usual = (sign * (staff.step_y(0) - last)).max(USUAL * s);
@@ -946,24 +950,35 @@ fn end_before_letters(staff: &CleanStaff, x: f32, last: f32, tip: f32) -> Option
     let rows: Vec<usize> = rows.map(|y| y as usize).collect();
     // Is there a single thin line in the row? Some lean a little.
     let mut x = x as i32;
-    let mut lonely = |y: usize| {
+    let mut line = |y: usize| {
         let dark = |x: i32| x >= 0 && (x as usize) < cover.width() && cover.at(x as usize, y) >= 0.5;
         let end = |from: i32, side: i32| (0..).map(|k| from + side * k).find(|&x| !dark(x + side));
         let nearest = (0..=(0.15 * s) as i32).flat_map(|d| [x - d, x + d]).find(|&x| dark(x));
-        let Some((left, right)) = nearest.and_then(|x| end(x, -1).zip(end(x, 1))) else {
-            return false;
-        };
+        let (left, right) = nearest.and_then(|x| end(x, -1).zip(end(x, 1)))?;
         let free = (2..=(ROOM * s) as i32).all(|d| !dark(left - d) && !dark(right + d));
-        let thin = (right - left + 1) as f32 <= MAX_WIDTH * s;
-        x = if thin && free { (left + right) / 2 } else { x };
-        thin && free
+        let middle = (left + right) / 2;
+        let lonely = free && (right - left + 1) as f32 <= MAX_WIDTH * s;
+        lonely.then(|| x = middle);
+        lonely.then_some((left + right) as f32 / 2.0)
     };
-    let lonely: Vec<bool> = rows.iter().map(|&y| lonely(y)).collect();
+    let lines: Vec<Option<f32>> = rows.iter().map(|&y| line(y)).collect();
     let least = (MIN_ROWS * s).ceil() as usize;
-    let end = (0..rows.len().saturating_sub(least)).find(|&k| !lonely[k..k + least].contains(&true))?;
-    let alone = lonely[end..].iter().filter(|&&l| l).count();
+    let end = (0..rows.len().saturating_sub(least)).find(|&k| lines[k..k + least].iter().all(|l| l.is_none()))?;
+    let alone = lines[end..].iter().flatten().count();
     let letters = (rows.len() - end) as f32 >= MIN_BEYOND * s && alone as f32 <= MAX_LONELY * (rows.len() - end) as f32;
-    letters.then_some(rows[end] as f32)
+    // The stroke of a letter can begin right below the stem, but a little beside it.
+    let jumps = |k: &usize| {
+        let aside = |j: usize| {
+            let near = rows[*k].abs_diff(rows[j]) as f32 <= MAX_GAP * s;
+            near && lines[*k]
+                .zip(lines[j])
+                .is_some_and(|(a, b)| (a - b).abs() >= MIN_ASIDE * s)
+        };
+        let tall = rows[*k].abs_diff(rows[end]) as f32 <= TALL * s;
+        tall && (k.saturating_sub(5)..*k).any(aside)
+    };
+    let end = (1..end).find(jumps).unwrap_or(end);
+    letters.then(|| rows[end.saturating_sub(1)] as f32)
 }
 
 /// Is there ink of the head beyond the line at this distance from its center, too?
@@ -10480,6 +10495,30 @@ mod tests {
         assert!((length(false, 4) - 4.7).abs() < 0.2);
         // Flags are at the end of the stem.
         assert!((length(true, 8) - 4.7).abs() < 0.2);
+    }
+
+    #[test]
+    fn stem_ends_before_a_stroke_beside_it() {
+        // Length of a stem that ends after 3.4, where the l of a word begins this far to the right. Another letter follows.
+        let length = |aside: f32| {
+            let mut page = Drawing::staff();
+            let s = SPACING;
+            let y = page.y(-2);
+            let side = page.stem(200.0, -2, 1.0, y - 3.4 * s);
+            page.blot(200.0, y);
+            page.line((side + aside * s, y - 3.4 * s), (side + aside * s, y - 5.0 * s), 3.0);
+            page.line((side + 0.5 * s, y - 4.0 * s), (side + 0.5 * s, y - 5.0 * s), 3.0);
+            let views = page.views();
+            let mut heads = detect_heads(&views, &Known::default());
+            assert_eq!(heads.len(), 1);
+            heads[0].value = 4;
+            let tip = heads[0].tip.unwrap();
+            heads[0].tip = Some((tip.0, tip.1.min(heads[0].view.1 - 4.7 * views[0].spacing)));
+            end_stems_at_letters(&mut heads, &views);
+            (heads[0].y - heads[0].stem_end.unwrap().1) / s
+        };
+        assert!((length(0.2) - 3.4).abs() < 0.15, "{}", length(0.2));
+        assert!((length(0.0) - 4.0).abs() < 0.15, "{}", length(0.0));
     }
 
     #[test]
