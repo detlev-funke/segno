@@ -10,6 +10,7 @@ use crate::letters::{
 };
 use crate::lyrics::{Chunk, Piece, Row, Strip, Sung, is_vowel, take_brackets};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 
 /// Paper beside a chunk, in x-heights.
@@ -2020,6 +2021,54 @@ fn is_closed(line: &Line, letter: &Letter, x: usize, least: f32) -> bool {
     !bowls(line, letter, x, least).is_empty()
 }
 
+/// The known word with an `l` where the best result has an `i` if the print has no gap below a dot there. It explains nearly as
+/// much ink, so that otherwise the more common word would win, and its `l` would be learned as an `i`.
+fn without_dot(line: &Line, font: &Font, known: &Known, results: &[(f32, f32, &str, Vec<Hit>)]) -> Option<usize> {
+    /// Difference of the ink that the two words explain
+    const NEAR: f32 = 1.0;
+    /// Least ink where the gap would be, compared with that of the stem
+    const FILLED: f32 = 0.7;
+    /// Heights of the stem and of the gap in x-heights
+    const STEM: Range<f32> = 0.4..0.8;
+    const GAP: Range<f32> = 1.0..1.5;
+    let (first, others) = results.split_first()?;
+    let letter = |h: &Hit| &font.letters[h.letter];
+    let filled = |h: &Hit| {
+        let columns = h.x + HALO..(h.x + letter(h).width - HALO).min(line.width);
+        let base = (line.baseline + line.dy) as f32;
+        // The darkest pixel of each row
+        let rows = |part: &Range<f32>| -> Vec<f32> {
+            let (from, to) = (base - part.end * X_HEIGHT, base - part.start * X_HEIGHT);
+            let rows = from.max(0.0) as usize..(to.max(0.0) as usize).min(line.height);
+            let dark = |y: usize| {
+                columns
+                    .clone()
+                    .map(|x| line.ink[y * line.width + x])
+                    .fold(0.0, f32::max)
+            };
+            rows.map(dark).collect()
+        };
+        let (stem, gap) = (rows(&STEM), rows(&GAP));
+        let least = gap.iter().copied().fold(f32::MAX, f32::min);
+        !gap.is_empty() && least * stem.len() as f32 > FILLED * stem.iter().sum::<f32>()
+    };
+    let better = |(_, gain, text, hits): &(f32, f32, &str, Vec<Hit>)| {
+        let mut pairs = first
+            .3
+            .iter()
+            .zip(hits)
+            .filter(|(a, b)| letter(a).char != letter(b).char);
+        hits.len() == first.3.len()
+            && *gain > first.1 - NEAR
+            && known.contains(text)
+            && pairs
+                .next()
+                .is_some_and(|(a, b)| (letter(a).char, letter(b).char) == ('i', 'l') && filled(a))
+            && pairs.next().is_none()
+    };
+    others.iter().position(better).map(|k| k + 1)
+}
+
 /// The result that differs from the best one in one letter if only that agrees with the print about being closed or open, like
 /// "O" and "G", and explains about as much ink
 fn better_closed(line: &Line, font: &Font, known: &Known, results: &[(f32, f32, &str, Vec<Hit>)]) -> Option<usize> {
@@ -2313,6 +2362,10 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
         {
             results.swap(0, i);
         }
+        if let Some(k) = without_dot(&chunks[i].line, font, known, &results) {
+            results[k].0 = results[0].0 + TIE;
+            results.swap(0, k);
+        }
         if last_round
             && !known.is_prose()
             && let Some(k) = better_closed(&chunks[i].line, font, known, &results)
@@ -2499,6 +2552,22 @@ mod tests {
         // A known word does not become an unknown one, and short ones have too few letters.
         assert_eq!(read("ene", ["one", "ene"], 9), "one");
         assert_eq!(read("te", ["to", "te"], 9), "to");
+    }
+
+    #[test]
+    fn an_i_has_a_gap_below_its_dot() {
+        let font = Font::without_prices(printed(&crate::letters::fonts()[0], 0.35, 1.0));
+        let read = |print: &str, texts: [&'static str; 2], gain: f32| {
+            let line = drawn(&font, print, print).0;
+            let results =
+                [(1.0, 10.0, texts[0]), (0.0, gain, texts[1])].map(|r| (r.0, r.1, r.2, drawn(&font, print, r.2).1));
+            texts[without_dot(&line, &font, &Known::new(), &results).unwrap_or(0)]
+        };
+        assert_eq!(read("hell", ["heil", "hell"], 9.5), "hell");
+        assert_eq!(read("heil", ["heil", "hell"], 9.5), "heil");
+        // Much less ink, or no known word
+        assert_eq!(read("hell", ["heil", "hell"], 8.5), "heil");
+        assert_eq!(read("wlnd", ["wind", "wlnd"], 9.5), "wind");
     }
 
     #[test]
