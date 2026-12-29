@@ -209,7 +209,9 @@ export function notation(page, { inPlace = false, tint } = {}) {
       const size = sizes.get(`${l.staff}-${l.verse}`);
       const fit = l.added ? '' : ` textLength="${(2 * l.w).toFixed(1)}" lengthAdjust="spacingAndGlyphs"`;
       text('lyrics', l.x, l.y + 0.33 * size, size, escaped(l.text), `text-anchor="middle"${fit}`);
-      if (l.hyphen) text('lyrics', l.x + l.w + 0.25 * size, l.y + 0.33 * size, size, '-', 'text-anchor="middle"');
+      // Hyphens where they are printed, or right behind a syllable whose hyphen was added
+      const behind = [l.x + l.w + 0.25 * size, l.y + 0.105 * size];
+      if (l.hyphen) for (const [x, y] of l.hyphens?.length ? l.hyphens : [behind]) text('lyrics', x, y + 0.225 * size, size, '-', 'text-anchor="middle"');
       if (l.line) line('lyrics', ...l.line, 0.06 * size);
       continue;
     }
@@ -318,8 +320,10 @@ export function notation(page, { inPlace = false, tint } = {}) {
   // Lines around the staves lie on the printed ones, whose box reaches from the baseline to the top of the capitals.
   for (const t of page.texts) {
     own = t;
-    const content = t.text.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
-    text('texts', t.x - t.w, t.y + t.h, (2 * t.h) / 0.66, content, `textLength="${(2 * t.w).toFixed(1)}" lengthAdjust="spacingAndGlyphs"`);
+    // A line can be slanted or have several fonts, so that each word has its own place, unless the text was changed.
+    const all = t.text.split(' ');
+    const words = t.words?.length === all.length ? t.words.map((place, i) => [...place, all[i]]) : [[t.x, t.y, t.w, t.text]];
+    for (const [x, y, w, word] of words) text('texts', x - w, y + t.h, (2 * t.h) / 0.66, escaped(word), `textLength="${(2 * w).toFixed(1)}" lengthAdjust="spacingAndGlyphs"`);
   }
   for (const a of page.articulations) {
     own = a;
