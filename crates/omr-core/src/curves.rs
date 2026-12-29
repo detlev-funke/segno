@@ -2620,13 +2620,24 @@ fn curves_in(
                 0.4
             }
         };
-        let mut own: Vec<Found> = all_arcs
+        let joined = |a: Stroke| {
+            let whole = known.old || at_grace(&a, &taken, view.spacing);
+            let found = connect(view, staff, &all[staff], a, known.old, whole)?;
+            Some(from_note_beside(found, &all[staff], heads, view.spacing))
+        };
+        let (mut led, mut lost) = (Vec::new(), Vec::new());
+        for a in all_arcs {
+            match joined(a.clone()) {
+                Some(f) => led.push(f),
+                None => lost.push(a),
+            }
+        }
+        if known.old || view.written {
+            lost.clear();
+        }
+        let mut own: Vec<Found> = led
             .into_iter()
-            .filter_map(|a| {
-                let whole = known.old || at_grace(&a, &taken, view.spacing);
-                let found = connect(view, staff, &all[staff], a, known.old, whole)?;
-                Some(from_note_beside(found, &all[staff], heads, view.spacing))
-            })
+            .map(|f| completed(f, &lost, &joined, view.spacing))
             .filter(|f| {
                 let bent = f.arc.arch().abs() > bend(&f.arc) * view.spacing;
                 f.cost <= MAX_COST || view.written || bent || is_tie(f)
@@ -3177,6 +3188,14 @@ fn united(a: &Stroke, b: &Stroke, s: f32) -> Option<Stroke> {
         }
     }
     best.map(|b| b.1)
+}
+
+/// If one end of a curve is that of another sign, as of a parenthesis below it, its own part leads to no note. The whole curve,
+/// if one of these arcs is that part and both together fit the same notes better.
+fn completed(f: Found, lost: &[Stroke], joined: &dyn Fn(Stroke) -> Option<Found>, s: f32) -> Found {
+    let fits = |w: &Found| w.cost < f.cost && (w.from, w.to, w.above) == (f.from, f.to, f.above);
+    let whole = lost.iter().filter_map(|a| joined(united(&f.arc, a, s)?)).filter(fits);
+    whole.min_by(|a, b| a.cost.total_cmp(&b.cost)).unwrap_or(f)
 }
 
 /// Points at which the curve can end if a staff line hides its last part, beginning with the last visible one.
@@ -6225,6 +6244,47 @@ mod tests {
             all.len() > known
         };
         assert!(flat(true) && !flat(false));
+    }
+
+    #[test]
+    fn curve_from_a_parenthesis_gets_its_own_left_part() {
+        let view = &Drawing::staff().views()[0];
+        let s = view.spacing;
+        let chords = bare_chords(view, &[(400.0, 0), (400.0 + 6.0 * s, 0)]);
+        let y = view.step_y(3);
+        let whole = bow_between((400.0, y), (400.0 + 6.0 * s, y), -0.9 * s);
+        let part = |from: f32, to: f32| -> Vec<(f32, f32)> {
+            let inside = |p: &&(f32, f32)| (from..to).contains(&((p.0 - 400.0) / s));
+            whole.points.iter().filter(inside).copied().collect()
+        };
+        // The top of a parenthesis below the slur, and the right end of that
+        let sign = (0..6).map(|k| (400.0 + 2.2 * s + k as f32, y + 0.1 * s - 0.6 * k as f32));
+        let wrong = Stroke {
+            points: sign.chain(part(4.6, 6.1)).collect(),
+        };
+        let joined = |a: Stroke| connect(view, 0, &chords, a, false, false);
+        let read = |lost: &[Stroke]| {
+            let f = joined(wrong.clone()).unwrap();
+            completed(f, lost, &joined, s).arc
+        };
+        let left = Stroke { points: part(0.0, 2.3) };
+        let found = read(std::slice::from_ref(&left));
+        assert_eq!((found.first(), found.last()), (whole.first(), whole.last()));
+        assert!(found.points.iter().all(|p| whole.points.contains(p)));
+        // Alone, or beside something else
+        let low = left.points.iter().map(|p| (p.0, p.1 + 1.5 * s)).collect();
+        assert_eq!(read(&[]).points, wrong.points);
+        assert_eq!(read(&[Stroke { points: low }]).points, wrong.points);
+        // If it leaves its note then
+        let away = |a: Stroke| {
+            let found = joined(a)?;
+            Some(Found {
+                from: End::Open,
+                ..found
+            })
+        };
+        let kept = completed(joined(wrong.clone()).unwrap(), std::slice::from_ref(&left), &away, s);
+        assert_eq!(kept.arc.points, wrong.points);
     }
 
     #[test]
