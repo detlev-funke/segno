@@ -3502,6 +3502,10 @@ fn on_ink(view: &CleanStaff, arc: &Stroke) -> Stroke {
     const MIN_SEEN: f32 = 0.6;
     /// Longest part that is missing at an end
     const LONGEST: f32 = 0.6;
+    /// Where the print is broken: the longest gap, how much of the arc is left there at least, and how much ink it has
+    const BROKEN: f32 = 0.5;
+    const MIN_REST: f32 = 1.5;
+    const MIN_DARK: f32 = 0.7;
     let s = view.spacing;
     let (width, height) = (view.cover.width() as i32, view.cover.height() as i32);
     let dark = |x: i32, y: i32| {
@@ -3558,7 +3562,15 @@ fn on_ink(view: &CleanStaff, arc: &Stroke) -> Stroke {
             let (x, y) = (p.0 as i32, (p.1 + off) as i32);
             (y - 2..=y + 2).any(|y| dark(x, y) || (0..height).contains(&y) && !view.cover.known(y as usize))
         };
-        points.extend(rest.iter().take_while(|p| hidden(p)).map(|p| (p.0, p.1 + off)));
+        let mut end = rest.iter().take_while(|p| hidden(p)).count();
+        let gap = rest[end..].iter().take_while(|p| !hidden(p)).count();
+        let behind = &rest[end + gap..];
+        let dark = behind.iter().filter(|p| hidden(p)).count() as f32;
+        let long = (rest.len() - end) as f32 >= MIN_REST * s;
+        if long && gap as f32 <= BROKEN * s && dark >= MIN_DARK * behind.len() as f32 {
+            end = rest.len();
+        }
+        points.extend(rest[..end].iter().map(|p| (p.0, p.1 + off)));
     }
     points.sort_by(|a, b| a.0.total_cmp(&b.0));
     Stroke { points }
@@ -6285,6 +6297,37 @@ mod tests {
         };
         let kept = completed(joined(wrong.clone()).unwrap(), std::slice::from_ref(&left), &away, s);
         assert_eq!(kept.arc.points, wrong.points);
+    }
+
+    #[test]
+    fn tie_goes_on_behind_a_gap_in_the_print() {
+        // A tie close below a line. Its end lies on that, or crosses it if `steep`; `gap`: where the print is broken
+        let read = |gap: f32, steep: bool, printed: bool| {
+            let mut page = Drawing::staff();
+            let (y, h) = (page.y(2) + 6.0, SPACING);
+            let up = |x: f32| match (x >= 8.0, steep) {
+                (false, _) => 0.0,
+                (true, false) => 3.0 + 3.5 * (x - 8.0),
+                (true, true) => 12.0 * (x - 8.0),
+            };
+            let at = |x: f32| (400.0 + x * h, y - up(x));
+            page.line(at(0.0), (400.0 + (8.0 - gap) * h, y), 3.0);
+            if printed {
+                page.line(at(8.0), at(10.0), 3.0);
+            }
+            let views = page.views();
+            let view = &views[0];
+            let place = |k: i32| {
+                let p = at(k as f32 / 20.0);
+                view.geometry.from_page(p.0, p.1)
+            };
+            let points = (0..=200).map(place).collect();
+            let drawn = on_ink(view, &Stroke { points });
+            (view.geometry.to_page(drawn.last().0, drawn.last().1).0 - 400.0) / h
+        };
+        assert!(read(0.3, false, true) > 9.8);
+        // Too far away, or nothing there
+        assert!(read(1.0, false, true) < 7.5 && read(0.3, true, false) < 8.5);
     }
 
     #[test]
