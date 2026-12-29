@@ -923,9 +923,9 @@ fn end_before_letters(staff: &CleanStaff, x: f32, last: f32, tip: f32) -> Option
     /// So many rows in staff spacings that are not a lonely line are the end.
     const MIN_ROWS: f32 = 0.1;
     const MAX_LONELY: f32 = 0.4;
-    const MAX_WIDTH: f32 = 0.4;
+    const MAX_WIDTH: f32 = 0.5;
     /// White on both sides of the stem
-    const ROOM: f32 = 0.45;
+    const ROOM: f32 = 0.65;
     let (s, cover) = (staff.spacing, &staff.cover);
     let sign = (tip - last).signum();
     let usual = (sign * (staff.step_y(0) - last)).max(USUAL * s);
