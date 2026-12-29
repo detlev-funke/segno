@@ -193,10 +193,12 @@ pub(crate) fn add_expected(
                     .is_some_and(|(x, _)| (left - 0.3 * s..left + 0.5 * s).contains(&x))
         };
         // Nor the gap between the heads of a chord, or between the ends of ties and whole notes.
+        // A flat ends right below its step.
+        let below = if sign.kind == AccidentalKind::Flat { 2 } else { 3 };
         let head = |o: &NoteHead| {
             o.staff == h.staff
                 && (o.view.0 - (left + sign.view[2]) / 2.0).abs() < 1.0 * s
-                && (o.step - sign.step).abs() <= 3
+                && (-below..=3).contains(&(o.step - sign.step))
         };
         let pale = sign.kind == AccidentalKind::Flat && h.stem.is_none();
         // Nor a stroke of a barline.
@@ -651,7 +653,7 @@ pub(crate) fn small_signs() -> Shapes {
 pub(crate) fn complete_at_graces(staves: &[CleanStaff], signs: &mut Vec<Accidental>, heads: &[NoteHead]) {
     const MIN_SURE: f32 = 0.45;
     /// A small sharp loses its thin strokes in blurred scans, but nothing else looks like it there.
-    const MIN_SHARP: f32 = 0.28;
+    const MIN_SHARP: f32 = 0.25;
     /// Largest distance of a sign with another one between it and its head, in staff spacings
     const MAX_FAR: f32 = 3.2;
     let is_small = |h: &NoteHead| h.size < 0.9 && h.stem.is_some() && !h.manual;
@@ -886,6 +888,57 @@ mod tests {
         assert_eq!(found(&[], 0.95), None);
         assert_eq!(found(&[-0.32, 0.32], 3.0), None);
         assert_eq!(found(&[0.0], 0.95), None);
+    }
+
+    #[test]
+    fn sharp_of_a_small_note_with_pale_strokes() {
+        use crate::Known;
+        use crate::drawing::SPACING;
+        let found = |gray: u8, bars: usize| {
+            let mut page = Drawing::staff();
+            page.head(700.0, -4, 0.7);
+            page.stem(700.0, -4, 0.7, page.y(2));
+            let views = page.views();
+            let heads = crate::heads::detect_heads(&views, &Known::default());
+            assert!(heads.len() == 1 && heads[0].size < 0.9);
+            let (x, y, s) = (700.0 - 1.1 * SPACING, page.y(-4), SPACING);
+            page.pale(gray, |page| {
+                for d in [-0.17, 0.17] {
+                    page.line((x + d * s, y - 1.1 * s), (x + d * s, y + 1.1 * s), 2.0);
+                }
+            });
+            for d in &[-0.33, 0.33][..bars] {
+                let y = y + d * s;
+                page.line((x - 0.3 * s, y + 0.05 * s), (x + 0.3 * s, y - 0.05 * s), 0.2 * s);
+            }
+            let mut signs = Vec::new();
+            complete_at_graces(&page.views(), &mut signs, &heads);
+            signs.iter().map(|a| (a.kind, a.step)).collect::<Vec<_>>()
+        };
+        assert_eq!(found(130, 2), [(AccidentalKind::Sharp, -4)]);
+        assert_eq!(found(130, 0), []);
+    }
+
+    #[test]
+    fn flat_right_above_a_lower_note() {
+        use crate::Known;
+        // The flat of a note far above the staff, whose neighbor stands this many steps lower, below the sign
+        let found = |lower: i32| {
+            let mut page = Drawing::staff();
+            for (x, step) in [(500.0, 6 - lower), (534.0, 6)] {
+                page.head(x, step, 1.0);
+                page.stem(x, step, 1.0, page.y(step - 8));
+            }
+            let views = page.views();
+            let heads = crate::heads::detect_heads(&views, &Known::default());
+            assert_eq!(heads.len(), 2);
+            page.sign(AccidentalKind::Flat, 506.0, 6, 1.0);
+            let mut signs = Vec::new();
+            add_expected(&heads, &page.views(), &[], &mut signs, false);
+            signs.iter().map(|a| (a.kind, a.step)).collect::<Vec<_>>()
+        };
+        assert_eq!(found(3), [(AccidentalKind::Flat, 6)]);
+        assert_eq!(found(2), []);
     }
 
     #[test]

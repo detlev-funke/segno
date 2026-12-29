@@ -1302,6 +1302,7 @@ impl<'a> StaffFinder<'a> {
         let mut wholes = wholes;
         if !known.old {
             self.without_strokes_of_naturals(&mut chords);
+            self.without_strokes_of_flats(&mut chords);
             self.drop_flags_at_heads(&mut chords);
             self.halves_of_other_voice(&mut chords);
             self.halves_below_black(&mut chords);
@@ -4261,6 +4262,39 @@ impl<'a> StaffFinder<'a> {
             let short = m.bottom - m.top < LONG * s && y - m.top >= MIN_BEYOND * s;
             if short && up.iter().any(|u| own(&u)) {
                 c.1.clear();
+            }
+        }
+    }
+
+    /// The flat of the next note can begin right behind a head, which then seems to have stems in both directions.
+    fn without_strokes_of_flats(&self, chords: &mut [Chord]) {
+        const MIN_FLAT: f32 = 0.24;
+        let s = self.s;
+        let single = |c: &Chord, way: StemDirection| match c.1.as_slice() {
+            [h] if h.kind[0].value == HeadKind::Filled && h.stem == Some(way) => Some((h.step, h.view.0)),
+            _ => None,
+        };
+        let down: Vec<_> = chords.iter().filter_map(|c| single(c, StemDirection::Down)).collect();
+        let all: Vec<(i32, f32)> = chords.iter().flat_map(|c| &c.1).map(|h| (h.step, h.view.0)).collect();
+        let shapes = std::cell::OnceCell::new();
+        for (stem, heads) in chords.iter_mut() {
+            let Some((step, x)) = single(&(*stem, heads.clone()), StemDirection::Up) else {
+                continue;
+            };
+            if !down.iter().any(|d| d.0 == step && (d.1 - x).abs() < 0.3 * s) {
+                continue;
+            }
+            let shapes = shapes.get_or_init(crate::accidentals::shapes);
+            let columns = (stem.x - 0.2 * s) as i32..(stem.x + 0.8 * s) as i32;
+            let flat = |k: i32| best_sign(self.staff, shapes, AccidentalKind::Flat, k, MIN_FLAT, columns.clone());
+            // Dots, ties and flags at a real stem look similar, but no other note follows at that height.
+            let on_stroke = |a: Accidental| {
+                let same = (a.view[0] - stem.x).abs() <= 0.35 * s && (a.view[1] - stem.top).abs() <= 0.5 * s;
+                let before = |h: &(i32, f32)| h.0 == a.step && (1.0 * s..2.5 * s).contains(&(h.1 - stem.x));
+                same && all.iter().any(before)
+            };
+            if (step + 1..=step + 4).filter_map(flat).any(on_stroke) {
+                heads.clear();
             }
         }
     }
@@ -10666,6 +10700,43 @@ mod tests {
         assert_eq!(steps(0.99, 1, 0.9, 1.9), [5, 1]);
         assert_eq!(steps(0.99, 3, 0.85, 1.9), [5, 3]);
         assert_eq!(steps(0.9, 1, 0.85, 1.9), [5, 1]);
+    }
+
+    #[test]
+    fn stroke_of_a_flat_behind_a_head_is_no_stem() {
+        let stems = |flat: bool| {
+            let mut page = Drawing::staff();
+            let view = page.views().remove(0);
+            let (x, s) = (view.geometry.to_page(300.0, view.step_y(0)).0, SPACING);
+            page.head(x, -1, 1.0);
+            page.line((x - 0.55 * s, page.y(-1)), (x - 0.55 * s, page.y(-9)), 3.0);
+            if flat {
+                page.sign(AccidentalKind::Flat, x + 0.95 * s, 1, 1.0);
+            } else {
+                page.stem(x, -1, 1.0, page.y(6));
+            }
+            let views = page.views();
+            let known = Known::default();
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let all = [
+                (-0.55, -1, StemDirection::Down, [-1.0, -9.0], HeadKind::Filled, 0.97),
+                (
+                    0.55,
+                    -1,
+                    StemDirection::Up,
+                    [if flat { 4.9 } else { 6.0 }, -1.0],
+                    HeadKind::Filled,
+                    0.97,
+                ),
+                (1.7, 1, StemDirection::Down, [1.0, -7.0], HeadKind::Filled, 0.97),
+            ];
+            let mut chords = chords_of(&finder, &all);
+            finder.without_strokes_of_flats(&mut chords);
+            let left = chords[..2].iter().flat_map(|c| &c.1).map(|h| h.stem.unwrap());
+            left.collect::<Vec<_>>()
+        };
+        assert_eq!(stems(false), [StemDirection::Down, StemDirection::Up]);
+        assert_eq!(stems(true), [StemDirection::Down]);
     }
 
     #[test]
