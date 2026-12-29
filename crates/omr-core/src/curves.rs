@@ -6796,7 +6796,7 @@ mod tests {
         let views = page.small_views();
         let system = System {
             staves: 0..1,
-            parts: vec![0..1],
+            parts: vec![Range { start: 0, end: 1 }],
         };
         let clef = Clef {
             staff: 0,
