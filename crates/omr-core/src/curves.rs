@@ -2645,8 +2645,13 @@ pub fn detect_curves(
                 && k.to == f.to
                 && !is_tie_pair(k, &f, view_gap(views, f.staff))
         };
-        if !kept.iter().any(same) {
-            kept.push(f);
+        match kept.iter().position(same) {
+            None => kept.push(f),
+            Some(k) if kept[k].staff == f.staff => {
+                let whole = united(&kept[k].arc, &f.arc, views[f.staff].spacing);
+                kept[k].arc = whole.unwrap_or_else(|| kept[k].arc.clone());
+            }
+            _ => {}
         }
     }
     lined.retain(|t: &LineTie| {
@@ -2964,6 +2969,49 @@ fn view_gap(views: &[CleanStaff], staff: usize) -> f32 {
 fn is_tie_pair(a: &Found, b: &Found, s: f32) -> bool {
     let y = |f: &Found| f.arc.points[f.arc.points.len() / 2].1;
     (y(a) - y(b)).abs() > 0.6 * s
+}
+
+/// The whole curve if these are its left and its right part, in any order. Where they meet, both can follow something else.
+fn united(a: &Stroke, b: &Stroke, s: f32) -> Option<Stroke> {
+    /// Each part has to be longer at its end by this much.
+    const LONGER: f32 = 0.3;
+    const MAX_GAP: f32 = 1.5;
+    /// Largest distance from a parabola, and if more than such a gap is hidden, up to `MAX_HIDDEN`
+    const ROUGH: (f32, f32) = (0.09, 0.05);
+    const MAX_HIDDEN: f32 = 4.0;
+    let (a, b) = if a.first().0 < b.first().0 { (a, b) } else { (b, a) };
+    let (left, right) = (b.first().0 - a.first().0, b.last().0 - a.last().0);
+    if left.min(right) < LONGER * s || b.first().0 - a.last().0 > MAX_GAP * s {
+        return None;
+    }
+    // Ends of the left part and of the gap behind it, in steps
+    let step = 0.2 * s;
+    let steps = |c: &Stroke| 1..=((c.last().0 - c.first().0) / step) as usize;
+    let gaps = 0..=(MAX_GAP * s / step) as usize;
+    let mut best: Option<(f32, Stroke)> = None;
+    for (i, k) in steps(a).flat_map(|i| gaps.clone().map(move |k| (i, k))) {
+        let end = a.first().0 + i as f32 * step;
+        let begin = end + k as f32 * step;
+        let (before, after) = (|p: &&(f32, f32)| p.0 <= end, |p: &&(f32, f32)| p.0 > begin);
+        let points: Vec<(f32, f32)> = a
+            .points
+            .iter()
+            .filter(before)
+            .chain(b.points.iter().filter(after))
+            .copied()
+            .collect();
+        let whole = points.last().is_some_and(|p| *p == b.last()) && points[0] == a.first();
+        if !whole || points.len() < 8 {
+            continue;
+        }
+        let gap = points.windows(2).map(|w| w[1].0 - w[0].0).fold(0.0, f32::max);
+        let most = if gap <= MAX_GAP * s { ROUGH.0 } else { ROUGH.1 };
+        let rough = parabola(&points, end).1;
+        if gap <= MAX_HIDDEN * s && rough < most * s && best.as_ref().is_none_or(|b| rough < b.0) {
+            best = Some((rough, Stroke { points }));
+        }
+    }
+    best.map(|b| b.1)
 }
 
 /// Points at which the curve can end if a staff line hides its last part, beginning with the last visible one.
@@ -5878,6 +5926,27 @@ mod tests {
         };
         assert!(read(1.75, 0.0) && !read(1.4, 0.0));
         assert!(read(2.5, 1.2) && !read(2.5, 1.65));
+    }
+
+    #[test]
+    fn two_parts_of_one_slur() {
+        // Height of a slur over 100 pixels, whose parts bend away before they meet; `off`: how much lower the right one is
+        let high = |x: f32| 0.012 * (x - 50.0) * (x - 50.0);
+        let part = |from: i32, to: i32, bent: std::ops::Range<i32>, off: f32| {
+            let y = |x: i32| high(x as f32) + if bent.contains(&x) { 8.0 } else { 0.0 } + off;
+            Stroke {
+                points: (from..to).map(|x| (x as f32, y(x))).collect(),
+            }
+        };
+        let (left, right) = (part(0, 55, 45..55, 0.0), part(40, 100, 40..47, 0.0));
+        for (a, b) in [(&left, &right), (&right, &left)] {
+            let whole = united(a, b, 20.0).unwrap();
+            assert_eq!((whole.first().0, whole.last().0), (0.0, 99.0));
+            assert!(whole.points.iter().all(|p| (p.1 - high(p.0)).abs() < 0.01));
+        }
+        assert!(united(&left, &part(40, 100, 0..0, 30.0), 20.0).is_none());
+        // One within the other
+        assert!(united(&left, &part(10, 40, 0..0, 0.0), 20.0).is_none());
     }
 
     #[test]
