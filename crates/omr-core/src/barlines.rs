@@ -563,6 +563,9 @@ impl<'a> Finder<'a> {
     }
 
     fn classify(&self, group: &[Stroke]) -> Barline {
+        const MAX_AROUND: f32 = 0.3;
+        /// The two flags of a sixteenth lie like dots, but go on to both sides.
+        const MAX_AT_SINGLE: f32 = 0.12;
         let (mut u0, mut u1) = (group[0].u0, group[group.len() - 1].u1);
         let mut heavy = group.iter().any(|s| self.is_thick(s));
         let mut double = group.len() > 1;
@@ -576,10 +579,13 @@ impl<'a> Finder<'a> {
             }
         }
         // A single line never has dots.
-        let dots = |edge: f32, side: f32| (!self.small || heavy || double) && self.has_dots(edge, side);
+        let dots = |edge: f32, side: f32, max_around: f32| {
+            (!self.small || heavy || double) && self.has_dots(edge, side, max_around)
+        };
         // The stem and bowl of a flat after it look like dots as well.
         let start = self.staff.written || heavy || double;
-        let (left, right) = (dots(u0, -1.0), start && dots(u1, 1.0));
+        let max_around = if start { MAX_AROUND } else { MAX_AT_SINGLE };
+        let (left, right) = (dots(u0, -1.0, max_around), start && dots(u1, 1.0, max_around));
         // By hand, single lines are as thick as anything else.
         heavy &= double || !self.staff.written;
         let kind = match (left, right) {
@@ -601,8 +607,8 @@ impl<'a> Finder<'a> {
         }
     }
 
-    /// Repeat dots in the two middle spaces.
-    fn has_dots(&self, edge: f32, side: f32) -> bool {
+    /// Repeat dots in the two middle spaces. `max_around`: ink around each of them
+    fn has_dots(&self, edge: f32, side: f32, max_around: f32) -> bool {
         // In small photos the dots are blurred.
         let min_dot = if self.small { 0.4 } else { 0.72 };
         // There the second line is always known, so that the dots are close.
@@ -612,7 +618,7 @@ impl<'a> Finder<'a> {
             (-2..=2).any(|dy| {
                 let y = self.staff.step_y(step) + dy as f32;
                 self.staff.cover.mean(x, y, &self.dot) >= min_dot
-                    && self.staff.cover.mean(x, y, &self.around_dot) <= 0.3
+                    && self.staff.cover.mean(x, y, &self.around_dot) <= max_around
             })
         };
         steps.into_iter().any(|d| {
@@ -749,6 +755,26 @@ mod tests {
         assert_eq!(kind(&[1, -1]), Some(BarlineKind::RepeatBoth));
         assert_eq!(kind(&[3, 1, -1]), Some(BarlineKind::RepeatStart));
         assert_eq!(kind(&[1, -1, -3]), Some(BarlineKind::RepeatStart));
+    }
+
+    /// The two flags of a sixteenth lie like the dots of a repeat.
+    #[test]
+    fn flags_before_a_single_line_are_no_dots() {
+        use crate::drawing::SPACING;
+        let kind = |line: f32, flags: bool| {
+            let mut page = Drawing::staff();
+            page.line((500.0, page.y(4)), (500.0, page.y(-4)), line);
+            for y in [page.y(1), page.y(-1)] {
+                page.line((482.0, y), (482.0, y), 0.45 * SPACING);
+                if flags {
+                    page.line((468.0, y - 6.0), (490.0, y + 4.0), 2.5);
+                }
+            }
+            detect_barlines(&page.views()).first().map(|b| b.kind)
+        };
+        assert_eq!(kind(3.0, true), Some(BarlineKind::Single));
+        // The thick line of a repeat is not always found.
+        assert_eq!(kind(3.0, false), Some(BarlineKind::RepeatEnd));
     }
 
     /// The stroke ends within the last space, as in worn prints.
