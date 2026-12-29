@@ -8,7 +8,7 @@ use crate::dewarp::DewarpOptions;
 use crate::glyphs;
 use crate::symbols::{CleanStaff, Span, floor, spans};
 use std::collections::HashMap;
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 const SIZES: [f32; 4] = [0.88, 0.96, 1.05, 1.15];
@@ -131,23 +131,35 @@ impl Shapes {
         columns: Range<i32>,
     ) -> Option<Match> {
         let y = staff.step_y(step).round() as i32;
+        self.best_in(min, staff, symbol, step, (columns, y - 2..=y + 2))
+    }
+
+    /// The same with the center in these columns and rows, whatever the step.
+    pub fn best_in(
+        &self,
+        min: f32,
+        staff: &CleanStaff,
+        symbol: usize,
+        step: i32,
+        (columns, rows): (Range<i32>, RangeInclusive<i32>),
+    ) -> Option<Match> {
         let mut best: Option<Match> = None;
         for f in &self.sizes[symbol].1 {
-            for dy in -2..=2 {
-                let blank = f.blank(staff, y + dy, min);
-                let (mut ink, mut paper) = (f.ink_at(staff, y + dy), f.paper_at(staff, y + dy));
+            for y in rows.clone() {
+                let blank = f.blank(staff, y, min);
+                let (mut ink, mut paper) = (f.ink_at(staff, y), f.paper_at(staff, y));
                 for x in columns.clone().filter(|&x| !blank(x)) {
                     let ink = ink(x);
                     let score = {
                         let bound = best.map_or(min, |b| b.score);
-                        f.score(staff, (x, y + dy), (min, bound), (ink, &mut paper), self.slurs)
+                        f.score(staff, (x, y), (min, bound), (ink, &mut paper), self.slurs)
                     };
                     if score > best.map_or(min, |b| b.score) {
                         best = Some(Match {
                             symbol,
                             step,
                             x: x as f32,
-                            y: (y + dy) as f32,
+                            y: y as f32,
                             half_width: f.half_width,
                             above: f.above,
                             below: f.below,

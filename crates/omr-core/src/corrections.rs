@@ -469,7 +469,7 @@ pub(crate) fn clefs(clefs: &mut [Clef], changes: &[(Point, ClefKind, i32)], view
             let s = staff.spacing_at(staff.x0);
             (clef.x, clef.half_width) = (staff.x0 + 2.0 * s, 1.3 * s);
         }
-        (clef.kind, clef.step, clef.score) = (kind, step, 1.0);
+        (clef.kind, clef.step, clef.octave, clef.score) = (kind, step, 0, 1.0);
         clef.y = staff.y_at(-step as f32 / 2.0, clef.x);
     }
 }
@@ -489,6 +489,7 @@ pub(crate) fn clef_changes(clefs: &mut Vec<Clef>, changes: &[Change<ClefAt>], vi
             staff: i,
             kind: new.kind,
             step: new.step,
+            octave: 0,
             x,
             y: staff.y_at(-new.step as f32 / 2.0, x),
             half_width,

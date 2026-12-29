@@ -301,7 +301,7 @@ pub fn to_json(page: &Page) -> String {
                 _ => "separate",
             };
             json!({"sure": percent(sure.staves[i]), "lines": staff_lines(s), "s": round(s.spacing_at((s.x0 + s.x1) / 2.0)), "system": system,
-                "joint": joint, "clef": clef_name(clef),
+                "joint": joint, "clef": clef_name(clef), "octave": clef.octave,
                 "changes": page.clef_changes.iter().filter(|c| c.staff == i).map(|c| json!({"x": round(c.x), "clef": clef_name(c)})).collect::<Vec<_>>(), "key": page.keys[system], "single": s.single})
         })
         .collect();

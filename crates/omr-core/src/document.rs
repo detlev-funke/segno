@@ -12,7 +12,7 @@ use crate::musicxml::{Before, Crossing, Writer, escape};
 use crate::prose::TextKind;
 use crate::recognize::Page;
 use crate::repeats::brackets;
-use crate::signatures::{Clef, ClefKind};
+use crate::signatures::{Clef, ClefKind, ClefSign};
 use crate::systems::System;
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -129,7 +129,7 @@ pub fn instruments(page: &Page) -> usize {
 /// What tells the staves of a system apart.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Look {
-    clef: (ClefKind, i32),
+    clef: ClefSign,
     /// Is there text below its notes? Unknown for a staff without notes.
     sung: Option<bool>,
     /// Is it connected with the next one by barlines?
@@ -141,11 +141,11 @@ struct Look {
 struct Line(Vec<Look>);
 
 impl Line {
-    fn clef(&self) -> (ClefKind, i32) {
-        let count = |c: (ClefKind, i32)| self.0.iter().filter(|l| l.clef == c).count();
+    fn clef(&self) -> ClefSign {
+        let count = |c: ClefSign| self.0.iter().filter(|l| l.clef == c).count();
         // The first one if there are as many of another
         let best = self.0.iter().rev().map(|l| (count(l.clef), l.clef)).max_by_key(|c| c.0);
-        best.map_or((ClefKind::G, -2), |b| b.1)
+        best.map_or((ClefKind::G, -2, 0), |b| b.1)
     }
 
     /// Share of the staves for which `is` is true.
@@ -265,7 +265,7 @@ fn looks(systems: &[System], clefs: &[Clef], heads: &[NoteHead], lyrics: &[Sylla
         let sung = lyrics.iter().any(|s| s.head.is_some_and(|h| heads[h].staff == i));
         let part = system.parts.iter().find(|p| p.contains(&i));
         Look {
-            clef: (clefs[i].kind, clefs[i].step),
+            clef: clefs[i].sign(),
             sung: played.then_some(sung),
             joined: part.is_some_and(|p| p.contains(&(i + 1))),
         }
@@ -423,9 +423,9 @@ mod tests {
                 ('=', Some(last)) => last.joined = true,
                 _ => out.push(Look {
                     clef: if c.eq_ignore_ascii_case(&'g') {
-                        (ClefKind::G, -2)
+                        (ClefKind::G, -2, 0)
                     } else {
-                        (ClefKind::F, 2)
+                        (ClefKind::F, 2, 0)
                     },
                     sung: Some(c.is_lowercase()),
                     joined: false,

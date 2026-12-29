@@ -18,7 +18,7 @@ use crate::pedals::{PEDAL, PedalLine, RELEASE};
 use crate::recognize::Page;
 use crate::repeats::{self, Bracket};
 use crate::rhythm::{Event, WHOLE, events, voices};
-use crate::signatures::{Clef, ClefKind, Meter, MeterChange, MeterSymbol, key_letters};
+use crate::signatures::{Clef, ClefKind, ClefSign, Meter, MeterChange, MeterSymbol, key_letters};
 use crate::staff::{LINES, Staff};
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -340,7 +340,7 @@ pub(crate) struct Before {
     length: Option<u32>,
     time: Option<Time>,
     key: Option<i32>,
-    clefs: Vec<(ClefKind, i32)>,
+    clefs: Vec<ClefSign>,
     /// Staves that are left out.
     hidden: Vec<bool>,
     /// Staves of a single line
@@ -349,7 +349,7 @@ pub(crate) struct Before {
 
 impl Before {
     /// `clefs`: the usual ones, for staves that do not play at the beginning.
-    pub(crate) fn with_clefs(clefs: Vec<(ClefKind, i32)>) -> Self {
+    pub(crate) fn with_clefs(clefs: Vec<ClefSign>) -> Self {
         Self {
             clefs,
             ..Self::default()
@@ -575,7 +575,7 @@ impl<'a> Writer<'a> {
                 for (clef, staff) in before.clefs.iter_mut().zip(lines) {
                     let changes = staff.map_or(Vec::new(), |s| self.clef_changes(s, measure.index));
                     if let Some(c) = changes.last() {
-                        *clef = (c.kind, c.step);
+                        *clef = c.sign();
                     }
                 }
                 self.out.push_str(&end);
@@ -728,7 +728,7 @@ impl<'a> Writer<'a> {
             let _ = write!(xml, "<staves>{}</staves>", lines.len());
         }
         for (i, (staff, usual)) in lines.iter().zip(&mut before.clefs).enumerate() {
-            let clef = staff.map_or(*usual, |s| (page.clefs[s].kind, page.clefs[s].step));
+            let clef = staff.map_or(*usual, |s| page.clefs[s].sign());
             if begins || *usual != clef {
                 xml.push_str(&clef_xml(i, clef));
             }
@@ -891,7 +891,7 @@ impl<'a> Writer<'a> {
     }
 
     fn clef(&mut self, staff: usize, clef: &Clef) {
-        let xml = clef_xml(staff, (clef.kind, clef.step));
+        let xml = clef_xml(staff, clef.sign());
         let _ = writeln!(self.out, "<attributes>{xml}</attributes>");
     }
 
@@ -1555,13 +1555,17 @@ fn harmony_xml(symbol: &ChordSymbol, meaning: &Harmony) -> String {
 }
 
 /// Clef of the staff with this index within its instrument.
-fn clef_xml(staff: usize, (kind, step): (ClefKind, i32)) -> String {
+fn clef_xml(staff: usize, (kind, step, octave): ClefSign) -> String {
     let number = staff + 1;
     if kind == ClefKind::Percussion {
         return format!("<clef number=\"{number}\"><sign>percussion</sign></clef>");
     }
     let (sign, line) = (["G", "F", "C"][kind as usize], 3 + step / 2);
-    format!("<clef number=\"{number}\"><sign>{sign}</sign><line>{line}</line></clef>")
+    let change = match octave {
+        0 => String::new(),
+        n => format!("<clef-octave-change>{n}</clef-octave-change>"),
+    };
+    format!("<clef number=\"{number}\"><sign>{sign}</sign><line>{line}</line>{change}</clef>")
 }
 
 fn key_xml(key: i32) -> String {
@@ -1629,6 +1633,15 @@ mod tests {
     use crate::heads::{Known, detect_heads};
     use crate::rests::Rest;
     use crate::systems::System;
+
+    #[test]
+    fn clef_with_an_eight_below() {
+        let xml = |octave: i32| clef_xml(0, (ClefKind::G, -2, octave));
+        let usual = "<clef number=\"1\"><sign>G</sign><line>2</line></clef>";
+        assert_eq!(xml(0), usual);
+        let lower = "</line><clef-octave-change>-1</clef-octave-change></clef>";
+        assert_eq!(xml(-1), usual.replace("</line></clef>", lower));
+    }
 
     #[test]
     fn hairpin_along_a_slur() {
