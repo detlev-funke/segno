@@ -1806,6 +1806,9 @@ pub(crate) fn read_text(
     let few = |r: &Row| r.words().filter(|c| !c.is_stroke()).count() < Row::TEXT;
     let footnotes = systems.len() > 1 && rows.iter().all(|r| last_one(r) || few(r));
     let mut last: Option<(usize, f32)> = None;
+    // Lines of each strip, with their ends, and the pieces of their words
+    let mut read: Vec<(usize, f32, (f32, f32))> = Vec::new();
+    let mut taken: HashSet<(usize, u32)> = HashSet::new();
     for r in &rows {
         let staff = strips[r.strip].staff;
         let mut words: Vec<&Chunk> = r.words().collect();
@@ -1865,10 +1868,14 @@ pub(crate) fn read_text(
             let turns = (!sung_here && !ended.contains(&staff) && r.is_text(typical)).then(|| turns(&places, &near));
             if let Some((here, there)) = turns.flatten() {
                 upper.push(to_next(there));
+                read.push((r.strip, r.baseline, r.ends()));
+                taken.extend(r.pieces());
                 (words, places) = (words[here.clone()].to_vec(), places[here].to_vec());
                 split = true;
             } else if fits && (elsewhere || closer && apart && count(&near) >= count(&places)) {
                 upper.push(to_next(0..words.len()));
+                read.push((r.strip, r.baseline, r.ends()));
+                taken.extend(r.pieces());
                 if closer || ended.contains(&staff) || !sings_along(&places, &sung.below[staff]) {
                     continue;
                 }
@@ -1909,6 +1916,84 @@ pub(crate) fn read_text(
             });
             verses[staff] += 1;
             last = Some((staff, y));
+            read.push((r.strip, r.baseline, r.ends()));
+            taken.extend(r.pieces());
+        }
+    }
+    // A verse can begin with a single word at the end of a system.
+    let kind = |staff: usize| {
+        let own = systems.iter().find(|s| s.staves.contains(&staff));
+        own.map(|s| (staff - s.staves.start, s.staves.len()))
+    };
+    let below = |staff: usize| views[staff].geometry.line_y(LINES - 1) - 0.6 * x;
+    let usual: Vec<(usize, f32)> = lines
+        .iter()
+        .filter(|l| l.words.len() > 2)
+        .map(|l| (l.staff, l.y - below(l.staff)))
+        .collect();
+    let mut single: Vec<Row> = Vec::new();
+    for (i, strip) in strips.iter().enumerate().filter(|s| s.0 != upmost && !usual.is_empty()) {
+        let staff = strip.staff;
+        let same = usual
+            .iter()
+            .filter(|l| kind(l.0) == kind(staff))
+            .map(|l| below(staff) + l.1);
+        // Words that stand closer to the next staff can be a direction for it.
+        let middle = views.get(staff + 1).map(|_| {
+            let g = &views[staff].geometry;
+            let (px, py) = views[staff + 1]
+                .geometry
+                .to_page(0.0, views[staff + 1].geometry.line_y(0));
+            (g.from_page(px, py).1 + g.line_y(LINES - 1)) / 2.0
+        });
+        let place = Usual {
+            baselines: same.map(|y| y + 0.6 * x - strip.top).collect(),
+            lowest: middle.map_or(f32::MIN, |y| y + 0.6 * x - strip.top),
+        };
+        let own: Vec<_> = read.iter().filter(|l| l.0 == i).map(|l| (l.1, l.2)).collect();
+        for (b, ends) in single_words(strip, &own, &place, x, &sung.below[staff], s) {
+            single.push(Row {
+                strip: i,
+                baseline: b,
+                own: None,
+                chunks: chunks(strip, (b, Some(ends)), x, gap, &sung.below[staff], s),
+            });
+        }
+        single.retain(|r| !r.pieces().any(|p| taken.contains(&p)));
+    }
+    if !single.is_empty() {
+        /// Lines that show the font
+        const SAMPLES: usize = 6;
+        const MIN_SURE: f32 = 0.7;
+        let mut samples: Vec<&Row> = rows.iter().filter(|r| r.strip != upmost).collect();
+        samples.sort_by_key(|r| std::cmp::Reverse(r.chunks.len()));
+        let places: Vec<(usize, f32)> = single.iter().map(|r| (r.strip, r.baseline)).collect();
+        single.extend(samples.into_iter().take(SAMPLES).cloned());
+        read_rows(&strips, &mut single, x, &system, (&sung.below, s));
+        for mut r in single.into_iter().filter(|r| places.contains(&(r.strip, r.baseline))) {
+            r.chunks.iter_mut().for_each(|c| {
+                c.add_mark();
+                c.add_around(&first);
+            });
+            let clear = |c: &Chunk| {
+                let word = bare(&c.text);
+                let known = is_known(word) || is_known(&word.to_lowercase());
+                known && word.chars().count() > 1 && c.sure > MIN_SURE && !c.is_guess(typical)
+            };
+            let staff = strips[r.strip].staff;
+            if let [c] = &r.chunks[..]
+                && clear(c)
+                && !r.is_direction(x)
+            {
+                let y = strips[r.strip].top + r.baseline - 0.6 * x;
+                let verse = lines.iter().filter(|l| l.staff == staff && l.y < y).count();
+                let words = vec![word(&c)];
+                for l in lines.iter_mut().filter(|l| l.staff == staff && l.verse >= verse) {
+                    l.verse += 1;
+                }
+                lines.push(TextLine { staff, verse, y, words });
+                verses[staff] += 1;
+            }
         }
     }
     // The syllables below a staff come first.
@@ -2391,6 +2476,19 @@ impl Row {
         matches!(words[..], [a, b] if !a.hyphen && b.x0 - a.x1 < 0.34 * x)
     }
 
+    /// The pieces of its words, with its strip
+    fn pieces(&self) -> impl Iterator<Item = (usize, u32)> + '_ {
+        self.chunks
+            .iter()
+            .flat_map(|c| c.pieces.iter().map(|&p| (self.strip, p)))
+    }
+
+    /// Left end of its first word, and right end of its last one
+    fn ends(&self) -> (f32, f32) {
+        let ends = |a: (f32, f32), c: &Chunk| (a.0.min(c.x0), a.1.max(c.x1));
+        self.chunks.iter().fold((f32::MAX, f32::MIN), ends)
+    }
+
     /// Adds the words of another line that stands beside it.
     fn add(&mut self, other: Row) {
         let dy = other.baseline - self.baseline;
@@ -2766,6 +2864,87 @@ fn parts(strip: &Strip, lines: &[f32], x: f32) -> Vec<(f32, (f32, f32))> {
         }
     }
     found
+}
+
+/// Where a line of lyrics can stand
+struct Usual {
+    /// Those of the same staff in other systems
+    baselines: Vec<f32>,
+    /// Everything above belongs to this staff rather than to the next one.
+    lowest: f32,
+}
+
+/// Words without others beside them below a note, with their baselines and their left and right ends. `lines`: those that were
+/// found below the staff, with their ends
+fn single_words(
+    strip: &Strip,
+    lines: &[(f32, (f32, f32))],
+    usual: &Usual,
+    x: f32,
+    events: &[Sung],
+    s: f32,
+) -> Vec<(f32, (f32, f32))> {
+    /// Gap between the letters, and to anything else beside them, in x-heights
+    const GAP: f32 = 0.4;
+    const ALONE: f32 = 2.5;
+    /// So far may its letters be from their common baseline, and this one from the usual one.
+    const LEVEL: f32 = 0.2;
+    const OFF: f32 = 0.5;
+    /// From the note, in staff spacings
+    const NEAR: f32 = 0.8;
+    let mut letters: Vec<&Piece> = strip.pieces.iter().collect();
+    letters.retain(|p| (0.8 * x..2.0 * x).contains(&p.height()) && p.width() < 6.0 * x);
+    letters.sort_by_key(|p| p.x0);
+    let mut words: Vec<Vec<&Piece>> = Vec::new();
+    for p in letters {
+        let fits = |w: &&mut Vec<&Piece>| {
+            let last = w[w.len() - 1];
+            p.x0 as f32 - (last.x1 as f32) < GAP * x && (p.y1 as f32 - last.y1 as f32).abs() < LEVEL * x
+        };
+        match words.iter_mut().rev().find(fits) {
+            Some(word) => word.push(p),
+            None => words.push(vec![p]),
+        }
+    }
+    let mut out: Vec<(f32, (f32, f32))> = Vec::new();
+    for w in words {
+        let b = w.iter().map(|p| p.y1 as f32).sum::<f32>() / w.len() as f32;
+        // With the letters that have a tail, and the mark behind it
+        let row = on_line(strip, b, x, None);
+        let (mut x0, mut x1) = (w[0].x0, w[0].x1);
+        while let Some(p) = row.iter().find(|p| {
+            let gap = (p.x0 as f32 - x1 as f32).max(x0 as f32 - p.x1 as f32);
+            gap < GAP * x && (p.x0 < x0 || p.x1 > x1)
+        }) {
+            (x0, x1) = (x0.min(p.x0), x1.max(p.x1));
+        }
+        let (x0, x1) = (x0 as f32, x1 as f32);
+        let beside = |p: &Piece| {
+            // The number of a verse
+            let number = (p.x1 as f32) < x0 && p.width() < 1.1 * x && p.height() > 1.2 * x;
+            let near = (p.x1 as f32) > x0 - ALONE * x && (p.x0 as f32) < x1 + ALONE * x;
+            near && !number && p.height() > 0.6 * x && ((p.x0 as f32) < x0 || p.x1 as f32 > x1)
+        };
+        let free = |&(k, (from, to)): &(f32, (f32, f32))| {
+            let apart = (k - b).abs() / x;
+            apart > HIDING || apart > OFF && (to < x0 || from > x1)
+        };
+        let usual = b < usual.lowest || usual.baselines.iter().any(|k| (k - b).abs() < OFF * x);
+        let letters = row
+            .iter()
+            .filter(|p| p.x0 as f32 >= x0 && p.x1 as f32 <= x1 && p.height() > 0.8 * x);
+        let near = events.iter().any(|e| e.distance(x0, x1, s) < NEAR);
+        if letters.count() > 1
+            && near
+            && usual
+            && lines.iter().all(free)
+            && !row.iter().any(beside)
+            && out.iter().all(|o| o.1.0 != x0)
+        {
+            out.push((b, (x0, x1)));
+        }
+    }
+    out
 }
 
 /// The usual distance of two verses, if some lines have both of them over the whole width
@@ -4596,6 +4775,33 @@ mod tests {
         assert!(sings_along(&places, &held));
         // The words of the other staff can stand below a single note by chance.
         assert!(!sings_along(&[None, Some(0), None, None], &events[..1]));
+    }
+
+    #[test]
+    fn single_words_stand_at_the_usual_height() {
+        // "The" with the number of the verse, 20 pixels high
+        let word = [(200..212, 20..50), (216..230, 20..50), (234..248, 30..50)];
+        let number = [(170..176, 20..50), (182..186, 46..50)];
+        let found =
+            |more: &[(Range<usize>, Range<usize>)], lines: &[(f32, (f32, f32))], usual: &[f32], note_at: f32| {
+                let page = drawn(&[&word[..], &number, more].concat());
+                let usual = Usual {
+                    baselines: usual.to_vec(),
+                    lowest: 40.0,
+                };
+                single_words(&page, lines, &usual, 20.0, &[note(note_at)], 20.0)
+            };
+        assert_eq!(found(&[], &[], &[52.0], 224.0), [(50.0, (200.0, 248.0))]);
+        assert!(found(&[], &[], &[52.0], 300.0).is_empty());
+        // It could belong to the next staff.
+        assert!(found(&[], &[], &[90.0], 224.0).is_empty());
+        // Other text beside it
+        assert!(found(&[(280..294, 30..50)], &[], &[52.0], 224.0).is_empty());
+        assert!(found(&[(150..164, 30..50)], &[], &[52.0], 224.0).is_empty());
+        // The same line was read already, or one that ends before it a bit higher.
+        assert!(found(&[], &[(51.0, (0.0, 150.0))], &[52.0], 224.0).is_empty());
+        assert_eq!(found(&[], &[(35.0, (0.0, 150.0))], &[52.0], 224.0).len(), 1);
+        assert!(found(&[], &[(35.0, (0.0, 230.0))], &[52.0], 224.0).is_empty());
     }
 
     #[test]
