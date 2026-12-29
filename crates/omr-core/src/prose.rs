@@ -55,6 +55,12 @@ impl TextLine {
         (self.words.len() == self.text.split(' ').count()).then_some(&self.words)
     }
 
+    /// Changes the text, whose words keep their places
+    fn write(&mut self, text: String) {
+        self.words = followed(&self.text, &self.words, &text);
+        self.text = text;
+    }
+
     fn known(&self) -> f32 {
         known_share(&self.text, true)
     }
@@ -668,6 +674,77 @@ fn credits_both(text: &str) -> bool {
     ["text", "worte", "words", "lyrics"].iter().any(|w| start.contains(w))
 }
 
+/// Where the words of a corrected text are, whose signs can be other ones and words of their own or parts of others. `words`:
+/// the places of those in the `old` one, see [`TextLine::places`]
+fn followed(old: &str, words: &[[f32; 3]], new: &str) -> Vec<[f32; 3]> {
+    if old.split(' ').count() != words.len() {
+        return Vec::new();
+    }
+    // Each letter has the same share of its word.
+    let share = |(n, (word, &[x, y, half])): (usize, (&str, &[f32; 3]))| {
+        let width = 2.0 * half / word.chars().count().max(1) as f32;
+        let own = |(k, c)| Letter {
+            char: c,
+            word: n,
+            x0: x - half + k as f32 * width,
+            x1: x - half + (k + 1) as f32 * width,
+            y,
+        };
+        word.chars().enumerate().map(own).collect::<Vec<_>>()
+    };
+    struct Letter {
+        char: char,
+        word: usize,
+        x0: f32,
+        x1: f32,
+        y: f32,
+    }
+    let from: Vec<Letter> = old.split(' ').zip(words).enumerate().flat_map(share).collect();
+    let to: Vec<char> = new.chars().filter(|c| *c != ' ').collect();
+    // Number of changes from the letters behind each pair to one another
+    let mut changes = vec![vec![0usize; to.len() + 1]; from.len() + 1];
+    for i in (0..=from.len()).rev() {
+        for k in (0..=to.len()).rev() {
+            changes[i][k] = if i == from.len() || k == to.len() {
+                from.len() - i + to.len() - k
+            } else {
+                let same = changes[i + 1][k + 1] + usize::from(from[i].char != to[k]);
+                same.min(changes[i + 1][k] + 1).min(changes[i][k + 1] + 1)
+            };
+        }
+    }
+    let (mut i, mut k) = (0, 0);
+    let mut out = Vec::new();
+    for word in new.split(' ') {
+        let end = k + word.chars().count();
+        let first = i;
+        // The first and the last letter, with those beside them that were left out
+        let mut place: Option<(usize, usize)> = None;
+        loop {
+            let left = i < from.len() && changes[i][k] == changes[i + 1][k] + 1;
+            if left && (k < end || place.is_some_and(|p| from[p.1].word == from[i].word)) {
+                place = place.map(|p| (p.0, i));
+                i += 1;
+            } else if k == end {
+                break;
+            } else if i < from.len() && changes[i][k] == changes[i + 1][k + 1] + usize::from(from[i].char != to[k]) {
+                let same = || (first..=i).find(|&j| from[j].word == from[i].word);
+                place = Some((place.map_or_else(|| same().unwrap_or(i), |p| p.0), i));
+                (i, k) = (i + 1, k + 1);
+            } else {
+                k += 1;
+            }
+        }
+        // A sign that was added alone has no ink.
+        let (x0, x1, y) = match place {
+            Some((a, b)) => (from[a].x0, from[b].x1, from[a].y),
+            None => from[..i].last().map_or((0.0, 0.0, 0.0), |l| (l.x1, l.x1, l.y)),
+        };
+        out.push([(x0 + x1) / 2.0, y, (x1 - x0) / 2.0]);
+    }
+    out
+}
+
 /// Finds out what the lines are about, from their place, size and words.
 fn classify(lines: &mut [TextLine], staves: &[Staff]) {
     let top = |s: &Staff| s.y_at(-2.0, (s.x0 + s.x1) / 2.0);
@@ -704,7 +781,7 @@ fn classify(lines: &mut [TextLine], staves: &[Staff]) {
     // The sign has the size of the letters.
     for l in lines.iter_mut().filter(|l| l.kind == TextKind::Rights) {
         if let Some(rest) = ["O ", "0 ", "Q "].iter().find_map(|s| l.text.strip_prefix(s)) {
-            l.text = format!("© {rest}");
+            l.write(format!("© {rest}"));
         }
     }
     // No title stands in brackets, even if the first one was not found.
@@ -913,7 +990,7 @@ fn verses(lines: &mut [TextLine], last_staff: f32) {
         }
         let line = &mut lines[b[0]];
         if let (Some(n), Some((_, rest))) = (number, numbered(&line.text)) {
-            line.text = format!("{n}. {rest}");
+            line.write(format!("{n}. {rest}"));
         }
     }
 }
@@ -1614,9 +1691,10 @@ fn line(f: &Found, r: &Row, bullets: &[f32], x: f32) -> TextLine {
         let center = x0 + ((u0 + u1) / 2.0 - BESIDE * X) * k;
         [center, f.y_at(center) - 0.72 * f.x, (u1 - u0) / 2.0 * k]
     };
-    TextLine {
+    let result = corrected(&tidy(&text));
+    let mut line = TextLine {
         words: words.into_iter().map(place).collect(),
-        text: corrected(&tidy(&text)),
+        text,
         kind: TextKind::Other,
         verse: None,
         x: middle,
@@ -1625,7 +1703,9 @@ fn line(f: &Found, r: &Row, bullets: &[f32], x: f32) -> TextLine {
         half_height: 0.72 * f.x,
         score: gain / ink.max(1.0),
         manual: false,
-    }
+    };
+    line.write(result);
+    line
 }
 
 #[cfg(test)]
@@ -1648,6 +1728,33 @@ mod tests {
             manual: false,
             words: Vec::new(),
         }
+    }
+
+    #[test]
+    fn words_keep_their_places_in_corrected_texts() {
+        // Each letter is 10 wide, and so are the gaps.
+        let places = |old: &str, new: &str| {
+            let mut x = 0.0;
+            let words = old.split(' ').map(|w| {
+                let half = 5.0 * w.chars().count() as f32;
+                x += 2.0 * half + 10.0;
+                [x - 10.0 - half, 7.0, half]
+            });
+            let mut line = TextLine {
+                text: old.to_string(),
+                words: words.collect(),
+                ..TextLine::default()
+            };
+            line.write(new.to_string());
+            let ends = |w: &[f32; 3]| (w[0] - w[2], w[0] + w[2]);
+            line.places().unwrap().iter().map(ends).collect::<Vec<_>>()
+        };
+        assert_eq!(places("GOLDEN CHAIN I-", "GOLDEN CHAIN!"), [(0.0, 60.0), (70.0, 150.0)]);
+        assert_eq!(places("Hill t 1835 )", "Hill (1835)"), [(0.0, 40.0), (50.0, 130.0)]);
+        assert_eq!(
+            places("by VVill:Anna 0", "by Will: Anna O"),
+            [(0.0, 20.0), (30.0, 90.0), (90.0, 130.0), (140.0, 150.0)]
+        );
     }
 
     #[test]

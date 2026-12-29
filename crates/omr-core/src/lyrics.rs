@@ -1061,10 +1061,10 @@ impl Chunk {
         if self.text.is_empty() {
             return;
         }
-        if let Some(sign) = self.around.0 {
+        if let Some((sign, _)) = self.around.0 {
             self.text.insert(0, sign);
         }
-        if let Some(sign) = self.around.1 {
+        if let Some((sign, _)) = self.around.1 {
             // Those behind words are hard to tell from one another.
             let same = match sign {
                 ')' => ')',
@@ -1770,7 +1770,11 @@ pub(crate) fn read_text(
             c.text = with_sharp_s(before.as_deref().unwrap_or(""), &c.text);
         }
     }
-    let first: Vec<char> = rows.iter().flat_map(|r| &r.chunks).filter_map(|c| c.around.0).collect();
+    let first: Vec<char> = rows
+        .iter()
+        .flat_map(|r| &r.chunks)
+        .filter_map(|c| Some(c.around.0?.0))
+        .collect();
     for c in rows.iter_mut().flat_map(|r| &mut r.chunks) {
         c.add_mark();
         c.add_around(&first);
@@ -2124,10 +2128,14 @@ pub(crate) fn with_signs(strip: &Strip, row: &Row, x: f32) -> Row {
             is_known(&t.replace('’', "'").to_lowercase())
         });
     }
-    let first: Vec<char> = out.chunks.iter().filter_map(|c| c.around.0).collect();
+    let first: Vec<char> = out.chunks.iter().filter_map(|c| Some(c.around.0?.0)).collect();
     for c in &mut out.chunks {
         c.add_mark();
         c.add_around(&first);
+        // Now they belong to the word.
+        let (start, end) = c.around;
+        c.x0 = start.map_or(c.x0, |a| a.1.min(c.x0));
+        c.x1 = end.map_or(c.x1, |a| a.1.max(c.x1));
     }
     out
 }
@@ -3147,8 +3155,8 @@ struct Group {
     around: Around,
 }
 
-/// A quotation mark or a bracket in front of a word and one behind it
-pub(crate) type Around = (Option<char>, Option<char>);
+/// A quotation mark or a bracket in front of a word and one behind it, with its outer end
+pub(crate) type Around = (Option<(char, f32)>, Option<(char, f32)>);
 
 /// Takes quotation marks and brackets off a word, so that they are not mistaken for letters.
 fn take_around(strip: &Strip, pieces: &mut Vec<Piece>, baseline: f32, x: f32) -> Around {
@@ -3168,10 +3176,8 @@ fn take_around(strip: &Strip, pieces: &mut Vec<Piece>, baseline: f32, x: f32) ->
         let rest = &pieces[count..];
         // The dots of an "ü" stand above their letter.
         if !rest.is_empty() && rest.iter().all(|p| p.x0 + 1 >= end) {
-            around.0 = Some(match sign {
-                '”' => '"',
-                sign => sign,
-            });
+            let sign = if sign == '”' { '"' } else { sign };
+            around.0 = Some((sign, first[0].x0 as f32));
             pieces.drain(..count);
         }
     }
@@ -3198,7 +3204,8 @@ fn take_around(strip: &Strip, pieces: &mut Vec<Piece>, baseline: f32, x: f32) ->
             .copied()
             .collect();
         if rest.iter().any(|p| !low(p)) && rest.iter().all(|p| low(p) || p.x1 <= begin + 1) {
-            around.1 = Some(sign);
+            let end = taken.iter().map(|p| p.x1).max().unwrap_or(begin);
+            around.1 = Some((sign, end as f32));
             *pieces = rest;
         }
     }
@@ -3314,8 +3321,8 @@ pub(crate) fn take_brackets(strip: &Strip, r: &mut Row, x: f32) -> bool {
     r.chunks.retain(|c| !c.pieces.is_empty());
     let count = r.chunks.len();
     if count > 0 {
-        r.chunks[0].around.0 = Some('(');
-        r.chunks[count - 1].around.1 = Some(')');
+        r.chunks[0].around.0 = Some(('(', open.x0 as f32));
+        r.chunks[count - 1].around.1 = Some((')', close.x1 as f32));
     }
     count > 0
 }
@@ -4545,7 +4552,7 @@ mod tests {
             let mut found = chunks(&strip, (50.0, None), 20.0, 0.34, &[], 20.0);
             assert_eq!((found.len(), found[0].x0, found[0].x1), (1, 30.0, 65.0));
             found[0].text = "word".to_string();
-            let first: Vec<char> = found[0].around.0.into_iter().collect();
+            let first: Vec<char> = found[0].around.0.map(|a| a.0).into_iter().collect();
             found[0].add_around(&first);
             found[0].text.clone()
         };
@@ -4567,6 +4574,23 @@ mod tests {
         assert_eq!(read(&[bracket([24, 22]), bracket([70, 72])].concat()), "(word)");
         let higher = |blocks: [(Range<usize>, Range<usize>); 3]| blocks.map(|(x, y)| (x, y.start - 4..y.end - 4));
         assert_eq!(read(&higher(bracket([24, 22]))), "(word");
+    }
+
+    #[test]
+    fn signs_belong_to_the_place_of_their_word() {
+        let strip = drawn(&[(30..45, 30..50), (50..65, 30..50)]);
+        let word = Chunk {
+            around: (Some(('(', 22.0)), Some((')', 74.0))),
+            ..chunk("word", 30.0, 65.0)
+        };
+        let row = Row {
+            strip: 0,
+            baseline: 50.0,
+            own: None,
+            chunks: vec![word],
+        };
+        let c = &with_signs(&strip, &row, 20.0).chunks[0];
+        assert_eq!((c.text.as_str(), c.x0, c.x1), ("(word)", 22.0, 74.0));
     }
 
     #[test]

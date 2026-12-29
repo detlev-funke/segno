@@ -31,19 +31,27 @@ fn song_sheet() {
         of(&page, TextKind::Rights),
         ["© 2004 by Garden Music, London. All rights reserved."]
     );
-    // Each word has a place of its own, one behind the other.
+    // Each word has a place of its own: there is only paper between it and the next one, and ink at both of its ends.
+    let image = sheet();
+    let dark = |(x0, x1): (f32, f32), l: &TextLine| {
+        let rows = (l.y - l.half_height) as u32..(l.y + l.half_height) as u32;
+        let mut columns = x0.round() as u32..x1.round() as u32;
+        columns.any(|x| rows.clone().any(|y| image.get_pixel(x, y).0[0] < 100))
+    };
     for l in &page.texts {
         let places = l.places().unwrap_or_else(|| panic!("{}", l.text));
-        assert!(
-            places.windows(2).all(|p| p[0][0] + p[0][2] < p[1][0] - p[1][2]),
-            "{}",
-            l.text
-        );
-        for p in places {
-            // A comma at the end can stand a bit further out.
-            let beyond = (p[0] - l.x).abs() + p[2] - l.half_width;
-            assert!(beyond < l.half_height && (p[1] - l.y).abs() < 3.0, "{}", l.text);
+        let ends: Vec<(f32, f32)> = places.iter().map(|p| (p[0] - p[2], p[0] + p[2])).collect();
+        for w in ends.windows(2) {
+            assert!(
+                w[0].1 + 4.0 < w[1].0 && !dark((w[0].1 + 2.0, w[1].0 - 2.0), l),
+                "{}",
+                l.text
+            );
         }
+        for (a, b) in ends {
+            assert!(dark((a - 1.0, a + 3.0), l) && dark((b - 3.0, b + 1.0), l), "{}", l.text);
+        }
+        assert!(places.iter().all(|p| (p[1] - l.y).abs() < 3.0), "{}", l.text);
     }
     let verses = page.texts.iter().filter(|l| l.kind == TextKind::Verse);
     let verses: Vec<(Option<u32>, &str)> = verses.map(|l| (l.verse, l.text.as_str())).collect();
