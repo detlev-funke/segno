@@ -734,6 +734,24 @@ impl Strip {
         (held as f32 > MIN_LINE * x && rest > REST * x && !foot).then(|| (p.x1 - held, false))
     }
 
+    /// The middles of all hyphens on a line, also of those that touch the letter before them
+    fn hyphens(&self, baseline: f32, x: f32) -> Vec<(f32, f32)> {
+        let middle = |a: usize, b: usize| (a + b) as f32 / 2.0;
+        let one = |p: &Piece| {
+            if is_flat(p, baseline, x) || is_stubby(p, baseline, x) {
+                return Some((middle(p.x0, p.x1), middle(p.y0, p.y1)));
+            }
+            let (start, _) = self.attached_hyphen(p, baseline, x).filter(|a| a.1)?;
+            let own = |y: &usize| {
+                let i = y * self.width + (start + p.x1) / 2;
+                self.owner[i] == p.id && self.ink[i] >= INK
+            };
+            let (first, last) = ((p.y0..p.y1).find(own)?, (p.y0..p.y1).rev().find(own)?);
+            Some((middle(start, p.x1), middle(first, last + 1)))
+        };
+        on_line(self, baseline, x, None).iter().filter_map(one).collect()
+    }
+
     /// Some pieces of a text line, scaled so that the letters have the usual size.
     pub(crate) fn line(&self, pieces: &[u32], x0: f32, x1: f32, baseline: f32, x_height: f32) -> Line {
         let mut own = vec![false; self.pieces.len() + 1];
@@ -1811,7 +1829,7 @@ pub(crate) fn read_text(
     let footnotes = systems.len() > 1 && rows.iter().all(|r| last_one(r) || few(r));
     let mut last: Option<(usize, f32)> = None;
     // Lines of each strip, with their ends, and the pieces of their words
-    let mut read: Vec<(usize, f32, (f32, f32))> = Vec::new();
+    let mut read: Vec<Place> = Vec::new();
     let mut taken: HashSet<(usize, u32)> = HashSet::new();
     for r in &rows {
         let staff = strips[r.strip].staff;
@@ -1827,7 +1845,7 @@ pub(crate) fn read_text(
                     y: strips[r.strip].top + r.baseline - 0.6 * x,
                     words: joined(words.map(word).collect(), 0.7 * x),
                 });
-                read.push((r.strip, r.baseline, r.ends()));
+                read.push(r.place());
             }
             continue;
         }
@@ -1873,13 +1891,13 @@ pub(crate) fn read_text(
             let turns = (!sung_here && !ended.contains(&staff) && r.is_text(typical)).then(|| turns(&places, &near));
             if let Some((here, there)) = turns.flatten() {
                 upper.push(to_next(there));
-                read.push((r.strip, r.baseline, r.ends()));
+                read.push(r.place());
                 taken.extend(r.pieces());
                 (words, places) = (words[here.clone()].to_vec(), places[here].to_vec());
                 split = true;
             } else if fits && (elsewhere || closer && apart && count(&near) >= count(&places)) {
                 upper.push(to_next(0..words.len()));
-                read.push((r.strip, r.baseline, r.ends()));
+                read.push(r.place());
                 taken.extend(r.pieces());
                 if closer || ended.contains(&staff) || !sings_along(&places, &sung.below[staff]) {
                     continue;
@@ -1921,7 +1939,7 @@ pub(crate) fn read_text(
             });
             verses[staff] += 1;
             last = Some((staff, y));
-            read.push((r.strip, r.baseline, r.ends()));
+            read.push(r.place());
             taken.extend(r.pieces());
         }
     }
@@ -1955,7 +1973,11 @@ pub(crate) fn read_text(
             baselines: same.map(|y| y + 0.6 * x - strip.top).collect(),
             lowest: middle.map_or(f32::MIN, |y| y + 0.6 * x - strip.top),
         };
-        let own: Vec<_> = read.iter().filter(|l| l.0 == i).map(|l| (l.1, l.2)).collect();
+        let own: Vec<_> = read
+            .iter()
+            .filter(|r| r.strip == i)
+            .map(|r| (r.baseline, r.ends))
+            .collect();
         for (b, ends) in single_words(strip, &own, &place, x, &sung.below[staff], s) {
             single.push(Row {
                 strip: i,
@@ -1997,6 +2019,7 @@ pub(crate) fn read_text(
                     l.verse += 1;
                 }
                 lines.push(TextLine { staff, verse, y, words });
+                read.push(r.place());
                 verses[staff] += 1;
             }
         }
@@ -2008,22 +2031,22 @@ pub(crate) fn read_text(
         lines.push(l);
     }
     drop_lonely(&mut lines);
-    // Two staves can share a line.
-    read.dedup();
-    let hyphens = |&(i, baseline, _): &(usize, f32, (f32, f32))| {
-        let strip = &strips[i];
-        let own = on_line(strip, baseline, x, None).into_iter();
-        own.filter(move |p| is_flat(p, baseline, x) || is_stubby(p, baseline, x))
-            .map(|p| {
-                let (u, v) = ((p.x0 + p.x1) as f32 / 2.0, (p.y0 + p.y1) as f32 / 2.0);
-                views[strip.staff].geometry.to_page(u, strip.top + v).into()
-            })
-            .collect::<Vec<[f32; 2]>>()
-    };
+    // Two staves can share a line, and so can single words.
+    let mut found: Vec<[f32; 2]> = Vec::new();
+    for r in &read {
+        let strip = &strips[r.strip];
+        for (u, v) in r.levels.iter().flat_map(|b| strip.hyphens(*b, x)) {
+            let h: [f32; 2] = views[strip.staff].geometry.to_page(u, strip.top + v).into();
+            let same = |o: &[f32; 2]| (o[0] - h[0]).abs().max((o[1] - h[1]).abs()) < 0.3 * x;
+            if !found.iter().any(same) {
+                found.push(h);
+            }
+        }
+    }
     Text {
         x_height: x,
         lines,
-        hyphens: read.iter().flat_map(hyphens).collect(),
+        hyphens: found,
     }
 }
 
@@ -2243,7 +2266,9 @@ impl Text {
             let end = next.map_or(f32::MAX, |n| views[l.staff].geometry.to_page(n.x0, l.y).0);
             let behind = |p: &&[f32; 2]| {
                 let near = (p[1] - y).abs() < 0.5 * self.x_height * zoom;
-                w.hyphen && near && (x + half_width..end).contains(&p[0])
+                // It can touch the last letter, but the bar of a pale "e" has another one behind it.
+                let start = x + half_width - (0.35 * self.x_height * zoom).min(half_width);
+                w.hyphen && near && (start..end).contains(&p[0])
             };
             Syllable {
                 hyphens: self.hyphens.iter().filter(behind).copied().collect(),
@@ -2485,6 +2510,15 @@ fn assign(words: &[(f32, f32)], events: &[&Sung], s: f32) -> Vec<Option<usize>> 
     out
 }
 
+/// Where a line was read
+struct Place {
+    strip: usize,
+    baseline: f32,
+    ends: (f32, f32),
+    /// Baselines of its words, if parts of a bent line were joined
+    levels: Vec<f32>,
+}
+
 impl Row {
     /// The chunks without the number of the verse and stray signs.
     /// Lines with fewer words can also be directions.
@@ -2512,6 +2546,18 @@ impl Row {
         self.chunks
             .iter()
             .flat_map(|c| c.pieces.iter().map(|&p| (self.strip, p)))
+    }
+
+    fn place(&self) -> Place {
+        let mut levels: Vec<f32> = self.chunks.iter().map(|c| self.baseline + c.dy).collect();
+        levels.sort_by(f32::total_cmp);
+        levels.dedup();
+        Place {
+            strip: self.strip,
+            baseline: self.baseline,
+            ends: self.ends(),
+            levels,
+        }
     }
 
     /// Left end of its first word, and right end of its last one
@@ -3947,18 +3993,51 @@ mod tests {
             let text = Text {
                 x_height: 12.0,
                 lines: vec![line],
-                // Two between them, one of another verse and one behind the last syllable of the line
-                hyphens: [(160.0, 200.0), (230.0, 201.0), (230.0, 230.0), (400.0, 200.0)]
-                    .map(on_page)
-                    .to_vec(),
+                // One within a letter, one at the end of it, two between them, one of another verse and one behind the last
+                // syllable of the line
+                hyphens: [
+                    (113.0, 200.0),
+                    (117.0, 200.0),
+                    (160.0, 200.0),
+                    (230.0, 201.0),
+                    (230.0, 230.0),
+                    (400.0, 200.0),
+                ]
+                .map(on_page)
+                .to_vec(),
             };
             text.syllables(&views)
                 .iter()
                 .map(|s| s.hyphens.len())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(found(true), [2, 1]);
+        assert_eq!(found(true), [3, 1]);
         assert_eq!(found(false), [0, 0]);
+    }
+
+    #[test]
+    fn places_of_hyphens_are_measured() {
+        // The baseline is at 50, and small letters are 20 high. The second hyphen touches its letter.
+        let strip = drawn(&[
+            (30..45, 30..50),
+            (55..65, 40..43),
+            (100..115, 30..50),
+            (115..126, 39..43),
+            (140..155, 30..50),
+        ]);
+        assert_eq!(strip.hyphens(50.0, 20.0), [(60.0, 41.5), (120.5, 41.0)]);
+        // The parts of a bent line have baselines of their own.
+        let word = |dy: f32| Chunk {
+            dy,
+            ..chunk("word", 0.0, 40.0)
+        };
+        let row = Row {
+            strip: 0,
+            baseline: 50.0,
+            own: None,
+            chunks: vec![word(0.0), word(0.0), word(-9.0)],
+        };
+        assert_eq!(row.place().levels, [41.0, 50.0]);
     }
 
     #[test]
