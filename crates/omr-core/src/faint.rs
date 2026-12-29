@@ -38,7 +38,7 @@ pub fn find_staves(image: &GrayImage, level: &GrayImage) -> Vec<Staff> {
 }
 
 /// How much later a staff begins than others, or how much earlier it ends, if a part may be missing. In staff spacings.
-const SHORTER: f32 = 4.0;
+const SHORTER: f32 = 3.0;
 
 fn is_shorter(staff: &Staff, all: &[Staff]) -> bool {
     let far = SHORTER * staff.spacing_at(staff.x0);
@@ -294,6 +294,8 @@ mod tests {
         };
         starts_at(&page(160, 50), [100.0, 50.0, 50.0]);
         starts_at(&page(160, 160), [100.0, 160.0, 50.0]);
+        // Only the clef is on pale lines.
+        starts_at(&page(92, 50), [100.0, 50.0, 50.0]);
     }
 
     #[test]
