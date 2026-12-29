@@ -1170,7 +1170,10 @@ fn sharp_or_blurred(
             return true;
         }
         if let Some(ink) = differ(sharp, blurred) {
-            return ink > CLEAR;
+            // Hardly any word begins with both strokes of an "H".
+            let strokes = ["ll", "Il", "lI"].iter().any(|s| sharp.text.starts_with(s));
+            let is_h = strokes && blurred.text.starts_with('H');
+            return ink > if is_h { -CLEAR } else { CLEAR };
         }
         (lost || known(blurred) >= known(sharp).min(0.99))
             && (known(blurred) > known(sharp) && fit > KNOWN || same && is_name && fit > UNKNOWN)
@@ -1988,6 +1991,10 @@ mod tests {
         // However well the words are known
         assert_eq!(read("Gardon", "Garden", 0.1), "Gardon");
         assert_eq!(read("Garden", "Gardon", 1.0), "Gardon");
+        // Both strokes of an H look like two letters.
+        assert_eq!(read("llaczel", "Haczel", 0.1), "Haczel");
+        assert_eq!(read("llaczel", "Haczel", -1.0), "llaczel");
+        assert_eq!(read("Laczel", "Haczel", 0.1), "Laczel");
         // An m looks like r and n.
         assert_eq!(read("warrn", "warm", -1.0), "warm");
         assert_eq!(read("worn", "wom", -1.0), "worn");
