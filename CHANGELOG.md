@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.8.15
+
+- **Notes:** half notes in old prints are no longer read as small notes when their end looks like a small head, and all notes of a small
+  voice keep their small size. Chords whose stem is broken at each head stay one chord. Heads on ledger lines are marked at the height of
+  their printed line.
+- **Signs:** the clef and the key signature are found when the staff lines are pale at the start of a staff.
+- **Rhythm:** a single flag that crosses thick staff lines in a photo is no longer read as two flags.
+- **Slurs and ties:** more of those that lie on a staff line are found. Slurs that cross a staff line or a sign are drawn over their whole
+  length and without a step. A slur at a note that two voices share belongs to the voice on its side, and the short end of a tie after a
+  line break is drawn more often.
+- **Lyrics:** hyphens that touch the letters beside them divide syllables, and periods and commas behind lyrics are lost less often.
+  Single words at the beginning or end of a verse are read. Two staves that share a line of lyrics both get their words, and repeated
+  words in brackets are read even if one of them is blurred.
+- **Texts:** names and abbreviations in capitals are read better in small print, and brackets around years more reliably. "•" between
+  words and "..." behind them are read.
+
 ## 0.8.14
 
 - **Notes:** black heads right above a short flag and the last head of a chord on ledger lines are read on the right step. Heads on
