@@ -1742,6 +1742,7 @@ impl Marks<'_> {
         /// Much too long stems certainly run into text.
         const TOO_LONG: f32 = 4.4;
         const MIN_CLEAR_GAP: f32 = 0.15;
+        const SLOPES: [f32; 5] = [0.0, 0.12, -0.12, 0.24, -0.24];
         let cover = &self.staff.cover;
         let s = self.staff.spacing;
         let length = (stem.head - stem.tip).abs();
@@ -1751,8 +1752,9 @@ impl Marks<'_> {
         // Stems of beamed notes can be longer, and are often broken in old prints.
         let at_beam = (-(0.3 * s) as i32..=(1.1 * s) as i32).any(|d| {
             let y = stem.tip - stem.sign * d as f32;
-            let side = |w: f32| self.is_band((stem.x, y), (stem.x + w * s, y), stem.size);
-            side(1.3) || side(-1.3)
+            let side = |w: f32, slope: f32| self.is_band((stem.x, y), (stem.x + w * s, y + slope * w * s), stem.size);
+            let slopes = if self.old { &SLOPES[..1] } else { &SLOPES };
+            slopes.iter().any(|&slope| side(1.3, slope) || side(-1.3, slope))
         });
         let too_long = self.old && length >= TOO_LONG * s;
         // Letters below the staff can look like a beam.
@@ -2447,6 +2449,50 @@ mod tests {
         };
         assert!((length(true) - 3.5).abs() < 0.15, "{}", length(true));
         assert!((length(false) - 5.0).abs() < 0.15, "{}", length(false));
+    }
+
+    #[test]
+    fn pale_stem_goes_on_to_a_short_steep_beam() {
+        // Length of a stem with a gap in it that ends at a stroke with this slope
+        let length = |slope: Option<f32>| {
+            let mut page = Drawing::staff();
+            let (s, x, head) = (SPACING, 600.0, page.y(-5));
+            let end = head - 4.3 * s;
+            page.line((x, head), (x, head - 2.8 * s), 2.0);
+            page.line((x, head - 3.4 * s), (x, end), 2.0);
+            if let Some(slope) = slope {
+                let y = end + 0.25 * s;
+                page.line((x - 2.0 * s, y - 2.0 * s * slope), (x + 1.0, y), 0.5 * s);
+            }
+            let views = page.views();
+            let (view, known) = (&views[0], Known::default());
+            let marks = Marks {
+                staff: view,
+                bars: &[],
+                old: known.old,
+                coarse: false,
+            };
+            let place = |y: f32| view.geometry.from_page(x, y);
+            let mut stem = Stem {
+                x: place(end).0,
+                tip: place(end).1,
+                head: place(head).1,
+                sign: 1.0,
+                size: 1.0,
+                small: false,
+                heads: vec![0],
+            };
+            marks.leave_text(&mut stem);
+            (stem.head - stem.tip) / view.spacing
+        };
+        for slope in [0.0, 0.25, -0.25] {
+            assert!(
+                (length(Some(slope)) - 4.3).abs() < 0.1,
+                "{slope}: {}",
+                length(Some(slope))
+            );
+        }
+        assert!(length(None) < 3.0);
     }
 
     #[test]
