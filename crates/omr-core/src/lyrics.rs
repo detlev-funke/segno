@@ -4899,6 +4899,9 @@ mod tests {
         };
         assert_eq!(mark((46..51, 45..50), "he"), "he.");
         assert_eq!(mark((46..51, 45..54), "he"), "he,");
+        // Blurred ones reach a bit higher.
+        assert_eq!(mark((46..51, 41..48), "he"), "he.");
+        assert_eq!(mark((46..51, 40..48), "he"), "he");
         // A sliver of the last letter, another letter, and the foot of one that is torn
         assert_eq!(mark((44..46, 45..50), "he"), "he");
         assert_eq!(mark((46..60, 30..50), "he"), "he");
