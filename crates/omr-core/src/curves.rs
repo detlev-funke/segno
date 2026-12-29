@@ -2868,13 +2868,18 @@ fn curves_in(
     });
     out.extend(wide);
     for (f, from, to) in short {
+        let view = &views[f.staff];
+        let mut arc = on_ink(view, &f.arc);
+        if let Some(better) = followed(view, &arc.points, [from, to].map(|h| heads[h].view)) {
+            arc = better;
+        }
         out.push(Curve {
             staff: f.staff,
             kind: CurveKind::Tie,
             above: f.above,
             from,
             to,
-            parts: vec![on_page(&views[f.staff], &on_ink(&views[f.staff], &f.arc))],
+            parts: vec![on_page(view, &arc)],
             score: 1.0 - f.cost / 2.0,
             manual: false,
             dashed: false,
@@ -3677,6 +3682,168 @@ fn filled(view: &CleanStaff, arc: &Stroke) -> Vec<(f32, f32)> {
         }
     };
     out.iter().map(level).collect()
+}
+
+/// Can ink be seen in this row? Rows of ledger lines outside of the staff are only known to hide something beside heads.
+fn is_clear(view: &CleanStaff, y: i32) -> bool {
+    let (top, bottom) = (view.geometry.line_y(0), view.geometry.line_y(LINES - 1));
+    let half = 0.5 * view.spacing;
+    (0..view.cover.height() as i32).contains(&y)
+        && (view.cover.known(y as usize) || !(top - half..bottom + half).contains(&(y as f32)))
+}
+
+/// Stems, barlines and heads go on so far above and below a place; at them, a curve cannot be told from the rest.
+fn is_upright(view: &CleanStaff, x: i32, y: i32) -> bool {
+    const LEAST: f32 = 0.6;
+    let (width, height) = (view.cover.width() as i32, view.cover.height() as i32);
+    let dark = |y: i32| !is_clear(view, y) || view.cover.at(x as usize, y as usize) >= 0.5;
+    if !(0..width).contains(&x) || !(0..height).contains(&y) {
+        return false;
+    }
+    let most = (LEAST * view.spacing) as usize;
+    let up = (0..=y).rev().take_while(|&y| dark(y)).take(most).count();
+    let down = (y..height).take_while(|&y| dark(y)).take(most).count();
+    up + down > most
+}
+
+/// A line along the ink close to the arc of a tie between two heads, if that lies beside the ink for a good part: it was only
+/// guessed from the notes, and both ends can be unlike. It ends where the ink does.
+fn followed(view: &CleanStaff, points: &[(f32, f32)], heads: [(f32, f32); 2]) -> Option<Stroke> {
+    /// How far it can be away from the arc, above and below it and beyond its ends
+    const REACH: (f32, f32) = (0.8, 1.2);
+    /// What a column on ink, on paper and on a hidden row adds, and what a step and the distance from the arc take away
+    const GAIN: (f32, f32, f32) = (0.9, -0.7, -0.02);
+    const STEP: f32 = 0.12;
+    const PULL: f32 = 0.25;
+    const MAX_STEP: usize = 2;
+    const SEEN: f32 = 0.4;
+    /// Half the size of a head with the ink close to it; there is no tie farther beyond its middle than this.
+    const HEAD: (f32, f32) = (0.8, 0.8);
+    /// So much of the arc is on paper at least, and nearly nothing of the new one, which is not much shorter.
+    const BARE: f32 = 0.2;
+    const MIN_SHARE: f32 = 0.6;
+    const MAX_LOST: f32 = 0.5;
+    /// So much more ink is on it at least, and so far can it turn back on the way from the middle to its ends.
+    const MORE: f32 = 0.3;
+    const MIN_SEEN: f32 = 0.4;
+    const TURN: f32 = 0.12;
+    let s = view.spacing;
+    let (width, height) = (view.cover.width() as i32, view.cover.height() as i32);
+    let (first, last) = (points[0], points[points.len() - 1]);
+    let bounds = |f: fn(f32, f32) -> f32| points.iter().map(|p| p.1).reduce(f).unwrap_or(0.0);
+    let (top, bottom) = (bounds(f32::min), bounds(f32::max));
+    let left = (first.0 - REACH.1 * s).max(heads[0].0 - HEAD.0 * s).max(0.0) as i32;
+    let right = ((last.0 + REACH.1 * s).min(heads[1].0 + HEAD.0 * s) as i32).min(width - 1);
+    let columns = (right - left + 1).max(0) as usize;
+    let upper = ((top - REACH.0 * s) as i32).max(0);
+    let rows = (((bottom + REACH.0 * s) as i32).min(height - 1) - upper + 1).max(0) as usize;
+    let known = |y: i32| is_clear(view, y);
+    let ink = |x: i32, y: i32| view.cover.at(x as usize, y as usize);
+    let value = |i: usize, k: usize| {
+        let (x, y) = (left + i as i32, upper + k as i32);
+        let inside = |h: &(f32, f32)| (x as f32 - h.0).abs() < HEAD.0 * s && (y as f32 - h.1).abs() < HEAD.1 * s;
+        if heads.iter().any(inside) {
+            return GAIN.1;
+        }
+        if !known(y) {
+            return GAIN.2;
+        }
+        let near: Vec<f32> = (y - 1..=y + 1).filter(|&y| known(y)).map(|y| ink(x, y)).collect();
+        let share = (near.iter().sum::<f32>() / near.len() as f32 / 0.8).min(1.0);
+        if is_upright(view, x, y) {
+            return 0.0;
+        }
+        GAIN.1 + (GAIN.0 - GAIN.1) * share
+    };
+    let gains: Vec<Vec<f32>> = (0..columns).map(|i| (0..rows).map(|k| value(i, k)).collect()).collect();
+    let bare = |p: &(usize, usize)| gains[p.0][p.1] < 0.5 * GAIN.1;
+    let places = points
+        .iter()
+        .map(|p| ((p.0 as i32 - left) as usize, (p.1 as i32 - upper) as usize));
+    let old: Vec<(usize, usize)> = places.filter(|p| p.0 < columns && p.1 < rows).collect();
+    if (old.iter().filter(|p| bare(p)).count() as f32) < BARE * s {
+        return None;
+    }
+    let at = |x: f32| points[points.partition_point(|p| p.0 < x).min(points.len() - 1)].1;
+    // The best line to each place, with the place before
+    let mut best: Vec<Vec<(f32, Option<usize>)>> = Vec::new();
+    for (i, gains) in gains.iter().enumerate() {
+        let y = at((left + i as i32) as f32 + 0.5);
+        let place = |(k, gain): (usize, &f32)| {
+            let off = ((upper + k as i32) as f32 + 0.5 - y).abs() / s;
+            if off > REACH.0 {
+                return (f32::MIN / 2.0, None);
+            }
+            let mut from = (0.0, None);
+            if let Some(before) = best.last() {
+                let near = k.saturating_sub(MAX_STEP)..(k + MAX_STEP + 1).min(rows);
+                for (j, place) in before.iter().enumerate().take(near.end).skip(near.start) {
+                    let score = place.0 - STEP * j.abs_diff(k) as f32;
+                    if score > from.0 {
+                        from = (score, Some(j));
+                    }
+                }
+            }
+            (from.0 + gain - PULL * off, from.1)
+        };
+        let next: Vec<(f32, Option<usize>)> = gains.iter().enumerate().map(place).collect();
+        best.push(next);
+    }
+    let all = (0..columns).flat_map(|i| (0..rows).map(move |k| (i, k)));
+    let (mut i, mut k) = all.max_by(|a, b| best[a.0][a.1].0.total_cmp(&best[b.0][b.1].0))?;
+    let mut path = vec![(i, k)];
+    while let Some(j) = best[i][k].1 {
+        (i, k) = (i - 1, j);
+        path.push((i, k));
+    }
+    path.reverse();
+    let seen = |p: &[(usize, usize)]| p.iter().filter(|p| gains[p.0][p.1] > SEEN).count();
+    let white = path.iter().filter(|p| bare(p)).count() as f32;
+    let short = (path.len() as f32) < MIN_SHARE * (last.0 - first.0);
+    // The faint ends of the arc were there after all.
+    let lost = |p: &&(usize, usize)| !(path[0].0..=path[path.len() - 1].0).contains(&p.0) && !bare(p);
+    let faint = old.iter().filter(lost).count() as f32 > MAX_LOST * s;
+    // Behind its end, there can be another head or an accent.
+    let sign = if at((first.0 + last.0) / 2.0) < (first.1 + last.1) / 2.0 {
+        1.0
+    } else {
+        -1.0
+    };
+    let heights: Vec<f32> = path.iter().map(|p| sign * p.1 as f32).collect();
+    let peak = (0..heights.len()).min_by(|&a, &b| heights[a].total_cmp(&heights[b]))?;
+    let back = |side: Vec<f32>| {
+        let mut lowest = f32::MIN;
+        side.into_iter().any(|y| {
+            lowest = lowest.max(y);
+            lowest - y > TURN * s
+        })
+    };
+    let wavy = back(heights[peak..].to_vec()) || back(heights[..=peak].iter().rev().copied().collect());
+    let better = seen(&path) as f32 >= seen(&old) as f32 + MORE * s;
+    if white > 0.75 * BARE * s || !better || wavy || short || faint {
+        return None;
+    }
+    // The middle of the ink, unless a line hides its edge
+    let center = |&(i, k): &(usize, usize)| {
+        let (x, y) = (left + i as i32, upper + k as i32);
+        let inside = |y: &i32| (0..height).contains(y) && known(*y) && ink(x, *y) >= 0.35;
+        // The path can run right beside the ink.
+        let y = [y, y - 1, y + 1].into_iter().find(inside)?;
+        let from = (0..=y).rev().take_while(inside).last()?;
+        let to = (y..height).take_while(inside).last()?;
+        let free = known(from - 1) && known(to + 1) && gains[i][k] > SEEN;
+        free.then_some((x as f32 + 0.5, (from + to + 1) as f32 / 2.0))
+    };
+    let mut new: Vec<(f32, f32)> = path.iter().filter_map(center).collect();
+    for (at, (i, k)) in [(0, path[0]), (new.len(), path[path.len() - 1])] {
+        let end = ((left + i as i32) as f32 + 0.5, (upper + k as i32) as f32 + 0.5);
+        let next = if at == 0 { new.first() } else { new.last() };
+        if next.is_some_and(|p| (p.0 - end.0).abs() > 1.0) {
+            new.insert(if at == 0 { 0 } else { new.len() }, end);
+        }
+    }
+    // Of a tie that lies on a line for the most part, not enough is visible.
+    (new.len() as f32 > MIN_SEEN * s).then_some(Stroke { points: new })
 }
 
 /// Some points of an arc on the page.
@@ -6404,6 +6571,15 @@ mod tests {
         assert!(read(1.0, false, true) < 7.5 && read(0.3, true, false) < 8.5);
     }
 
+    /// The height of a line through these places
+    fn height_at(places: &[(f32, f32)], x: f32) -> f32 {
+        let k = places
+            .windows(2)
+            .find(|w| x <= w[1].0)
+            .unwrap_or(&places[places.len() - 2..]);
+        k[0].1 + (x - k[0].0) / (k[1].0 - k[0].0) * (k[1].1 - k[0].1)
+    }
+
     #[test]
     fn beam_on_the_line_in_a_small_picture_is_no_slur() {
         // Number of slurs on the line between two notes whose stems point up there
@@ -6435,6 +6611,73 @@ mod tests {
         assert!(!is_same_print(&wide, &same, SPACING));
         // Another one below it, and one of the same staff
         assert!(!is_same_print(&wide, &other(1, 10.0), SPACING) && !is_same_print(&wide, &other(0, 1.0), SPACING));
+    }
+
+    #[test]
+    fn tie_with_unlike_ends_is_followed() {
+        let mut page = Drawing::staff();
+        let y = page.y(-12);
+        let real = [
+            (410.0, y - 10.0),
+            (425.0, y - 21.0),
+            (440.0, y - 24.0),
+            (455.0, y - 16.0),
+            (464.0, y - 4.0),
+        ];
+        real.windows(2).for_each(|w| page.line(w[0], w[1], 3.0));
+        let views = page.views();
+        let view = &views[0];
+        let place = |x: f32, y: f32| view.geometry.from_page(x, y);
+        let heads = [place(390.0, y), place(480.0, y)];
+        let read = |from: f32, to: f32, high: f32| {
+            let guess = bow_between(place(from, y - 4.0), place(to, y - 4.0), high);
+            followed(view, &guess.points, heads)
+        };
+        let found = read(424.0, 460.0, -14.0).unwrap();
+        let found: Vec<(f32, f32)> = found.points.iter().map(|p| view.geometry.to_page(p.0, p.1)).collect();
+        assert!(found.iter().all(|p| (p.1 - height_at(&real, p.0)).abs() < 2.5));
+        assert!(found[0].0 < 413.0 && found[found.len() - 1].0 > 461.0);
+        // Nothing there, or already on it
+        assert!(read(424.0, 460.0, 40.0).is_none());
+        let known: Vec<(f32, f32)> = (409..466)
+            .map(|x| place(x as f32, height_at(&real, x as f32)))
+            .collect();
+        assert!(followed(view, &known, heads).is_none());
+        // Only its end is beside the ink.
+        let mut known = known;
+        let n = known.len();
+        known[n - 4..].iter_mut().for_each(|p| p.1 += 7.0);
+        assert!(followed(view, &known, heads).is_none());
+    }
+
+    #[test]
+    fn tie_is_not_followed_into_an_accent() {
+        // Is a tie moved onto its ink, with a line that goes up from its first end?
+        let read = |line: bool| {
+            let mut page = Drawing::staff();
+            let y = page.y(-12);
+            let real = [
+                (410.0, y),
+                (425.0, y - 11.0),
+                (440.0, y - 14.0),
+                (455.0, y - 6.0),
+                (464.0, y + 6.0),
+            ];
+            real.windows(2).for_each(|w| page.line(w[0], w[1], 3.0));
+            if line {
+                page.line((410.0, y), (396.0, y - 9.0), 3.0);
+            }
+            let views = page.views();
+            let place = |x: f32, y: f32| views[0].geometry.from_page(x, y);
+            let guess = bow_between(place(424.0, y + 6.0), place(460.0, y + 6.0), -14.0);
+            followed(
+                &views[0],
+                &guess.points,
+                [place(385.0, y + 30.0), place(485.0, y + 30.0)],
+            )
+            .is_some()
+        };
+        assert_eq!([read(false), read(true)], [true, false]);
     }
 
     #[test]
