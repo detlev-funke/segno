@@ -1025,7 +1025,8 @@ impl Reader<'_> {
 
     fn line(&self, row: &Row, x: f32) -> TextLine {
         let i = row.strip;
-        let row = with_signs(&self.strips[i], row, x);
+        let mut row = with_signs(&self.strips[i], row, x);
+        add_ellipses(&self.strips[i], &mut row, x);
         line(&self.found[i], &row, &bullets(&self.strips[i], &row, x), x)
     }
 
@@ -1366,6 +1367,48 @@ fn bullets(strip: &Strip, r: &Row, x: f32) -> Vec<f32> {
     out
 }
 
+/// Three equal dots on the line behind a word show that it goes on, even if only one of them was read.
+fn add_ellipses(strip: &Strip, r: &mut Row, x: f32) {
+    /// Width and height, and distance of the lower edge from the baseline, in x-heights
+    const SIZE: Range<f32> = 0.12..0.5;
+    const LOW: f32 = 0.16;
+    /// From one dot to the next one, and how much the two distances may differ
+    const PITCH: Range<f32> = 0.25..1.0;
+    const EVEN: f32 = 0.16;
+    /// Gap between the word and the first dot
+    const NEAR: f32 = 0.7;
+    const TOP: f32 = 1.6;
+    // Everything on the line, from left to right
+    let on_line = |p: &&Piece| (p.y1 as f32) > r.baseline - TOP * x && (p.y0 as f32) < r.baseline;
+    let mut pieces: Vec<&Piece> = strip.pieces.iter().filter(on_line).collect();
+    pieces.sort_by_key(|p| p.x0);
+    let dot = |p: &Piece| {
+        let low = (p.y1 as f32 - r.baseline).abs() < LOW * x;
+        low && SIZE.contains(&(p.width() / x)) && SIZE.contains(&(p.height() / x))
+    };
+    let middle = |p: &Piece| (p.x0 + p.x1) as f32 / 2.0;
+    for run in pieces.chunk_by(|a, b| dot(a) && dot(b) && PITCH.contains(&((middle(b) - middle(a)) / x))) {
+        let [a, b, c] = run else {
+            continue;
+        };
+        if ((middle(b) - middle(a)) - (middle(c) - middle(b))).abs() > EVEN * x {
+            continue;
+        }
+        let (x0, x1) = (a.x0 as f32, c.x1 as f32);
+        let letters = |c: &Chunk| c.text.contains(char::is_alphabetic);
+        // Without what was read there
+        r.chunks
+            .retain(|c| letters(c) || c.x0 < x0 - 0.1 * x || c.x1 > x1 + 0.1 * x);
+        let end = pieces.iter().filter(|p| p.x0 < a.x0).map(|p| p.x1).max();
+        let near = end.is_some_and(|end| x0 - (end as f32) < NEAR * x);
+        let word = r.chunks.iter_mut().rev().find(|c| c.x0 < x0);
+        if let Some(word) = word.filter(|w| near && letters(w)) {
+            word.text = word.text.trim_end_matches(['.', ',', ':', ';']).to_string() + "...";
+            word.x1 = word.x1.max(x1);
+        }
+    }
+}
+
 /// `bullets`: see [`bullets`], `x`: height of the small letters in the row
 fn line(f: &Found, r: &Row, bullets: &[f32], x: f32) -> TextLine {
     let mut text = String::new();
@@ -1531,6 +1574,31 @@ mod tests {
             Luma([if ink { 0 } else { 255 }])
         });
         Strip::of_image(&image, 0, (0.0, 20.0), &[], 3.0)
+    }
+
+    #[test]
+    fn three_dots_behind_a_word_belong_together() {
+        // Letters 20 pixels high on a line at 60, and dots with these left edges
+        let text = |word: &str, dots: &[u32]| {
+            let dots = dots.iter().map(|&x| [x, 55, x + 5, 60]);
+            let boxes: Vec<[u32; 4]> = [[20, 40, 34, 60], [38, 40, 52, 60]].into_iter().chain(dots).collect();
+            let mut row = Row {
+                strip: 0,
+                baseline: 60.0,
+                own: None,
+                chunks: vec![chunk(word, 20.0, 60.0)],
+            };
+            add_ellipses(&drawn(&boxes), &mut row, 20.0);
+            row.chunks[0].text.clone()
+        };
+        assert_eq!(text("Garten.", &[56, 66, 76]), "Garten...");
+        assert_eq!(text("Garten", &[56, 66, 76]), "Garten...");
+        assert_eq!(text("Garten.", &[56]), "Garten.");
+        // Specks, and the dots that lead to a page number
+        assert_eq!(text("Garten.", &[56, 63, 82]), "Garten.");
+        assert_eq!(text("Garten.", &[56, 66, 76, 86]), "Garten.");
+        assert_eq!(text("Garten.", &[72, 82, 92]), "Garten.");
+        assert_eq!(text("12", &[56, 66, 76]), "12");
     }
 
     #[test]
