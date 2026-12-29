@@ -8,12 +8,13 @@
 use crate::accidentals::AccidentalKind;
 use crate::barlines::{Barline, BarlineKind};
 use crate::components::{Component, all_components, components, pale_components};
+use crate::directions::Direction;
 use crate::document::lines;
 use crate::hairpins::Hairpin;
 use crate::heads::{Known, NoteHead, StemDirection};
 use crate::rests::Rest;
 use crate::rhythm::{Event, Rhythm, WHOLE, events, voices};
-use crate::staff::LINES;
+use crate::staff::{LINES, Staff};
 use crate::symbols::CleanStaff;
 use crate::systems::System;
 use serde::{Deserialize, Serialize};
@@ -2955,6 +2956,20 @@ pub(crate) fn is_inside(points: &[(f32, f32)], center: (f32, f32), half: (f32, f
     const PLAY: f32 = 1.1;
     let inside = |p: &&(f32, f32)| (p.0 - center.0).abs() <= PLAY * half.0 && (p.1 - center.1).abs() <= PLAY * half.1;
     points.iter().filter(inside).count() as f32 >= MIN_SHARE * points.len() as f32
+}
+
+/// Drops open curves that are the bow of a letter in a printed word, such as a name at the beginning of a line.
+pub(crate) fn without_letters(open: &mut Vec<OpenCurve>, words: &[Direction], staves: &[Staff]) {
+    /// Widest bow of a letter in staff spacings; the box of a word can include the slur beside it.
+    const WIDEST: f32 = 2.0;
+    let is_letter = |c: &OpenCurve| {
+        let (Some(a), Some(b)) = (c.points.first(), c.points.last()) else {
+            return false;
+        };
+        let on_word = |d: &Direction| is_inside(&c.points, (d.x, d.y), (d.half_width, d.half_height));
+        b.0 - a.0 < WIDEST * staves[c.staff].spacing_at(a.0) && words.iter().any(on_word)
+    };
+    open.retain(|c| !is_letter(c));
 }
 
 /// Both ends on the page of the part of a beam between two notes
@@ -6558,6 +6573,42 @@ mod tests {
         assert!(inside(&arc(290.0, 190.0)));
         // Above the letters, and far beyond them
         assert!(!inside(&arc(290.0, 180.0)) && !inside(&arc(318.0, 190.0)));
+    }
+
+    #[test]
+    fn bow_of_a_letter_at_the_edge() {
+        let staff = Drawing::staff().views()[0].staff.clone();
+        let s = staff.spacing_at(300.0);
+        let kept = |from: f32, wide: f32, y: f32| {
+            let mut open = vec![OpenCurve {
+                staff: 0,
+                above: true,
+                leaves: false,
+                heads: Vec::new(),
+                next: true,
+                points: (0..=10).map(|i| (from + wide * i as f32 / 10.0, y)).collect(),
+            }];
+            let word = Direction {
+                staff: 0,
+                text: "Ch.".into(),
+                x: 300.0,
+                y: 200.0,
+                half_width: 2.0 * s,
+                half_height: 0.8 * s,
+                score: 0.9,
+                framed: false,
+                manual: false,
+            };
+            without_letters(&mut open, &[word], std::slice::from_ref(&staff));
+            open.len()
+        };
+        let left = 300.0 - 1.8 * s;
+        assert_eq!(kept(left, 1.5 * s, 200.0 - 0.5 * s), 0);
+        // Above the word, beside it, and as long as a slur that was taken for a part of the word
+        let others = [(left, 1.5, 1.2), (300.0 + 2.5 * s, 1.5, 0.5), (left, 3.0, 0.5)];
+        for (from, wide, high) in others {
+            assert_eq!(kept(from, wide * s, 200.0 - high * s), 1, "{wide} {high}");
+        }
     }
 
     #[test]

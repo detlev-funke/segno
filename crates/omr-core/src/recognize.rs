@@ -13,7 +13,7 @@ use crate::breaths::{BREATH, detect_breaths};
 use crate::chords::{ChordSymbol, detect_chords};
 use crate::corrections::{self, Change, Corrections, StaffFrame, Titles};
 use crate::cross_staff::{cross_staves, first_notes_beside, groups_between};
-use crate::curves::{Curve, CurveKind, OpenCurve, complete, detect_curves, is_inside};
+use crate::curves::{Curve, CurveKind, OpenCurve, complete, detect_curves, is_inside, without_letters};
 use crate::dewarp::DewarpOptions;
 use crate::directions::{Direction, detect_directions, without_marks, without_terms};
 use crate::durations::{detect_durations, dots_of_rests, join_beams};
@@ -805,6 +805,7 @@ impl Recognizer {
             .directions
             .get_or_insert_with(|| detect_directions(&self.level, views, &page, cache.paper.take()));
         page.directions = directions.clone();
+        without_letters(&mut page.open_curves, directions, &page.staves);
         let mut words = pedals_in_words(&mut page.directions);
         words.retain(|d| {
             let reach = page.staves[d.staff].spacing_at(d.x);
