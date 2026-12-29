@@ -480,9 +480,9 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                 }
             }
         }
-        // In small photos, dots are often too pale. An eighth and a sixteenth under a beam of their own need one.
+        // Dots can be too pale or touch something else. An eighth and a sixteenth under a beam of their own need one.
         let mut pale_dots: Vec<(f32, f32)> = Vec::new();
-        for k in (0..stems.len()).filter(|&k| marks.coarse && beams[k].next && (k == 0 || !beams[k - 1].next)) {
+        for k in (0..stems.len()).filter(|&k| !old && beams[k].next && (k == 0 || !beams[k - 1].next)) {
             let pair = beams.get(k + 1).filter(|b| !b.next);
             let eighth = match pair.map(|b| (beams[k].count, b.count)) {
                 Some((1, 2)) => k,
@@ -2729,5 +2729,37 @@ mod tests {
         };
         assert_eq!(dots(page.views_with(11.4)), [(2, 2)]);
         assert_eq!(dots(page.views_with(16.0)), [(2, 1)]);
+    }
+
+    #[test]
+    fn an_eighth_with_a_sixteenth_can_have_lost_its_dot() {
+        // Can the first note be dotted if a second beam reaches from the last one this far to the left?
+        let read = |short: f32, notes: usize| {
+            let s = SPACING;
+            let mut page = Drawing::staff();
+            let tip = page.y(6);
+            let last = 400.0 + 100.0 * (notes - 1) as f32;
+            let mut stems = Vec::new();
+            for k in 0..notes {
+                let x = 400.0 + 100.0 * k as f32;
+                page.head(x, -1, 1.0);
+                stems.push(page.stem(x, -1, 1.0, tip));
+            }
+            page.line((stems[0], tip), (stems[notes - 1], tip), 0.5 * s);
+            if short > 0.0 {
+                let y = tip + 0.75 * s;
+                page.line((stems[notes - 1] - short * s, y), (stems[notes - 1], y), 0.5 * s);
+            }
+            let (views, mut known) = (page.views(), Known::default());
+            let mut heads = detect_heads(&views, &known);
+            detect_durations(&views, &mut known, &mut heads);
+            heads.sort_by(|a, b| a.x.total_cmp(&b.x));
+            assert_eq!((heads.len(), heads[0].value, heads[0].dots), (notes, 8, 0));
+            assert!((heads[notes - 1].x - last).abs() < 0.2 * s);
+            assert_eq!(heads[notes - 1].value, if short > 0.0 { 16 } else { 8 });
+            heads[0].alternatives.iter().any(|a| (a.value, a.dots) == (8, 1))
+        };
+        assert!(read(1.2, 2));
+        assert!(!read(0.0, 2) && !read(1.2, 3));
     }
 }
