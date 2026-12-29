@@ -3386,6 +3386,8 @@ fn filled(view: &CleanStaff, arc: &Stroke) -> Vec<(f32, f32)> {
     const GAP: f32 = 0.6;
     /// So much of both sides tells how steep the arc is there.
     const SIDE: f32 = 0.6;
+    /// So far to both sides, it is made smooth.
+    const LEVEL: f32 = 0.7;
     /// How much of the expected arch the hidden part can have
     const SHARES: [f32; 7] = [1.0, 0.85, 1.15, 0.7, 0.55, 0.4, 0.0];
     let s = view.spacing;
@@ -3453,7 +3455,18 @@ fn filled(view: &CleanStaff, arc: &Stroke) -> Vec<(f32, f32)> {
         }
         out.push(b);
     }
-    out
+    // Where it meets a staff line, its center seems to jump.
+    let level = |&(x, y): &(f32, f32)| {
+        let near = |p: &(f32, f32)| (p.0 - x).abs() <= LEVEL * s;
+        let from = out.partition_point(|p| p.0 < x - LEVEL * s);
+        let part: Vec<(f32, f32)> = out[from..].iter().take_while(|p| near(p)).copied().collect();
+        if part.len() < 6 {
+            (x, y)
+        } else {
+            (x, parabola(&part, x).0[0])
+        }
+    };
+    out.iter().map(level).collect()
 }
 
 /// Some points of an arc on the page.
@@ -6006,6 +6019,22 @@ mod tests {
         assert_eq!(read(true, true), (End::Chord(0), End::Chord(2)));
         // The other end is only in the upper voice.
         assert_eq!(read(false, false), (End::Chord(0), End::Chord(2)));
+    }
+
+    #[test]
+    fn curve_does_not_jump_where_it_meets_a_line() {
+        let views = Drawing::staff().views();
+        let arc = bow_between((400.0, 100.0), (500.0, 100.0), 14.0);
+        let jump = |p: &(f32, f32)| (p.0, p.1 + if p.0 < 430.0 { 2.0 } else { 0.0 });
+        let points = filled(
+            &views[0],
+            &Stroke {
+                points: arc.points.iter().map(jump).collect(),
+            },
+        );
+        let steps = points.windows(3).map(|w| (w[2].1 - 2.0 * w[1].1 + w[0].1).abs());
+        assert!(steps.fold(0.0, f32::max) < 0.5);
+        assert!(points.iter().zip(&arc.points).all(|(p, q)| (p.1 - q.1).abs() < 2.5));
     }
 
     #[test]
