@@ -351,6 +351,7 @@ impl Reader {
     /// look more alike.
     fn read(&self, m: &Margin, words: &Words) -> Option<Reading> {
         const SOFT: f32 = 1.0;
+        const { assert!(SOFT < crate::letters::BLURRED) };
         let own = self.read_with_edge(m, words);
         if own.as_ref().is_some_and(Reading::is_likely) || !is_blurred(m, words) {
             return own;

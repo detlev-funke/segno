@@ -1001,6 +1001,14 @@ fn better_words(words: &[Chunk], other: &[Chunk], shown: [&[Chunk]; 2], x: f32, 
     changed.then_some(all)
 }
 
+/// Are most letters of these heights so small that the blur of the image is as wide as their strokes? Blurred specks look like
+/// letters that are still smaller.
+fn are_small(heights: impl Iterator<Item = f32>) -> bool {
+    const SMALL: Range<f32> = 5.5..17.0;
+    let (small, others): (Vec<f32>, Vec<f32>) = heights.partition(|x| SMALL.contains(x));
+    small.len() > others.len()
+}
+
 /// Reads the lines several times and keeps the best text of each.
 struct Reader<'a> {
     found: &'a [Found],
@@ -1033,7 +1041,12 @@ impl Reader<'_> {
     /// `k`: height of the small letters compared with the measured one
     fn read(&mut self, which: &[usize], k: f32, print: &mut Option<Print>) {
         let x = k * X;
-        let Some((rows, typeset)) = read_lines(self.strips, which, (ABOVE * X, x), print) else {
+        let Some((rows, typeset)) = read_lines(
+            self.strips,
+            which,
+            (ABOVE * X, x, are_small(which.iter().map(|&i| self.found[i].x))),
+            print,
+        ) else {
             return;
         };
         for other in &typeset.others {
@@ -1087,7 +1100,12 @@ impl Reader<'_> {
         };
         let which: Vec<usize> = which.iter().copied().filter(mixed).collect();
         let x = SMALLER * X;
-        let Some((rows, typeset)) = read_lines(self.strips, &which, (ABOVE * X, x), print) else {
+        let Some((rows, typeset)) = read_lines(
+            self.strips,
+            &which,
+            (ABOVE * X, x, are_small(which.iter().map(|&i| self.found[i].x))),
+            print,
+        ) else {
             return;
         };
         for mut small in rows {
@@ -1468,6 +1486,12 @@ mod tests {
             score: 1.0,
             manual: false,
         }
+    }
+
+    #[test]
+    fn neither_titles_nor_specks_are_small_print() {
+        let small = |heights: [f32; 3]| are_small(heights.into_iter());
+        assert!(small([7.0, 11.0, 30.0]) && !small([18.0, 30.0, 11.0]) && !small([1.2, 5.3, 11.0]));
     }
 
     #[test]

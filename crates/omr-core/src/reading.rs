@@ -4,9 +4,9 @@
 
 use crate::fitted::{Fitted, Lexicon, Look, Printer, Templates, atoms, read_fitted};
 use crate::letters::{
-    BOOK_FONTS, Fits, Font, HALO, Hit, LANGUAGES, Letter, Line, Shapes, Texts, X_HEIGHT, choose_capitals, explained,
-    fonts, has_tail, known_syllables, known_words, mark_behind, printed, prose_fonts, read, read_as, read_far,
-    read_level, rise, similar, stretched, with_narrow_capitals,
+    BLURRED, BOOK_FONTS, Fits, Font, HALO, Hit, LANGUAGES, Letter, Line, Shapes, Texts, X_HEIGHT, choose_capitals,
+    explained, fonts, has_tail, known_syllables, known_words, mark_behind, printed, prose_fonts, read, read_as,
+    read_far, read_level, rise, similar, stretched, with_narrow_capitals,
 };
 use crate::lyrics::{Chunk, Piece, Row, Strip, Sung, is_vowel, take_brackets};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -31,11 +31,11 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut Vec<Row>, x: f32, system: &
     const MIN_SONG: f32 = 0.6;
     let all = fonts();
     // Lines that go only over a part of the width can be anything. They may only take part if they are certainly text.
-    let (mut now, other) = find_print(strips, rows, x, &all, false);
+    let (mut now, other) = find_print(strips, rows, x, &all, (false, false));
     let mut others = vec![other];
     drop_noise(strips, rows, &all, now);
     if rows.iter().any(|r| r.own.is_some()) {
-        let (print, other) = find_print(strips, rows, x, &all, true);
+        let (print, other) = find_print(strips, rows, x, &all, (true, false));
         now = print;
         others.push(other);
     }
@@ -81,7 +81,7 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut Vec<Row>, x: f32, system: &
     if apart.len() >= MIN_LINES {
         let song: Vec<Row> = apart.iter().map(|&i| rows[i].clone()).collect();
         let before = shares(&song);
-        let prints = SIZES.map(|k| find_print(strips, &song, k * x, &all, true));
+        let prints = SIZES.map(|k| find_print(strips, &song, k * x, &all, (true, false)));
         let read = prints
             .into_iter()
             .flat_map(|p| [Some(p.0), p.1])
@@ -108,7 +108,7 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut Vec<Row>, x: f32, system: &
             }
             let some: Vec<Row> = own.iter().map(|&i| rows[i].clone()).collect();
             let mut read = some.clone();
-            let (print, _) = find_print(strips, &some, x, &all, true);
+            let (print, _) = find_print(strips, &some, x, &all, (true, false));
             let (found, before) = (learned(&mut read, print), shares(&some));
             // Those that the letters of the page fit anyway stay as they are.
             if found.0 > CLEAR * before.0 {
@@ -119,11 +119,11 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut Vec<Row>, x: f32, system: &
 }
 
 /// Reads text that is not sung, in lines that are printed alike. `print`: how, if it is known from another size `x` of the
-/// small letters
+/// small letters; `soft`: see [`find_print`]
 pub(crate) fn read_prose_rows(
     strips: &[Strip],
     rows: &mut Vec<Row>,
-    x: f32,
+    (x, soft): (f32, bool),
     print: &mut Option<Print>,
 ) -> Option<Typeset> {
     /// Less of the ink is explained in pictures.
@@ -139,7 +139,7 @@ pub(crate) fn read_prose_rows(
     let usual = &all[..BOOK_FONTS];
     let (first, other) = match *print {
         Some((f, width, edge, bold, _)) => ((f, width, edge, bold, x), None),
-        None => find_print(strips, rows, x, usual, false),
+        None => find_print(strips, rows, x, usual, (false, soft)),
     };
     let mut prints: VecDeque<Print> = [Some(first), other].into_iter().flatten().collect();
     let mut bold_ones = print.is_none();
@@ -176,7 +176,7 @@ pub(crate) fn read_prose_rows(
         }
         // The samples only show how small letters are printed, so that the bold ones are always learned and compared.
         if prints.is_empty() && poor && std::mem::take(&mut bold_ones) {
-            let (f, width, edge, bold, x) = find_print(strips, rows, x, &all[BOOK_FONTS..], false).0;
+            let (f, width, edge, bold, x) = find_print(strips, rows, x, &all[BOOK_FONTS..], (false, false)).0;
             prints.push_back((BOOK_FONTS + f, width, edge, bold, x));
         }
     }
@@ -397,12 +397,25 @@ fn drop_noise(strips: &[Strip], rows: &mut Vec<Row>, all: &[Vec<Letter>], (f, wi
 }
 
 /// Finds out how the letters are printed, with another possibility if it is not certain. `partial`: also with the lines
-/// that go only over a part of the width.
-fn find_print(strips: &[Strip], rows: &[Row], x: f32, all: &[Vec<Letter>], partial: bool) -> (Print, Option<Print>) {
+/// that go only over a part of the width. `soft`: the letters can be so small that they are blurred.
+fn find_print(
+    strips: &[Strip],
+    rows: &[Row],
+    x: f32,
+    all: &[Vec<Letter>],
+    (partial, soft): (bool, bool),
+) -> (Print, Option<Print>) {
     /// Chunks that decide on the font.
     const SAMPLES: usize = 14;
     /// Edge and widths of the letters that are tried first, see [`Print`]
     const FIRST_EDGE: f32 = 0.4;
+    /// The same for small letters of a coarse image, with the thickness
+    const SOFT: (f32, f32) = (1.4, 1.6);
+    /// The blur also hides the edges of letters in a wrong font, so that it has to explain more, and enough of the ink.
+    const SOFTER: f32 = 1.25;
+    const ENOUGH: f32 = 0.4;
+    /// So few words fit by chance.
+    const MIN_WORDS: usize = 3;
     const WIDTHS: [f32; 4] = [0.72, 0.82, 0.92, 1.03];
     /// Chunks that decide between fonts that are about equally good, and the worth of known words compared with that of ink
     const WORDS: usize = 48;
@@ -451,7 +464,6 @@ fn find_print(strips: &[Strip], rows: &[Row], x: f32, all: &[Vec<Letter>], parti
     };
     // The width matters more than the font.
     let make = |f: usize, width: f32, edge: f32, bold: f32| printed(&stretched(&all[f], width), edge, bold);
-    let mut best: (f32, Print) = (f32::MIN, (0, 1.0, 0.2, 1.25, x));
     // Small letters decide, which saves time.
     let small = |mut letters: Vec<Letter>| {
         letters.retain(is_small);
@@ -460,12 +472,24 @@ fn find_print(strips: &[Strip], rows: &[Row], x: f32, all: &[Vec<Letter>], parti
     // The edges are soft, so that pieces are a bit higher than the letters.
     let x = 0.95 * x;
     // Every second sample is enough for a first choice.
-    for f in 0..all.len() {
-        for width in WIDTHS {
-            let score = explained(&Font::new(small(make(f, width, FIRST_EDGE, 1.25))), x, 2);
-            if score > best.0 {
-                best = (score, (f, width, FIRST_EDGE, 1.25, x));
-            }
+    let mut better = |a: (f32, Print), p: Print| {
+        let score = explained(&Font::new(small(make(p.0, p.1, p.2, p.3))), x, 2);
+        if score > a.0 { (score, p) } else { a }
+    };
+    let none = (f32::MIN, (0, 1.0, FIRST_EDGE, 1.25, x));
+    let prints = (0..all.len()).flat_map(|f| WIDTHS.map(|width| (f, width, FIRST_EDGE, 1.25, x)));
+    let mut best: (f32, Print) = prints.fold(none, &mut better);
+    if soft && sample.len() >= MIN_WORDS {
+        let (edge, bold) = SOFT;
+        let widths = WIDTHS.map(|width| (best.1.0, width, edge, bold, x));
+        let blurred = widths.into_iter().fold(none, &mut better);
+        let fonts = (0..all.len()).filter(|&f| f != best.1.0);
+        let blurred = fonts
+            .map(|f| (f, blurred.1.1, edge, bold, x))
+            .fold(blurred, &mut better);
+        let enough = ENOUGH * sample.len().div_ceil(2) as f32;
+        if blurred.0 > enough.max(SOFTER * best.0) {
+            best = blurred;
         }
     }
     let mut now = best.1;
@@ -485,7 +509,10 @@ fn find_print(strips: &[Strip], rows: &[Row], x: f32, all: &[Vec<Letter>], parti
     for f in 0..all.len() {
         now = attempt(&mut best, (f, now.1, now.2, now.3, now.4));
     }
-    for (edge, bold) in [(0.2, 1.0), (0.2, 1.3), (0.4, 1.0), (0.4, 1.6), (0.7, 1.3), (0.7, 1.7)] {
+    let sharp_ones = [(0.2, 1.0), (0.2, 1.3), (0.4, 1.0), (0.4, 1.6), (0.7, 1.3), (0.7, 1.7)];
+    let soft_ones = [(1.1, 1.2), (1.1, 1.5), (1.4, 1.3), (1.4, 1.9), (1.8, 1.9)];
+    let others: &[(f32, f32)] = if now.2 < BLURRED { &sharp_ones } else { &soft_ones };
+    for &(edge, bold) in others {
         now = attempt(&mut best, (now.0, now.1, edge, bold, now.4));
     }
     // In blurred print, several fonts fit about equally well, with widths of their own. The samples are too few to decide.

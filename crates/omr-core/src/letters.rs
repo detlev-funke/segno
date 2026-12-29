@@ -1097,7 +1097,8 @@ pub fn read_far(line: &Line, font: &Font) -> Option<(f32, i32, Vec<Hit>)> {
     (best.0 > GOOD * line.energy()).then_some(best)
 }
 
-/// Letters as a soft image shows them, printed with more or less ink; `edge` is the weight of the neighbors of a pixel.
+/// Letters as a soft image shows them, printed with more or less ink; `edge` is the weight of the neighbors of a pixel, or from
+/// [`BLURRED`] on the width of the blur: in a small image that was made larger, the ink reaches farther than to the neighbors.
 pub fn printed(letters: &[Letter], edge: f32, bold: f32) -> Vec<Letter> {
     letters.iter().map(|l| print_one(l, edge, bold)).collect()
 }
@@ -1112,6 +1113,9 @@ pub(crate) fn print_one(l: &Letter, edge: f32, bold: f32) -> Letter {
             0.0
         }
     };
+    if edge >= BLURRED {
+        return blurred(l, edge, bold);
+    }
     let row = |x: i32, y: i32| (at(x, y) + edge * (at(x - 1, y) + at(x + 1, y))) / (1.0 + 2.0 * edge);
     let pixel = |i: i32| {
         let (x, y) = (i % w, i / w);
@@ -1123,6 +1127,37 @@ pub(crate) fn print_one(l: &Letter, edge: f32, bold: f32) -> Letter {
         let (x, y) = ((i % w) as usize + HALO, (i / w) as usize + HALO);
         ink[y * width + x] = (bold * pixel(i)).min(1.0);
     }
+    Letter {
+        ink: sharpened(&ink, width),
+        width,
+        height,
+        top: l.top + HALO as i32,
+        ..l.clone()
+    }
+}
+
+/// See [`printed`]. The neighbors weigh as much as the pixel itself at most.
+pub(crate) const BLURRED: f32 = 1.1;
+
+/// A letter whose ink spreads like a bell curve, also beyond its box. `sigma`: standard deviation in pixels
+fn blurred(l: &Letter, sigma: f32, bold: f32) -> Letter {
+    let reach = (2.5 * sigma).ceil() as usize;
+    let weights: Vec<f32> = (0..=2 * reach)
+        .map(|k| (-0.5 * ((k as f32 - reach as f32) / sigma).powi(2)).exp())
+        .collect();
+    let all: f32 = weights.iter().sum();
+    // The sum around the place `k` of a row that begins at the edge of the box
+    let spread = |ink: &dyn Fn(usize) -> f32, n: usize, k: usize| {
+        let near = (0..n).filter(|&i| (i + HALO).abs_diff(k) <= reach);
+        near.map(|i| weights[i + HALO + reach - k] * ink(i)).sum::<f32>() / all
+    };
+    let (width, height) = (l.width + 2 * HALO, l.height + 2 * HALO);
+    let across: Vec<f32> = (0..width * l.height)
+        .map(|i| spread(&|x| l.ink[i / width * l.width + x], l.width, i % width))
+        .collect();
+    let ink: Vec<f32> = (0..width * height)
+        .map(|i| (bold * spread(&|y| across[y * width + i % width], l.height, i / width)).min(1.0))
+        .collect();
     Letter {
         ink: sharpened(&ink, width),
         width,

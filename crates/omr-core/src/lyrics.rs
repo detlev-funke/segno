@@ -2053,7 +2053,7 @@ fn follows_notes(words: &[Chunk], events: &[Sung], s: f32) -> bool {
 pub(crate) fn read_lines(
     strips: &[Strip],
     which: &[usize],
-    (baseline, x): (f32, f32),
+    (baseline, x, soft): (f32, f32, bool),
     print: &mut Option<Print>,
 ) -> Option<(Vec<Row>, Typeset)> {
     let row = |&strip: &usize| {
@@ -2068,7 +2068,7 @@ pub(crate) fn read_lines(
     };
     let mut rows: Vec<Row> = which.iter().map(row).collect();
     rows.retain(|r| !r.chunks.is_empty());
-    let typeset = read_prose_rows(strips, &mut rows, x, print)?;
+    let typeset = read_prose_rows(strips, &mut rows, (x, soft), print)?;
     Some((rows, typeset))
 }
 
@@ -5223,10 +5223,53 @@ mod tests {
         let bold = |font: usize| {
             let page = typeset(&[("WINTER HILL", 20, 60, font)]);
             let mut print = None;
-            super::read_lines(&[page], &[0], (60.0, 18.0), &mut print).unwrap();
+            super::read_lines(&[page], &[0], (60.0, 18.0, true), &mut print).unwrap();
             print.unwrap().0 >= crate::letters::BOOK_FONTS
         };
         assert!(bold(crate::letters::BOOK_FONTS) && !bold(0) && !bold(4));
+    }
+
+    /// The same as an image with large pixels shows it that was made larger
+    fn coarse(mut page: Strip) -> Strip {
+        const PIXEL: usize = 6;
+        for step in [1, page.width] {
+            let ink = page.ink.clone();
+            let mean =
+                |i: usize| (0..PIXEL).map(|k| ink[(i + k * step).min(ink.len() - 1)]).sum::<f32>() / PIXEL as f32;
+            page.ink = (0..ink.len()).map(mean).collect();
+        }
+        page.owner.fill(0);
+        page.pieces.clear();
+        darken(std::slice::from_mut(&mut page));
+        page.find_pieces(20.0, &[], 3.0);
+        page
+    }
+
+    #[test]
+    fn letters_of_a_coarse_image_are_soft() {
+        let text = [
+            "Gelbrand",
+            "for",
+            "Chor",
+            "RITELUNG,",
+            "Harfenbruck",
+            "Eslingen",
+            "Berndorf",
+        ];
+        // How many words are read right, and is the print blurred?
+        let read = |page: Strip, soft: bool| {
+            let mut print = None;
+            let (rows, _) = super::read_lines(&[page], &[0], (57.0, 18.0, soft), &mut print).unwrap();
+            let words = rows[0].chunks.iter().filter(|c| text.contains(&c.text.as_str()));
+            (words.count(), print.unwrap().2 >= crate::letters::BLURRED)
+        };
+        let page = || typeset(&[(&text.join(" "), 20, 60, 4)]);
+        let (sharp, soft) = (read(coarse(page()), false), read(coarse(page()), true));
+        assert!(soft.1 && !sharp.1 && soft.0 >= 5 && sharp.0 <= 2, "{sharp:?} {soft:?}");
+        // A single word fits by chance.
+        assert!(!read(coarse(typeset(&[(text[0], 20, 60, 4)])), true).1);
+        // Clear print is not blurred.
+        assert!(!read(page(), true).1);
     }
 
     #[test]
