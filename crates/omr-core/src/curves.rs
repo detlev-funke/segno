@@ -2422,16 +2422,16 @@ pub fn detect_curves(
     rhythm: &Rhythm,
 ) -> (Vec<Curve>, Vec<OpenCurve>) {
     let (mut curves, mut open) = curves_in(views, systems, heads, known, hairpins, rhythm);
-    let drawn = |views: &[CleanStaff], c: &Curve| -> Vec<Vec<(f32, f32)>> {
+    let staff_of = |c: &Curve, part: &[(f32, f32)]| {
         let staves = [c.staff, heads[c.to].staff];
         let one_line = systems.iter().any(|y| staves.iter().all(|i| y.staves.contains(i)));
-        let part = |part: &Vec<(f32, f32)>| {
-            // Of a curve over a line break, each part belongs to its own line.
-            let (x, y) = part[part.len() / 2];
-            let far = |i: usize| (views[i].staff.center_y(x) - y).abs();
-            let there = !one_line && far(staves[1]) < far(staves[0]);
-            redrawn(&views[staves[there as usize]], part)
-        };
+        // Of a curve over a line break, each part belongs to its own line.
+        let (x, y) = part[part.len() / 2];
+        let far = |i: usize| (views[i].staff.center_y(x) - y).abs();
+        staves[(!one_line && far(staves[1]) < far(staves[0])) as usize]
+    };
+    let drawn = |views: &[CleanStaff], c: &Curve| -> Vec<Vec<(f32, f32)>> {
+        let part = |part: &Vec<(f32, f32)>| redrawn(&views[staff_of(c, part)], part);
         c.parts.iter().map(part).collect()
     };
     curves.iter_mut().for_each(|c| c.parts = drawn(views, c));
@@ -2456,6 +2456,22 @@ pub fn detect_curves(
         }
         curves.sort_by_key(|c| (c.from, c.to));
     }
+    let complete = |staff: usize, points: &mut Vec<(f32, f32)>| {
+        let view = &views[staff];
+        let part = in_view(view, points);
+        let near = heads_near(view, staff, heads, [part[0].0, part[part.len() - 1].0]);
+        if let Some(whole) = grown(view, &part, &near) {
+            *points = whole.iter().map(|p| view.geometry.to_page(p.0, p.1)).collect();
+        }
+    };
+    for c in &mut curves {
+        let staves: Vec<usize> = c.parts.iter().map(|p| staff_of(c, p)).collect();
+        staves
+            .into_iter()
+            .zip(&mut c.parts)
+            .for_each(|(staff, part)| complete(staff, part));
+    }
+    open.iter_mut().for_each(|c| complete(c.staff, &mut c.points));
     (curves, open)
 }
 
@@ -4026,6 +4042,437 @@ fn redrawn(view: &CleanStaff, points: &[(f32, f32)]) -> Vec<(f32, f32)> {
     let step = (points.len() / 24).max(1);
     let some = points.iter().step_by(step).chain(points.last());
     some.map(|p| view.geometry.to_page(p.0, p.1)).collect()
+}
+
+/// The ink around a curve, for following it beyond its ends
+struct Around<'a> {
+    view: &'a CleanStaff,
+    /// Middle and size of the heads close to it
+    heads: &'a [(f32, f32, f32)],
+    /// Usual height of its ink in a column
+    thick: f32,
+}
+
+impl Around<'_> {
+    fn dark(&self, x: i32, y: i32) -> bool {
+        const INK: f32 = 0.4;
+        let inside = (0..self.view.cover.width() as i32).contains(&x) && is_clear(self.view, y);
+        inside && self.view.cover.at(x as usize, y as usize) >= INK
+    }
+
+    /// Rows of ink above and below a place, also behind a staff line
+    fn rows(&self, x: i32, y: i32) -> (i32, i32) {
+        let height = self.view.cover.height() as i32;
+        let on = |y: i32| self.dark(x, y) || (0..height).contains(&y) && !is_clear(self.view, y);
+        let side = |step: i32| {
+            let all = (1..=self.view.spacing as i32).take_while(|d| on(y + step * d));
+            all.filter(|d| self.dark(x, y + step * d)).last().unwrap_or(0)
+        };
+        (side(-1), side(1))
+    }
+
+    /// Columns of ink to the left and right of a place
+    fn level(&self, x: i32, y: i32) -> usize {
+        let side = |step: i32| {
+            (1..=self.view.spacing as i32)
+                .take_while(|d| self.dark(x + step * d, y))
+                .count()
+        };
+        side(-1) + side(1)
+    }
+
+    /// Width of a stroke, across it
+    fn width(&self, x: i32, y: i32) -> f32 {
+        let (above, below) = self.rows(x, y);
+        let (high, long) = ((above + below + 1) as f32, self.level(x, y) as f32 + 1.0);
+        high * long / high.hypot(long)
+    }
+
+    /// Is it part of a beam or of something as large?
+    fn is_blob(&self, x: i32, y: i32) -> bool {
+        const HIGH: f32 = 0.42;
+        const WIDE: f32 = 0.6;
+        let s = self.view.spacing;
+        let (above, below) = self.rows(x, y);
+        (above + below) as f32 > (HIGH * s).max(1.6 * self.thick) && self.level(x, y) as f32 > WIDE * s
+    }
+
+    /// Is it in a head of `size` times its usual size?
+    fn in_head(&self, x: f32, y: f32, size: f32) -> bool {
+        /// Half the width and height of a head
+        const HEAD: (f32, f32) = (0.8, 0.6);
+        let s = size * self.view.spacing;
+        self.heads.iter().any(|h| {
+            let (width, height) = (HEAD.0 * h.2 * s, HEAD.1 * h.2.min(1.0) * s);
+            ((x - h.0) / width).powi(2) + ((y - h.1) / height).powi(2) < 1.0
+        })
+    }
+
+    /// Does this lead up or down to a head along its stem?
+    fn on_stem(&self, x: f32, y: f32, step: i32) -> bool {
+        /// Place of a stem from the middle of a head, how far it can be off, and its length
+        const STEM: (f32, f32, f32) = (0.6, 0.25, 3.5);
+        let s = self.view.spacing;
+        self.heads.iter().any(|h| {
+            let far = (h.1 - y) * step.signum() as f32;
+            ((x - h.0).abs() - STEM.0 * h.2 * s).abs() < STEM.1 * s && (0.0..STEM.2 * s).contains(&far)
+        })
+    }
+
+    /// Is it part of a stem, or of something else that goes far up and down?
+    fn is_upright(&self, x: i32, y: i32) -> bool {
+        /// Height of anything, and of something as thin as a stem
+        const HIGH: (f32, f32) = (1.2, 0.8);
+        const THIN: f32 = 0.3;
+        let s = self.view.spacing;
+        let high = |x: i32| {
+            let (above, below) = self.rows(x, y);
+            let thin = |y: i32| self.level(x, y) as f32 <= THIN * s;
+            let both = thin(y - above + 1) && thin(y + below - 1);
+            (above + below) as f32 > if both { HIGH.1 } else { HIGH.0 } * s
+        };
+        (x - 1..=x + 1).any(|x| self.dark(x, y) && high(x))
+    }
+
+    fn is_bar(&self, x: i32) -> bool {
+        let line = |i: usize| self.view.geometry.line_y(i) as i32;
+        let rows = (line(0)..=line(LINES - 1)).filter(|&y| is_clear(self.view, y));
+        let (all, on) = rows.fold((0, 0), |n, y| (n.0 + 1, n.1 + i32::from(self.dark(x, y))));
+        on * 10 >= all * 9
+    }
+
+    /// Does the drawn curve lie on ink here that can be its own?
+    fn is_on(&self, p: &(f32, f32)) -> bool {
+        let (x, y) = (p.0 as i32, p.1 as i32);
+        (y - 1..=y + 1).any(|y| self.dark(x, y)) && !self.is_blob(x, y)
+    }
+
+    /// Is there a trace of ink, as at the thin end of a curve?
+    fn is_faint(&self, p: &(f32, f32)) -> bool {
+        const TRACE: f32 = 0.1;
+        let (x, y) = (p.0 as usize, p.1 as usize);
+        let rows = y.saturating_sub(1)..(y + 2).min(self.view.cover.height());
+        x < self.view.cover.width()
+            && !self.is_blob(x as i32, y as i32)
+            && rows.into_iter().any(|y| self.view.cover.at(x, y) >= TRACE)
+    }
+
+    /// The best way on along the ink from the end of a curve: to the left or right (`out` is -1 or 1), beginning with this
+    /// slope and always bending to the same side (`sign` is 1 for downwards)
+    fn way_on(&self, start: (f32, f32), slope: f32, out: i32, sign: i32) -> Vec<(i32, i32)> {
+        /// Longest way
+        const REACH: f32 = 3.0;
+        /// Steps from one slope to the next, and the steepest one
+        const TURN: f32 = 0.25;
+        const STEEPEST: i32 = 12;
+        /// What a column on ink, on paper and on a hidden row adds, and what a turn takes away
+        const GAIN: (f32, f32, f32) = (0.9, -1.2, -0.05);
+        const COST: f32 = 0.06;
+        /// So many rows of paper, and hidden columns in staff spacings, can follow each other.
+        const GAPS: (i32, f32) = (2, 1.0);
+        /// An end that is as steep as this does not get much steeper.
+        const BENT: (f32, i32) = (0.7, 3);
+        /// Columns of ink that are needed behind so many without
+        const BEHIND: (usize, usize) = (4, 3);
+        const BEHIND_GAP: (f32, f32) = (0.25, 0.35);
+        /// Behind a gap as long as this, the ink has this part of the usual width of the curve.
+        const FAR: f32 = 0.6;
+        const OWN: (f32, f32) = (0.2, 0.97);
+        let (view, s) = (self.view, self.view.spacing);
+        let height = view.cover.height() as i32;
+        let begin = ((slope / TURN).round() as i32).clamp(-STEEPEST, STEEPEST);
+        let steepest = if slope.abs() < BENT.0 {
+            STEEPEST
+        } else {
+            STEEPEST.min(begin.abs() + BENT.1)
+        };
+        // The best way to each height with each slope, column by column
+        let half = (2.0 * REACH * s) as i32;
+        let (rows, slopes) = (2 * half + 1, 2 * STEEPEST + 1);
+        let place = |row: i32, slope: i32| (row * slopes + slope + STEEPEST) as usize;
+        let mut score = vec![f32::MIN; (rows * slopes) as usize];
+        for m in (begin - 3).max(-STEEPEST)..=(begin + 3).min(STEEPEST) {
+            score[place(half, m)] = -COST * (m - begin).abs() as f32;
+        }
+        let mut idle = vec![(0, 0); score.len()];
+        let mut from: Vec<Vec<i32>> = Vec::new();
+        let mut best = (0.0, 0, 0, 0);
+        for i in 1..=(REACH * s) as i32 {
+            let x = start.0 as i32 + out * i;
+            let bar = self.is_bar(x);
+            let mut next = vec![f32::MIN; score.len()];
+            let mut back = vec![0; score.len()];
+            let mut rest = vec![(0, 0); score.len()];
+            let all = (0..rows).map(|row| (x, start.1 as i32 + row - half));
+            let upright: Vec<bool> = all.clone().map(|(x, y)| self.is_upright(x, y)).collect();
+            let runs: Vec<Option<(i32, i32)>> = all
+                .map(|(x, y)| (self.dark(x, y) && !self.is_blob(x, y)).then(|| self.rows(x, y)))
+                .collect();
+            for (row, m) in (0..rows).flat_map(|row| (-STEEPEST..=STEEPEST).map(move |m| (row, m))) {
+                let old = score[place(row, m)];
+                if old < best.0 - 4.0 {
+                    continue;
+                }
+                for n in (m - 2).max(-steepest)..=(m + 2).min(steepest) {
+                    // Parts of rows are passed on to the next column.
+                    let step = (n as f32 * TURN * i as f32).round() - (n as f32 * TURN * (i - 1) as f32).round();
+                    let to = row + step as i32;
+                    let y = start.1 as i32 + to - half;
+                    if (n - m) * sign < 0 || !(0..rows).contains(&to) || !(0..height).contains(&y) {
+                        continue;
+                    }
+                    // Paper on a steep way to this row
+                    let between = (1..(step as i32).abs()).map(|d| y - d * step.signum() as i32);
+                    let skipped = between.filter(|&y| is_clear(view, y) && !self.dark(x, y)).count() as i32;
+                    let steep = n.abs() as f32 * TURN > 1.5;
+                    let (paper, hidden) = idle[place(row, m)];
+                    let (gain, idle) =
+                        if self.in_head(x as f32, y as f32, 1.0) || steep && self.on_stem(x as f32, y as f32, n) {
+                            continue;
+                        } else if bar || !is_clear(view, y) {
+                            (GAIN.2, (paper + skipped, hidden + 1))
+                        } else if upright[to as usize] {
+                            // It can lead across a stem, but not along it.
+                            if n.abs() as f32 * TURN > 1.0 {
+                                continue;
+                            }
+                            (GAIN.2, (paper + skipped, hidden + 1))
+                        } else if let Some((above, below)) = runs[to as usize] {
+                            let limit = 1.6 * self.thick * (1.0 + (n as f32 * TURN).powi(2)).sqrt() + 2.0;
+                            if (above + below) as f32 > limit.min(0.9 * s) {
+                                continue;
+                            }
+                            // The rough edge of a line
+                            let edge = n.abs() < 2 && (!is_clear(view, y - 1) || !is_clear(view, y + 1));
+                            match (edge, skipped) {
+                                (true, _) => (GAIN.2, (paper, hidden + 1)),
+                                (_, 0) => (GAIN.0, (0, 0)),
+                                _ => (GAIN.0, (paper + skipped, 0)),
+                            }
+                        } else if self.dark(x, y) {
+                            continue;
+                        } else {
+                            (GAIN.1, (paper + skipped + 1, hidden))
+                        };
+                    let value = old + gain - COST * (n - m).abs() as f32;
+                    let at = place(to, n);
+                    if idle.0 <= GAPS.0 && idle.1 as f32 <= GAPS.1 * s && value > next[at] {
+                        (next[at], back[at], rest[at]) = (value, place(row, m) as i32, idle);
+                        if value > best.0 {
+                            best = (value, i, to, n);
+                        }
+                    }
+                }
+            }
+            (score, idle) = (next, rest);
+            from.push(back);
+        }
+        let mut at = place(best.2, best.3) as i32;
+        let mut way = Vec::new();
+        for i in (1..=best.1).rev() {
+            way.push((start.0 as i32 + out * i, start.1 as i32 + at / slopes - half));
+            at = from[(i - 1) as usize][at as usize];
+        }
+        way.reverse();
+        // Ink that only begins behind a stem is its flag.
+        let on = |p: &(i32, i32)| self.dark(p.0, p.1);
+        let stem = way.iter().position(|p| !self.is_bar(p.0) && self.is_upright(p.0, p.1));
+        if let Some(i) = stem {
+            let own = i - way[..i].iter().rev().take_while(|p| on(p)).count();
+            if own > 0 && i - own < BEHIND.0 {
+                way.truncate(own);
+            }
+        }
+        // The rough edge of a line, or a line of another staff
+        let edge = |y: i32| !is_clear(view, y - 1) || !is_clear(view, y + 1);
+        let line = |p: (i32, i32)| self.level(p.0, p.1) as f32 > 1.5 * s;
+        let trim = |way: &mut Vec<(i32, i32)>| {
+            while let Some(&b) = way.last() {
+                let flat = (way[way.len().saturating_sub(4)].1 - b.1).abs() <= 1;
+                if on(&b) && !line(b) && !(flat && edge(b.1)) {
+                    break;
+                }
+                way.pop();
+            }
+        };
+        trim(&mut way);
+        // A bit of ink behind a line or a gap can be anything.
+        let dark = |p: &&(i32, i32)| self.dark(p.0, p.1);
+        let last = way.iter().rev().take_while(dark).count();
+        let before = &way[..way.len() - last];
+        let gap = before.iter().rev().take_while(|p| !dark(p)).count();
+        let paper = |p: &(i32, i32)| is_clear(view, p.1) && !self.is_bar(p.0);
+        let papers = before[before.len() - gap..].iter().filter(|p| paper(p)).count();
+        let least = match papers {
+            0 if gap < BEHIND.1 => 0.0,
+            0 => BEHIND.0 as f32,
+            n if n < gap => BEHIND_GAP.0 * s,
+            _ => BEHIND_GAP.1 * s,
+        };
+        // A flag or a dot is thicker than the end of a curve, and the edge of a line is thinner.
+        let mut wide: Vec<f32> = way[before.len()..].iter().map(|&(x, y)| self.width(x, y)).collect();
+        wide.sort_by(f32::total_cmp);
+        let own = |w: &f32| (OWN.0 * self.thick..OWN.1 * self.thick).contains(w);
+        let other = gap as f32 > FAR * s && !wide.get(last / 2).is_some_and(own);
+        if (last as f32) < least || other {
+            way.truncate(before.len() - gap);
+            trim(&mut way);
+        }
+        way
+    }
+}
+
+/// Middle and size of the heads of a staff and the ones beside it that are close to a part from the first to the second place
+fn heads_near(view: &CleanStaff, staff: usize, heads: &[NoteHead], [left, right]: [f32; 2]) -> Vec<(f32, f32, f32)> {
+    const FAR: f32 = 4.0;
+    const WHOLE: f32 = 1.3;
+    let size = |h: &NoteHead| {
+        h.size
+            * if h.kind[0].value == crate::HeadKind::Whole {
+                WHOLE
+            } else {
+                1.0
+            }
+    };
+    let own = heads.iter().filter(|h| h.staff.abs_diff(staff) <= 1);
+    own.map(|h| (view.geometry.from_page(h.x, h.y), size(h)))
+        .map(|((x, y), size)| (x, y, size))
+        .filter(|h| (left - FAR * view.spacing..right + FAR * view.spacing).contains(&h.0))
+        .collect()
+}
+
+/// Follows both ends of a curve along its ink, behind staff lines and barlines and around the bend at its end, up to a head.
+/// Gives nothing if both are whole. `heads`: middle and size of those close to it
+fn grown(view: &CleanStaff, part: &[(f32, f32)], heads: &[(f32, f32, f32)]) -> Option<Vec<(f32, f32)>> {
+    /// Longest end that can be wrong
+    const LONGEST: f32 = 1.5;
+    /// So much ink is on the way on, or so much paper on the end
+    const LEAST: f32 = 0.25;
+    const SMOOTH: f32 = 0.4;
+    /// Part of the curve that tells its slope
+    const SLOPE: f32 = 0.4;
+    /// An end that leaves the curve is not longer; the slope before and how much less it is behind, and how far it is away
+    const ASTRAY: f32 = 3.0;
+    const BENT: (f32, f32) = (0.4, 0.3);
+    const APART: f32 = 0.2;
+    /// Most of its width that an end can add
+    const GROWTH: f32 = 0.4;
+    /// An end so close to a head lies along its edge.
+    const CLOSE: f32 = 1.2;
+    let s = view.spacing;
+    // One point for each column
+    let mut points: Vec<(f32, f32)> = Vec::new();
+    for w in part.windows(2) {
+        let n = (w[1].0 - w[0].0).abs().ceil().max(1.0) as usize;
+        let place = |a: f32, b: f32, i: usize| a + (b - a) * i as f32 / n as f32;
+        points.extend((0..n).map(|i| (place(w[0].0, w[1].0, i), place(w[0].1, w[1].1, i))));
+    }
+    points.extend(part.last());
+    if points.len() < 12 || part.windows(2).any(|w| w[1].0 < w[0].0) {
+        return None;
+    }
+    let mut ink = Around {
+        view,
+        heads,
+        thick: 0.0,
+    };
+    let on = points
+        .iter()
+        .map(|p| (p.0 as i32, p.1 as i32))
+        .filter(|p| ink.dark(p.0, p.1));
+    let mut thick: Vec<i32> = on.map(|p| ink.rows(p.0, p.1)).map(|r| r.0 + r.1 + 1).collect();
+    if thick.len() < 5 {
+        return None;
+    }
+    thick.sort_unstable();
+    ink.thick = (thick[thick.len() / 2] as f32).min(0.4 * s);
+    let middle = points[points.len() / 2].1;
+    let sign = if 2.0 * middle < points[0].1 + points[points.len() - 1].1 {
+        1
+    } else {
+        -1
+    };
+    let width = points[points.len() - 1].0 - points[0].0;
+    let mut changed = false;
+    for _ in 0..2 {
+        points.reverse();
+        let whole = points.len();
+        let end = points[whole - 1].0;
+        let out = if end > points[0].0 { 1 } else { -1 };
+        let slope = |k: usize| {
+            let far = points[..k].iter().rfind(|p| (p.0 - points[k].0).abs() >= SLOPE * s);
+            let before = far.unwrap_or(&points[0]);
+            (points[k].1 - before.1) / (points[k].0 - before.0).abs().max(1.0)
+        };
+        let is_end = |k: usize| k >= 12 && (points[k].0 - end).abs() <= LONGEST * s;
+        // Not in a head, and on its own ink
+        let Some(outside) = points.iter().rposition(|p| !ink.in_head(p.0, p.1, 1.0)) else {
+            continue;
+        };
+        let Some(k) = points[..=outside].iter().rposition(|p| ink.is_on(p)) else {
+            continue;
+        };
+        if !is_end(k) {
+            continue;
+        }
+        let seen = |way: &[(i32, i32)]| way.iter().filter(|p| ink.dark(p.0, p.1)).count() as f32 >= LEAST * s;
+        // Behind the bend, it can have gone on along a line, while its own ink leads farther down.
+        let steep = |k: usize| sign as f32 * slope(k);
+        let first = points
+            .partition_point(|p| (p.0 - end).abs() > ASTRAY * s)
+            .max(12)
+            .min(k);
+        let bend = (first..=k).rev().max_by(|&a, &b| steep(a).total_cmp(&steep(b)))?;
+        let astray = steep(bend) >= BENT.0 && steep(k) < steep(bend) - BENT.1;
+        let other = astray
+            .then(|| ink.way_on(points[bend], slope(bend), out, sign))
+            .filter(|way| {
+                let at = |x: i32| points[bend..].iter().find(|p| p.0 as i32 == x).map(|p| p.1);
+                let apart = |p: &&(i32, i32)| at(p.0).is_some_and(|y| (p.1 as f32 - y) * sign as f32 > APART * s);
+                seen(way) && way.iter().filter(apart).any(|p| ink.dark(p.0, p.1))
+            });
+        let (k, way) = match other {
+            Some(way) => (bend, way),
+            None if astray || ink.in_head(points[k].0, points[k].1, CLOSE) => (k, Vec::new()),
+            None => (k, ink.way_on(points[k], slope(k), out, sign)),
+        };
+        let bare = |p: &&(f32, f32)| is_clear(view, p.1 as i32) && !ink.is_on(p) && !ink.is_faint(p);
+        if seen(&way) && way.len() as f32 <= GROWTH * width {
+            points.truncate(k + 1);
+            points.extend(way.iter().map(|&(x, y)| {
+                let (above, below) = ink.rows(x, y);
+                let free = ink.dark(x, y) && (above + below) as f32 <= 1.6 * ink.thick;
+                let off = if free { (below - above) as f32 / 2.0 } else { 0.0 };
+                (x as f32 + 0.5, y as f32 + 0.5 + off)
+            }));
+            let rough = points.clone();
+            for p in &mut points[k.saturating_sub((SMOOTH * s) as usize)..] {
+                let near = rough.iter().filter(|q| (q.0 - p.0).abs() <= SMOOTH * s);
+                let near: Vec<(f32, f32)> = near.copied().collect();
+                if near.len() >= 6 {
+                    p.1 = parabola(&near, p.0).0[0];
+                }
+            }
+            changed = true;
+        } else {
+            let paper = points[k + 1..].iter().filter(bare).count() as f32;
+            points.truncate(if paper >= LEAST * s { k } else { outside } + 1);
+            changed |= points.len() < whole;
+        }
+    }
+    changed.then(|| some(&points, s))
+}
+
+/// Some of the points of a curve, more of them close to its ends, which are bent
+fn some(points: &[(f32, f32)], s: f32) -> Vec<(f32, f32)> {
+    const END: f32 = 2.0;
+    let step = (points.len() / 24).max(1);
+    let near = |x: f32, end: (f32, f32)| (x - end.0).abs() < END * s;
+    let kept = points.iter().enumerate().filter(|(i, p)| {
+        let bent = near(p.0, points[0]) || near(p.0, points[points.len() - 1]);
+        i % if bent { step.min((0.2 * s) as usize) } else { step } == 0
+    });
+    kept.map(|p| *p.1).chain(points.last().copied()).collect()
 }
 
 /// Two straight lines with a corner between them: the line of a glissando with the ledger line that it leads to.
@@ -6985,6 +7432,192 @@ mod tests {
             points.iter().map(distance).sum::<f32>() / points.len() as f32
         };
         assert!(off(0.0) < 0.8 && off(2.5) < 1.0, "{} {}", off(0.0), off(2.5));
+    }
+
+    fn path(page: &mut Drawing, places: &[(f32, f32)], wide: f32) {
+        places.windows(2).for_each(|w| page.line(w[0], w[1], wide));
+    }
+
+    /// The ends of a curve that was found from the first to the second place, after following its ink
+    fn ends_of(page: &Drawing, found: &[(f32, f32)], heads: &[(f32, i32)]) -> Option<[(f32, f32); 2]> {
+        let views = page.views();
+        let view = &views[0];
+        let columns = found[0].0 as i32..=found[found.len() - 1].0 as i32;
+        let place = |x: i32| {
+            view.geometry
+                .from_page(x as f32 + 0.5, height_at(found, x as f32 + 0.5))
+        };
+        let part: Vec<(f32, f32)> = columns.map(place).collect();
+        let head = |h: &(f32, i32)| (view.geometry.from_page(h.0, page.y(h.1)), 1.0);
+        let heads: Vec<(f32, f32, f32)> = heads.iter().map(head).map(|(p, size)| (p.0, p.1, size)).collect();
+        let whole = grown(view, &part, &heads)?;
+        Some([whole[0], whole[whole.len() - 1]].map(|p| view.geometry.to_page(p.0, p.1)))
+    }
+
+    /// A curve with bent ends that is 150 pixels wide, with its flat part above this height
+    fn bent(y: f32) -> [(f32, f32); 6] {
+        [
+            (400.0, y + 9.0),
+            (416.0, y - 5.0),
+            (430.0, y - 8.0),
+            (520.0, y - 8.0),
+            (534.0, y - 5.0),
+            (550.0, y + 9.0),
+        ]
+    }
+
+    #[test]
+    fn bent_end_of_a_curve_is_followed() {
+        // The upper line hides the bends.
+        let mut page = Drawing::staff();
+        let real = bent(page.y(4));
+        path(&mut page, &real, 3.0);
+        let near = |found: &[(f32, f32)], page: &Drawing, heads: &[(f32, i32)]| {
+            let [a, b] = ends_of(page, found, heads).unwrap();
+            let off = |p: (f32, f32), q: (f32, f32)| (p.0 - q.0).abs().max((p.1 - q.1).abs());
+            off(a, real[0]) < 3.0 && off(b, real[5]) < 3.0
+        };
+        assert!(near(&real[1..5], &page, &[]));
+        // Up to a head, and not into it
+        let heads = [(390.0, 2), (560.0, 2)];
+        heads.iter().for_each(|h| page.head(h.0, h.1, 1.0));
+        assert!(near(&real[1..5], &page, &heads));
+        let mut into = real;
+        (into[0], into[5]) = ((385.0, real[0].1 + 8.0), (565.0, real[0].1 + 8.0));
+        assert!(near(&into, &page, &heads));
+    }
+
+    #[test]
+    fn curve_is_followed_behind_a_barline_but_not_along_a_stem() {
+        let y = Drawing::staff().y(3);
+        // How far down the end of a curve is followed that goes down to this height behind a barline
+        let behind = |high: f32| {
+            let mut page = Drawing::staff();
+            let real = [(400.0, y + 6.0), (420.0, y), (536.0, y), (560.0, y + high)];
+            path(&mut page, &real, 3.0);
+            page.line((544.0, page.y(4)), (544.0, page.y(-4)), 5.0);
+            let end = ends_of(&page, &[real[0], real[1], (538.0, y + high / 12.0)], &[]);
+            end.map_or(0.0, |e| e[1].1 - y)
+        };
+        assert!(behind(8.0) > 6.0 && behind(60.0) > 50.0);
+        let real = [(400.0, y + 6.0), (420.0, y)];
+        // How far down an end is followed at a stroke of this length
+        let down = |long: f32, heads: &[(f32, i32)]| {
+            let mut page = Drawing::staff();
+            path(&mut page, &[real[0], real[1], (536.0, y), (540.0, y + 3.0)], 3.0);
+            page.line((541.0, y + 2.0), (541.0, y + 2.0 + long), 3.0);
+            let end = ends_of(&page, &[real[0], real[1], (530.0, y)], heads);
+            end.map_or(0.0, |e| e[1].1 - y)
+        };
+        assert!(down(14.0, &[]) > 10.0);
+        assert!(down(14.0, &[(529.0, -3)]) < 3.0);
+        assert!(down(40.0, &[]) < 3.0);
+    }
+
+    #[test]
+    fn end_of_a_curve_along_another_line_is_taken_back() {
+        let y = Drawing::staff().y(-7);
+        let real = bent(y);
+        let mut found = real.to_vec();
+        found.splice(5.., [(540.0, y), (570.0, y)]);
+        let mut page = Drawing::staff();
+        path(&mut page, &real, 3.0);
+        page.line((545.0, y), (575.0, y), 3.0);
+        let [_, end] = ends_of(&page, &found, &[]).unwrap();
+        assert!(end.0 < 553.0 && end.1 > y + 6.0);
+        // Without its own ink below that line
+        let mut page = Drawing::staff();
+        path(&mut page, &found, 3.0);
+        let end = ends_of(&page, &found, &[]);
+        assert!(end.is_none_or(|e| e[1].0 > 565.0));
+    }
+
+    #[test]
+    fn curve_does_not_grow_much() {
+        // Is the curve of this width followed along a stroke at its end?
+        let grows = |wide: f32| {
+            let mut page = Drawing::staff();
+            let y = page.y(-9);
+            let real = [
+                (400.0, y + 6.0),
+                (406.0, y),
+                (400.0 + wide, y),
+                (430.0 + wide, y + 30.0),
+            ];
+            path(&mut page, &real, 3.0);
+            let end = ends_of(&page, &real[..3], &[]);
+            end.is_some_and(|e| e[1].0 > real[3].0 - 5.0)
+        };
+        assert!(grows(100.0) && !grows(40.0));
+        // An end that is steep already
+        let mut page = Drawing::staff();
+        let y = page.y(-9);
+        let real = [(400.0, y), (430.0, y - 26.0), (470.0, y - 40.0), (520.0, y - 40.0)];
+        path(&mut page, &real, 3.0);
+        page.line((400.0, y), (392.0, y + 24.0), 3.0);
+        let end = ends_of(&page, &[(403.0, y - 3.0), real[1], real[2], real[3]], &[]);
+        assert!(end.is_none_or(|e| e[0].1 < y + 14.0));
+    }
+
+    #[test]
+    fn curve_does_not_grow_into_other_ink() {
+        type Stroke = ((f32, f32), (f32, f32), f32);
+        // How far a curve grows whose end lies there, with these strokes beside that end
+        let grows = |step: i32, strokes: &[Stroke], head: Option<(f32, i32)>| {
+            let mut page = Drawing::staff();
+            let y = page.y(step);
+            let real = [
+                (400.0, y + 8.0),
+                (416.0, y - 6.0),
+                (430.0, y - 9.0),
+                (504.0, y - 9.0),
+                (520.0, y),
+            ];
+            path(&mut page, &real, 3.0);
+            for (a, b, wide) in strokes {
+                page.line((520.0 + a.0, y + a.1), (520.0 + b.0, y + b.1), *wide);
+            }
+            let end = ends_of(&page, &real, head.as_slice());
+            end.map_or(0.0, |e| e[1].0 - 520.0)
+        };
+        // More of the curve itself, and a beam
+        assert!(grows(-9, &[((0.0, 0.0), (16.0, 14.0), 3.0)], None) > 13.0);
+        assert!(grows(-9, &[((-90.0, 8.0), (40.0, 8.0), 9.0)], None) < 3.0);
+        // The end of the curve and a spot, both behind some paper
+        assert!(grows(-9, &[((6.0, 6.0), (18.0, 18.0), 3.0)], None) > 15.0);
+        assert!(grows(-9, &[((5.0, 5.0), (7.0, 7.0), 2.0)], None) < 3.0);
+        assert!(grows(-9, &[((7.0, 7.0), (19.0, 19.0), 3.0)], None) < 3.0);
+        // The end of the curve, a dot and a flag behind a staff line
+        assert!(grows(4, &[((9.0, 5.0), (19.0, 13.0), 3.0)], None) > 16.0);
+        assert!(grows(4, &[((14.0, 7.0), (15.0, 7.0), 6.0)], None) < 3.0);
+        let flag = [((14.0, 0.0), (14.0, 60.0), 3.0), ((14.0, 6.0), (30.0, 24.0), 4.0)];
+        assert!(grows(4, &flag, None) < 3.0);
+        // A line of another staff
+        let line = [((0.0, 0.0), (8.0, 6.0), 3.0), ((-200.0, 6.0), (100.0, 6.0), 3.0)];
+        assert!(grows(-9, &line, None) < 10.0);
+        // The rough edge of a line beside a curve that ends there
+        let mut page = Drawing::staff();
+        let y = page.y(4);
+        let real = [(400.0, y), (416.0, y + 8.0), (504.0, y + 8.0), (520.0, y)];
+        path(&mut page, &real, 3.0);
+        page.line((394.0, y + 2.0), (408.0, y + 2.0), 1.0);
+        page.line((512.0, y + 2.0), (526.0, y + 2.0), 1.0);
+        let found = [(402.0, y + 1.0), real[1], real[2], (518.0, y + 1.0)];
+        assert_eq!(ends_of(&page, &found, &[]), None);
+        // Up to the edge of a head, and away from another one
+        let stroke = [((0.0, 0.0), (16.0, 14.0), 3.0)];
+        assert!(grows(-9, &stroke, Some((508.0, -10))) < 3.0);
+        assert!(grows(-9, &stroke, Some((506.0, -10))) > 13.0);
+    }
+
+    #[test]
+    fn faint_end_belongs_to_a_curve() {
+        let mut page = Drawing::staff();
+        let y = page.y(-9);
+        let real = [(400.0, y), (430.0, y - 9.0), (504.0, y - 9.0), (520.0, y)];
+        path(&mut page, &real[..3], 3.0);
+        page.pale(200, |page| page.line(real[2], real[3], 3.0));
+        assert_eq!(ends_of(&page, &real, &[]), None);
     }
 
     #[test]
