@@ -5542,6 +5542,8 @@ impl<'a> StaffFinder<'a> {
     fn heads_on(&self, stem: &Stem) -> Vec<NoteHead> {
         const SURE: f32 = 0.88;
         const VAGUE: f32 = 0.76;
+        const MIN_OWN: f32 = 0.8;
+        const MIN_BEYOND: f32 = 0.7;
         let mut best: (f32, Vec<NoteHead>) = (0.0, Vec::new());
         // Flags look like steep hollow heads, so the usual shape comes first in both directions.
         for shapes in [[&self.normal, &self.cue], [&self.wide, &self.steep]] {
@@ -5588,6 +5590,17 @@ impl<'a> StaffFinder<'a> {
                 let printed = !self.known.old && !self.coarse;
                 let sure = best.0 >= SURE && best.1.iter().all(|h| h.size < 1.0 && h.stem != Some(direction));
                 if printed && sure && filled(HeadKind::Filled) && !best.1.is_empty() && t.size == 1.0 && hollow {
+                    continue;
+                }
+                let single = hits.iter().all(|h| h.step == hits[0].step);
+                // A flag looks like a small black head, but the stem goes on beyond it to its own end.
+                let is_flag = |h: &Hit| {
+                    let [own] = &best.1[..] else { return false };
+                    let black = own.kind[0].value == HeadKind::Filled && own.size == 1.0 && own.score >= MIN_OWN;
+                    let usual = black && own.stem == Some(StemDirection::Up) && direction == StemDirection::Down;
+                    usual && h.y - stem.top >= MIN_BEYOND * self.s
+                };
+                if printed && t.size < 1.0 && single && !hollow && is_flag(&hits[0]) {
                     continue;
                 }
                 let small = printed
@@ -10747,6 +10760,28 @@ mod tests {
         assert_eq!(steps(0.99, 1, 0.9, 1.9), [5, 1]);
         assert_eq!(steps(0.99, 3, 0.85, 1.9), [5, 3]);
         assert_eq!(steps(0.9, 1, 0.85, 1.9), [5, 1]);
+    }
+
+    #[test]
+    fn flag_is_no_small_head_at_the_other_end() {
+        // A worn head and a stem with something like a small head this far below its end
+        let read = |away: i32| {
+            let mut page = Drawing::staff();
+            let (x, s) = (600.0, SPACING);
+            page.worn_head(x, -5);
+            let side = page.stem(x, -5, 1.0, page.y(2));
+            page.head(side + 0.41 * s, 2 - 2 * away, 0.75);
+            let views = page.views();
+            let known = Known::default();
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let at = views[0].geometry.from_page(side, page.y(-1)).0;
+            let stem = finder.strokes().into_iter().find(|m| (m.x - at).abs() < 0.2 * finder.s);
+            let stem = stem.unwrap();
+            let heads = finder.heads_on(&stem);
+            (heads[0].step, heads[0].size)
+        };
+        assert_eq!(read(1), (-5, 1.0));
+        assert_eq!(read(0), (2, 0.75));
     }
 
     #[test]
