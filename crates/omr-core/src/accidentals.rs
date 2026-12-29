@@ -431,6 +431,16 @@ fn tell_natural(sign: &mut Accidental, view: &CleanStaff) -> bool {
         sign.score = sign.score.max(CERTAIN);
         return true;
     }
+    if let Some(step) = step_of_box(sign, view) {
+        let (x, y) = ((sign.view[0] + sign.view[2]) / 2.0, view.step_y(step));
+        let half = 1.4;
+        let spacing = view.staff.spacing_at(sign.x);
+        (sign.kind, sign.step, sign.score) = (AccidentalKind::Natural, step, CERTAIN);
+        (sign.x, sign.y) = view.geometry.to_page(x, y);
+        (sign.above, sign.below) = (half * spacing, half * spacing);
+        (sign.view[1], sign.view[3]) = (y - half * view.spacing, y + half * view.spacing);
+        return true;
+    }
     let [left, top, right, bottom] = sign.view;
     // The signs of small notes are smaller.
     let s = view.spacing.min((bottom - top) / HEIGHT);
@@ -510,6 +520,57 @@ fn is_open_natural(sign: &Accidental, view: &CleanStaff) -> bool {
     sign.kind == AccidentalKind::Flat
         && beside.any(|x| stroke(x) >= MIN_STROKE && goes_on(x))
         && own.all(|x| ink(x, row(0.15)..row(0.5)) <= MAX_LEFT)
+}
+
+/// The lower bar of a natural whose right stroke is too short looks like the bowl of a flat. But that stroke is straight and
+/// ends as far down as the left one, with paper between the two and between the bars. The step of the natural if it is one.
+fn step_of_box(sign: &Accidental, view: &CleanStaff) -> Option<i32> {
+    const MIN_INK: f32 = 0.6;
+    const WHITE: f32 = 0.3;
+    const LENGTH: Range<f32> = 1.6..2.6;
+    /// How much further down the left stroke may go on
+    const PLAY: f32 = 0.15;
+    const MIN_BEYOND: f32 = 0.5;
+    const MIN_PAPER: f32 = 0.4;
+    // Even poorer matches are often no sign at all.
+    if sign.kind != AccidentalKind::Flat || !(MIN_SCORE..CERTAIN).contains(&sign.score) {
+        return None;
+    }
+    let (s, cover) = (view.spacing, &view.cover);
+    let known = |y: i32| (0..cover.height() as i32).contains(&y) && cover.known(y as usize);
+    let rows = (sign.view[1] - 0.5 * s) as i32..(sign.view[3] + s) as i32;
+    // Rows of the stroke in these columns, which can be slanted
+    let stroke = |from: f32, to: f32| {
+        let runs = (from as i32..to as i32).filter_map(|x| {
+            let mut best: Option<(i32, i32)> = None;
+            let mut run: Option<(i32, i32)> = None;
+            for y in rows.clone().filter(|&y| known(y)) {
+                run = (cover.mean_in(x..x + 1, y..y + 1) >= MIN_INK).then(|| (run.map_or(y, |r| r.0), y + 1));
+                best = best.into_iter().chain(run).max_by_key(|r| r.1 - r.0);
+            }
+            best
+        });
+        let runs: Vec<(i32, i32)> = runs.collect();
+        let longest = runs.iter().map(|r| r.1 - r.0).max()?;
+        let long = || runs.iter().filter(|r| 3 * (r.1 - r.0) >= 2 * longest);
+        Some((long().map(|r| r.0).min()?, long().map(|r| r.1).max()?))
+    };
+    let [x0, _, x1, _] = sign.view;
+    let (left, right) = (stroke(x0 - 0.2 * s, x0 + 0.3 * s)?, stroke(x0 + 0.5 * s, x1 + 0.2 * s)?);
+    let length = (right.1 - right.0) as f32 / s;
+    let paper = (right.0..right.1).filter(|&y| {
+        let middle = (x0 + 0.35 * s) as i32..(x0 + 0.5 * s) as i32;
+        known(y) && cover.mean_in(middle, y..y + 1) <= WHITE
+    });
+    // A stem goes on.
+    let ends = left.1 <= rows.clone().rev().find(|&y| known(y))?;
+    let fits = LENGTH.contains(&length)
+        && ends
+        && (right.1 - left.1).abs() as f32 <= PLAY * s
+        && (right.0 - left.0) as f32 >= MIN_BEYOND * s
+        && paper.count() as f32 >= MIN_PAPER * s;
+    let middle = (right.0 + right.1) as f32 / 2.0;
+    fits.then(|| ((view.step_y(0) - middle) / (0.5 * s)).round() as i32)
 }
 
 /// Is this flat the stem of a note with a flag below it? Then a head touches the upper end of the stroke from the right.
@@ -1145,6 +1206,37 @@ mod tests {
         let view = &page.views()[0];
         let mut sign = fitted(view, AccidentalKind::Flat);
         assert!(!tell_natural(&mut sign, view));
+    }
+
+    #[test]
+    fn natural_with_a_short_right_stroke() {
+        use crate::drawing::SPACING;
+        // A natural whose right stroke ends so far below its middle, taken for a flat one step lower. The strokes of
+        // something else go on.
+        let read = |end: f32| {
+            let mut page = Drawing::staff();
+            let (x, y, side) = (500.0, page.y(2), 0.38 * SPACING);
+            let begin = if end > 1.0 { 0.2 } else { 0.8 };
+            page.line(
+                (x - side, y - 1.9 * SPACING),
+                (x - side, y + end.max(0.9) * SPACING),
+                4.0,
+            );
+            page.line((x + side, y - begin * SPACING), (x + side, y + end * SPACING), 4.0);
+            for y in [y - 0.6 * SPACING, y + end.min(0.6) * SPACING] {
+                page.line((x - side, y), (x + side, y), 0.35 * SPACING);
+            }
+            let mut flat = Drawing::staff();
+            flat.sign(AccidentalKind::Flat, x, 1, 1.0);
+            let mut sign = fitted(&flat.views()[0], AccidentalKind::Flat);
+            let view = &page.views()[0];
+            sign.score = 0.39;
+            tell_natural(&mut sign, view);
+            (sign.kind, sign.step)
+        };
+        assert_eq!(read(0.9), (AccidentalKind::Natural, 2));
+        assert_eq!(read(0.3), (AccidentalKind::Flat, 1));
+        assert_eq!(read(3.0), (AccidentalKind::Flat, 1));
     }
 
     #[test]
