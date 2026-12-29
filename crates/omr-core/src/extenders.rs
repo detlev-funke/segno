@@ -7,9 +7,9 @@ use crate::staff::Staff;
 use image::GrayImage;
 
 /// Largest gap between a word and its line, in x-heights
-const GAP: f32 = 1.6;
+const GAP: f32 = 1.2;
 /// Smallest length of a line. Those of short notes are hardly longer than a hyphen.
-const LENGTH: f32 = 0.7;
+const LENGTH: f32 = 0.55;
 /// Columns without a line that can lie within it, where a stem or a speck covers it
 const SKIP: f32 = 0.35;
 
@@ -52,14 +52,25 @@ fn until_last_note(own: &Syllable, staff: &Staff, notes: &[f32], next: f32) -> O
 }
 
 /// The line between a word and `end`, with the places of both ends. `slope`: that of the staff
-fn printed(level: &GrayImage, own: &Syllable, slope: f32, end: f32) -> Option<[f32; 4]> {
+fn printed(image: &GrayImage, own: &Syllable, slope: f32, end: f32) -> Option<[f32; 4]> {
     /// How far the line is from the baseline at most, and how far it departs from a straight one
-    const DISTANCE: f32 = 0.35;
+    const DISTANCE: f32 = 0.45;
     const STRAIGHT: f32 = 0.14;
+    /// Short ones that are higher can be hyphens. Curves and hairpins are lower, and specks can be anywhere.
+    const LOW: f32 = 0.35;
+    const NEAR: f32 = 0.2;
+    const SHORT: f32 = 0.9;
+    const LONG: f32 = 2.0;
+    /// Largest tilt compared with the staff
+    const TILT: f32 = 0.05;
+    /// Letters stand above lines that are so far below the baseline.
+    const BELOW: f32 = 0.25;
+    /// Largest width of the end of the word
+    const FOOT: f32 = 0.4;
     let x = own.half_height;
     let start = own.x + own.half_width;
     let baseline = |u: f32| own.y + 0.6 * x + slope * (u - own.x);
-    let columns = (start - 0.2 * x).max(0.0) as u32..end.clamp(0.0, level.width() as f32) as u32;
+    let columns = (start - 0.2 * x).max(0.0) as u32..end.clamp(0.0, image.width() as f32) as u32;
     let mut line: Vec<(f32, f32)> = Vec::new();
     for column in columns {
         let u = column as f32 + 0.5;
@@ -78,27 +89,49 @@ fn printed(level: &GrayImage, own: &Syllable, slope: f32, end: f32) -> Option<[f
             Some(l) => (l.1 + slope * (u - l.0), 0.12 * x + 1.0),
             None => (baseline(u), DISTANCE * x),
         };
-        line.extend(thin_ink(level, column, middle, reach, x).map(|y| (u, y)));
+        line.extend(thin_ink(image, column, middle, reach, x).map(|y| (u, y)));
     }
+    // The foot of the last letter or its period is no part of it.
+    let begin = line.first()?.0 + FOOT * x;
+    let is_gap = |w: &[(f32, f32)]| w[1].0 - w[0].0 > 1.5 && w[0].0 < begin;
+    let foot = line.windows(2).rposition(is_gap).map_or(0, |k| k + 1);
+    let line = &line[foot..];
     let (first, last) = (line.first()?, line.last()?);
     if last.0 - first.0 < LENGTH * x || first.0 - start > GAP * x {
         return None;
     }
-    // Letters and curves are not straight.
-    let mean = line.iter().map(|p| p.1 - baseline(p.0)).sum::<f32>() / line.len() as f32;
-    let near = |p: &&(f32, f32)| (p.1 - baseline(p.0) - mean).abs() <= STRAIGHT * x + 0.5;
-    let straight = 10 * line.iter().filter(near).count() >= 9 * line.len();
-    let full = line.len() as f32 > 0.8 * (last.0 - first.0);
-    (straight && full && mean.abs() < DISTANCE * x).then(|| {
-        let y = |u: f32| baseline(u) + mean;
-        [first.0, y(first.0), last.0, y(last.0)]
-    })
+    // Paper is not flat, but letters and curves are less straight than a line. Its ends count as much as its middle.
+    let n = line.len() as f32;
+    let mean = line.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0 / n, a.1 + p.1 / n));
+    let (up, across) = line.iter().fold((0.0, 0.0), |a, p| {
+        let (dx, dy) = (p.0 - mean.0, p.1 - mean.1);
+        (a.0 + dx * dy, a.1 + dx * dx)
+    });
+    let tilt = up / across.max(1.0);
+    let y = |u: f32| mean.1 + tilt * (u - mean.0);
+    let on_line = |p: &&(f32, f32)| (p.1 - y(p.0)).abs() <= STRAIGHT * x + 0.5;
+    let straight = 10 * line.iter().filter(on_line).count() >= 9 * line.len();
+    let level = (tilt - slope).abs() * (last.0 - first.0) <= TILT * (last.0 - first.0) + 1.5;
+    let full = n > 0.8 * (last.0 - first.0);
+    // At the word, where the baseline is certain
+    let off = y(first.0) - baseline(first.0);
+    let long = last.0 - first.0 > LONG * x;
+    let near = if last.0 - first.0 < SHORT * x {
+        off.abs() < NEAR * x
+    } else {
+        (if long { -DISTANCE } else { -LOW } * x..LOW * x).contains(&off)
+    };
+    // A staff line right below the words goes on to the left.
+    let below = |u: u32| thin_ink(image, u, baseline(u as f32) + off, 0.1 * x + 1.0, 0.3 * x).is_some();
+    let word = (own.x - own.half_width) as u32..(own.x + own.half_width) as u32;
+    let staff_line = off > BELOW * x && 2 * word.clone().filter(|u| below(*u)).count() > word.len();
+    (straight && level && full && near && !staff_line).then(|| [first.0, y(first.0), last.0, y(last.0)])
 }
 
 /// Middle of a thin line in a column, if there is nothing right above it as in letters
 fn thin_ink(level: &GrayImage, column: u32, middle: f32, reach: f32, x: f32) -> Option<f32> {
-    /// Smallest darkness, and largest thickness
-    const DARK: f32 = 0.2;
+    /// Smallest darkness compared with the paper, and largest thickness
+    const DARK: f32 = 0.09;
     const THIN: f32 = 0.34;
     /// Between which heights above it there is no ink
     const ABOVE: [f32; 2] = [0.3, 0.8];
@@ -106,6 +139,11 @@ fn thin_ink(level: &GrayImage, column: u32, middle: f32, reach: f32, x: f32) -> 
         let inside = (0..level.height() as i32).contains(&y);
         inside.then(|| 1.0 - f32::from(level.get_pixel(column, y as u32).0[0]) / 255.0)
     };
+    // Paper is gray, but most of the rows here show it.
+    let mut around: Vec<f32> = ((middle - x) as i32..(middle + x) as i32).filter_map(ink).collect();
+    around.sort_by(f32::total_cmp);
+    let paper = *around.get(around.len() / 3)?;
+    let ink = |y: i32| ink(y).map(|i| i - paper);
     let rows = (middle - reach).floor() as i32..(middle + reach).ceil() as i32;
     let (dark, peak) = rows
         .filter_map(|y| Some((ink(y)?, y)))
@@ -179,6 +217,16 @@ mod tests {
     }
 
     #[test]
+    fn pale_and_tilted_lines_are_found() {
+        // Leveled paper is gray, and a pale line is hardly darker.
+        let mut image = GrayImage::from_pixel(500, 300, Luma([165]));
+        let row = |x: u32| 198 + (x - 130) / 30;
+        (130..420).for_each(|x| (0..3).for_each(|k| image.put_pixel(x, row(x) + k, Luma([135]))));
+        let line = printed(&image, &syllable(100.0), 0.0, 480.0).unwrap();
+        assert!((line[2] - 420.0).abs() < 2.0 && (line[3] - line[1] - 9.7).abs() < 1.0);
+    }
+
+    #[test]
     fn other_strokes_are_no_lines_behind_words() {
         // A period, a hyphen, a line far away, a high one, a thick one and the foot of a wide letter
         assert_eq!(found(&[[124, 196, 129, 201]], 400.0), None);
@@ -187,6 +235,12 @@ mod tests {
         assert_eq!(found(&[[130, 180, 250, 183]], 400.0), None);
         assert_eq!(found(&[[130, 190, 250, 201]], 400.0), None);
         assert_eq!(found(&[[130, 198, 250, 201], [130, 184, 250, 192]], 400.0), None);
+        // A staff line below the word
+        assert_eq!(found(&[[0, 204, 400, 207]], 400.0), None);
+        assert!(found(&[[128, 204, 250, 207]], 400.0).is_some());
+        // A hairpin right below, and a speck
+        assert_eq!(found(&[[118, 207, 250, 210]], 400.0), None);
+        assert_eq!(found(&[[128, 203, 141, 206]], 400.0), None);
         // An edge that rises
         let steps: Vec<[u32; 4]> = (0..40)
             .map(|i| [130 + 3 * i, 203 - i / 2, 133 + 3 * i, 206 - i / 2])
