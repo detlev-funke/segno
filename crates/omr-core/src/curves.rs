@@ -2178,6 +2178,50 @@ fn half_tie(view: &CleanStaff, taken: &Taken, head: (f32, f32), edge: Option<f32
     best
 }
 
+/// The end of a tie from the line before that is so short that it is only a mark before its note
+fn stub(view: &CleanStaff, head: (f32, f32), above: bool) -> Option<Stroke> {
+    /// Distance from the middle of the head, to the left and to the side of the tie
+    const BEFORE: Range<f32> = 0.8..2.6;
+    const HEIGHT: Range<f32> = 0.2..1.2;
+    const LENGTH: Range<f32> = 0.5..1.5;
+    const MAX_THICK: f32 = 0.5;
+    const GAP: f32 = 0.4;
+    let (s, side) = (view.spacing, if above { -1.0 } else { 1.0 });
+    let rows = (HEIGHT.start * s) as i32..=(HEIGHT.end * s) as i32;
+    let center = |x: i32| {
+        let ink = |y: f32| {
+            let inside = x >= 0 && (x as usize) < view.cover.width() && y >= 0.0 && (y as usize) < view.cover.height();
+            if inside && view.cover.known(y as usize) {
+                view.cover.at(x as usize, y as usize)
+            } else {
+                0.0
+            }
+        };
+        let all = rows
+            .clone()
+            .map(|d| (head.1 + side * d as f32, ink(head.1 + side * d as f32)));
+        let dark: Vec<(f32, f32)> = all.filter(|p| p.1 >= INK).collect();
+        let weight: f32 = dark.iter().map(|p| p.1).sum();
+        let whole = dark.windows(2).all(|w| (w[1].0 - w[0].0).abs() < 1.5);
+        (weight > 0.0 && whole && weight < MAX_THICK * s).then(|| {
+            (
+                x as f32 + 0.5,
+                dark.iter().map(|p| p.0 * p.1).sum::<f32>() / weight + 0.5,
+            )
+        })
+    };
+    let from = (head.0 - BEFORE.end * s) as i32;
+    let columns: Vec<Option<(f32, f32)>> = (from..(head.0 - BEFORE.start * s) as i32).map(center).collect();
+    // The last one, with paper before it
+    let end = columns.iter().rposition(|c| c.is_some())?;
+    let start = columns[..end].iter().rposition(|c| c.is_none())? + 1;
+    let free = start >= (GAP * s) as usize && columns[start - (GAP * s) as usize..start].iter().all(|c| c.is_none());
+    let length = (end - start) as f32 / s;
+    (free && LENGTH.contains(&length)).then(|| Stroke {
+        points: columns[start..=end].iter().flatten().copied().collect(),
+    })
+}
+
 /// The systems of the page, the staff of each line of the score in them, and the barlines
 struct Lines<'a> {
     systems: &'a [System],
@@ -4115,9 +4159,16 @@ fn finish(
         {
             // The rest was not found, but the curve goes on at least to the first chord of the next line.
             let height = a.arc.first().1 - views[a.staff].step_y(0) + views[next].step_y(0);
-            let arc = Stroke {
-                points: vec![(chords[next][first].x, height)],
-            };
+            let own = chords[a.staff]
+                .last()
+                .map(|c| c.heads.iter().map(|&h| heads[h].step).collect::<Vec<_>>());
+            let tied = |h: &&usize| own.as_ref().is_some_and(|own| own.contains(&heads[**h].step));
+            let to = chords[next][first].heads.iter().find(tied);
+            let arc = to
+                .and_then(|&h| stub(&views[next], heads[h].view, a.above))
+                .unwrap_or_else(|| Stroke {
+                    points: vec![(chords[next][first].x, height)],
+                });
             let rest = Found {
                 staff: next,
                 arc,
@@ -5932,6 +5983,29 @@ mod tests {
         };
         assert_eq!(read(1), End::Chord(0));
         assert_eq!(read(2), End::Chord(1));
+    }
+
+    #[test]
+    fn stub_of_a_tie_before_its_note() {
+        // `draw`: length and distance of the mark from the note, `more`: is there something else?
+        let read = |(length, before): (f32, f32), more: bool, above: bool| {
+            let mut page = Drawing::staff();
+            page.hollow_head(500.0, -1);
+            let (x, y) = (500.0 - before * SPACING, page.y(-1) + 0.6 * SPACING);
+            page.line((x - length * SPACING, y), (x, y), 4.0);
+            if more {
+                page.line((500.0 - 2.5 * SPACING, y), (500.0 - 1.95 * SPACING, y), 4.0);
+            }
+            let views = page.views();
+            let view = &views[0];
+            let head = view.geometry.from_page(500.0, page.y(-1));
+            stub(view, head, above).map(|a| (a.last().0 - a.first().0) / view.spacing)
+        };
+        let found = read((0.8, 1.0), false, false).unwrap();
+        assert!((found - 0.8).abs() < 0.35, "{found}");
+        assert!(read((0.8, 1.0), false, true).is_none());
+        assert!(read((0.2, 1.0), false, false).is_none() && read((3.0, 1.0), false, false).is_none());
+        assert!(read((0.8, 1.0), true, false).is_none());
     }
 
     #[test]
