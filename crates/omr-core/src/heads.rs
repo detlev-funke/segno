@@ -6539,6 +6539,9 @@ impl<'a> StaffFinder<'a> {
                 *hit = hit.filter(|h| black(h) || t.size == 1.0 && self.is_dull(h, self.white(h, t)));
             }
         }
+        if !self.known.old && t.size == 1.0 {
+            without_shifted(&mut candidates, |h| (h.y - self.staff.step_y(h.step)).abs() / s, black);
+        }
         let mut main = independent(&candidates);
         // A blurred head on a ledger line looks like two with the line between them, but fits better as a single one.
         if !self.known.old && t.size == 1.0 && !wide {
@@ -7962,6 +7965,27 @@ fn agree_on_size(chords: &mut [Chord], s: f32) {
     }
 }
 
+/// A line that touches a black head makes it fit just as well one step further, but not in the middle of that step.
+/// `aside`: distance from there in staff spacings
+fn without_shifted(hits: &mut [Option<Hit>], aside: impl Fn(&Hit) -> f32, black: impl Fn(&Hit) -> bool) {
+    const SURE: f32 = 0.85;
+    const EQUAL: f32 = 0.01;
+    const MIN_ASIDE: f32 = 0.08;
+    let all: Vec<Hit> = hits
+        .iter()
+        .flatten()
+        .filter(|h| h.score >= SURE && black(h))
+        .copied()
+        .collect();
+    for hit in hits {
+        let better = |h: &Hit, o: &Hit| {
+            let equal = (h.score - o.score).abs() <= EQUAL;
+            (h.step - o.step).abs() == 1 && equal && aside(h) >= aside(o) + MIN_ASIDE
+        };
+        *hit = hit.filter(|h| !black(h) || !all.iter().any(|o| better(h, o)));
+    }
+}
+
 /// Best selection without two heads on neighboring steps (they would overlap).
 fn independent(hits: &[Option<Hit>]) -> Vec<Hit> {
     const BONUS: f32 = 0.1;
@@ -8290,6 +8314,27 @@ mod tests {
         assert!(closed(0.05, 1.8) && closed(0.05, -1.8));
         // The sign of the note itself, and one far below
         assert!(!closed(-1.3, 0.0) && !closed(0.0, 2.5));
+    }
+
+    #[test]
+    fn head_that_touches_a_line_is_not_on_it() {
+        // Score and distance from the middle of the step
+        let steps = |hits: &[(f32, f32)]| {
+            let hit = |(k, &(score, y)): (usize, &(f32, f32))| Hit {
+                step: 4 + k as i32,
+                x: 0.0,
+                y,
+                score,
+            };
+            let mut hits: Vec<Option<Hit>> = hits.iter().enumerate().map(hit).map(Some).collect();
+            without_shifted(&mut hits, |h| h.y, |_| true);
+            hits.iter().flatten().map(|h| h.step).collect::<Vec<_>>()
+        };
+        assert_eq!(steps(&[(0.942, 0.1), (0.937, 0.0)]), [5]);
+        assert_eq!(steps(&[(0.937, 0.0), (0.942, 0.1)]), [4]);
+        // The better one, and two that say nothing
+        assert_eq!(steps(&[(0.97, 0.1), (0.937, 0.0)]), [4, 5]);
+        assert_eq!(steps(&[(0.942, 0.05), (0.937, 0.0)]), [4, 5]);
     }
 
     #[test]
