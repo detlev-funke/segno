@@ -893,7 +893,7 @@ fn own_ledger_line(head: &NoteHead, staff: &CleanStaff) -> Option<f32> {
     const MIN_DARK: f32 = 0.4;
     const MAX_THICK: f32 = 0.35;
     const MAX_SLOPE: f32 = 0.15;
-    const AWAY: std::ops::Range<f32> = 0.25..0.55;
+    const AWAY: std::ops::Range<f32> = 0.2..0.6;
     if head.size != 1.0 || head.step.abs() < 6 || head.step % 2 != 0 {
         return None;
     }
@@ -904,11 +904,20 @@ fn own_ledger_line(head: &NoteHead, staff: &CleanStaff) -> Option<f32> {
             x0: (from * s) as i32,
             x1: (to * s) as i32,
         }];
-        let reach = (0.7 * s) as i32;
-        let dark = |dy: &i32| staff.cover.mean_all(x, y + dy, &area) >= MIN_DARK;
-        let rows: Vec<i32> = (-reach..=reach).filter(dark).collect();
-        let (first, last) = (*rows.first()?, *rows.last()?);
-        ((last - first + 1) as f32 <= MAX_THICK * s).then_some((first + last) as f32 / 2.0)
+        let reach = (0.8 * s) as i32;
+        let dark: Vec<bool> = (-reach..=reach)
+            .map(|dy| staff.cover.mean_all(x, y + dy, &area) >= MIN_DARK)
+            .collect();
+        // What reaches beyond the range is something else.
+        let lines = (1..dark.len())
+            .filter(|&k| dark[k] && !dark[k - 1])
+            .filter_map(|first| {
+                let last = (first..dark.len() - 1).find(|&k| !dark[k + 1])?;
+                ((last - first + 1) as f32 <= MAX_THICK * s).then_some((first + last) as f32 / 2.0 - reach as f32)
+            });
+        // The next line can be as close to a head that was read between both.
+        let expected = staff.step_y(head.step) - head.view.1;
+        lines.min_by(|a, b| (a - expected).abs().total_cmp(&(b - expected).abs()))
     };
     let (left, right) = (row(-1.0, -0.8)?, row(0.8, 1.0)?);
     let middle = (left + right) / 2.0;
@@ -10155,7 +10164,7 @@ mod tests {
     #[test]
     fn heads_of_a_chord_are_placed_on_their_ledger_lines() {
         // How far the outer head of a chord moves if the line at its step lies there, in staff spacings
-        let moved = |right: f32, left: f32| {
+        let moved = |right: f32, left: f32, slur: bool| {
             let mut page = Drawing::staff();
             let (x, s) = (300.0, SPACING);
             page.stem(x, 6, 1.0, page.y(14));
@@ -10163,6 +10172,10 @@ mod tests {
             for (side, away) in [(-1.0, left), (1.0, right)] {
                 let y = page.y(8) + away * s;
                 page.line((x + 0.6 * side * s, y), (x + 1.2 * side * s, y), 2.0);
+            }
+            if slur {
+                let y = page.y(8) - 0.65 * s;
+                page.line((x + 0.7 * s, y), (x + 1.2 * s, y), 5.0);
             }
             let views = page.views();
             let known = Known::default();
@@ -10189,10 +10202,29 @@ mod tests {
             assert!((heads[0].y - page.y(6)).abs() < 0.1 * s);
             (heads[1].y - page.y(8)) / s
         };
-        assert!((moved(0.4, 0.4) - 0.4).abs() < 0.1);
-        assert_eq!(moved(0.1, 0.1), 0.0);
+        assert!((moved(0.4, 0.4, false) - 0.4).abs() < 0.1);
+        assert!((moved(0.4, 0.4, true) - 0.4).abs() < 0.1);
+        assert_eq!(moved(0.1, 0.1, false), 0.0);
         // Another line, and one that is on one side only
-        assert_eq!(moved(0.7, 0.7), 0.0);
-        assert_eq!(moved(0.4, -0.1), 0.0);
+        assert_eq!(moved(0.7, 0.7, false), 0.0);
+        assert_eq!(moved(0.4, -0.1, false), 0.0);
+    }
+
+    #[test]
+    fn head_read_between_two_lines_is_placed_on_its_own() {
+        let mut page = Drawing::staff();
+        let (x, s) = (300.0, SPACING);
+        page.head(x, 6, 1.0);
+        page.line((x - 1.2 * s, page.y(6)), (x + 1.2 * s, page.y(6)), 2.0);
+        // With another one of the chord, the ink says nothing.
+        page.head(x, 8, 1.0);
+        page.stem(x, 6, 1.0, page.y(14));
+        let views = page.views();
+        let mut heads = detect_heads(&views, &Known::default());
+        assert_eq!(heads.len(), 2);
+        let own = heads.iter().position(|h| h.step == 6).unwrap();
+        (heads[own].y, heads[own].view.1) = (page.y(5), views[0].step_y(5));
+        settle(&mut heads, &views);
+        assert!((heads[own].y - page.y(6)).abs() < 0.1 * s);
     }
 }
