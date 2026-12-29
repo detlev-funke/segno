@@ -1662,6 +1662,14 @@ impl Marks<'_> {
             n => n,
         };
         let other = counts.iter().copied().find(|&n| n > 0 && n != count);
+        // The paper between two blurred flags is only seen a little further away from the stem.
+        let apart = || {
+            let further = (0..6).map(|i| runs((stem.x + (0.6 + 0.05 * i as f32) * s) as usize, length));
+            further.filter(|&n| n == 2).count() >= 3
+        };
+        if !self.old && !self.staff.written && stem.size == 1.0 && (count, other) == (1, Some(2)) && apart() {
+            return (2, Some(1));
+        }
         let followed = if count == 0 && !self.old {
             self.follows_flag(stem)
         } else {
@@ -2449,6 +2457,41 @@ mod tests {
         };
         assert!((length(true) - 3.5).abs() < 0.15, "{}", length(true));
         assert!((length(false) - 5.0).abs() < 0.15, "{}", length(false));
+    }
+
+    #[test]
+    fn paper_between_two_blurred_flags() {
+        // The second flag, and how far from the stem the two merge
+        let read = |second: bool, merged: f32| {
+            let s = SPACING;
+            let mut page = Drawing::staff();
+            page.head(400.0, -5, 1.0);
+            let tip = page.y(2);
+            let x = page.stem(400.0, -5, 1.0, tip);
+            let flag = |page: &mut Drawing, y: f32| {
+                let curve = [(0.0, 0.2), (0.45, 0.55), (0.85, 1.0), (0.95, 1.6)];
+                for part in curve.map(|(right, down)| (x + right * s, y + down * s)).windows(2) {
+                    page.line(part[0], part[1], 0.3 * s);
+                }
+            };
+            flag(&mut page, tip);
+            if second {
+                flag(&mut page, tip + 0.9 * s);
+            }
+            let end = tip + if second { 1.4 } else { 0.7 } * s;
+            page.line(
+                (x + 0.5 * merged * s, tip + 0.2 * s),
+                (x + 0.5 * merged * s, end),
+                merged * s,
+            );
+            let (views, mut known) = (page.views(), Known::default());
+            let mut heads = detect_heads(&views, &known);
+            detect_durations(&views, &mut known, &mut heads);
+            assert_eq!((heads.len(), heads[0].step), (1, -5));
+            heads[0].value
+        };
+        assert_eq!(read(true, 0.55), 16);
+        assert_eq!(read(false, 0.55), 8);
     }
 
     #[test]
