@@ -1366,6 +1366,8 @@ impl<'a> StaffFinder<'a> {
                 .iter()
                 .any(|r| r.step == w.step && (r.x - w.x).abs() < 0.3 * self.s)
         };
+        let between_beams = |w: &NoteHead| !known.old && self.is_between_beams(w, &found);
+        let wholes: Vec<NoteHead> = wholes.into_iter().filter(|w| !between_beams(w)).collect();
         for head in wholes {
             // The outer half note of an octave, whose stem is broken between the two
             let half = |h: &NoteHead| h.kind[0].value == HeadKind::Hollow && h.score >= 0.9;
@@ -1502,8 +1504,17 @@ impl<'a> StaffFinder<'a> {
         if !known.old && !self.staff.written && (self.coarse || self.staff.is_small()) {
             let near =
                 |a: &NoteHead, b: &NoteHead| (a.x - b.x).abs() < 1.5 * self.s && (a.y - b.y).abs() < 1.2 * self.s;
+            // The end of a beam looks like a head at the other side of its stem.
+            let shares_stem = |a: &NoteHead, b: &NoteHead| {
+                let within = |x: f32, tip: f32, of: (f32, f32)| {
+                    let rows = b.view.1.min(tip)..b.view.1.max(tip);
+                    (x - of.0).abs() < 0.3 * self.s && rows.contains(&a.view.1)
+                };
+                let other = a.stem.is_some() && b.stem.is_some() && a.stem != b.stem;
+                other && a.tip.zip(b.tip).is_some_and(|(a, b)| within(b.0, b.1, a))
+            };
             for head in self.with_broken_stem() {
-                if !found.iter().any(|h| near(h, &head)) {
+                if !found.iter().any(|h| near(h, &head) || shares_stem(&head, h)) {
                     self.merge(&mut found, head);
                 }
             }
@@ -2624,6 +2635,24 @@ impl<'a> StaffFinder<'a> {
         }
     }
 
+    /// Two slanted beams and the stems at both sides enclose a white area like the hole of a whole note.
+    fn is_between_beams(&self, whole: &NoteHead, found: &[NoteHead]) -> bool {
+        const BESIDE: std::ops::Range<f32> = 0.5..1.4;
+        const MARGIN: f32 = 0.3;
+        let (s, (x, y)) = (self.s, whole.view);
+        let passes = |side: f32, direction: StemDirection| {
+            found.iter().filter(|h| h.stem == Some(direction)).any(|h| {
+                h.tip.is_some_and(|tip| {
+                    let (top, bottom) = (tip.1.min(h.view.1), tip.1.max(h.view.1));
+                    let beside = BESIDE.contains(&(side * (tip.0 - x) / s));
+                    beside && top < y + MARGIN * s && bottom > y - MARGIN * s && (h.view.1 - y).abs() > s
+                })
+            })
+        };
+        let both = |direction: StemDirection| passes(-1.0, direction) && passes(1.0, direction);
+        whole.stem.is_none() && (both(StemDirection::Up) || both(StemDirection::Down))
+    }
+
     /// The dots of a chord are one below the other, like a short stem on the other side of its heads.
     fn without_dots_as_stems(&self, chords: &mut Vec<Chord>) {
         const SHORT: f32 = 2.2;
@@ -2640,32 +2669,55 @@ impl<'a> StaffFinder<'a> {
         chords.retain(|c| !of_other(c, &all));
     }
 
-    /// A flag at a stem down encloses white areas, and its outer side looks like the stem of another chord there.
+    /// A flag at a stem down encloses white areas, and its outer side looks like the stem of another chord there. The end
+    /// of a flag at a stem up can enclose one with the barline behind it.
     fn without_heads_in_flags(&self, chords: &mut [Chord]) {
         const MIN_BLACK: f32 = 0.85;
+        /// From the stem to the outer side of its flag
+        const BESIDE: std::ops::Range<f32> = 0.5..1.4;
         let s = self.s;
-        let flags: Vec<(f32, f32, f32)> = chords
-            .iter()
-            .filter(|(_, heads)| {
-                let black = |h: &NoteHead| {
-                    let down = h.stem == Some(StemDirection::Down) && h.size >= 1.0;
-                    down && h.kind[0].value == HeadKind::Filled && h.score >= MIN_BLACK
-                };
-                !heads.is_empty() && heads.iter().all(black)
-            })
-            .map(|(stem, heads)| (stem.x, heads.iter().map(|h| h.y).fold(f32::MIN, f32::max), stem.bottom))
-            .collect();
-        for (stem, heads) in chords.iter_mut() {
-            let own = |h: &NoteHead| h.stem == Some(StemDirection::Up);
-            let inside = |h: &NoteHead| {
-                let weak = h.kind[0].value == HeadKind::Hollow || h.score < MIN_BLACK;
-                let flag = |&(x, last, end): &(f32, f32, f32)| {
-                    let beside = (0.5 * s..1.4 * s).contains(&(stem.x - x));
-                    beside && h.y > last + 0.8 * s && h.y < end + 0.3 * s
-                };
-                weak && own(h) && flags.iter().any(flag)
+        // Stem, height of the head next to the flag, and end
+        let flagged = |direction: StemDirection| -> Vec<(f32, f32, f32)> {
+            let sign = if direction == StemDirection::Down { 1.0 } else { -1.0 };
+            let black = |h: &NoteHead| {
+                let own = h.stem == Some(direction) && h.size >= 1.0;
+                own && h.kind[0].value == HeadKind::Filled && h.score >= MIN_BLACK
             };
-            heads.retain(|h| !inside(h));
+            let own = chords
+                .iter()
+                .filter(|(_, heads)| !heads.is_empty() && heads.iter().all(black));
+            own.map(|(stem, heads)| {
+                let last = sign * heads.iter().map(|h| sign * h.y).fold(f32::MIN, f32::max);
+                let end = if direction == StemDirection::Down {
+                    stem.bottom
+                } else {
+                    stem.top
+                };
+                (stem.x, last, end)
+            })
+            .collect()
+        };
+        let (down, up) = (flagged(StemDirection::Down), flagged(StemDirection::Up));
+        for (stem, heads) in chords.iter_mut() {
+            let beside = |x: f32| BESIDE.contains(&((stem.x - x) / s));
+            let inside = |h: &NoteHead| {
+                let hollow = h.kind[0].value == HeadKind::Hollow;
+                let flag = |&(x, last, end): &(f32, f32, f32)| {
+                    // Where two flags begin, it is black, but the outer side of a flag does not go on beyond the head.
+                    let short = stem.top > last - 0.6 * s;
+                    let weak = hollow || h.score < MIN_BLACK || short;
+                    weak && beside(x) && h.y > last + 0.8 * s && h.y < end + 0.3 * s
+                };
+                h.stem == Some(StemDirection::Up) && down.iter().any(flag)
+            };
+            let behind = |h: &NoteHead| {
+                let short = stem.bottom - h.y < 2.2 * s || h.score < MIN_BLACK;
+                let flag =
+                    |&(x, first, end): &(f32, f32, f32)| beside(x) && stem.top > end && stem.bottom < first + 0.6 * s;
+                let white = h.kind[0].value == HeadKind::Hollow && h.stem == Some(StemDirection::Down);
+                white && short && up.iter().any(flag)
+            };
+            heads.retain(|h| !inside(h) && !behind(h));
         }
     }
 
@@ -10463,5 +10515,113 @@ mod tests {
         assert!(stays(0.7, StemDirection::Up, HeadKind::Filled));
         assert!(stays(1.4, StemDirection::Down, HeadKind::Filled));
         assert!(stays(0.7, StemDirection::Down, HeadKind::Hollow));
+    }
+
+    /// Place of the stem, step of the head, direction, upper and lower end of the stem, kind and score.
+    type HeadOnStem = (f32, i32, StemDirection, [f32; 2], HeadKind, f32);
+
+    fn chords_of(finder: &StaffFinder, all: &[HeadOnStem]) -> Vec<Chord> {
+        let y = |step: f32| finder.staff.step_y(0) - step * 0.5 * finder.s;
+        let chord = |&(x, step, direction, [upper, lower], value, score): &(f32, i32, _, [f32; 2], HeadKind, f32)| {
+            let x = 300.0 + x * finder.s;
+            let side = if direction == StemDirection::Up { -0.55 } else { 0.55 } * finder.s;
+            let hit = Hit {
+                step,
+                x: x + side,
+                y: y(step as f32),
+                score,
+            };
+            let (top, bottom) = (y(upper), y(lower));
+            let end = if direction == StemDirection::Up { top } else { bottom };
+            let head = NoteHead {
+                kind: vec![Candidate { value, p: 1.0 }],
+                tip: Some((x, end)),
+                ..finder.note(&hit, &finder.normal, Some(direction))
+            };
+            (Stem { x, top, bottom }, vec![head])
+        };
+        all.iter().map(chord).collect()
+    }
+
+    #[test]
+    fn outer_side_of_a_flag_is_no_stem() {
+        use HeadKind::{Filled, Hollow};
+        use StemDirection::{Down, Up};
+        let views = Drawing::staff().views();
+        let known = Known::default();
+        let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+        // Is there still a head at the second stroke, this far behind the stem of a black head?
+        let stays =
+            |note: (i32, StemDirection, [f32; 2]), away: f32, other: (i32, StemDirection, [f32; 2]), value, score| {
+                let first = (0.0, note.0, note.1, note.2, Filled, 0.97);
+                let mut chords = chords_of(&finder, &[first, (away, other.0, other.1, other.2, value, score)]);
+                finder.without_heads_in_flags(&mut chords);
+                assert_eq!(chords[0].1.len(), 1);
+                !chords[1].1.is_empty()
+            };
+        // Two flags at a stem down are black where they begin, and the end of the flags touches the head.
+        let down = (1, Down, [1.5, -5.8]);
+        assert!(!stays(down, 1.0, (-4, Up, [1.8, -4.8]), Filled, 0.87));
+        // The stem of a real note goes on beyond the head.
+        assert!(stays(down, 1.0, (-4, Up, [3.0, -4.8]), Filled, 0.87));
+        assert!(stays(down, 1.8, (-4, Up, [1.8, -4.8]), Filled, 0.87));
+        // The white between a flag at a stem up and a barline
+        let up = (-5, Up, [2.0, -5.0]);
+        assert!(!stays(up, 0.8, (-1, Down, [0.5, -4.0]), Hollow, 0.95));
+        assert!(stays(up, 0.8, (-1, Down, [0.5, -8.0]), Hollow, 0.95));
+        assert!(stays(up, 0.8, (-1, Down, [0.5, -4.0]), Filled, 0.95));
+        assert!(stays(up, 1.8, (-1, Down, [0.5, -4.0]), Hollow, 0.95));
+    }
+
+    #[test]
+    fn white_between_two_beams_is_no_whole_note() {
+        use StemDirection::{Down, Up};
+        let views = Drawing::staff().views();
+        let known = Known::default();
+        let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+        let hit = Hit {
+            step: 1,
+            x: 300.0,
+            y: views[0].step_y(1),
+            score: 0.89,
+        };
+        let whole = finder.note(&hit, &finder.normal, None);
+        let between = |[a, b]: [(f32, i32, StemDirection, [f32; 2]); 2]| {
+            let all = [a, b].map(|(x, step, direction, ends)| (x, step, direction, ends, HeadKind::Filled, 0.97));
+            let found: Vec<NoteHead> = chords_of(&finder, &all).into_iter().flat_map(|c| c.1).collect();
+            finder.is_between_beams(&whole, &found)
+        };
+        let up = |x: f32| (x, -4, Up, [2.0, -4.0]);
+        assert!(between([up(-1.0), up(0.9)]));
+        assert!(between([(-1.0, 6, Down, [6.0, 0.0]), (0.9, 6, Down, [6.0, 0.0])]));
+        // Of two voices, too far away, and stems that end before it
+        assert!(!between([up(-1.0), (0.9, 6, Down, [6.0, 0.0])]));
+        assert!(!between([up(-1.0), up(2.0)]));
+        assert!(!between([(-1.0, -9, Up, [-3.0, -9.0]), (0.9, -9, Up, [-3.0, -9.0])]));
+    }
+
+    /// The end of a short second beam next to the other one
+    #[test]
+    fn end_of_a_beam_is_no_head_with_a_broken_stem() {
+        let s = SPACING;
+        let heads = |short: bool| {
+            let mut page = Drawing::staff();
+            let stem = |x: f32| x - 0.55 * s;
+            for x in [500.0, 700.0] {
+                page.head(x, 6, 1.0);
+                page.stem(x, 6, 1.0, page.y(-1));
+            }
+            let y = page.y(-1);
+            page.line((stem(500.0), y + 0.4 * s), (stem(700.0), y - 0.2 * s), 0.5 * s);
+            if short {
+                let (x, y) = (stem(700.0), page.y(1));
+                page.line((x - 0.9 * s, y + 0.2 * s), (x, y - 0.2 * s), 0.7 * s);
+            }
+            let heads = detect_heads(&page.views_with(11.4), &Known::default());
+            heads.iter().map(|h| (h.step, h.stem)).collect::<Vec<_>>()
+        };
+        let both = [(6, Some(StemDirection::Down)); 2];
+        assert_eq!(heads(false), both);
+        assert_eq!(heads(true), both);
     }
 }
