@@ -140,7 +140,7 @@ pub(crate) fn detect_digits(level: &GrayImage, views: &[CleanStaff], page: &Page
             t.learned(&samples)
         })
         .collect();
-    let mut all: Vec<Digit> = Vec::new();
+    let mut all: Vec<(Digit, bool)> = Vec::new();
     for p in &papers {
         let g = &views[p.staff].geometry;
         let own = p.matches(&learned);
@@ -166,26 +166,30 @@ pub(crate) fn detect_digits(level: &GrayImage, views: &[CleanStaff], page: &Page
             if !is_clear(&m, t, p, sides != [false; 2]) || t.digit == 1 && is_part_of_a_line(&m, t, p, sides) {
                 continue;
             }
-            all.push(Digit {
+            let digit = Digit {
                 digit: t.digit,
                 x: page.0,
                 y: page.1,
                 half_width: (t.width as f32 / 2.0 - BORDER as f32) * k,
                 half_height: (t.height as f32 / 2.0 - BORDER as f32) * k,
                 score: m.score,
-            });
+            };
+            all.push((digit, p.is_in_number(&m, t)));
         }
     }
     // Between two staves, both have found them.
-    all.sort_by(|a, b| b.score.total_cmp(&a.score));
+    all.sort_by(|a, b| b.0.score.total_cmp(&a.0.score));
     let mut out: Vec<Digit> = Vec::new();
-    for d in all {
+    let mut number: Vec<bool> = Vec::new();
+    for (d, part) in all {
         let twice = |o: &Digit| (o.x - d.x).abs() < d.half_width && (o.y - d.y).abs() < d.half_height;
         if !out.iter().any(twice) {
             out.push(d);
+            number.push(part);
         }
     }
-    let number: Vec<bool> = out.iter().map(|d| out.iter().any(|o| is_number(d, o))).collect();
+    let pair = |d: &Digit| out.iter().any(|o| is_number(d, o));
+    let number: Vec<bool> = out.iter().zip(number).map(|(d, part)| part || pair(d)).collect();
     let mut number = number.into_iter();
     out.retain(|_| number.next() == Some(false));
     out
@@ -561,6 +565,32 @@ impl Paper {
     fn is_place(&self, x: f32, y: f32) -> bool {
         let inside = |p: &[f32; 4]| (p[0]..p[2]).contains(&x) && (p[1]..p[3]).contains(&y);
         self.places.iter().any(inside) && !self.taken.iter().any(inside)
+    }
+
+    /// Is there another sign of the same height right beside this digit? Then both are parts of a number, even if the other
+    /// one is no finger or not clear.
+    fn is_in_number(&self, m: &Match, t: &Template) -> bool {
+        /// Gap and widths in heights of the digit, and how much both heights and places can differ
+        const GAP: f32 = 0.25;
+        const WIDTH: std::ops::Range<f32> = 0.25..1.0;
+        const OFF: f32 = 0.12;
+        let (x0, x1) = (m.x + BORDER, m.x + t.width - BORDER);
+        let (y0, y1) = (m.y + BORDER, m.y + t.height - BORDER);
+        let height = (y1 - y0) as f32;
+        let gap = (GAP * height) as usize;
+        let mut seen = vec![false; self.width * self.height];
+        let mut is_sign = |x: usize, y: usize| {
+            let start = y * self.width + x;
+            if seen[start] || self.ink[start] < INK {
+                return false;
+            }
+            let (b, touches) = self.connected(start, &mut seen);
+            let off = |a: usize, b: usize| (a as f32 - b as f32).abs() < OFF * height;
+            let beside = b.x0 + 2 >= x1 || b.x1 <= x0 + 2;
+            !touches && beside && off(b.y0, y0) && off(b.y1, y1) && WIDTH.contains(&(b.width() / height))
+        };
+        let mut columns = (x0.saturating_sub(gap)..x0).chain(x1..(x1 + gap).min(self.width));
+        columns.any(|x| (y0..y1).any(|y| is_sign(x, y)))
     }
 
     fn visible(&self, i: usize) -> f32 {
@@ -1207,6 +1237,22 @@ mod tests {
         };
         assert_eq!(read(17.0), ALL);
         assert_eq!(read(26.0)[ALL.len()..], [(3, 0), (1, 0)]);
+    }
+
+    #[test]
+    fn other_digits_make_a_number() {
+        let eight = chord_fonts().into_iter().flatten().find(|l| l.char == '8').unwrap();
+        let read = |apart: f32| {
+            let mut page = page();
+            page.head(1000.0, 0, 1.0);
+            page.stem(1000.0, 0, 1.0, page.y(-7));
+            let above = page.y(4) - 25.0;
+            print(&mut page, UPRIGHT, '3', 990.0, above);
+            page.print(&eight, (990.0 + apart, above), SIZE);
+            found(&Recognizer::new(page.image()).run(&Corrections::default()))
+        };
+        assert_eq!(read(18.0), ALL);
+        assert_eq!(read(30.0)[ALL.len()..], [(3, 0)]);
     }
 
     #[test]
