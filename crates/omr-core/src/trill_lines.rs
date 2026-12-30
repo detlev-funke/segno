@@ -55,7 +55,8 @@ impl TrillLine {
     }
 }
 
-/// The lines behind these `trills`, and what follows of them in the next systems.
+/// The lines behind these `trills`, and what follows of them in the next systems. In the first system there can also be the
+/// rest of one from the page before.
 pub(crate) fn detect_trill_lines(
     views: &[CleanStaff],
     systems: &[System],
@@ -63,15 +64,30 @@ pub(crate) fn detect_trill_lines(
     trills: &[Articulation],
 ) -> Vec<TrillLine> {
     let mut out: Vec<TrillLine> = Vec::new();
-    for a in trills.iter().filter(|a| a.kind == ArticulationKind::Trill) {
-        let Some(head) = a.head else { continue };
-        let view = &views[a.staff];
-        let Some(points) = behind_letters(view, a) else {
-            continue;
-        };
-        out.push(placed(view, a.staff, head, &points));
+    let trills = || trills.iter().filter(|a| a.kind == ArticulationKind::Trill);
+    let lettered = |h: usize| trills().any(|t| t.head == Some(h));
+    let unlettered = |staff: usize| first_head(heads, staff).filter(|&h| !lettered(h));
+    let behind = trills().filter_map(|a| {
+        Some(placed(
+            &views[a.staff],
+            a.staff,
+            a.head?,
+            &behind_letters(&views[a.staff], a)?,
+        ))
+    });
+    let first = systems.first().map_or(0..0, |s| s.staves.clone());
+    let from_before = first.filter_map(|staff| {
+        let (view, h) = (&views[staff], unlettered(staff)?);
+        let points = from_the_left(view, &heads[h]).filter(|line| is_regular(line, view.spacing))?;
+        Some(TrillLine {
+            opens: false,
+            ..placed(view, staff, h, &points)
+        })
+    });
+    for start in behind.chain(from_before) {
+        let mut index = systems.iter().position(|s| s.staves.contains(&start.staff));
+        out.push(start);
         // It goes on above the first notes of the staff at the same place.
-        let mut index = systems.iter().position(|s| s.staves.contains(&a.staff));
         while let Some(i) = index {
             let line = &out[out.len() - 1];
             let place = line.staff - systems[i].staves.start;
@@ -83,9 +99,8 @@ pub(crate) fn detect_trill_lines(
             if !line.reaches(end) {
                 break;
             }
-            let lettered = |h: usize| trills.iter().any(|t| t.kind == a.kind && t.head == Some(h));
-            let first = first_head(heads, staff).filter(|&h| !lettered(h));
-            let Some((h, points)) = first.and_then(|h| Some((h, from_the_left(&views[staff], &heads[h])?))) else {
+            let Some((h, points)) = unlettered(staff).and_then(|h| Some((h, from_the_left(&views[staff], &heads[h])?)))
+            else {
                 break;
             };
             out.last_mut().expect("one is found").closes = false;
@@ -189,9 +204,6 @@ fn waves(view: &CleanStaff, x: i32, y: f32) -> Option<Vec<(f32, f32)>> {
     const STEP: f32 = 0.35;
     /// Longest part that is missing or below something else
     const GAP: f32 = 0.5;
-    /// Least height of a wave, and the largest distance of its turns
-    const HEIGHT: f32 = 0.12;
-    const HALF_WAVE: f32 = 1.0;
     const MIN_TURNS: usize = 5;
     let s = view.spacing;
     let mut line = vec![(x as f32, y)];
@@ -209,7 +221,23 @@ fn waves(view: &CleanStaff, x: i32, y: f32) -> Option<Vec<(f32, f32)>> {
             line.push((x as f32, y));
         }
     }
-    // Where does it turn?
+    let turns = turns(&line, s);
+    if turns.len() < MIN_TURNS {
+        return None;
+    }
+    // Its ends are about half a wave away from the first and last turn.
+    let (first, last) = (turns[0], turns[turns.len() - 1]);
+    let half = (line[last].0 - line[first].0) / (turns.len() - 1) as f32;
+    let (from, to) = (line[first].0 - half, line[last].0 + half);
+    line.retain(|p| (from..=to).contains(&p.0));
+    Some(line)
+}
+
+/// The points where a line turns up or down, as long as they are close to each other
+fn turns(line: &[(f32, f32)], s: f32) -> Vec<usize> {
+    /// Least height of a wave, and the largest distance of its turns
+    const HEIGHT: f32 = 0.12;
+    const HALF_WAVE: f32 = 1.0;
     let mut turns: Vec<usize> = Vec::new();
     let (mut extreme, mut down) = (0, None);
     for (i, p) in line.iter().enumerate() {
@@ -230,15 +258,22 @@ fn waves(view: &CleanStaff, x: i32, y: f32) -> Option<Vec<(f32, f32)>> {
             _ => {}
         }
     }
-    if turns.len() < MIN_TURNS {
-        return None;
-    }
-    // Its ends are about half a wave away from the first and last turn.
-    let (first, last) = (turns[0], turns[turns.len() - 1]);
-    let half = (line[last].0 - line[first].0) / (turns.len() - 1) as f32;
-    let (from, to) = (line[first].0 - half, line[last].0 + half);
-    line.retain(|p| (from..=to).contains(&p.0));
-    Some(line)
+    turns
+}
+
+/// Are all waves of a long line alike? The edges of words, beams and dirt also go up and down, but not evenly.
+fn is_regular(line: &[(f32, f32)], s: f32) -> bool {
+    const MIN_TURNS: usize = 12;
+    /// Largest deviation of the lengths and heights of the waves from their mean
+    const DEVIATION: f32 = 0.25;
+    let turns = turns(line, s);
+    let even = |size: fn((f32, f32), (f32, f32)) -> f32| {
+        let all: Vec<f32> = turns.windows(2).map(|t| size(line[t[0]], line[t[1]])).collect();
+        let n = all.len() as f32;
+        let mean = all.iter().sum::<f32>() / n;
+        (all.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / n).sqrt() <= DEVIATION * mean
+    };
+    turns.len() >= MIN_TURNS && even(|a, b| b.0 - a.0) && even(|a, b| (b.1 - a.1).abs())
 }
 
 #[cfg(test)]
@@ -326,6 +361,39 @@ mod tests {
         assert_eq!(read(600.0, 0.06 * SPACING, true), []);
         assert_eq!(read(362.0, HEIGHT, true), []);
         assert_eq!(read(600.0, HEIGHT, false), []);
+    }
+
+    #[test]
+    fn wavy_line_from_the_page_before() {
+        // `uneven`: every other wave is longer
+        let read = |x: f32, to: f32, uneven: f32, letters: bool| {
+            let draw = |p: &mut Drawing, y: f32| {
+                if letters {
+                    p.letter(&glyphs::TRILL, (x - 32.0, y));
+                }
+                let (mut a, mut k) = ((x, y), 0);
+                while a.0 < to {
+                    let length = WAVE / 2.0 * if k % 4 < 2 { 1.0 + uneven } else { 1.0 - uneven };
+                    let b = (a.0 + length, y + if k % 2 == 0 { HEIGHT } else { -HEIGHT } / 2.0);
+                    p.line(a, b, 4.0);
+                    (a, k) = (b, k + 1);
+                }
+            };
+            let nothing = |_: &mut Drawing, _: f32| {};
+            lines(&[page(draw), page(nothing)]).0
+        };
+        let found = read(260.0, 560.0, 0.0, false);
+        let [line] = &found[..] else { panic!("{found:?}") };
+        assert!(!line.opens && line.closes && line.staff == 0);
+        assert!((line.from.0 - 260.0).abs() < 12.0 && (line.to.0 - 560.0).abs() < 12.0);
+        // Too short, uneven, not above the first note
+        assert_eq!(read(260.0, 330.0, 0.0, false), []);
+        assert_eq!(read(260.0, 560.0, 0.45, false), []);
+        assert_eq!(read(400.0, 660.0, 0.0, false), []);
+        assert!(read(320.0, 560.0, 0.0, true)[0].opens);
+        // The second system would show where it comes from.
+        let below = lines(&[page(|_, _| {}), page(|p, y| wavy(p, 260.0..560.0, y, HEIGHT, WAVE))]).0;
+        assert_eq!(below, []);
     }
 
     #[test]
