@@ -3,6 +3,7 @@
 use crate::accidentals::Accidental;
 use crate::components::{Component, all_components};
 use crate::curves::Curve;
+use crate::dynamics::Dynamic;
 use crate::fingerings::Fingering;
 use crate::heads::{Known, NoteHead, StemDirection};
 use crate::rests::Rest;
@@ -719,6 +720,18 @@ fn marks(view: &CleanStaff, all: &[Component], staff: usize, heads: &[&NoteHead]
             let near = |other: usize| other.abs_diff(staff) <= 1;
             known.dynamics.iter().any(|d| near(d.staff) && d.contains(x, y))
         };
+        // Right of the lower end of an "f" there is nothing, so that a dot there is beside it. In old prints it can be a full stop.
+        let beside_hook = || {
+            const RIGHT: f32 = 0.55;
+            const LOW: f32 = 0.6;
+            let (x, y) = view.geometry.to_page(c.center().0, c.center().1);
+            let hook = |d: &&Dynamic| {
+                let at_right = x > d.x + d.half_width - RIGHT * d.half_height;
+                d.mark.ends_with('f') && at_right && y > d.y + LOW * d.half_height
+            };
+            let mut own = known.dynamics.iter().filter(|d| d.contains(x, y));
+            !known.old && kind == ArticulationKind::Staccato && own.all(|d| hook(&d))
+        };
         // Accidentals are no letters. A staff line can cut them into pieces.
         let is_sign = |c: &Component| {
             let (x, y) = view.geometry.to_page(c.center().0, c.center().1);
@@ -745,7 +758,7 @@ fn marks(view: &CleanStaff, all: &[Component], staff: usize, heads: &[&NoteHead]
         let slanted = kind == ArticulationKind::Staccato && is_dot_of_slanted(c, all, heads, s);
         if slanted
             || cut && kind != ArticulationKind::Accent
-            || is_mark(c)
+            || is_mark(c) && !beside_hook()
             || is_rest(c)
             || all.iter().enumerate().any(text)
         {
@@ -1407,6 +1420,37 @@ mod tests {
     fn dots_right_behind_a_beam() {
         let dot = Some((0.4, 0.4));
         assert_eq!(dots_above(true, &[dot, dot, dot], 6), 3);
+    }
+
+    #[test]
+    fn dots_beside_the_lower_end_of_an_f() {
+        use crate::{detect_durations, detect_heads, drawing::Drawing};
+        let mut page = Drawing::staff();
+        page.head(500.0, 3, 1.0);
+        page.stem(500.0, 3, 1.0, page.y(-4));
+        let (x, y) = (500.0, page.y(6));
+        page.line((x, y), (x + 0.1, y), 0.4 * SPACING);
+        let (views, mut known) = (page.views(), Known::default());
+        let mut heads = detect_heads(&views, &known);
+        detect_durations(&views, &mut known, &mut heads);
+        let mut count = |mark: &str, (dx, dy): (f32, f32), old: bool| {
+            known.old = old;
+            known.dynamics = vec![Dynamic {
+                mark: mark.into(),
+                staff: 0,
+                x: x - dx * SPACING,
+                y: y - dy * SPACING,
+                half_width: 0.9 * SPACING,
+                half_height: 1.3 * SPACING,
+                score: 1.0,
+            }];
+            detect_articulations(&views, &page.level(), &heads, &known).len()
+        };
+        let corner = (0.7, 1.1);
+        assert_eq!([count("f", corner, false), count("mf", corner, false)], [1, 1]);
+        // Its hook, the end of a "p", and a full stop of an old print
+        assert_eq!([count("f", (-0.5, 1.1), false), count("f", (0.7, 0.0), false)], [0, 0]);
+        assert_eq!([count("p", corner, false), count("f", corner, true)], [0, 0]);
     }
 
     #[test]
