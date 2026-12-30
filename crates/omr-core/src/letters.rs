@@ -510,8 +510,7 @@ impl Font {
     }
 
     pub fn new(letters: Vec<Letter>) -> Font {
-        // Only the letters for such texts have them.
-        let prose = letters.iter().any(|l| l.char == '©');
+        let prose = is_prose(&letters);
         Font::with_prices(letters, prose)
     }
 
@@ -563,6 +562,8 @@ impl Font {
         // How often each one was read in known words
         let mut known = vec![0; self.letters.len()];
         let mut enough = vec![false; self.letters.len()];
+        let prose = is_prose(&self.letters);
+        let mut doubtful = Vec::new();
         for (i, (line, hits)) in read.iter().enumerate() {
             if i == sure {
                 enough = samples.iter().map(|s| s.len() >= MIN_SURE).collect();
@@ -590,9 +591,24 @@ impl Font {
                         let beside = if beside > BESIDE { beside } else { 0.0 };
                         l.ink[i].clamp(ink(i) - beside, ink(i))
                     };
-                    samples[h.letter].push((0..l.ink.len()).map(ink).collect());
-                    alone[h.letter].push((0..l.ink.len()).map(own).collect());
+                    let ink: Vec<f32> = (0..l.ink.len()).map(ink).collect();
+                    let own: Vec<f32> = (0..l.ink.len()).map(own).collect();
+                    if prose && i >= sure && is_doubtful(line, &self.letters, h, &all) {
+                        doubtful.push((h.letter, ink, own));
+                    } else {
+                        samples[h.letter].push(ink);
+                        alone[h.letter].push(own);
+                    }
                 }
+            }
+        }
+        // Misread ones would be read again and again with the shapes learned from them. They only help where there are too few.
+        // The names in texts that are not sung are never known, unlike most syllables.
+        let few: Vec<bool> = samples.iter().map(|s| s.len() < MIN_COUNT).collect();
+        for (l, ink, own) in doubtful {
+            if few[l] {
+                samples[l].push(ink);
+                alone[l].push(own);
             }
         }
         let median = |(l, own): (&Letter, &Vec<Vec<f32>>)| {
@@ -652,6 +668,40 @@ impl Font {
         }
         out
     }
+}
+
+/// Only the letters for texts that are not sung have this one.
+fn is_prose(letters: &[Letter]) -> bool {
+    letters.iter().any(|l| l.char == '©')
+}
+
+/// Can the print of a letter almost as well be another one of the same case and size? `all`: the ink of all letters of the line
+fn is_doubtful(line: &Line, letters: &[Letter], hit: &Hit, all: &[f32]) -> bool {
+    /// The print of a certain letter is nearer to its shape by this share of the difference from the other one.
+    const CLEAR: f32 = 0.3;
+    /// Difference of the widths in columns
+    const WIDTH: usize = 3;
+    let own = &letters[hit.letter];
+    let mut shape = vec![0.0f32; line.ink.len()];
+    add(&mut shape, line, own, hit.x);
+    let rest = line.ink.iter().zip(all).zip(&shape).map(|((i, a), s)| i - (a - s));
+    let rest: Vec<f32> = rest.collect();
+    let mine = own.energy() - 2.0 * common(&rest, line, own, hit.x);
+    let other = |l: &Letter| {
+        let (from, width) = (hit.x + own.width / 2, l.width / 2);
+        let places = (from.max(width + 1) - width - 1)..=(from.max(width) - width + 1).min(line.width - 1);
+        places.into_iter().any(|x| {
+            let apart = own.energy() + l.energy() - 2.0 * common(&shape, line, l, x);
+            l.energy() - 2.0 * common(&rest, line, l, x) - mine < CLEAR * apart
+        })
+    };
+    let same_kind = |l: &&Letter| {
+        l.char != own.char
+            && l.char.is_alphabetic()
+            && l.char.is_uppercase() == own.char.is_uppercase()
+            && l.width.abs_diff(own.width) <= WIDTH
+    };
+    own.char.is_alphabetic() && letters.iter().filter(same_kind).any(other)
 }
 
 /// Letters that were always read as another one of the same case, because their shape in the font of the page is too
@@ -2421,6 +2471,34 @@ mod tests {
             strokes.iter().any(|s| s.0.contains(&x) && s.1.contains(&up)) as u8 as f32
         };
         Letter::new(char, 10, width, (0..10 * width).map(black).collect())
+    }
+
+    #[test]
+    fn doubtful_letters_are_not_learned() {
+        let ring = [(2..4, 0..10), (2..10, 0..2), (2..10, 8..10), (8..10, 5..10)];
+        let o = small_letter('o', 12, &[&ring[..], &[(8..10, 2..5)]].concat());
+        let e = small_letter('e', 12, &[&ring[..], &[(4..8, 4..6)]].concat());
+        // The lowest row of a letter is right above the baseline.
+        let ring = [(4..6, 1..11), (4..12, 1..3), (4..12, 9..11), (10..12, 6..11)];
+        let clear = line(&[&ring[..], &[(10..12, 3..6)]].concat());
+        let doubtful = line(&[&ring[..], &[(10..12, 4..6), (6..8, 5..7)]].concat());
+        let sign = small_letter('©', 12, &[(2..10, 0..10)]);
+        let font = Font::without_prices(vec![o.clone(), e, sign]);
+        let hits = [Hit {
+            letter: 0,
+            x: 2,
+            gain: 1.0,
+        }];
+        let learned = |count: usize, sure: usize| {
+            let mut read = vec![(&doubtful, &hits[..]); 6];
+            read.extend(vec![(&clear, &hits[..]); count]);
+            let learned = font.adapted(&mut font.letters.clone(), &[], &read, sure);
+            difference(&learned[0], &o)
+        };
+        assert!(learned(3, 0) < 0.005, "{}", learned(3, 0));
+        // In known words, or if there are no others
+        assert!(learned(3, 9) > 0.02, "{}", learned(3, 9));
+        assert!(learned(0, 0) > 0.005, "{}", learned(0, 0));
     }
 
     #[test]
