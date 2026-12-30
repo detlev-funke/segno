@@ -552,8 +552,12 @@ pub fn to_json(page: &Page) -> String {
     let open_curves: Vec<Value> = open_curves.collect();
     let pedal_lines = page.pedal_lines.iter().map(|l| {
         let changes: Vec<f64> = l.changes.iter().map(|&x| round(x)).collect();
+        let (x, y) = l.middle();
+        // Tips and both hooks tell it from other lines.
+        let clear = l.manual || !l.changes.is_empty() || l.opens && l.closes;
         json!({"staff": l.staff, "from": [round(l.from.0), round(l.from.1)], "to": [round(l.to.0), round(l.to.1)], "changes": changes,
-            "opens": l.opens, "closes": l.closes})
+            "opens": l.opens, "closes": l.closes, "x": round(x), "y": round(y), "s": round(spacing(l.staff, x)), "manual": l.manual,
+            "sure": if clear { 95 } else { 70 }})
     });
     let pedal_lines: Vec<Value> = pedal_lines.collect();
     json!({"musicxml": to_musicxml(page), "hairpins": hairpins, "articulations": articulations, "octaves": octaves, "endings": endings, "jumps": jumps, "directions": directions, "texts": texts, "titles": titles, "fingerings": fingerings, "keychanges": key_changes, "signatures": signatures, "changes": changes, "keys": page.keys, "parts": parts, "lyrics": lyrics, "chords": chords, "meter": meter, "measures": measures, "length": page.rhythm.length, "staves": staves, "barlines": barlines, "dynamics": dynamics, "accidentals": accidentals, "rests": rests,

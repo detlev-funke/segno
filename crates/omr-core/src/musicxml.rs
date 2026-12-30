@@ -1939,6 +1939,7 @@ mod tests {
             changes: Vec::new(),
             opens,
             closes,
+            manual: false,
         };
         let goes_on = |lines: Vec<PedalLine>, k: usize, next: bool| {
             let page = Page {

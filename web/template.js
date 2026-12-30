@@ -2,7 +2,7 @@
 // The colors at the top can be set from outside, for example `segno-editor { --cover: #7a1f3d }`.
 export const STYLE = `
 :host{display:block;height:min(90vh,900px);container-type:size;--desk:light-dark(#c9d8e8,#0d1c2e);--cover:light-dark(#1f4e86,#173a66);--on-cover:#fff;--panel:light-dark(#fff,#14283f);--ink:light-dark(#10202f,#e8eff7);--soft:light-dark(#50647a,#a5b7ca);--line:light-dark(#c3cfdc,#2d455f);--hot:#d8432b;
---notes:#0a8f4a;--values:#d8432b;--rests:#a2600a;--accidentals:#c0179f;--dynamics:#087f94;--directions:#7c5a10;--articulations:#a3245c;--fingerings:#4a6070;--barlines:#2563eb;--measures:#e11d1d;--staves:#5b8def;--signatures:#6d4bd8;--changes:#6d4bd8;--curves:#6b7d00;--hairpins:#0b6e4f;--octaves:#0f5f8c;--lyrics:#7a3db8;--texts:#94356f;--chords:#b0470e;--endings:#94620a;--jumps:#9a3324;--keychanges:#6d4bd8}
+--notes:#0a8f4a;--values:#d8432b;--rests:#a2600a;--accidentals:#c0179f;--dynamics:#087f94;--directions:#7c5a10;--articulations:#a3245c;--fingerings:#4a6070;--barlines:#2563eb;--measures:#e11d1d;--staves:#5b8def;--signatures:#6d4bd8;--changes:#6d4bd8;--curves:#6b7d00;--hairpins:#0b6e4f;--octaves:#0f5f8c;--pedallines:#0a6f7a;--lyrics:#7a3db8;--texts:#94356f;--chords:#b0470e;--endings:#94620a;--jumps:#9a3324;--keychanges:#6d4bd8}
 *{box-sizing:border-box;min-width:0}
 :host([hidden]){display:none}
 #app{height:100%;background:var(--desk);color:var(--ink);font:16px/1.5 "Avenir Next","Segoe UI",system-ui,sans-serif;display:grid;grid-template:auto minmax(0,1fr)/minmax(0,1fr) 320px}
@@ -47,7 +47,7 @@ main.drag{outline:4px dashed var(--hot);outline-offset:-10px}
 #engraved .artic,#engraved .fermata,#engraved .arpeg,#engraved .trill,#engraved .fing,#engraved .dynam,#engraved .breath,#engraved .pedal,#engraved .hairpin,#engraved .octave,#engraved .harm,#engraved .dir,#engraved .tempo,#engraved .reh,#engraved .repeatMark,#engraved .voltaBracket,#engraved .barLine,#engraved .clef,#engraved .keySig,#engraved .meterSig{cursor:pointer;pointer-events:bounding-box}
 #engraved .on{touch-action:none;cursor:move}
 .sure #overlay [style*="--sure"]{stroke:var(--sure)}
-.sure #layer-notes>*,.sure #layer-rests>*,.sure #layer-signatures>*,.sure #layer-changes>*,.sure #layer-accidentals>*,.sure #layer-dynamics>*,.sure #layer-directions>*,.sure #layer-articulations>*,.sure #layer-fingerings>*,.sure #layer-lyrics>*,.sure #layer-texts>*,.sure #layer-chords>*,.sure #layer-jumps>*,.sure #layer-keychanges>*,.sure #layer-endings text{fill:var(--sure)}
+.sure #layer-notes>*,.sure #layer-rests>*,.sure #layer-signatures>*,.sure #layer-changes>*,.sure #layer-accidentals>*,.sure #layer-dynamics>*,.sure #layer-pedallines>*,.sure #layer-directions>*,.sure #layer-articulations>*,.sure #layer-fingerings>*,.sure #layer-lyrics>*,.sure #layer-texts>*,.sure #layer-chords>*,.sure #layer-jumps>*,.sure #layer-keychanges>*,.sure #layer-endings text{fill:var(--sure)}
 #layer-lyrics rect,#layer-texts rect,#layer-chords rect,#layer-directions rect,#layer-fingerings rect,#layer-jumps rect,#layer-keychanges rect{fill-opacity:.14}
 #layer-endings text{fill:var(--endings);stroke:none;font-family:system-ui,sans-serif;font-weight:600}
 #layer-jumps text,#layer-directions text,#layer-fingerings text,#layer-keychanges text,#layer-lyrics text,#layer-texts text,#layer-chords text{stroke:none;text-anchor:middle;font-family:system-ui,sans-serif;font-weight:600}
@@ -70,6 +70,7 @@ main.drag{outline:4px dashed var(--hot);outline-offset:-10px}
 [data-look=both] #notation>[data-layer=curves]{--c:var(--curves)}
 [data-look=both] #notation>[data-layer=hairpins]{--c:var(--hairpins)}
 [data-look=both] #notation>[data-layer=octaves]{--c:var(--octaves)}
+[data-look=both] #notation>[data-layer=pedallines]{--c:var(--pedallines)}
 [data-look=both] #notation>[data-layer=lyrics]{--c:var(--lyrics)}
 [data-look=both] #notation>[data-layer=texts]{--c:var(--texts)}
 [data-look=both] #notation>[data-layer=chords]{--c:var(--chords)}

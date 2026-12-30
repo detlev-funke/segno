@@ -21,7 +21,7 @@ use crate::jumps::{Jump, JumpKind};
 use crate::key_changes::KeyChange;
 use crate::lyrics::{Syllabic, Syllable};
 use crate::octaves::OctaveLine;
-use crate::pedals::{PEDAL, RELEASE};
+use crate::pedals::{PEDAL, PedalLine, RELEASE};
 use crate::prose::{TextKind, TextLine, creators};
 use crate::rests::Rest;
 use crate::signatures::{Clef, ClefSign, Meter, MeterSymbol};
@@ -163,6 +163,21 @@ pub struct OctaveAt {
     pub to: Point,
 }
 
+/// Bracket below the staff as long as the pedal is pressed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PedalAt {
+    /// Any point on the staff
+    pub on: Point,
+    pub from: Point,
+    pub to: Point,
+    /// Where the pedal is released for a moment
+    pub changes: Vec<f32>,
+    /// Otherwise it goes on from the line before.
+    pub opens: bool,
+    /// Otherwise it goes on in the next line.
+    pub closes: bool,
+}
+
 /// Bracket above the measures of an ending.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EndingAt {
@@ -263,6 +278,8 @@ pub struct Corrections {
     pub hairpins: Vec<Change<HairpinAt>>,
     /// `at` is the middle, see [`OctaveLine::middle`].
     pub octaves: Vec<Change<OctaveAt>>,
+    /// `at` is the middle, see [`PedalLine::middle`].
+    pub pedal_lines: Vec<Change<PedalAt>>,
     pub endings: Vec<Change<EndingAt>>,
     pub jumps: Vec<Change<JumpAt>>,
     pub notes: Vec<Change<NoteAt>>,
@@ -976,6 +993,34 @@ pub(crate) fn octaves(lines: &mut Vec<OctaveLine>, changes: &[Change<OctaveAt>],
         })
     };
     let same = |a: &OctaveLine, b: &OctaveLine| a.staff == b.staff && a.from.0 < b.to.0 && b.from.0 < a.to.0;
+    apply(lines, changes, distance, make, same);
+    lines.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.from.0.total_cmp(&b.from.0)));
+}
+
+pub(crate) fn pedal_lines(lines: &mut Vec<PedalLine>, changes: &[Change<PedalAt>], views: &[CleanStaff]) {
+    let distance = |l: &PedalLine, p: Point| {
+        let middle = l.middle();
+        (middle.0 - p.0).hypot(middle.1 - p.1) / spacing(views, l.staff, middle.0)
+    };
+    let make = |_: Option<&PedalLine>, new: &PedalAt, _: &[PedalLine]| {
+        let staff = on_view(views, new.on)?;
+        let s = spacing(views, staff, new.on.0);
+        // A tip at one of the ends or at another tip is none.
+        let mut tips: Vec<f32> = new.changes.clone();
+        tips.retain(|&x| x > new.from.0 + 0.5 * s && x < new.to.0 - 0.5 * s);
+        tips.sort_by(f32::total_cmp);
+        tips.dedup_by(|b, a| *b - *a < 0.5 * s);
+        (new.to.0 - new.from.0 > 0.5 * s).then_some(PedalLine {
+            staff,
+            from: new.from,
+            to: new.to,
+            changes: tips,
+            opens: new.opens,
+            closes: new.closes,
+            manual: true,
+        })
+    };
+    let same = |a: &PedalLine, b: &PedalLine| a.staff == b.staff && a.from.0 < b.to.0 && b.from.0 < a.to.0;
     apply(lines, changes, distance, make, same);
     lines.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.from.0.total_cmp(&b.from.0)));
 }

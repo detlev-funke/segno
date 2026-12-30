@@ -5,7 +5,7 @@ mod repeats;
 
 use omr_core::corrections::{
     AccidentalAt, ArticulationAt, Change, ChordAt, ClefAt, Corrections, CurveAt, DynamicAt, HairpinAt, Joint, NoteAt,
-    OctaveAt, RestAt, StaffFrame, SyllableAt,
+    OctaveAt, PedalAt, RestAt, StaffFrame, SyllableAt,
 };
 use omr_core::{
     AccidentalKind, ArticulationKind, BREATH, BarlineKind, ChordSymbol, ClefKind, CurveKind, Fit, Grace, HairpinKind,
@@ -575,6 +575,41 @@ fn octave_lines() {
     let again = recognizer.run(&by_hand);
     assert!(again.octaves.iter().any(|o| o.manual));
     assert_eq!(to_musicxml(&again), to_musicxml(&first));
+}
+
+#[test]
+fn pedal_brackets() {
+    let (_, mut recognizer, first) = start("piano", "clean");
+    let counts = |p: &Page| {
+        let xml = to_musicxml(p);
+        ["start", "change", "stop"].map(|k| xml.matches(&format!("<pedal type=\"{k}\" line=\"yes\"")).count())
+    };
+    assert_eq!(counts(&first), [0; 3]);
+    let staff = &first.staves[1];
+    let (x0, x1) = (staff.x0 + 150.0, (staff.x0 + staff.x1) / 2.0);
+    let y = staff.y_at(5.0, x0);
+    let s = staff.spacing_at(x0);
+    let mut by_hand = Corrections::default();
+    by_hand.pedal_lines.push(Change {
+        at: None,
+        new: Some(PedalAt {
+            on: on(staff, x0),
+            from: (x0, y),
+            to: (x1, y),
+            // The last one is dropped at the end of the bracket.
+            changes: vec![(x0 + x1) / 2.0, x1 - 0.2 * s],
+            opens: true,
+            closes: true,
+        }),
+    });
+    let changed = recognizer.run(&by_hand);
+    assert_eq!(counts(&changed), [1, 1, 1]);
+    assert_eq!(changed.pedal_lines[0].staff, 1);
+    by_hand.pedal_lines.push(Change {
+        at: Some(changed.pedal_lines[0].middle()),
+        new: None,
+    });
+    assert_eq!(to_musicxml(&recognizer.run(&by_hand)), to_musicxml(&first));
 }
 
 #[test]

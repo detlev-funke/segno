@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.20
+
+- **Notes:** Chords of small and normal heads are no longer split into two voices, and small heads on ledger lines below others are
+  read. A change of the clef within a line keeps the octave of its voice.
+- **Signs:** Brackets for the pedal can be added, moved, changed and deleted by hand. The star that releases the pedal is no longer read
+  as a coda sign, the dot of a slanted "i" no longer as staccato, and letters below the staff no longer as eighth rests.
+- **Slurs and ties:** They end before the stem or barline of their note, and short, steep slurs are followed up to their notes.
+- **Lyrics:** The second line of lyrics between two staves goes to the lower one if it is sung there. Pale periods, commas close to the
+  next word and the apostrophe before an "s" are no longer lost.
+- **Texts:** Words close to a staff of a single line, like "Clap", are read even if a letter touches a rest. The end of a direction no
+  longer appears a second time as text.
+
 ## 0.8.19
 
 - **Notes:** Tenor voices with a small 8 below the treble clef sound an octave lower, also in the MusicXML file. This clef can be

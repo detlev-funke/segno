@@ -2,7 +2,8 @@
 
 use omr_core::corrections::{
     AccidentalAt, ArticulationAt, Change, ChordAt, ClefAt, Corrections, CurveAt, DirectionAt, DynamicAt, EndingAt,
-    FingeringAt, HairpinAt, Joint, JumpAt, NoteAt, OctaveAt, Point, RestAt, StaffFrame, SyllableAt, TextAt, Titles,
+    FingeringAt, HairpinAt, Joint, JumpAt, NoteAt, OctaveAt, PedalAt, Point, RestAt, StaffFrame, SyllableAt, TextAt,
+    Titles,
 };
 use omr_core::{
     AccidentalKind, ArticulationKind, BREATH, BarlineKind, ClefKind, ClefSign, CurveKind, Grace, HairpinKind, JumpKind,
@@ -62,6 +63,10 @@ pub enum Edit {
     Octaves {
         at: Option<Point>,
         new: Option<Octave>,
+    },
+    Pedallines {
+        at: Option<Point>,
+        new: Option<PedalBracket>,
     },
     Hairpins {
         at: Option<Point>,
@@ -220,6 +225,17 @@ pub struct Hairpin {
     opens: bool,
     from: Point,
     to: Point,
+}
+
+/// Bracket for the pedal. `opens` and `closes` are false if it goes on from the line before or in the next one.
+#[derive(Deserialize)]
+pub struct PedalBracket {
+    on: Point,
+    from: Point,
+    to: Point,
+    changes: Vec<f32>,
+    opens: bool,
+    closes: bool,
 }
 
 /// An octave up if it is above the staff, or down below it.
@@ -423,6 +439,14 @@ pub fn corrections(edits: Vec<Edit>) -> Corrections {
                 from: o.from,
                 to: o.to,
             })),
+            Edit::Pedallines { at, new } => out.pedal_lines.push(change(at, new, |l| PedalAt {
+                on: l.on,
+                from: l.from,
+                to: l.to,
+                changes: l.changes,
+                opens: l.opens,
+                closes: l.closes,
+            })),
             Edit::Hairpins { at, new } => out.hairpins.push(change(at, new, |h| HairpinAt {
                 on: h.on,
                 kind: if h.opens {
@@ -583,6 +607,7 @@ mod tests {
             {"layer":"curves","at":null,"new":{"tie":true,"above":null,"from":[1,2],"to":[3,4]}},
             {"layer":"hairpins","at":[5,6],"new":{"on":[1,2],"opens":false,"from":[1,8],"to":[9,8]}},
             {"layer":"articulations","at":[5,6],"new":{"on":[1,2],"y":3,"kind":"fermata"}},
+            {"layer":"pedallines","at":null,"new":{"on":[1,2],"from":[1,9],"to":[9,9],"changes":[4.5],"opens":true,"closes":false}},
             {"layer":"octaves","at":null,"new":{"on":[1,2],"above":true,"from":[1,8],"to":[9,8]}},
             {"layer":"endings","at":null,"new":{"on":[1,2],"numbers":[1,2],"from":[1,8],"to":[9,8],"begins":true,"closed":false}},
             {"layer":"jumps","at":[5,6],"new":{"on":[1,2],"y":3,"kind":"D.S. al Coda"}},
@@ -608,6 +633,11 @@ mod tests {
         assert_eq!(c.hairpins[0].new.unwrap().kind, HairpinKind::Diminuendo);
         assert_eq!(c.articulations[0].new.map(|a| a.kind), Some(ArticulationKind::Fermata));
         assert!(c.octaves[0].new.unwrap().above);
+        let pedal = c.pedal_lines[0].new.as_ref();
+        assert_eq!(
+            pedal.map(|l| (&l.changes[..], l.opens, l.closes)),
+            Some((&[4.5][..], true, false))
+        );
         assert_eq!(c.endings[0].new.as_ref().map(|e| e.numbers.len()), Some(2));
         let jumps: Vec<_> = c.jumps.iter().map(|j| j.new.map(|j| j.kind)).collect();
         assert_eq!(jumps, [Some(JumpKind::DalSegno(Until::Coda)), None]);

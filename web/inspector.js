@@ -263,6 +263,19 @@ export function inspector(page, selection, act) {
       ),
       row(button('Delete octave line', remove, 'delete')),
     ],
+    pedallines: () => {
+      const all = [item.from[0], ...item.changes, item.to[0]];
+      const gaps = all.slice(1).map((x, i) => [x - all[i], (x + all[i]) / 2]);
+      const widest = gaps.reduce((a, b) => (b[0] > a[0] ? b : a));
+      const note = 'Drag an end or a tip on the page to move it. A tip that is dropped at an end or at another tip goes away.';
+      return [
+        heading('Pedal bracket', `${place(item)}. ${note}`),
+        choice('Begins', [[true, 'Pressed here'], [false, 'From the line before']], item.opens, (opens) => change({ opens })),
+        choice('Ends', [[true, 'Released here'], [false, 'Goes on in the next line']], item.closes, (closes) => change({ closes })),
+        widest[0] > 3 * item.s && row(button('Add a change of the pedal', () => change({ changes: [...item.changes, widest[1]].sort((a, b) => a - b) }))),
+        row(button('Delete pedal bracket', remove, 'delete')),
+      ];
+    },
     endings: () => {
       const numbers = (text) => (text.match(/\d+/g) ?? []).map(Number);
       const lefts = [

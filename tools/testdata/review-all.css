@@ -1,4 +1,4 @@
-:root{--paper:.45;--drawing:1;--zoom:1;--notes:#0a8f4a;--rests:#a2600a;--accidentals:#c0179f;--dynamics:#087f94;--directions:#7c5a10;--articulations:#a3245c;--fingerings:#4a6070;--barlines:#2563eb;--measures:#e11d1d;--staves:#5b8def;--signatures:#6d4bd8;--curves:#6b7d00;--hairpins:#0b6e4f;--octaves:#0f5f8c;--lyrics:#7a3db8;--chords:#b0470e;--texts:#94356f;--endings:#94620a}
+:root{--paper:.45;--drawing:1;--zoom:1;--notes:#0a8f4a;--rests:#a2600a;--accidentals:#c0179f;--dynamics:#087f94;--directions:#7c5a10;--articulations:#a3245c;--fingerings:#4a6070;--barlines:#2563eb;--measures:#e11d1d;--staves:#5b8def;--signatures:#6d4bd8;--curves:#6b7d00;--hairpins:#0b6e4f;--octaves:#0f5f8c;--pedallines:#0a6f7a;--lyrics:#7a3db8;--chords:#b0470e;--texts:#94356f;--endings:#94620a}
 *{box-sizing:border-box}
 /* Only the pages are scrolled and zoomed. The bars above and below them stay where they are. */
 html,body{height:100%;overflow:hidden;overscroll-behavior:none;touch-action:pan-x pan-y}
@@ -65,6 +65,7 @@ textarea{display:block;width:100%;margin:8px 0;padding:6px 8px;border:1px solid 
 [data-look=both] .notation>[data-layer=curves]{--c:var(--curves)}
 [data-look=both] .notation>[data-layer=hairpins]{--c:var(--hairpins)}
 [data-look=both] .notation>[data-layer=octaves]{--c:var(--octaves)}
+[data-look=both] .notation>[data-layer=pedallines]{--c:var(--pedallines)}
 [data-look=both] .notation>[data-layer=lyrics]{--c:var(--lyrics)}
 [data-look=both] .notation>[data-layer=texts]{--c:var(--texts)}
 [data-look=both] .notation>[data-layer=chords]{--c:var(--chords)}

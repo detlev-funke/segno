@@ -1,5 +1,5 @@
 // The recognized symbols on top of the image: drawing them, and finding the one at a point.
-import { keySigns, notation, wedge } from './notation.js';
+import { bracketOf, keySigns, notation, tipOf, wedge } from './notation.js';
 import { centerY, ends, lineY, printed, spacingAt, stepY } from './geometry.js';
 
 export const LAYERS = [
@@ -17,6 +17,7 @@ export const LAYERS = [
   ['fingerings', 'Fingerings'],
   ['hairpins', 'Crescendo and diminuendo'],
   ['octaves', 'Octave lines'],
+  ['pedallines', 'Pedal brackets'],
   ['chords', 'Chord symbols'],
   ['endings', 'Endings of repeats'],
   ['jumps', 'Segno, coda, D.C.'],
@@ -62,6 +63,7 @@ export const SHAPES = {
     g.append(el('polyline', { points: points.join(' ') }), el('text', { x: x0, y: y0 + 0.7 * o.s, 'font-size': 2 * o.s, class: 'syllable' }, '8'));
     return g;
   },
+  pedallines: (l) => el('polyline', { points: bracketOf(l).join(' '), fill: 'none', 'stroke-width': Math.max(2, l.s * 0.26), 'stroke-linejoin': 'round' }),
   endings: (e) => {
     const [[x0, y0], [x1, y1]] = [e.from, e.to];
     const points = [e.begins && [x0, y0 + 1.6 * e.s], [x0, y0], [x1, y1], e.closed && [x1, y1 + 1.6 * e.s]].filter(Boolean);
@@ -94,8 +96,8 @@ export function shade(sure) {
 export function draw(svg, page) {
   svg.replaceChildren();
   if (!page) return;
-  for (const name of ['measures', 'staves', 'barlines', 'curves', 'hairpins', 'octaves', 'endings', 'signatures', 'changes', 'keychanges', 'dynamics', 'directions', 'articulations', 'fingerings', 'jumps', 'chords', 'lyrics', 'texts', 'rests', 'accidentals', 'notes']) {
-    const line = ['staves', 'barlines', 'curves', 'hairpins', 'octaves', 'endings'].includes(name);
+  for (const name of ['measures', 'staves', 'barlines', 'curves', 'hairpins', 'octaves', 'pedallines', 'endings', 'signatures', 'changes', 'keychanges', 'dynamics', 'directions', 'articulations', 'fingerings', 'jumps', 'chords', 'lyrics', 'texts', 'rests', 'accidentals', 'notes']) {
+    const line = ['staves', 'barlines', 'curves', 'hairpins', 'octaves', 'pedallines', 'endings'].includes(name);
     const g = el('g', { id: `layer-${name}`, stroke: `var(--${name})`, fill: line ? 'none' : `var(--${name})`, 'stroke-width': 2 });
     for (const item of page[name]) {
       const shape = { lyrics: syllable, chords: chord, endings: ending, jumps: labeled((j) => j.kind), directions: labeled((d) => d.text), texts: labeled((t) => t.text), fingerings: labeled((f) => f.digit), keychanges: labeled((k) => keySigns(k.key)) }[name]?.(item) ?? SHAPES[name](item);
@@ -176,6 +178,7 @@ const DISTANCE = {
   barlines: (b, x, y) => outside(x, y, b.x, b.y - 2.2 * b.s, b.x, b.y + 2.2 * b.s),
   hairpins: (h, x, y) => outside(x, y, h.from[0], h.y - h.opening / 2, h.to[0], h.y + h.opening / 2),
   octaves: (o, x, y) => Math.min(along([o.from, o.to], x, y), outside(x, y, o.from[0], o.from[1] - 0.8 * o.s, o.from[0] + 1.2 * o.s, o.from[1] + 0.8 * o.s)),
+  pedallines: (l, x, y) => along(bracketOf(l), x, y),
   endings: (e, x, y) => Math.min(along([e.from, e.to], x, y), outside(x, y, e.from[0], e.from[1], e.from[0] + 2 * e.s, e.from[1] + 1.6 * e.s)),
   curves: (c, x, y) => Math.max(0, Math.min(...c.parts.map((p) => along(p, x, y))) - 0.15 * c.s),
 };
@@ -239,8 +242,9 @@ export function drawSelection(svg, page, selection, radius) {
   g.append(shape);
   const note = selection.layer === 'lyrics' && page.notes[item.note];
   if (note) g.append(el('line', { x1: item.x, y1: item.y - item.h, x2: note.x, y2: note.y + 0.6 * note.s, class: 'link' }));
-  if (['curves', 'hairpins', 'octaves', 'endings'].includes(selection.layer)) {
-    for (const [cx, cy] of selection.layer === 'curves' ? tips(item) : [item.from, item.to]) g.append(el('circle', { cx, cy, r: radius * 0.6, class: 'handle' }));
+  if (['curves', 'hairpins', 'octaves', 'pedallines', 'endings'].includes(selection.layer)) {
+    const changes = selection.layer === 'pedallines' ? item.changes.map((x) => tipOf(item, x)) : [];
+    for (const [cx, cy] of selection.layer === 'curves' ? tips(item) : [item.from, item.to, ...changes]) g.append(el('circle', { cx, cy, r: radius * 0.6, class: 'handle' }));
   }
   if (selection.layer === 'staves') {
     CORNERS.forEach((c) => {
@@ -273,7 +277,7 @@ export function ghost(svg, page, layer, place) {
     g.append(arch(place.from, place.to, place.s));
     return;
   }
-  if (['hairpins', 'octaves', 'endings'].includes(layer)) {
+  if (['hairpins', 'octaves', 'pedallines', 'endings'].includes(layer)) {
     g.append(SHAPES[layer](place));
     return;
   }

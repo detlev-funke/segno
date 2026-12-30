@@ -12,6 +12,14 @@ const SIGNS = { segno: 2.05, coda: 2.6 };
 /** The mark of a place to breathe. It is kept with the dynamics. */
 export const BREATH = ',';
 
+/** Tip of a bracket for the pedal at `x`, where the pedal is released for a moment */
+export const tipOf = (l, x) => [x, l.from[1] + ((l.to[1] - l.from[1]) * (x - l.from[0])) / (l.to[0] - l.from[0] || 1) - 1.2 * l.s];
+/** Points of such a bracket, with hooks where it begins and ends */
+export function bracketOf(l) {
+  const foot = (x) => [x, tipOf(l, x)[1] + 1.2 * l.s];
+  const tips = l.changes.flatMap((x) => [foot(x - 0.4 * l.s), tipOf(l, x), foot(x + 0.4 * l.s)]);
+  return [...(l.opens ? [tipOf(l, l.from[0])] : []), l.from, ...tips, l.to, ...(l.closes ? [tipOf(l, l.to[0])] : [])];
+}
 /** Marks for the pedal with their shape and its size in staff spacings. They are kept with the dynamics as well. */
 export const PEDALS = { 'Ped.': ['pedal', 2.05, 2.78], '*': ['release', 1.67, 1.72] };
 
@@ -183,7 +191,7 @@ export function notation(page, { inPlace = false, tint } = {}) {
     const at = (line) => line.reduce((a, b) => (Math.abs(b[0] - x) < Math.abs(a[0] - x) ? b : a))[1];
     return (at(lines[4]) - at(lines[0])) / 4;
   };
-  const groups = { staves: [], barlines: [], signatures: [], rests: [], accidentals: [], notes: [], curves: [], dynamics: [], directions: [], articulations: [], fingerings: [], hairpins: [], octaves: [], repeats: [], chords: [], lyrics: [], texts: [], measures: [] };
+  const groups = { staves: [], barlines: [], signatures: [], rests: [], accidentals: [], notes: [], curves: [], dynamics: [], directions: [], articulations: [], fingerings: [], hairpins: [], octaves: [], pedallines: [], repeats: [], chords: [], lyrics: [], texts: [], measures: [] };
   const glyph = (layer, name, x, y, s, title) => {
     const k = s / UNITS;
     put(layer, `<path transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${k.toFixed(4)} ${(-k).toFixed(4)})" d="${OUTLINES[name]}"><title>${title}</title></path>`);
@@ -363,14 +371,9 @@ export function notation(page, { inPlace = false, tint } = {}) {
     else text('repeats', j.x, j.y + (inPlace ? 0.8 : -1.4) * j.h, 2.4 * j.h, j.kind, 'text-anchor="middle" font-style="italic" font-weight="700"');
   }
   // Brackets for the pedal, with a tip wherever it is released for a moment
-  for (const l of page.pedallines ?? []) {
+  for (const l of page.pedallines) {
     own = l;
-    const s = spacing(l.staff, l.from[0]);
-    const y = (x) => l.from[1] + ((l.to[1] - l.from[1]) * (x - l.from[0])) / (l.to[0] - l.from[0]);
-    const up = (x) => [x, y(x) - 1.2 * s];
-    const tips = l.changes.flatMap((x) => [[x - 0.4 * s, y(x - 0.4 * s)], up(x), [x + 0.4 * s, y(x + 0.4 * s)]]);
-    const points = [...(l.opens ? [up(l.from[0])] : []), l.from, ...tips, l.to, ...(l.closes ? [up(l.to[0])] : [])];
-    put('dynamics', `<polyline points="${points.map((p) => p.map((v) => v.toFixed(1))).join(' ')}" stroke-width="${(0.12 * s).toFixed(1)}"><title>Pedal</title></polyline>`);
+    put('pedallines', `<polyline points="${bracketOf(l).map((p) => p.map((v) => v.toFixed(1))).join(' ')}" fill="none" stroke-width="${(0.12 * l.s).toFixed(1)}"><title>Pedal</title></polyline>`);
   }
   for (const h of page.hairpins) {
     own = h;

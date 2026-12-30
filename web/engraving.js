@@ -268,7 +268,9 @@ export function hitEngraved(root, page, x, y, reach) {
   }
   if (g.matches('.dynam, .breath, .pedal')) {
     const index = dynamicAt(root, page, g);
-    return index < 0 ? null : { layer: 'dynamics', index, box };
+    if (index >= 0) return { layer: 'dynamics', index, box };
+    const line = g.matches('.pedal') ? spanAt(root, page, g, page.pedallines) : -1;
+    return line < 0 ? null : { layer: 'pedallines', index: line, box };
   }
   if (g.matches('.harm, .dir')) {
     const index = chordOf(root, page, g);
@@ -340,7 +342,10 @@ function spanAt(root, page, g, all) {
 /** The dynamic mark, breath mark or pedal mark of the page that an engraved one stands for. */
 export function dynamicAt(root, page, g) {
   const [x, y] = middle(g.getBoundingClientRect());
-  const m = measure(page, g.closest('.measure'));
+  // The part of a bracket after a line break is in none.
+  const bar = g.closest('.measure');
+  if (!bar) return -1;
+  const m = measure(page, bar);
   if (!m.staves.length) return -1;
   const px = interpolate(anchors(root, page, m), x);
   let best = [Infinity, -1];
@@ -412,6 +417,10 @@ export function* elements(root, page) {
     const i = spanAt(root, page, g, page.octaves);
     if (i >= 0) yield ['octaves', i, g];
   }
+  for (const g of root.querySelectorAll('.pedal')) {
+    const i = dynamicAt(root, page, g) < 0 ? spanAt(root, page, g, page.pedallines) : -1;
+    if (i >= 0) yield ['pedallines', i, g];
+  }
 }
 
 /** Preview of a new or moved symbol. x, y: point on the screen; `line`: staff of the engraving it belongs to. */
@@ -444,7 +453,7 @@ export function preview(layer, root, item) {
       svg.append(el('line', { x1: cx - 1.1 * s, x2: cx + 1.1 * s, y1: ly, y2: ly }));
     }
   } else {
-    const [w, h] = { rests: [0.5 * s, s], hairpins: [3 * s, 0.6 * s], octaves: [3 * s, 0.6 * s], endings: [5 * s, 0.6 * s], keychanges: [s, 2 * s], articulations: [0.8 * s, 0.5 * s], fingerings: [0.4 * s, 0.6 * s] }[layer] ?? [1.2 * s, 0.8 * s];
+    const [w, h] = { rests: [0.5 * s, s], hairpins: [3 * s, 0.6 * s], octaves: [3 * s, 0.6 * s], pedallines: [3 * s, 0.6 * s], endings: [5 * s, 0.6 * s], keychanges: [s, 2 * s], articulations: [0.8 * s, 0.5 * s], fingerings: [0.4 * s, 0.6 * s] }[layer] ?? [1.2 * s, 0.8 * s];
     svg.append(el('rect', { x: cx - w, y: cy - h, width: 2 * w, height: 2 * h, rx: 3 }));
   }
   if (label) svg.append(el('text', { x: cx + 1.4 * s, y: cy - s, 'font-size': Math.max(14, 1.6 * s), class: 'label' }, label));

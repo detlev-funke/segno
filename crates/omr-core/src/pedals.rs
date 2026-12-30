@@ -31,6 +31,15 @@ pub struct PedalLine {
     pub opens: bool,
     /// The pedal is released at its right end.
     pub closes: bool,
+    /// Set by hand
+    #[serde(default)]
+    pub manual: bool,
+}
+
+impl PedalLine {
+    pub fn middle(&self) -> (f32, f32) {
+        ((self.from.0 + self.to.0) / 2.0, (self.from.1 + self.to.1) / 2.0)
+    }
 }
 
 /// Takes the word "ped." out of these directions as marks for the pedal. Beside the names of its manuals, it stands for the
@@ -98,6 +107,7 @@ pub(crate) fn detect_pedal_lines(
                 changes: line.tips.iter().map(|&x| on_page(x, y0).0).collect(),
                 opens: line.opens,
                 closes: line.closes,
+                manual: false,
             });
         }
     }
