@@ -4460,6 +4460,8 @@ fn grown(
     const GROWTH: f32 = 0.4;
     /// An end so close to a head lies along its edge.
     const CLOSE: f32 = 1.2;
+    /// The end of a curve is this close to its note.
+    const BESIDE: f32 = 2.0;
     let s = view.spacing;
     // One point for each column
     let mut points: Vec<(f32, f32)> = Vec::new();
@@ -4563,7 +4565,14 @@ fn grown(
             None => (k, ink.way_on(points[k], slope(k), out, sign)),
         };
         let bare = |p: &&(f32, f32)| is_clear(view, p.1 as i32) && !ink.is_on(p) && !ink.is_faint(p);
-        if seen(&way) && way.len() as f32 <= GROWTH * width {
+        // One that is longer has to be ink wherever no line hides it, and to lead to a note.
+        let whole_way = || {
+            let clear = way.iter().filter(|p| is_clear(view, p.1));
+            let on = way.iter().filter(|p| ink.dark(p.0, p.1)).count();
+            let to_note = |p: &(i32, i32)| ink.in_head(p.0 as f32, p.1 as f32, BESIDE);
+            on == clear.count() && way.last().is_some_and(to_note) && !ink.in_head(points[k].0, points[k].1, BESIDE)
+        };
+        if seen(&way) && (way.len() as f32 <= GROWTH * width || whole_way()) {
             points.truncate(k + 1);
             points.extend(way.iter().map(|&(x, y)| {
                 let (above, below) = ink.rows(x, y);
@@ -7858,8 +7867,8 @@ mod tests {
 
     #[test]
     fn curve_does_not_grow_much() {
-        // Is the curve of this width followed along a stroke at its end?
-        let grows = |wide: f32| {
+        // Is the curve of this width followed along a stroke at its end that has such a gap and leads to a note or not?
+        let grows = |wide: f32, gap: f32, note: bool| {
             let mut page = Drawing::staff();
             let y = page.y(-9);
             let real = [
@@ -7868,11 +7877,15 @@ mod tests {
                 (400.0 + wide, y),
                 (430.0 + wide, y + 30.0),
             ];
-            path(&mut page, &real, 3.0);
-            let end = ends_of(&page, &real[..3], &[]);
+            path(&mut page, &real[..3], 3.0);
+            path(&mut page, &[real[2], (410.0 + wide, y + 10.0)], 3.0);
+            path(&mut page, &[(410.0 + wide + gap, y + 10.0 + gap), real[3]], 3.0);
+            let head = [(440.0 + wide, -14)];
+            let end = ends_of(&page, &real[..3], if note { &head } else { &[] });
             end.is_some_and(|e| e[1].0 > real[3].0 - 5.0)
         };
-        assert!(grows(100.0) && !grows(40.0));
+        assert!(grows(100.0, 0.0, false) && !grows(40.0, 0.0, false));
+        assert!(grows(40.0, 0.0, true) && !grows(40.0, 5.0, true));
         // An end that is steep already
         let mut page = Drawing::staff();
         let y = page.y(-9);
