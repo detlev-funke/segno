@@ -4076,7 +4076,11 @@ fn redrawn(view: &CleanStaff, points: &[(f32, f32)]) -> Vec<(f32, f32)> {
     some.map(|p| view.geometry.to_page(p.0, p.1)).collect()
 }
 
+/// Longer level ink is a line of a staff, in staff spacings.
+const LEVEL: f32 = 1.5;
+
 /// The ink around a curve, for following it beyond its ends
+#[derive(Clone, Copy)]
 struct Around<'a> {
     view: &'a CleanStaff,
     /// Middle and size of the heads close to it
@@ -4085,6 +4089,8 @@ struct Around<'a> {
     dots: &'a [(f32, f32, f32)],
     /// Usual height of its ink in a column
     thick: f32,
+    /// It lies on a staff line at this end, see [`Around::on_line`].
+    along: bool,
 }
 
 impl Around<'_> {
@@ -4100,7 +4106,10 @@ impl Around<'_> {
         let on = |y: i32| self.dark(x, y) || (0..height).contains(&y) && !is_clear(self.view, y);
         let side = |step: i32| {
             let all = (1..=self.view.spacing as i32).take_while(|d| on(y + step * d));
-            all.filter(|d| self.dark(x, y + step * d)).last().unwrap_or(0)
+            // A single row behind a line is only its rough edge.
+            let edge = |d: i32| !is_clear(self.view, y + step * (d - 1)) && !on(y + step * (d + 1));
+            let own = all.filter(|d| self.dark(x, y + step * d) && !(self.along && edge(*d)));
+            own.last().unwrap_or(0)
         };
         (side(-1), side(1))
     }
@@ -4199,6 +4208,40 @@ impl Around<'_> {
         x < self.view.cover.width()
             && !self.is_blob(x as i32, y as i32)
             && rows.into_iter().any(|y| self.view.cover.at(x, y) >= TRACE)
+    }
+
+    /// The same if the curve and a staff line are one thick line at its end
+    fn on_line(&self, (x, y): (f32, f32)) -> Option<Self> {
+        let own = Self { along: true, ..*self };
+        let place = (x as i32, y as i32);
+        (own.is_on_line(place) && self.level(place.0, place.1) as f32 > LEVEL * self.view.spacing).then_some(own)
+    }
+
+    /// Is this the edge of a staff line and a curve? A line alone is thinner.
+    fn is_on_line(&self, (x, y): (i32, i32)) -> bool {
+        let (above, below) = self.rows(x, y);
+        // A faint row can be between them.
+        let line = (y - above - 2..=y + below + 2).any(|y| !is_clear(self.view, y));
+        line && self.dark(x, y) && (above + below + 1) as f32 >= 0.9 * self.thick
+    }
+
+    /// [`Around::way_on`], again and again as long as the curve lies on a staff line
+    fn way_along(&self, start: (f32, f32), slope: f32, out: i32, sign: i32) -> Vec<(i32, i32)> {
+        let mut way = self.way_on(start, slope, out, sign);
+        let mut from = start.0 as i32;
+        while let Some(&(x, y)) = way.last() {
+            let far = (x - from).abs() as f32 >= self.view.spacing;
+            if !far || !self.is_on_line((x, y)) {
+                break;
+            }
+            let next = self.way_on((x as f32, y as f32), 0.0, out, sign);
+            if next.is_empty() {
+                break;
+            }
+            way.extend(next);
+            from = x;
+        }
+        way
     }
 
     /// The best way on along the ink from the end of a curve: to the left or right (`out` is -1 or 1), beginning with this
@@ -4328,7 +4371,7 @@ impl Around<'_> {
         }
         // The rough edge of a line, or a line of another staff
         let edge = |y: i32| !is_clear(view, y - 1) || !is_clear(view, y + 1);
-        let line = |p: (i32, i32)| self.level(p.0, p.1) as f32 > 1.5 * s;
+        let line = |p: (i32, i32)| self.level(p.0, p.1) as f32 > LEVEL * s && !(self.along && self.is_on_line(p));
         let trim = |way: &mut Vec<(i32, i32)>| {
             while let Some(&b) = way.last() {
                 let flat = (way[way.len().saturating_sub(4)].1 - b.1).abs() <= 1;
@@ -4479,6 +4522,7 @@ fn grown(
         heads,
         dots,
         thick: 0.0,
+        along: false,
     };
     let on = points
         .iter()
@@ -4550,6 +4594,7 @@ fn grown(
                 let apart = |p: &&(i32, i32)| at(p.0).is_some_and(|y| (p.1 as f32 - y) * sign as f32 > APART * s);
                 seen(way) && way.iter().filter(apart).any(|p| ink.dark(p.0, p.1))
             });
+        let on_line = ink.on_line(points[k]);
         let (k, way) = match other {
             None if along.is_some() => {
                 // Its own ink leaves that line before the drawn curve reaches it.
@@ -4562,7 +4607,10 @@ fn grown(
             }
             Some(way) => (bend, way),
             None if astray || ink.in_head(points[k].0, points[k].1, CLOSE) => (k, Vec::new()),
-            None => (k, ink.way_on(points[k], slope(k), out, sign)),
+            None => match &on_line {
+                Some(ink) => (k, ink.way_along(points[k], slope(k), out, sign)),
+                None => (k, ink.way_on(points[k], slope(k), out, sign)),
+            },
         };
         let bare = |p: &&(f32, f32)| is_clear(view, p.1 as i32) && !ink.is_on(p) && !ink.is_faint(p);
         // One that is longer has to be ink wherever no line hides it, and to lead to a note.
@@ -4572,7 +4620,10 @@ fn grown(
             let to_note = |p: &(i32, i32)| ink.in_head(p.0 as f32, p.1 as f32, BESIDE);
             on == clear.count() && way.last().is_some_and(to_note) && !ink.in_head(points[k].0, points[k].1, BESIDE)
         };
-        if seen(&way) && (way.len() as f32 <= GROWTH * width || whole_way()) {
+        // Ink as thick as the curve along a staff line is its own.
+        let own = |p: &&(i32, i32)| on_line.is_some_and(|ink| ink.is_on_line(**p));
+        let added = way.len() - way.iter().filter(own).count();
+        if seen(&way) && (added as f32 <= GROWTH * width || whole_way()) {
             points.truncate(k + 1);
             points.extend(way.iter().map(|&(x, y)| {
                 let (above, below) = ink.rows(x, y);
@@ -7650,6 +7701,31 @@ mod tests {
             (534.0, y - 5.0),
             (550.0, y + 9.0),
         ]
+    }
+
+    #[test]
+    fn curve_along_a_staff_line_is_followed_to_its_end() {
+        // For several spacings, both are one thick line, which is rough above.
+        let mut page = Drawing::staff();
+        let line = page.y(-2);
+        for x in [800.0, 830.0, 860.0] {
+            page.line((x, line - 1.0), (x + 3.0, line - 1.0), 3.0);
+        }
+        let real = [
+            (400.0, line - 9.0),
+            (416.0, line + 4.0),
+            (880.0, line + 4.0),
+            (900.0, line - 9.0),
+        ];
+        path(&mut page, &real, 6.0);
+        let found = [real[0], real[1], (780.0, line + 4.0)];
+        let [_, end] = ends_of(&page, &found, &[]).unwrap();
+        assert!((end.0 - 900.0).abs() < 6.0 && end.1 < line, "{end:?}");
+        // The line alone
+        let mut page = Drawing::staff();
+        path(&mut page, &found, 6.0);
+        let end = ends_of(&page, &found, &[]).map_or(780.0, |e| e[1].0);
+        assert!((end - 780.0).abs() < 6.0, "{end}");
     }
 
     #[test]
