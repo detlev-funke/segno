@@ -1935,16 +1935,16 @@ pub(crate) fn read_text(
         let there = assign(&there, &sung.above[staff + 1].iter().collect::<Vec<_>>(), s);
         (ends, here, there)
     };
-    // Fingerings above the next staff are read as lines of single letters.
-    let is_below =
-        |r: &Row, places: &[Option<usize>]| r.is_sung(places, &sung.above[strips[r.strip].staff + 1], typical);
+    let is_lower = |upper: &Row, r: &Row| {
+        let events = &sung.above[strips[r.strip].staff + 1];
+        r.is_line_for_next((&notes(upper), &notes(r)), events, typical)
+    };
     // Kinds of staves with a line for the voices above it and one for those below it
     let shared: HashSet<Option<(usize, usize)>> = rows
         .windows(2)
         .filter(|p| p[0].strip == p[1].strip && p[0].strip != upmost && !last_one(&p[0]))
-        .map(|p| (p, notes(&p[1])))
-        .filter(|(p, lower)| is_below(&p[1], &lower.2) && is_for_next(&notes(&p[0]), lower))
-        .map(|(p, _)| kind(strips[p[0].strip].staff))
+        .filter(|p| is_lower(&p[0], &p[1]))
+        .map(|p| kind(strips[p[0].strip].staff))
         .collect();
     let mut last: Option<(usize, f32)> = None;
     // Lines of each strip, with their ends, and the pieces of their words
@@ -2823,6 +2823,12 @@ impl Row {
             && self.is_text(typical)
             && (4 * near >= 3 * count || few)
             && count <= most
+    }
+
+    /// Is it below a line for the voices above, but for those below? `events`: their notes. Fingerings above them are read as
+    /// a line of single letters.
+    fn is_line_for_next(&self, (upper, own): (&WithNotes, &WithNotes), events: &[Sung], typical: f32) -> bool {
+        self.is_sung(&own.2, events, typical) && is_for_next(upper, own)
     }
 
     /// Is it running text like a footnote? The gaps between its words are alike, it is not divided into syllables, and its
@@ -4354,6 +4360,36 @@ mod tests {
         let mut torn = lower(&[0.0, 50.0, 100.0, 150.0], &above);
         torn.2[1] = None;
         assert!(!is_for_next(&upper, &torn));
+    }
+
+    #[test]
+    fn fingerings_are_no_line_for_the_voices_below() {
+        let words = |places: &[f32]| places.iter().map(|&x| (x, x + 30.0)).collect::<Vec<_>>();
+        let notes = |places: &[f32]| places.iter().map(|_| Some(0)).collect::<Vec<_>>();
+        let (few, all) = ([0.0, 50.0, 150.0], [0.0, 50.0, 100.0, 150.0]);
+        let upper = (words(&few), notes(&few), notes(&few));
+        let lower = (words(&all), vec![Some(0), Some(1), None, Some(2)], notes(&all));
+        let events = all.map(|x| Sung {
+            x,
+            head: 0,
+            held: false,
+        });
+        let is_lower = |texts: [&str; 4]| {
+            let word = |text: &str| Chunk {
+                score: 0.8,
+                sure: 0.9,
+                ..chunk(text, 0.0, 10.0)
+            };
+            let row = Row {
+                strip: 0,
+                baseline: 0.0,
+                own: None,
+                chunks: texts.map(word).into(),
+            };
+            row.is_line_for_next((&upper, &lower), &events, 0.8)
+        };
+        assert!(is_lower(["all", "the", "way", "Oh"]));
+        assert!(!is_lower(["a", "t", "a", "t"]));
     }
 
     #[test]
