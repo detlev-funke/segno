@@ -5408,6 +5408,9 @@ fn finish(
         let (End::Chord(i), End::Chord(j)) = (a.from, last.to) else {
             continue;
         };
+        if a.staff == last.staff && j <= i {
+            continue;
+        }
         let (from, to) = (&chords[a.staff][i], &chords[last.staff][j]);
         let tie = tied(views, heads, chords, &a, last, (i, j), old);
         let outer = |c: &Chord| {
@@ -5639,6 +5642,10 @@ fn tied(
 ) -> Option<(usize, usize)> {
     /// Distance of two heads that stand beside each other, in staff spacings
     const BESIDE_END: f32 = 1.4;
+    // In blurred prints, both ends can be closest to the same chord.
+    if a.staff == b.staff && j <= i {
+        return None;
+    }
     let (first, last) = (&chords[a.staff][i], &chords[b.staff][j]);
     let between = if a.staff == b.staff && sounds_on(&chords[a.staff], i, views[a.staff].spacing) {
         0
@@ -6108,6 +6115,9 @@ mod tests {
                 above,
                 dashed: false,
             };
+            for same in 0..2 {
+                assert_eq!(tied(&views, &heads, &chords, &tie, &tie, (same, same), false), None);
+            }
             let (from, _) = tied(&views, &heads, &chords, &tie, &tie, (0, 1), false).unwrap();
             heads[from].step
         };
