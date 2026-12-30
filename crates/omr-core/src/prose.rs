@@ -229,14 +229,32 @@ fn blobs(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]], s: f32) -> Vec
         let (x, y) = (b.middle(), (b.y0 + b.y1) / 2.0);
         let in_staff = staves.iter().any(|staff| {
             let margin = 0.4 * staff.spacing_at(x);
+            // The symbols on a single line reach hardly farther than a space.
+            let half = if staff.single { 1.0 } else { 2.0 };
             (staff.x0 - margin..staff.x1 + margin).contains(&x)
-                && (staff.y_at(-2.0, x) - margin..staff.y_at(2.0, x) + margin).contains(&y)
+                && (staff.y_at(-half, x) - margin..staff.y_at(half, x) + margin).contains(&y)
         });
         if 2 * hidden < area.len() && !in_staff {
             out.push(b);
         }
     }
     out
+}
+
+/// The page without the symbols on staves with a single line. Words stand so close to it that their letters can touch them.
+fn without_symbols(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]]) -> GrayImage {
+    let mut level = level.clone();
+    for k in known {
+        let x = (k[0] + k[2]) / 2.0;
+        let mut single = staves.iter().filter(|t| t.single && (t.x0..t.x1).contains(&x));
+        if single.any(|t| (k[1]..k[3]).contains(&t.y_at(0.0, x))) {
+            let range = |a: f32, b: f32, end: u32| (a.max(0.0) as u32).min(end)..(b.max(0.0) as u32).min(end);
+            for y in range(k[1], k[3], level.height()) {
+                range(k[0], k[2], level.width()).for_each(|x| level.put_pixel(x, y, Luma([255])));
+            }
+        }
+    }
+    level
 }
 
 /// Boxes of the symbols that were recognized
@@ -529,6 +547,7 @@ pub fn read_prose(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]]) -> Ve
         all.sort_by(f32::total_cmp);
         all[all.len() / 2]
     };
+    let level = &without_symbols(level, staves, known);
     let rows = rows_of(blobs(level, staves, known, s)).into_iter();
     let mut found: Vec<Found> = rows.map(|blobs| Found::new(blobs, level)).collect();
     correct_heights(&mut found);
@@ -1770,6 +1789,31 @@ mod tests {
     fn neither_titles_nor_specks_are_small_print() {
         let small = |heights: [f32; 3]| are_small(heights.into_iter());
         assert!(small([7.0, 11.0, 30.0]) && !small([18.0, 30.0, 11.0]) && !small([1.2, 5.3, 11.0]));
+    }
+
+    #[test]
+    fn letters_can_touch_a_symbol_on_a_single_line() {
+        // The staff has spaces of 20 pixels. Two letters stand close to its middle line, the second one on a rest.
+        let mut staff = crate::drawing::Drawing::staff().views()[0].staff.clone();
+        let (x, y) = (staff.x0 as u32 + 100, staff.center_y(staff.x0 + 100.0) as u32);
+        let mut level = GrayImage::from_pixel(x + 100, y + 100, Luma([255]));
+        let mut fill = |x0: u32, y0: u32, x1: u32, y1: u32| {
+            (y0..y1).for_each(|v| (x0..x1).for_each(|u| level.put_pixel(u, v, Luma([0]))));
+        };
+        fill(x, y - 50, x + 15, y - 30);
+        fill(x + 20, y - 50, x + 35, y - 30);
+        fill(x + 25, y - 30, x + 32, y + 30);
+        fill(x - 90, y - 1, x + 90, y + 1);
+        let k = |v: u32| v as f32;
+        let rest = [k(x) + 20.0, k(y) - 29.0, k(x) + 36.0, k(y) + 31.0];
+        let mut read = |single: bool| {
+            staff.single = single;
+            let staves = std::slice::from_ref(&staff);
+            let found = blobs(&without_symbols(&level, staves, &[rest]), staves, &[rest], 20.0);
+            found.iter().map(|b| (b.x0 - k(x), b.y1 - k(y))).collect::<Vec<_>>()
+        };
+        assert_eq!(read(true), [(0.0, -30.0), (20.0, -29.0)]);
+        assert_eq!(read(false), []);
     }
 
     #[test]
