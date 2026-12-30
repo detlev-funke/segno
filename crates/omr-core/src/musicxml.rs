@@ -1197,7 +1197,7 @@ impl<'a> Writer<'a> {
                         head.value
                     },
                     head.dots,
-                    event.cue
+                    event.cue || head.size < 0.9 && head.grace.is_none()
                 ),
                 match (event.triplet, alternating) {
                     (true, _) => TRIPLET,
