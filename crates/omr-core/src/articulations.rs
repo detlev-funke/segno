@@ -242,7 +242,7 @@ fn marks_of_staff(view: &CleanStaff, i: usize, heads: &[NoteHead], known: &Known
     let s = view.spacing;
     let all = all_components(view);
     let own: Vec<&NoteHead> = heads.iter().filter(|h| h.staff == i).collect();
-    let all = with_torn_accents(all, s, known.old);
+    let all = with_torn_accents(with_accents_on_edge(all, view, known.old), s, known.old);
     let places = places(view, i, heads, &known.rests);
     let mut marks = marks(view, &all, i, &own, known);
     for m in touching_accents(view, &all, &places, known.old) {
@@ -306,6 +306,65 @@ fn placed(view: &CleanStaff, staff: usize, places: &[Place], marks: &[Mark]) -> 
         }
     }
     out
+}
+
+/// The upper stroke of an accent on the highest staff line, or the lower one on the lowest line, crosses that line and loses
+/// its middle there. The piece at its open end points to the tip.
+fn with_accents_on_edge(mut all: Vec<Component>, view: &CleanStaff, old: bool) -> Vec<Component> {
+    let s = view.spacing;
+    for (step, side) in [(4, -1.0), (-4, 1.0)] {
+        let line = view.step_y(step);
+        // Distance of an edge from the line, away from the staff
+        let beyond = |y: f32| side * (y - line) / s;
+        let is_piece = |o: &Component| {
+            let (near, far) = (beyond(o.top).min(beyond(o.bottom)), beyond(o.top).max(beyond(o.bottom)));
+            (0.3..1.3).contains(&(o.width() / s)) && (0.0..0.3).contains(&near) && far < 0.7
+        };
+        let is_rest = |c: &Component| {
+            let (near, far) = (beyond(c.top).max(beyond(c.bottom)), beyond(c.top).min(beyond(c.bottom)));
+            (1.2..2.5).contains(&(c.width() / s)) && c.height() < 0.9 * s && near < 0.0 && far > -1.2
+        };
+        let torn = |all: &[Component]| {
+            all.iter().enumerate().filter(|(_, c)| is_rest(c)).find_map(|(i, c)| {
+                let pieces = all
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, o)| is_piece(o) && (o.left - c.left).abs() < 0.3 * s);
+                pieces.into_iter().find_map(|(j, o)| {
+                    // The edge of the tip on the side of the line
+                    let end = c.rows.iter().filter(|r| r.2 as f32 > c.right - 0.2 * s);
+                    let tip = end
+                        .map(|r| r.0 as f32)
+                        .reduce(|a, b| if beyond(a) > beyond(b) { a } else { b })?;
+                    let (from, half) = (o.center(), (0.08 * s).max(1.0));
+                    let stroke = (o.right as usize..c.right as usize).flat_map(|x| {
+                        let y = from.1 + (tip - from.1) * (x as f32 - from.0) / (c.right - from.0);
+                        let rows = (y - half) as usize..(y + half) as usize;
+                        rows.filter(|&y| (y as f32 - line).abs() < 0.3 * s)
+                            .map(move |y| (y, x, x + 1))
+                    });
+                    let whole = with_stroke(c.joined(o), stroke.collect());
+                    let is_accent = kind(&whole, s, old).is_some_and(|k| k.0 == ArticulationKind::Accent);
+                    is_accent.then_some((i, j, whole))
+                })
+            })
+        };
+        while let Some((i, j, whole)) = torn(&all) {
+            all[i] = whole;
+            all.remove(j);
+        }
+    }
+    all
+}
+
+/// With more pixels, each of them a row of its own, where there are none yet
+fn with_stroke(mut c: Component, pixels: Vec<(usize, usize, usize)>) -> Component {
+    let free = |p: &(usize, usize, usize)| !c.rows.iter().any(|r| r.0 == p.0 && (r.1..r.2).contains(&p.1));
+    let more: Vec<_> = pixels.into_iter().filter(free).collect();
+    c.area += more.len() as f32;
+    c.rows.extend(more);
+    c.rows.sort_unstable();
+    c
 }
 
 /// A staff line can cut a small piece off the open end of an accent.
