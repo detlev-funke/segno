@@ -1538,6 +1538,9 @@ impl<'a> StaffFinder<'a> {
                 }
             }
         }
+        if !known.old && !self.staff.written {
+            self.on_pale_stems(&mut found, &strokes);
+        }
         if !known.old {
             // One side of a marcato right above a half note looks like the stem of a second voice.
             const SHORT: f32 = 1.8;
@@ -7326,6 +7329,95 @@ impl<'a> StaffFinder<'a> {
         heads.iter_mut().for_each(without_stem);
     }
 
+    /// Heads whose stem, or a part of it, is so pale that only its length tells it from the paper. Here, a stem that was
+    /// found gets its whole length, and a new one its heads.
+    fn on_pale_stems(&self, found: &mut Vec<NoteHead>, strokes: &[Stem]) {
+        const MIN_NEW: f32 = 0.8;
+        const CLEAR: f32 = 0.4;
+        const DARK: f32 = 0.6;
+        const MAX_LENGTH: f32 = 5.0;
+        const MIN_SCORE: f32 = 0.85;
+        /// The same for the other heads of a chord
+        const MIN_BESIDE: f32 = 0.8;
+        let s = self.s;
+        let w = self.staff.cover.width();
+        let on_dynamic = |x: usize, y: usize| {
+            let (x, y) = self.staff.geometry.to_page(x as f32 + 0.5, y as f32 + 0.5);
+            self.known.dynamics.iter().any(|d| d.contains(x, y))
+        };
+        let mut runs = self.runs.to_vec();
+        for (x, y) in pale_strokes(self.staff) {
+            if runs[y * w + x] == 0 && !on_dynamic(x, y) {
+                runs[y * w + x] = 1;
+            }
+        }
+        let mut pale = Self::new(self.staff, self.index, self.bars.clone(), self.known);
+        (pale.runs, pale.first_x) = (Cow::Owned(runs), self.first_x);
+        let is_new = |m: &Stem| {
+            let same = strokes.iter().filter(|o| (o.x - m.x).abs() < 0.35 * s);
+            let seen = same.map(|o| (o.bottom.min(m.bottom) - o.top.max(m.top)).max(0.0));
+            m.bottom - m.top - seen.sum::<f32>() >= MIN_NEW * s
+        };
+        let sides = |x: f32, y: usize| {
+            [-0.3, 0.0, 0.3].map(|d| {
+                let x = (x + d * s).clamp(0.0, w as f32 - 1.0);
+                self.staff.cover.at(x as usize, y)
+            })
+        };
+        let rows = |from: f32, to: f32| {
+            let rows = from.min(to).max(0.0) as usize..(from.max(to) as usize).min(self.staff.cover.height());
+            rows.filter(|&y| self.staff.cover.known(y))
+        };
+        // A clear stem is as long as it was found, and one with a beam ends there.
+        let is_pale = |x: f32, from: f32, to: f32| {
+            let mut contrast: Vec<f32> = rows(from, to)
+                .map(|y| sides(x, y))
+                .map(|[left, own, right]| own - left.max(right))
+                .collect();
+            contrast.sort_by(f32::total_cmp);
+            contrast.get(contrast.len() / 2).is_none_or(|&c| c < CLEAR)
+        };
+        let on_beam =
+            |x: f32, y: f32| rows(y - 0.3 * s, y + 0.3 * s).any(|y| sides(x, y)[0].max(sides(x, y)[2]) >= DARK);
+        let mut stems = without_accidentals(&pale.strokes(), s, false);
+        stems.retain(|m| is_new(m) && !self.on_barline(m.x) && !self.in_sign(m, self.known));
+        for stem in stems {
+            let rows = stem.top - 0.5 * s..stem.bottom + 0.5 * s;
+            let on_stem =
+                |h: &NoteHead| rows.contains(&h.view.1) && h.tip.is_some_and(|tip| (tip.0 - stem.x).abs() < 0.3 * s);
+            if found.iter().any(|h| h.cross && on_stem(h)) {
+                continue;
+            }
+            for h in found.iter_mut().filter(|h| on_stem(h)) {
+                let up = h.stem == Some(StemDirection::Up);
+                let end = if up { stem.top } else { stem.bottom };
+                let length = |y: f32| if up { h.view.1 - y } else { y - h.view.1 };
+                let Some(seen) = h.tip.map(|tip| tip.1) else { continue };
+                let new = length(end) - length(seen);
+                let begin = if up { h.view.1 - 0.7 * s } else { h.view.1 + 0.7 * s };
+                let is_open = is_pale(stem.x, begin, seen) && !on_beam(stem.x, seen);
+                if new >= MIN_NEW * s && length(end) < MAX_LENGTH * s && is_open {
+                    h.tip = Some((stem.x, end));
+                }
+            }
+            // An arpeggio looks like the edge of half notes.
+            let mut heads = pale.heads_on(&stem);
+            heads.retain(|h| h.kind[0].value == HeadKind::Filled);
+            let sure = heads.iter().any(|h| h.score >= MIN_SCORE);
+            for mut head in heads {
+                let other = |h: &NoteHead| {
+                    let near = (h.x - head.x).abs() < 1.5 * s && (h.y - head.y).abs() < 1.2 * s;
+                    near && !(on_stem(h) && (h.step - head.step).abs() >= 2)
+                };
+                if sure && head.score >= MIN_BESIDE && !found.iter().any(other) {
+                    let chord = found.iter().find(|h| on_stem(h) && h.stem == head.stem);
+                    head.tip = chord.map_or(head.tip, |h| h.tip);
+                    found.push(head);
+                }
+            }
+        }
+    }
+
     /// Black heads whose stem is so broken that it is not found as a stroke, but only next to the head.
     fn with_broken_stem(&self) -> Vec<NoteHead> {
         const MIN_INSIDE: f32 = 0.88;
@@ -7947,6 +8039,63 @@ fn all_run_widths(staff: &CleanStaff) -> Vec<u16> {
     out
 }
 
+/// Pixels of strokes that are so pale that only their length tells them from the paper
+fn pale_strokes(staff: &CleanStaff) -> Vec<(usize, usize)> {
+    const LENGTH: f32 = 2.0;
+    const MIN_CONTRAST: f32 = 0.08;
+    /// A blot counts no more than this.
+    const MOST: f32 = 0.2;
+    /// The end of a stroke has at least half of the contrast.
+    const END: f32 = 0.4;
+    const HEAD: f32 = 0.6;
+    let cover = &staff.cover;
+    let reach = (0.3 * staff.spacing) as usize;
+    let rows: Vec<usize> = (0..cover.height()).filter(|&y| cover.known(y)).collect();
+    let (length, end) = ((LENGTH * staff.spacing) as usize, (END * staff.spacing) as usize);
+    // Between the paper at both sides, and beside a head
+    let (mut free, mut beside) = (vec![0.0; rows.len() + 1], vec![0.0; rows.len() + 1]);
+    let mean = |sums: &[f32], from: usize, to: usize| (sums[to] - sums[from]) / (to - from) as f32;
+    let mut out = Vec::new();
+    for x in reach..cover.width().saturating_sub(reach) {
+        for (k, &y) in rows.iter().enumerate() {
+            let (left, own, right) = (cover.at(x - reach, y), cover.at(x, y), cover.at(x + reach, y));
+            let paper = if left.max(right) >= HEAD {
+                left.min(right)
+            } else {
+                left.max(right)
+            };
+            free[k + 1] = free[k] + (own - left.max(right)).clamp(-MOST, MOST);
+            beside[k + 1] = beside[k] + (own - paper).clamp(-MOST, MOST);
+        }
+        let mut k = 0;
+        while k + length <= rows.len() {
+            if mean(&free, k, k + length) < MIN_CONTRAST {
+                k += 1;
+                continue;
+            }
+            let (mut from, mut to) = (k, k + length);
+            while to < rows.len() && mean(&free, to + 1 - length, to + 1) >= MIN_CONTRAST {
+                to += 1;
+            }
+            k = to;
+            while from + end < to && mean(&free, from, from + end) < MIN_CONTRAST / 2.0 {
+                from += 1;
+            }
+            while from + end < to && mean(&free, to - end, to) < MIN_CONTRAST / 2.0 {
+                to -= 1;
+            }
+            while from > 0 && mean(&beside, from - 1, from - 1 + end) >= MIN_CONTRAST {
+                from -= 1;
+            }
+            while to < rows.len() && mean(&beside, to + 1 - end, to + 1) >= MIN_CONTRAST {
+                to += 1;
+            }
+            out.extend(rows[from..to].iter().map(|&y| (x, y)));
+        }
+    }
+    out
+}
+
 /// A black head of two voices with a whole note of a third one right beside it: only the stem at its free side was seen as one that
 /// fits, because there is no paper on the other side of the head.
 fn share_head_beside_ring(chords: &mut [Chord], wholes: &[NoteHead], s: f32) {
@@ -8493,6 +8642,40 @@ mod tests {
             page.line(at(k), at(k + 1), 2.5);
         }
         assert_eq!(notes(&page, 650.0..750.0), [(0, 4, down)]);
+    }
+
+    #[test]
+    fn stem_that_only_its_length_tells_from_the_paper() {
+        let found = |gray: u8| {
+            let mut page = Drawing::staff();
+            page.head(400.0, 0, 1.0);
+            page.head(700.0, 0, 1.0);
+            page.head(700.0, -2, 1.0);
+            page.pale(gray, |page| {
+                page.stem(400.0, 0, 1.0, page.y(-9));
+                page.stem(700.0, 0, 1.0, page.y(-8));
+            });
+            // Its beginning can be seen.
+            page.pale(170, |page| _ = page.stem(400.0, 0, 1.0, page.y(-5)));
+            let heads = detect_heads(&page.views(), &Known::default());
+            let steps = |x: f32| -> Vec<i32> {
+                let mut steps: Vec<i32> = heads
+                    .iter()
+                    .filter(|h| (h.x - x).abs() < 10.0)
+                    .map(|h| h.step)
+                    .collect();
+                steps.sort();
+                steps
+            };
+            let end = heads.iter().find(|h| h.x < 500.0).and_then(|h| h.stem_end).unwrap().1;
+            (steps(700.0), (end - page.y(0)) / SPACING)
+        };
+        let (steps, length) = found(185);
+        assert_eq!(steps, [-2, 0]);
+        assert!(length > 4.0, "{length}");
+        let (steps, length) = found(225);
+        assert_eq!(steps, []);
+        assert!(length < 3.5, "{length}");
     }
 
     #[test]
