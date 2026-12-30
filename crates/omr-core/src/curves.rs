@@ -1760,6 +1760,14 @@ fn tie_between(
         view.geometry.line_y(LINES - 1) + 0.5 * s,
     );
     let between = a.0 + LEDGER * s..b.0 - LEDGER * s;
+    // Those of close heads can touch each other.
+    let touching = b.0 - a.0 < 2.4 * LEDGER * s;
+    let on_ledger = |p: f32| {
+        let line = ((p - view.geometry.line_y(0)) / s).round();
+        let off = p - view.geometry.line_y(0) - line * s;
+        let outside = line < 0.0 && p > y - 0.25 * s || line >= LINES as f32 && p < y + 0.25 * s;
+        touching && outside && off.abs() < 0.3 * s
+    };
     let visible = |x: f32, y: f32| {
         let free = (y < highest || y > lowest) && between.contains(&x);
         y >= 0.0 && (y as usize) < view.cover.height() && (free || view.cover.known(y as usize))
@@ -1825,7 +1833,7 @@ fn tie_between(
                 }
                 seen += 1.0;
                 // Heads between them and those of the same chords are dark as well.
-                if on_head(x, y) {
+                if on_head(x, y) || on_ledger(y) {
                     continue;
                 }
                 let own = ink(x, y).max(ink(x, y - 1.0).min(ink(x, y + 1.0)));
@@ -6028,6 +6036,33 @@ mod tests {
         for k in 0..20 {
             page.line(point(k as f32 / 20.0), point((k + 1) as f32 / 20.0), width);
         }
+    }
+
+    /// The ledger lines of two close heads touch each other.
+    #[test]
+    fn touching_ledger_lines_are_no_tie() {
+        let read = |tied: bool| {
+            let mut page = Drawing::staff();
+            for (a, b) in [(600.0, 636.0), (700.0, 736.0)] {
+                page.head(a, -6, 1.0);
+                page.head(b, -6, 1.0);
+                for x in [a, b] {
+                    page.stem(x, -6, 1.0, page.y(1));
+                }
+                let y = page.y(-6) + 4.0;
+                page.line((a - 19.0, y), (b + 19.0, y), 3.0);
+                if tied {
+                    let y = page.y(-6);
+                    page.line((a + 8.0, y + 11.0), (a + 14.0, y + 15.0), 2.5);
+                    page.line((a + 14.0, y + 15.0), (b - 14.0, y + 15.0), 3.0);
+                    page.line((b - 14.0, y + 15.0), (b - 8.0, y + 11.0), 2.5);
+                }
+            }
+            let (views, chords, taken) = chords_of(&page);
+            let heads = detect_heads(&views, &Known::default());
+            ties(&views[0], &taken, 0, &chords, &heads).len()
+        };
+        assert_eq!([read(false), read(true)], [0, 2]);
     }
 
     #[test]
