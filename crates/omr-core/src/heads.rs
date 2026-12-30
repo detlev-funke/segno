@@ -1300,6 +1300,7 @@ impl<'a> StaffFinder<'a> {
             without_heads_of_next_stem(&mut chords, self.s);
         }
         self.thirds_not_seconds(&mut chords);
+        self.thirds_not_fourths(&mut chords);
         self.divide_voices(&mut chords);
         let mut wholes = wholes;
         if !known.old {
@@ -3549,6 +3550,42 @@ impl<'a> StaffFinder<'a> {
                     tip: old.tip,
                     ..self.note(&hit, &self.normal, old.stem)
                 };
+            }
+        }
+    }
+
+    /// Three heads in thirds that run into each other: one was matched in the middle of two, a fourth away from the third one.
+    fn thirds_not_fourths(&self, chords: &mut [Chord]) {
+        const MIN_INSIDE: f32 = 0.88;
+        const MIN_SCORE: f32 = 0.45;
+        if self.known.old || self.coarse {
+            return;
+        }
+        let t = &self.normal;
+        let black = |h: &NoteHead| h.size == 1.0 && h.kind[0].value == HeadKind::Filled && !h.cross;
+        for (stem, heads) in chords {
+            let up = heads.first().is_some_and(|h| h.stem == Some(StemDirection::Up));
+            let x = stem.x + if up { -0.55 } else { 0.55 } * self.s * self.staff.head_size;
+            // Between two heads of a fourth there is paper, and beyond them, too.
+            let full = |step: i32| {
+                let h = Some(self.match_step(t, step, x, up)).filter(|h| self.has_ledgers(h, t))?;
+                let inside = self.staff.cover.mean(h.x, h.y, &t.inside);
+                (inside >= MIN_INSIDE && h.score >= MIN_SCORE).then_some(h)
+            };
+            let pair = |k: usize| {
+                let h = &heads[k];
+                let fourth = |d: i32| heads.iter().any(|o| o.step == h.step + 3 * d && black(o));
+                // A head that is close to another one is right as it is, such as one on the other side of the stem.
+                let alone = heads.iter().all(|o| o.step == h.step || (o.step - h.step).abs() >= 3);
+                let mut sides = [-1, 1].into_iter().filter(|&d| black(h) && alone && fourth(d));
+                sides.find_map(|d| Some((k, full(h.step - d)?, full(h.step + d)?)))
+            };
+            if let Some((k, a, b)) = (0..heads.len()).find_map(pair) {
+                let old = heads.remove(k);
+                heads.extend([a, b].map(|hit| NoteHead {
+                    tip: old.tip,
+                    ..self.note(&hit, t, old.stem)
+                }));
             }
         }
     }
@@ -8643,6 +8680,38 @@ mod tests {
             page.line(at(k), at(k + 1), 2.5);
         }
         assert_eq!(notes(&page, 650.0..750.0), [(0, 4, down)]);
+    }
+
+    #[test]
+    fn head_in_the_middle_of_a_third() {
+        let heads = |printed: &[i32], read: &[i32]| {
+            let mut page = Drawing::staff();
+            for &step in printed {
+                page.head(700.0, step, 1.05);
+            }
+            page.stem(700.0, 4, 1.0, page.y(-8));
+            let (views, known) = (page.views(), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let place = |step: i32| views[0].geometry.from_page(700.0, page.y(step));
+            let stem = Stem {
+                x: place(0).0 - 0.55 * finder.s,
+                top: place(4).1,
+                bottom: place(-8).1,
+            };
+            let note = |step: i32| {
+                let ((x, y), score) = (place(step), 0.8);
+                finder.note(&Hit { step, x, y, score }, &finder.normal, Some(StemDirection::Down))
+            };
+            let mut chords = [(stem, read.iter().map(|&k| note(k)).collect())];
+            finder.thirds_not_fourths(&mut chords);
+            let mut steps: Vec<i32> = chords[0].1.iter().map(|h| h.step).collect();
+            steps.sort();
+            steps
+        };
+        assert_eq!(heads(&[4, 2, 0], &[3, 0]), [0, 2, 4]);
+        assert_eq!(heads(&[3, 0], &[3, 0]), [0, 3]);
+        assert_eq!(heads(&[3, 1, 0], &[3, 0]), [0, 3]);
+        assert_eq!(heads(&[4, 2, 0, -2, -4], &[2, 0, -2, -3]), [-3, -2, 0, 2]);
     }
 
     #[test]
