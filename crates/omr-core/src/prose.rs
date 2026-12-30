@@ -61,6 +61,23 @@ impl TextLine {
         self.text = text;
     }
 
+    /// Removes words beside its ends that belong to something that is known already.
+    fn leave_out(&mut self, known: &[[f32; 4]]) {
+        let Some(places) = self.places() else {
+            return;
+        };
+        let (left, right) = (self.x - self.half_width, self.x + self.half_width);
+        let covers = |b: &[f32; 4], x: f32, y: f32| (b[0]..b[2]).contains(&x) && (b[1]..b[3]).contains(&y);
+        let other = |&[x, y, _]: &[f32; 3]| (x < left || x > right) && known.iter().any(|b| covers(b, x, y));
+        let kept = places.iter().map(|p| !other(p)).collect::<Vec<_>>();
+        if kept.contains(&false) {
+            let words = self.text.split(' ').zip(&kept).filter(|w| *w.1).map(|w| w.0);
+            self.text = words.collect::<Vec<_>>().join(" ");
+            let mut kept = kept.iter();
+            self.words.retain(|_| kept.next() == Some(&true));
+        }
+    }
+
     fn known(&self) -> f32 {
         known_share(&self.text, true, SHORT)
     }
@@ -625,6 +642,10 @@ pub fn read_prose(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]]) -> Ve
     let mut out: Vec<TextLine> = reader
         .with_blurred(blurred)
         .into_iter()
+        .map(|mut l| {
+            l.leave_out(known);
+            l
+        })
         .filter(TextLine::is_text)
         .collect();
     out.iter_mut().for_each(|l| l.score = l.worth().min(1.0));
@@ -1789,6 +1810,22 @@ mod tests {
     fn neither_titles_nor_specks_are_small_print() {
         let small = |heights: [f32; 3]| are_small(heights.into_iter());
         assert!(small([7.0, 11.0, 30.0]) && !small([18.0, 30.0, 11.0]) && !small([1.2, 5.3, 11.0]));
+    }
+
+    #[test]
+    fn known_words_beside_a_line_are_left_out() {
+        // The line is from 100 to 200, and the end of the word in front of it was read as well.
+        let read = |known: &[[f32; 4]]| {
+            let mut line = line("ly (all wait)", 7.0);
+            (line.x, line.half_width) = (150.0, 50.0);
+            line.words = vec![[85.0, 7.0, 10.0], [120.0, 7.0, 20.0], [180.0, 7.0, 20.0]];
+            line.leave_out(known);
+            (line.text, line.words.len())
+        };
+        assert_eq!(read(&[]), ("ly (all wait)".to_string(), 3));
+        assert_eq!(read(&[[20.0, 0.0, 92.0, 14.0]]), ("(all wait)".to_string(), 2));
+        // Something above it, and a sign at a word of its own
+        assert_eq!(read(&[[20.0, -30.0, 92.0, 0.0], [110.0, 0.0, 130.0, 14.0]]).1, 3);
     }
 
     #[test]
