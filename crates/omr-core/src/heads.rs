@@ -3428,11 +3428,16 @@ impl<'a> StaffFinder<'a> {
 
     /// Blurred heads a third apart look like a single one in between that both voices share, but they are higher.
     fn third_not_unison(&self, up: &Stem, down: &Stem, only: &NoteHead) -> Option<[NoteHead; 2]> {
+        const MAX_WORSE: f32 = 0.1;
         if self.known.old || self.coarse || only.size < 1.0 || only.kind[0].value != HeadKind::Filled {
             return None;
         }
         let best = |step: i32| self.black_between(up, down, step);
         let (upper, lower) = (best(only.step + 1)?, best(only.step - 1)?);
+        // One that fits much better is a single head indeed.
+        if upper.score.min(lower.score) < only.score - MAX_WORSE {
+            return None;
+        }
         let head = |h: Hit, direction: StemDirection, tip: (f32, f32)| NoteHead {
             tip: Some(tip),
             ..self.note(&h, &self.normal, Some(direction))
@@ -6587,10 +6592,13 @@ impl<'a> StaffFinder<'a> {
             black(h) && fits && !between(h)
         };
         // The same where the stem runs on into the flag of the other voice: the white areas lie beyond the black heads.
+        // One that fits as well as a head is the half note of the other voice.
+        const MAX_AREA: f32 = 0.95;
         let runs_on = |h: &Hit| {
             let beyond = |o: &&Hit| !black(o) && (o.y - end).abs() < (h.y - end).abs();
             let mut whites = candidates.iter().flatten().filter(beyond).peekable();
-            black(h) && h.score >= 0.8 && !between(h) && whites.peek().is_some() && whites.all(|o| o.score <= h.score)
+            let fits = black(h) && h.score >= 0.8 && !between(h) && whites.peek().is_some();
+            fits && whites.all(|o| o.score <= h.score.min(MAX_AREA))
         };
         if !self.known.old && candidates.iter().flatten().any(|h| sure(h) || runs_on(h)) {
             for hit in &mut candidates {
@@ -8680,6 +8688,52 @@ mod tests {
             page.line(at(k), at(k + 1), 2.5);
         }
         assert_eq!(notes(&page, 650.0..750.0), [(0, 4, down)]);
+    }
+
+    #[test]
+    fn clear_half_note_below_a_black_one_is_no_flag() {
+        let steps = |shift: f32| -> Vec<i32> {
+            let mut page = Drawing::staff();
+            page.head(700.0, 5, 1.0);
+            page.ring(700.0 + shift, page.y(3));
+            let x = 700.0 + 0.55 * SPACING;
+            page.line((x, page.y(14)), (x, page.y(3)), 3.0);
+            page.line((689.0, page.y(5)), (689.0, page.y(-5)), 3.0);
+            let (views, known) = (page.views(), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let at = |k: i32| finder.staff.geometry.from_page(x, page.y(k));
+            let ((x, top), (_, bottom)) = (at(14), at(3));
+            let hits = finder.chord(&Stem { x, top, bottom }, StemDirection::Up, &finder.normal);
+            hits.iter().map(|h| h.step).collect()
+        };
+        assert_eq!(steps(0.0), [3, 5]);
+        assert_eq!(steps(1.5), [5]);
+    }
+
+    #[test]
+    fn clear_head_between_two_voices_is_no_third() {
+        let mut page = Drawing::staff();
+        page.head(700.0, 3, 1.1);
+        for d in [-0.5, 0.5] {
+            page.small_blot(700.0, page.y(3) + d * SPACING, 0.6);
+        }
+        page.line((711.0, page.y(14)), (711.0, page.y(3)), 3.0);
+        page.line((689.0, page.y(3)), (689.0, page.y(-5)), 3.0);
+        let (views, known) = (page.views(), Known::default());
+        let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+        let stem = |x: f32, top: i32, bottom: i32| {
+            let at = |k: i32| finder.staff.geometry.from_page(x, page.y(k));
+            let ((x, top), (_, bottom)) = (at(top), at(bottom));
+            Stem { x, top, bottom }
+        };
+        let (up, down) = (stem(711.0, 14, 3), stem(689.0, 3, -5));
+        let ((x, y), step) = (finder.staff.geometry.from_page(700.0, page.y(3)), 3);
+        let third = |score: f32| {
+            let only = finder.note(&Hit { step, x, y, score }, &finder.normal, Some(StemDirection::Up));
+            finder.third_not_unison(&up, &down, &only).is_some()
+        };
+        assert!(third(0.86));
+        assert!(!third(1.0));
     }
 
     #[test]
