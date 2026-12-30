@@ -1355,6 +1355,13 @@ impl Reader<'_> {
             if !self.is_good(row.strip) {
                 self.fit(&mut row, &typeset);
             }
+            if let [.., before, last] = &mut row.chunks[..]
+                && !typeset.is_sans()
+                && is_thin_sign(&before.text, &last.text, (last.x1 - last.x0) / x)
+            {
+                // See `corrected`.
+                last.text = "l".to_string();
+            }
             let line = self.line(&row, x);
             let mut other = Some(Reading { line, row, x });
             let best = &mut self.best[strip];
@@ -1541,7 +1548,7 @@ fn corrected(text: &str) -> String {
     }
     // As a word of its own behind capitals, a thin stroke is an exclamation mark, as in "GLORIA l".
     if let [.., before, last] = &mut out[..]
-        && matches!(last.as_str(), "l" | "f" | "i" | "I-")
+        && matches!(last.as_str(), "l" | "l-" | "f" | "i" | "I-")
         && is_in_capitals(before)
     {
         *last = std::mem::take(before).trim_end_matches('.').to_string() + "!";
@@ -1554,6 +1561,13 @@ fn corrected(text: &str) -> String {
         *first = "O".to_string();
     }
     with_opened(&out.join(" "))
+}
+
+/// Is it an exclamation mark behind capitals that was read as the number I or 1? With serifs, these are wider. `width`: in
+/// heights of a small letter
+fn is_thin_sign(before: &str, text: &str, width: f32) -> bool {
+    const THIN: f32 = 0.55;
+    matches!(text, "I" | "1") && is_in_capitals(before) && width < THIN
 }
 
 /// The bracket in front of years, as in "(1835–1921)", if another sign was read for it
@@ -1877,6 +1891,14 @@ mod tests {
         assert_eq!(
             places("by VVill:Anna 0", "by Will: Anna O"),
             [(0.0, 20.0), (30.0, 90.0), (90.0, 130.0), (140.0, 150.0)]
+        );
+    }
+
+    #[test]
+    fn numbers_have_serifs() {
+        assert!(is_thin_sign("GLORIA", "I", 0.38) && is_thin_sign("GLORIA", "1", 0.38));
+        assert!(
+            !is_thin_sign("PART", "I", 0.65) && !is_thin_sign("PART", "1", 0.6) && !is_thin_sign("Part", "1", 0.38)
         );
     }
 

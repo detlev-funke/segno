@@ -209,6 +209,14 @@ pub(crate) struct Typeset {
     printer: Printer,
 }
 
+impl Typeset {
+    /// Have the letters no serifs?
+    pub(crate) fn is_sans(&self) -> bool {
+        const SANS: usize = 4;
+        [SANS, BOOK_FONTS].contains(&self.print.0)
+    }
+}
+
 /// How much ink of the word two texts explain if both are printed with the same letters, and how much there is. All letters that
 /// they share are equally right or wrong then, and only the others count.
 pub(crate) fn gains(strip: &Strip, r: &Row, c: &Chunk, typeset: &Typeset, texts: [&str; 2]) -> Option<[f32; 3]> {
