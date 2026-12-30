@@ -147,7 +147,7 @@ pub(crate) fn add_expected(
         (AccidentalKind::Natural, 0.24, 0.55),
         (AccidentalKind::Sharp, 0.24, 0.55),
     ];
-    const MIN_SHARP: (AccidentalKind, f32, f32) = (AccidentalKind::Sharp, 0.28, 0.38);
+    const MIN_SHARP: (AccidentalKind, f32, f32) = (AccidentalKind::Sharp, 0.25, 0.33);
     /// The same without a look at the ends of the strokes, for signs that touch something above or below.
     const MIN_TOUCHED: [(AccidentalKind, f32); 2] = [(AccidentalKind::Sharp, 0.4), (AccidentalKind::Natural, 0.55)];
     let mut whole = shapes();
@@ -1436,7 +1436,7 @@ mod tests {
             signs.iter().map(|a| (a.kind, a.step)).collect::<Vec<_>>()
         };
         for stem in [true, false] {
-            assert_eq!(expected(40, stem), [(AccidentalKind::Sharp, -3)]);
+            assert_eq!(expected(52, stem), [(AccidentalKind::Sharp, -3)]);
             assert_eq!(expected(100, stem), []);
         }
     }
