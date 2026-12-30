@@ -7,7 +7,7 @@ use crate::accidentals::{
 use crate::arpeggios::detect_arpeggios;
 use crate::articulations::{Articulation, ArticulationKind, detect_articulations, dots_at_fingerings, without_tips};
 use crate::barlines::{Barline, detect_barlines};
-use crate::binarize::{Binarization, BinaryImage, fill_dots, fill_pores, keep_hole, level, pores};
+use crate::binarize::{Binarization, BinaryImage, fill_pores, keep_hole, level, pores, without_dots};
 use crate::brackets::mark_brackets;
 use crate::breaths::{BREATH, detect_breaths};
 use crate::chords::{ChordSymbol, detect_chords};
@@ -392,7 +392,8 @@ impl Recognizer {
         corrections::systems(&mut systems, &by_hand.joints, staves);
         let mut clefs = cache.clefs.get(systems.clone(), |systems| detect_clefs(views, systems));
         if !self.filled && clefs.iter().any(|c| c.old) {
-            self.level = fill_dots(&fill_dots(&self.level));
+            let spacing = staves.iter().map(|s| s.spacing_at((s.x0 + s.x1) / 2.0));
+            self.level = without_dots(&self.level, spacing.fold(0.0, f32::max));
             self.views = clean_staves(&self.level, &self.staves);
             self.cache = Cache::default();
             self.filled = true;

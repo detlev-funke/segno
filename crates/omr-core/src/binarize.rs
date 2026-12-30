@@ -218,8 +218,18 @@ fn sauvola(img: &GrayImage) -> GrayImage {
     })
 }
 
+/// Closes the white dots in the heads of old prints. In smaller images they are blurred away, and only the holes of half notes
+/// are that small. `spacing`: of the staves.
+pub(crate) fn without_dots(level: &GrayImage, spacing: f32) -> GrayImage {
+    const MIN_SPACING: f32 = 11.0;
+    if spacing < MIN_SPACING {
+        return level.clone();
+    }
+    fill_dots(&fill_dots(level))
+}
+
 /// Closes white dots that are mostly surrounded by ink.
-pub(crate) fn fill_dots(level: &GrayImage) -> GrayImage {
+fn fill_dots(level: &GrayImage) -> GrayImage {
     const MIN_INK: u8 = 6;
     let (w, h) = (level.width() as usize, level.height() as usize);
     let raw = level.as_raw();
@@ -350,6 +360,9 @@ mod tests {
         for (x, y, p) in filled.enumerate_pixels().filter(|p| (p.0, p.1) != (6, 6)) {
             assert_eq!(p, img.get_pixel(x, y), "({x}, {y})");
         }
+        // The hole of a half note in a small image
+        assert_eq!(without_dots(&img, 10.0), img);
+        assert_eq!(without_dots(&img, 12.0).get_pixel(6, 6)[0], 0);
     }
 
     #[test]
