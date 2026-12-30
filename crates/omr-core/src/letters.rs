@@ -1010,16 +1010,22 @@ impl Shapes {
 
 /// How different two shapes are, 0 = equal, 1 = nothing in common.
 fn difference(a: &Letter, b: &Letter) -> f32 {
+    let down = b.top - a.top;
+    let rows = 0.max(-down)..(a.height as i32).min(b.height as i32 - down);
+    let energy = (a.energy() + b.energy()).max(0.01);
     let one = |shift: i32| {
-        let mut sum = 0.0;
-        for (i, p) in a.ink.iter().enumerate() {
-            let x = (i % a.width) as i32 + shift;
-            let y = b.top - a.top + (i / a.width) as i32;
-            if (0..b.width as i32).contains(&x) && (0..b.height as i32).contains(&y) {
-                sum += p * b.ink[y as usize * b.width + x as usize];
-            }
+        let (from, to) = (0.max(-shift), (a.width as i32).min(b.width as i32 - shift));
+        if from >= to {
+            return 0.0;
         }
-        2.0 * sum / (a.energy() + b.energy()).max(0.01)
+        let row = |l: &Letter, y: i32, x: i32| {
+            let start = y as usize * l.width + x as usize;
+            start..start + (to - from) as usize
+        };
+        let common = rows
+            .clone()
+            .map(|y| dot(&a.ink[row(a, y, from)], &b.ink[row(b, y + down, from + shift)]));
+        2.0 * common.sum::<f32>() / energy
     };
     1.0 - (-3..=3).map(one).fold(0.0, f32::max)
 }
