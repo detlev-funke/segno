@@ -1884,6 +1884,31 @@ pub(crate) fn read_text(
     // Stems are no words.
     let few = |r: &Row| r.words().filter(|c| !c.is_stroke()).count() < Row::TEXT;
     let footnotes = systems.len() > 1 && rows.iter().all(|r| last_one(r) || few(r));
+    let kind = |staff: usize| {
+        let own = systems.iter().find(|s| s.staves.contains(&staff));
+        own.map(|s| (staff - s.staves.start, s.staves.len()))
+    };
+    // The notes of a line above it and below it
+    let notes = |r: &Row| {
+        let staff = strips[r.strip].staff;
+        let ends: Vec<(f32, f32)> = r.words().map(|c| (c.x0, c.x1)).collect();
+        let y = strips[r.strip].top + r.baseline - 0.6 * x;
+        let here = assign(&ends, &sung.below[staff].iter().collect::<Vec<_>>(), s);
+        let there: Vec<_> = ends.iter().map(|&e| beside(views, staff, e, y)).collect();
+        let there = assign(&there, &sung.above[staff + 1].iter().collect::<Vec<_>>(), s);
+        (ends, here, there)
+    };
+    // Fingerings above the next staff are read as lines of single letters.
+    let is_below =
+        |r: &Row, places: &[Option<usize>]| r.is_sung(places, &sung.above[strips[r.strip].staff + 1], typical);
+    // Kinds of staves with a line for the voices above it and one for those below it
+    let shared: HashSet<Option<(usize, usize)>> = rows
+        .windows(2)
+        .filter(|p| p[0].strip == p[1].strip && p[0].strip != upmost && !last_one(&p[0]))
+        .map(|p| (p, notes(&p[1])))
+        .filter(|(p, lower)| is_below(&p[1], &lower.2) && is_for_next(&notes(&p[0]), lower))
+        .map(|(p, _)| kind(strips[p[0].strip].staff))
+        .collect();
     let mut last: Option<(usize, f32)> = None;
     // Lines of each strip, with their ends, and the pieces of their words
     let mut read: Vec<Place> = Vec::new();
@@ -1913,21 +1938,20 @@ pub(crate) fn read_text(
         if next < views.len() && !words.is_empty() {
             // The same line in the view of the next staff
             let (from, to) = (&views[staff].geometry, &views[next].geometry);
-            let moved = |x: f32| {
-                let (px, py) = from.to_page(x, y);
-                to.from_page(px, py)
-            };
-            let ends: Vec<(f32, f32)> = ends.iter().map(|e| (moved(e.0).0, moved(e.1).0)).collect();
+            let middle = from.to_page((ends[0].0 + ends[ends.len() - 1].1) / 2.0, y);
+            let ends: Vec<(f32, f32)> = ends.iter().map(|&e| beside(views, staff, e, y)).collect();
             let near = assign(&ends, &sung.above[next].iter().collect::<Vec<_>>(), s);
             let count = |places: &[Option<usize>]| places.iter().flatten().count();
             let sung_here = !ended.contains(&staff) && r.is_sung(&places, &sung.below[staff], typical);
             // Verses of the same staff stand close together.
             let apart = last.is_some_and(|(s, above)| s == staff && y - above > 1.6 * pitch);
-            let own = moved((ends[0].0 + ends[ends.len() - 1].1) / 2.0).1;
+            let own = to.from_page(middle.0, middle.1).1;
             let closer = to.line_y(0) - own < y - from.line_y(LINES - 1);
             let fits = r.is_sung(&near, &sung.above[next], typical);
             // The staff above can have rests.
             let elsewhere = !sung_here && (closer || count(&places) < count(&near));
+            let second = shared.contains(&kind(staff)) && last.is_some_and(|l| l.0 == staff);
+            let second = second && near.iter().all(Option::is_some);
             let to_next = |mut range: Range<usize>| {
                 // The number of the verse or of the measure
                 range.start += if range.start == 0 { labels(&words, &near) } else { 0 };
@@ -1952,11 +1976,11 @@ pub(crate) fn read_text(
                 taken.extend(r.pieces());
                 (words, places) = (words[here.clone()].to_vec(), places[here].to_vec());
                 split = true;
-            } else if fits && (elsewhere || closer && apart && count(&near) >= count(&places)) {
+            } else if fits && (elsewhere || second || closer && apart && count(&near) >= count(&places)) {
                 upper.push(to_next(0..words.len()));
                 read.push(r.place());
                 taken.extend(r.pieces());
-                if closer || ended.contains(&staff) || !sings_along(&places, &sung.below[staff]) {
+                if closer || second || ended.contains(&staff) || !sings_along(&places, &sung.below[staff]) {
                     continue;
                 }
                 words = words
@@ -2001,10 +2025,6 @@ pub(crate) fn read_text(
         }
     }
     // A verse can begin with a single word at the end of a system.
-    let kind = |staff: usize| {
-        let own = systems.iter().find(|s| s.staves.contains(&staff));
-        own.map(|s| (staff - s.staves.start, s.staves.len()))
-    };
     let below = |staff: usize| views[staff].geometry.line_y(LINES - 1) - 0.6 * x;
     let usual: Vec<(usize, f32)> = lines
         .iter()
@@ -2249,6 +2269,28 @@ fn turns(above: &[Option<usize>], below: &[Option<usize>]) -> Option<(Range<usiz
     splits
         .filter(|(here, there)| clear(here, there))
         .max_by_key(|(here, there)| 2 * own(above, here) + there.len() - own(above, there))
+}
+
+/// The ends of a word at the height `y` in the view of a staff, as they are in the view of the next one
+fn beside(views: &[CleanStaff], staff: usize, ends: (f32, f32), y: f32) -> (f32, f32) {
+    let (from, to) = (&views[staff].geometry, &views[staff + 1].geometry);
+    let moved = |x: f32| {
+        let (x, y) = from.to_page(x, y);
+        to.from_page(x, y).0
+    };
+    (moved(ends.0), moved(ends.1))
+}
+
+/// The words of a line with their notes in the staff above it and in the one below it
+type WithNotes = (Vec<(f32, f32)>, Vec<Option<usize>>, Vec<Option<usize>>);
+
+/// Is a line for the voices below it, but the one above it for those above it? Then it has a note there for each word, also
+/// where the voices above rest and have no word.
+fn is_for_next((others, own, _): &WithNotes, (words, above, below): &WithNotes) -> bool {
+    const MIN_WORDS: usize = 3;
+    let free = |w: &(f32, f32)| others.iter().all(|o| o.1 < w.0 || w.1 < o.0);
+    let rests = words.iter().zip(above).any(|(w, note)| note.is_none() && free(w));
+    words.len() >= MIN_WORDS && rests && own.iter().chain(below).all(Option::is_some)
 }
 
 /// Do both staves sing the words of a line for the staff below it? Then the one above it rests during the other words, but has
@@ -4209,6 +4251,34 @@ mod tests {
         assert_eq!(played([5, 5, 2, 5], alone()), []);
         // Nobody else sings.
         assert_eq!(played([2, 0, 5, 0], piano()), []);
+    }
+
+    #[test]
+    fn the_second_line_can_be_for_the_voices_below() {
+        // Four notes in both staves, but the upper voices rest during the third one.
+        let words = |places: &[f32]| places.iter().map(|&x| (x, x + 30.0)).collect::<Vec<_>>();
+        let upper = (
+            words(&[0.0, 50.0, 150.0]),
+            vec![Some(0), Some(1), Some(2)],
+            vec![Some(0); 3],
+        );
+        let above = vec![Some(0), Some(1), None, Some(2)];
+        let lower =
+            |places: &[f32], above: &[Option<usize>]| (words(places), above.to_vec(), vec![Some(0); places.len()]);
+        assert!(is_for_next(&upper, &lower(&[0.0, 50.0, 100.0, 150.0], &above)));
+        // A second verse, and a note that was not found above the words of both
+        assert!(!is_for_next(
+            &upper,
+            &lower(&[0.0, 50.0, 150.0], &[Some(0), Some(1), Some(2)])
+        ));
+        assert!(!is_for_next(
+            &upper,
+            &lower(&[0.0, 50.0, 150.0], &[Some(0), Some(1), None])
+        ));
+        // Notes are missing below, too.
+        let mut torn = lower(&[0.0, 50.0, 100.0, 150.0], &above);
+        torn.2[1] = None;
+        assert!(!is_for_next(&upper, &torn));
     }
 
     #[test]
