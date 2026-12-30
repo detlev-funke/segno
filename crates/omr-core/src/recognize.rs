@@ -708,8 +708,6 @@ impl Recognizer {
             detect_octaves(&self.level, printed_views, systems, clefs)
         });
         corrections::octaves(&mut octaves, &by_hand.octaves, views);
-        let mut pedal_lines = repeats.pedal_lines;
-        corrections::pedal_lines(&mut pedal_lines, &by_hand.pedal_lines, views);
         known.articulations = detect_articulations(views, &self.level, &heads, &known);
         // Pieces of the lines of hairpins are no tenuto lines.
         let inside = |a: &Articulation, h: &Hairpin| {
@@ -802,7 +800,7 @@ impl Recognizer {
             directions: Vec::new(),
             texts: Vec::new(),
             fingerings: Vec::new(),
-            pedal_lines,
+            pedal_lines: repeats.pedal_lines,
         };
         let directions = cache
             .directions
@@ -818,6 +816,7 @@ impl Recognizer {
         let hooks = hooks_before_simile(&repeats.pedal_hooks, directions, &page.staves);
         page.pedal_lines.extend(hooks);
         page.pedal_lines.sort_by_key(|l| l.staff);
+        corrections::pedal_lines(&mut page.pedal_lines, &by_hand.pedal_lines, views);
         without_terms(&mut page.lyrics, directions, &page.staves);
         without_marks(&mut page.chords, directions);
         let digits = cache
