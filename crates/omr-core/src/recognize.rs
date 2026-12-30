@@ -54,6 +54,7 @@ use crate::small_rests::rests_of_small_voices;
 use crate::staff::Staff;
 use crate::symbols::{CleanStaff, TALLER, clean_staves};
 use crate::systems::{System, complete_barlines, detect_systems, staff_of_mark, unify_barlines};
+use crate::trill_lines::{TrillLine, detect_trill_lines};
 use image::GrayImage;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -100,6 +101,9 @@ pub struct Page {
     /// Brackets for the pedal below the staves
     #[serde(default)]
     pub pedal_lines: Vec<PedalLine>,
+    /// Wavy lines behind trills
+    #[serde(default)]
+    pub trill_lines: Vec<TrillLine>,
 }
 
 impl Page {
@@ -779,6 +783,7 @@ impl Recognizer {
             let small = a.kind.is_articulation() || a.kind == ArticulationKind::Trill;
             a.manual || !small || !lyrics.iter().any(|l| in_text(a, l))
         });
+        let trill_lines = detect_trill_lines(views, &systems, &heads, &known.articulations);
         let mut page = Page {
             rhythm,
             curves,
@@ -808,6 +813,7 @@ impl Recognizer {
             texts: Vec::new(),
             fingerings: Vec::new(),
             pedal_lines: repeats.pedal_lines,
+            trill_lines,
         };
         let directions = cache
             .directions

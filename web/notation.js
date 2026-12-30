@@ -68,6 +68,14 @@ function articulation({ kind, x, y, w, h, above, strokes }) {
   return `${shape}<title>${kind[0].toUpperCase()}${kind.slice(1)}</title></${/^<(\w+)/.exec(shape)[1]}>`;
 }
 
+/** The wavy line of a trill, with waves as long as a staff space. */
+function wavyLine({ from: [x0, y0], to: [x1, y1], s }) {
+  const n = Math.max(2, Math.round((2 * (x1 - x0)) / s));
+  const at = (i, side) => `${(x0 + ((x1 - x0) * i) / n).toFixed(1)} ${(y0 + ((y1 - y0) * i) / n + side * 0.35 * s).toFixed(1)}`;
+  const waves = Array.from({ length: n }, (_, i) => `Q${at(i + 0.5, i % 2 ? 1 : -1)} ${at(i + 1, 0)}`);
+  return `<path d="M${at(0, 0)}${waves.join('')}" fill="none" stroke-width="${(0.2 * s).toFixed(1)}"><title>Trill</title></path>`;
+}
+
 /** Joins the stems of each beam, by `before` and `after`. */
 function join(stems) {
   // `beam` tells that a beam leads to the next note. Small notes above those of the staff mostly have beams of their own,
@@ -347,6 +355,10 @@ export function notation(page, { inPlace = false, tint } = {}) {
   for (const a of page.articulations) {
     own = a;
     put('articulations', articulation(a));
+  }
+  for (const l of page.trilllines ?? []) {
+    own = l;
+    put('articulations', wavyLine(l));
   }
   for (const f of page.fingerings) {
     own = f;

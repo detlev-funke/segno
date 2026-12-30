@@ -20,6 +20,7 @@ use crate::repeats::{self, Bracket};
 use crate::rhythm::{Event, WHOLE, events, voices};
 use crate::signatures::{Clef, ClefKind, ClefSign, Meter, MeterChange, MeterSymbol, key_letters};
 use crate::staff::{LINES, Staff};
+use crate::trill_lines::TrillLine;
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::ops::Range;
@@ -388,6 +389,7 @@ pub(crate) struct Writer<'a> {
     pub endings: Vec<Bracket>,
     /// Number of each slur, so that those that overlap can be told apart.
     pub slurs: Vec<usize>,
+    trills: Vec<LongTrill>,
     /// Chord symbols with their meaning, `None` for any other text
     chords: Vec<(ChordPlace, &'a ChordSymbol, Option<Harmony>)>,
     length: u32,
@@ -416,6 +418,7 @@ impl<'a> Writer<'a> {
             breaths: before_breaths(&page.dynamics, &page.heads),
             arpeggios: arpeggio_numbers(&page.articulations, &page.heads, &page.systems),
             slurs: slur_numbers(page),
+            trills: long_trills(page),
             chords: Vec::new(),
             length: page.rhythm.length.or(meter).unwrap_or(WHOLE),
             out: String::new(),
@@ -1076,6 +1079,7 @@ impl<'a> Writer<'a> {
             &marks,
             chord,
             chord.iter().any(|h| self.breaths.contains(h)),
+            &wavy_lines(&self.trills, chord),
         ));
         out.push_str(&fingerings(&self.page.fingerings, head));
         if !out.is_empty() || !tuplet.is_empty() {
@@ -1121,7 +1125,7 @@ impl<'a> Writer<'a> {
                 .iter()
                 .filter(|a| a.rest == Some(r))
                 .collect::<Vec<_>>();
-            let notations = match articulations(&marks, &[], false) + at.tuplet {
+            let notations = match articulations(&marks, &[], false, "") + at.tuplet {
                 t if t.is_empty() => t,
                 t => format!("<notations>{t}</notations>"),
             };
@@ -1358,8 +1362,8 @@ fn fingerings(all: &[Fingering], head: usize) -> String {
     }
 }
 
-/// Articulations, ornaments, breath mark and fermatas of a chord or a rest.
-fn articulations(marks: &[&Articulation], chord: &[usize], breath: bool) -> String {
+/// Articulations, ornaments, breath mark and fermatas of a chord or a rest. `waves`: see [`wavy_lines`]
+fn articulations(marks: &[&Articulation], chord: &[usize], breath: bool, waves: &str) -> String {
     let place = |a: &Articulation| if a.above { "above" } else { "below" };
     let mut inner = String::new();
     let (mut fermatas, mut ornaments) = (String::new(), String::new());
@@ -1401,10 +1405,81 @@ fn articulations(marks: &[&Articulation], chord: &[usize], breath: bool) -> Stri
     if !inner.is_empty() {
         inner = format!("<articulations>{inner}</articulations>");
     }
+    ornaments.push_str(waves);
     if !ornaments.is_empty() {
         ornaments = format!("<ornaments>{ornaments}</ornaments>");
     }
     ornaments + &inner + &fermatas
+}
+
+/// A trill with a wavy line, which can go on in the next systems.
+struct LongTrill {
+    /// Its first note in each system
+    heads: Vec<usize>,
+    /// Its last note
+    last: usize,
+    /// Only if there is another one at the same time in the same part
+    number: Option<usize>,
+}
+
+fn long_trills(page: &Page) -> Vec<LongTrill> {
+    // System, part and place in the system
+    let place = |l: &TrillLine| {
+        let system = page.systems.iter().position(|s| s.staves.contains(&l.staff))?;
+        let own = &page.systems[system];
+        let part = own.parts.iter().position(|p| p.contains(&l.staff))?;
+        Some((system, part, l.staff - own.staves.start))
+    };
+    let mut all: Vec<Vec<&TrillLine>> = Vec::new();
+    for l in &page.trill_lines {
+        let before = |c: &&mut Vec<&TrillLine>| {
+            let end = c[c.len() - 1];
+            let next = place(end).map(|(system, part, k)| (system + 1, part, k));
+            !l.opens && !end.closes && next == place(l)
+        };
+        match all.iter_mut().find(before) {
+            Some(c) => c.push(l),
+            None => all.push(vec![l]),
+        }
+    }
+    let at_once = |a: &[&TrillLine], b: &[&TrillLine]| {
+        let meet = |a: &TrillLine, b: &TrillLine| {
+            let part = |l: &TrillLine| place(l).map(|p| (p.0, p.1));
+            part(a) == part(b) && a.from.0 < b.to.0 && b.from.0 < a.to.0
+        };
+        a.iter().any(|a| b.iter().any(|b| meet(a, b)))
+    };
+    let mut numbers: Vec<Option<usize>> = Vec::new();
+    for (i, a) in all.iter().enumerate() {
+        let taken: Vec<usize> = (0..i)
+            .filter(|&j| at_once(a, &all[j]))
+            .filter_map(|j| numbers[j])
+            .collect();
+        let several = (0..all.len()).any(|j| j != i && at_once(a, &all[j]));
+        numbers.push(several.then(|| (1..).find(|n| !taken.contains(n)).unwrap_or(1)));
+    }
+    let trill = |(lines, number): (Vec<&TrillLine>, Option<usize>)| LongTrill {
+        heads: lines.iter().map(|l| l.head).collect(),
+        last: lines[lines.len() - 1].last(&page.heads),
+        number,
+    };
+    all.into_iter().zip(numbers).map(trill).collect()
+}
+
+/// The ends of wavy lines at the notes of a chord, and where they go on at the beginning of a system.
+fn wavy_lines(trills: &[LongTrill], chord: &[usize]) -> String {
+    let mut out = String::new();
+    for t in trills {
+        let number = t.number.map_or(String::new(), |n| format!(" number=\"{n}\""));
+        let first = t.heads.iter().position(|h| chord.contains(h));
+        let last = chord.contains(&t.last);
+        let begins = first.filter(|&i| i == 0 || !last);
+        let begins = begins.map(|i| if i == 0 { "start" } else { "continue" });
+        for kind in begins.into_iter().chain(last.then_some("stop")) {
+            let _ = write!(out, "<wavy-line type=\"{kind}\"{number}/>");
+        }
+    }
+    out
 }
 
 /// The smallest numbers with which slurs that overlap or meet at a note differ.
@@ -1789,6 +1864,66 @@ mod tests {
     }
 
     #[test]
+    fn wavy_lines_of_trills() {
+        let line = |staff: usize, head: usize, to: f32, ends: [bool; 2]| TrillLine {
+            staff,
+            head,
+            from: (100.0, 50.0),
+            to: (to, 50.0),
+            opens: ends[0],
+            closes: ends[1],
+            manual: false,
+        };
+        // Three systems of two staves, with two notes in each staff
+        let mut drawn = Drawing::staff();
+        drawn.head(300.0, 1, 1.0);
+        drawn.stem(300.0, 1, 1.0, drawn.y(-6));
+        let note = detect_heads(&drawn.views(), &Known::default()).remove(0);
+        let head = |i: usize| NoteHead {
+            staff: i / 2,
+            x: if i.is_multiple_of(2) { 100.0 } else { 300.0 },
+            ..note.clone()
+        };
+        let read = |lines: Vec<TrillLine>| {
+            let joints = [Joint::Part, Joint::Separate, Joint::Part, Joint::Separate, Joint::Part];
+            let page = Page {
+                heads: (0..12).map(head).collect(),
+                systems: System::from_joints(&joints),
+                trill_lines: lines,
+                ..Page::default()
+            };
+            let trills = long_trills(&page);
+            let own = (0..12).map(|h| (h, wavy_lines(&trills, &[h])));
+            own.filter(|n| !n.1.is_empty()).collect::<Vec<_>>()
+        };
+        let tag = |kind: &str| format!("<wavy-line type=\"{kind}\"/>");
+        // Above a single note, and above two notes
+        let alone = read(vec![line(0, 0, 250.0, [true, true]), line(3, 6, 350.0, [true, true])]);
+        assert_eq!(
+            alone,
+            [(0, tag("start") + &tag("stop")), (6, tag("start")), (7, tag("stop"))]
+        );
+        // Through three systems, where the last one has two notes or one below the line
+        let long = |to| {
+            let ends = [line(0, 1, 350.0, [true, false]), line(4, 8, to, [false, true])];
+            read([&ends[..1], &[line(2, 4, 350.0, [false, false])], &ends[1..]].concat())
+        };
+        let ends = [(1, tag("start")), (4, tag("continue"))];
+        assert_eq!(
+            long(350.0),
+            [&ends[..], &[(8, tag("continue")), (9, tag("stop"))]].concat()
+        );
+        assert_eq!(long(250.0), [&ends[..], &[(8, tag("stop"))]].concat());
+        // Two at once in the same part
+        let both = read(vec![line(0, 0, 350.0, [true, true]), line(1, 3, 350.0, [true, true])]);
+        let numbered = |n: u32| format!("<wavy-line type=\"start\" number=\"{n}\"/>");
+        assert!(
+            both[0] == (0, numbered(1)) && both[2].1.starts_with(&numbered(2)),
+            "{both:?}"
+        );
+    }
+
+    #[test]
     fn ornaments_of_a_chord() {
         let mark = |kind, to| Articulation {
             staff: 0,
@@ -1808,11 +1943,11 @@ mod tests {
         let trill = mark(ArticulationKind::Trill, None);
         let accent = mark(ArticulationKind::Accent, None);
         assert_eq!(
-            articulations(&[&accent, &trill], &[0], false),
+            articulations(&[&accent, &trill], &[0], false, ""),
             "<ornaments><trill-mark placement=\"above\"/></ornaments>\
              <articulations><accent placement=\"above\"/></articulations>"
         );
-        let tremolo = |to, chord: &[usize]| articulations(&[&mark(ArticulationKind::Tremolo, to)], chord, false);
+        let tremolo = |to, chord: &[usize]| articulations(&[&mark(ArticulationKind::Tremolo, to)], chord, false, "");
         let xml = |kind: &str| format!("<ornaments><tremolo type=\"{kind}\">3</tremolo></ornaments>");
         assert_eq!(tremolo(Some(1), &[0]), xml("start"));
         assert_eq!(tremolo(Some(1), &[1]), xml("stop"));

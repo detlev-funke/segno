@@ -63,6 +63,7 @@ mod speed;
 pub mod staff;
 pub mod symbols;
 pub mod systems;
+mod trill_lines;
 pub mod verticals;
 mod words;
 
@@ -101,4 +102,5 @@ pub use signatures::{Clef, ClefKind, ClefSign, Meter, MeterSymbol, detect_clefs,
 pub use staff::{Polyline, Staff, detect_staves};
 pub use symbols::clean_staves;
 pub use systems::{System, detect_systems};
+pub use trill_lines::TrillLine;
 pub use verticals::Verticals;

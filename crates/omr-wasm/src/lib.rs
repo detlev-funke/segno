@@ -562,8 +562,15 @@ pub fn to_json(page: &Page) -> String {
             "sure": if clear { 95 } else { 70 }})
     });
     let pedal_lines: Vec<Value> = pedal_lines.collect();
+    let trill_lines = page.trill_lines.iter().map(|l| {
+        let (x, y) = l.middle();
+        json!({"staff": l.staff, "note": l.head, "from": [round(l.from.0), round(l.from.1)], "to": [round(l.to.0), round(l.to.1)],
+            "opens": l.opens, "closes": l.closes, "x": round(x), "y": round(y), "s": round(spacing(l.staff, x)), "manual": l.manual,
+            "sure": if l.manual || l.opens { 95 } else { 80 }})
+    });
+    let trill_lines: Vec<Value> = trill_lines.collect();
     json!({"musicxml": to_musicxml(page), "hairpins": hairpins, "articulations": articulations, "octaves": octaves, "endings": endings, "jumps": jumps, "directions": directions, "texts": texts, "titles": titles, "fingerings": fingerings, "keychanges": key_changes, "signatures": signatures, "changes": changes, "keys": page.keys, "parts": parts, "lyrics": lyrics, "chords": chords, "meter": meter, "measures": measures, "length": page.rhythm.length, "staves": staves, "barlines": barlines, "dynamics": dynamics, "accidentals": accidentals, "rests": rests,
-        "notes": notes, "curves": curves, "opencurves": open_curves, "pedallines": pedal_lines})
+        "notes": notes, "curves": curves, "opencurves": open_curves, "pedallines": pedal_lines, "trilllines": trill_lines})
     .to_string()
 }
 
