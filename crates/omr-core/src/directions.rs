@@ -1339,13 +1339,17 @@ fn lines(blobs: &[Blob], s: f32) -> Vec<Vec<Words>> {
         }
     }
     for d in dots {
-        let near = |o: &&mut Vec<Blob>| {
+        // How far it is above the letters, if it belongs to them
+        let above = |o: &Vec<Blob>| {
             let all = o.iter().copied().reduce(Blob::with).expect("not empty");
             let (x, y) = ((d.x0 + d.x1) as f32 / 2.0, (d.y0 + d.y1) as f32 / 2.0);
             let within = x > all.x0 as f32 && x < all.x1 as f32 + LETTERS * s + d.width();
-            within && y > all.y0 as f32 - ABOVE * s && y < all.y1 as f32
+            let above = (all.y0 as f32 - y).max(0.0);
+            (within && above < ABOVE * s && y < all.y1 as f32).then_some(above)
         };
-        if let Some(o) = open.iter_mut().find(near) {
+        // A period is not the dot of an i in the next line.
+        let near = open.iter_mut().filter_map(|o| Some((above(o)?, o)));
+        if let Some((_, o)) = near.min_by(|a, b| a.0.total_cmp(&b.0)) {
             o.push(d);
         }
     }
@@ -1808,5 +1812,10 @@ mod tests {
         let found = lines(&word, 12.0);
         assert!(found.len() == 1 && found[0].len() == 1);
         assert_eq!(found[0][0].letters.len(), 5);
+        // A line close below it that begins farther to the left
+        let mut both = word.to_vec();
+        both.insert(0, blob(0, 30, 26, 38));
+        let found = lines(&both, 12.0);
+        assert_eq!(found.iter().map(|l| l[0].letters.len()).collect::<Vec<_>>(), [1, 5]);
     }
 }
