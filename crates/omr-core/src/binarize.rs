@@ -303,6 +303,29 @@ pub(crate) fn pores(level: &GrayImage, filled: &GrayImage, heads: impl Iterator<
     new as f32 / ink.max(1) as f32
 }
 
+/// How uneven the middle of these black heads is: the spread of its gray, from 0 to 1. The pores of a blurred copy are no
+/// longer white, but still brighter than the ink around them.
+pub(crate) fn unevenness(level: &GrayImage, heads: impl Iterator<Item = (f32, f32, f32)>) -> f32 {
+    let spread = |(x, y, s): (f32, f32, f32)| {
+        let (a, b) = (0.35 * s, 0.25 * s);
+        let range = |c: f32, r: f32, end: u32| (c - r).max(0.0) as u32..((c + r) as u32 + 1).min(end);
+        let (mut n, mut sum, mut squares) = (0.0, 0.0, 0.0);
+        for v in range(y, b, level.height()) {
+            for u in range(x, a, level.width()) {
+                if ((u as f32 - x) / a).powi(2) + ((v as f32 - y) / b).powi(2) < 1.0 {
+                    let gray = level.get_pixel(u, v)[0] as f32 / 255.0;
+                    (n, sum, squares) = (n + 1.0, sum + gray, squares + gray * gray);
+                }
+            }
+        }
+        let n = f32::max(n, 1.0);
+        (squares / n - (sum / n).powi(2)).max(0.0).sqrt()
+    };
+    let mut all: Vec<f32> = heads.map(spread).collect();
+    all.sort_by(f32::total_cmp);
+    all.get(all.len() / 2).copied().unwrap_or(0.0)
+}
+
 /// Takes the filling back around a hollow head.
 pub(crate) fn keep_hole(level: &GrayImage, filled: &mut GrayImage, (x, y): (f32, f32), s: f32) {
     let range = |c: f32, r: f32, end: u32| (c - r).max(0.0) as u32..((c + r) as u32 + 1).min(end);

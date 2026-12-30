@@ -7,7 +7,7 @@ use crate::accidentals::{
 use crate::arpeggios::detect_arpeggios;
 use crate::articulations::{Articulation, ArticulationKind, detect_articulations, dots_at_fingerings, without_tips};
 use crate::barlines::{Barline, detect_barlines};
-use crate::binarize::{Binarization, BinaryImage, fill_pores, keep_hole, level, pores, without_dots};
+use crate::binarize::{Binarization, BinaryImage, fill_pores, keep_hole, level, pores, unevenness, without_dots};
 use crate::brackets::mark_brackets;
 use crate::breaths::{BREATH, detect_breaths};
 use crate::chords::{ChordSymbol, detect_chords};
@@ -138,6 +138,8 @@ fn without_pores(
 ) -> Option<GrayImage> {
     /// Share of the pores in the ink of the heads. Good prints have up to 2 %, worn copies more than 4 %.
     const MIN_PORES: f32 = 0.03;
+    /// Spread of the gray in the heads. Good prints have up to 0.057, blurred worn copies more than 0.067.
+    const MIN_UNEVEN: f32 = 0.062;
     const MIN_HEADS: usize = 10;
     let mut spacings: Vec<f32> = staves.iter().map(|s| s.spacing_at((s.x0 + s.x1) / 2.0)).collect();
     spacings.sort_by(f32::total_cmp);
@@ -149,8 +151,8 @@ fn without_pores(
         return None;
     }
     let mut solid = fill_pores(level, spacings[spacings.len() / 2]);
-    let heads = black().map(|h| (h.x, h.y, staves[h.staff].spacing_at(h.x)));
-    if pores(level, &solid, heads) < MIN_PORES {
+    let heads = || black().map(|h| (h.x, h.y, staves[h.staff].spacing_at(h.x)));
+    if pores(level, &solid, heads()) < MIN_PORES && unevenness(level, heads()) < MIN_UNEVEN {
         return None;
     }
     // A ledger line divides the hole of a half note into two that are hardly larger than pores.
@@ -1131,7 +1133,15 @@ mod tests {
             (reader.solid.is_some(), steps)
         };
         assert_eq!(read(page.image()), (false, printed.clone()));
-        assert_eq!(read(&page.worn()), (true, printed));
+        let mut blurred = page.worn();
+        for (pixel, print) in blurred.pixels_mut().zip(page.image().pixels()) {
+            // Its pores are no longer white.
+            if pixel != print {
+                pixel[0] = 110;
+            }
+        }
+        assert_eq!(read(&page.worn()), (true, printed.clone()));
+        assert_eq!(read(&blurred), (true, printed));
     }
 
     #[test]
