@@ -2402,6 +2402,69 @@ impl Seen {
         found.max_by(|a, b| a.1.total_cmp(&b.1)).map(|r| r.0)
     }
 
+    /// The result that differs from the best one in one letter if that is rather unlike all of its kind on the page, and more
+    /// like the other one. The page has none of these to compare with, as in "ear" for "car".
+    fn unlike(
+        &self,
+        line: &Line,
+        font: &Font,
+        known: &Known,
+        results: &[(f32, f32, &str, Vec<Hit>)],
+        is_same: impl Fn(usize) -> bool,
+    ) -> Option<usize> {
+        /// So many are needed, and so many are enough.
+        const COUNT: Range<usize> = 5..24;
+        const FEW: usize = 3;
+        /// So much more it differs from their mean than they do.
+        const RATIO: f32 = 2.0;
+        /// Largest difference of the results
+        const CLOSE: f32 = 2.0;
+        const SHORT: usize = 2;
+        let (first, others) = results.split_first().filter(|r| core(r.0.2).chars().count() > SHORT)?;
+        let char = |h: &Hit| font.letters[h.letter].char;
+        let alike = |h: &Hit| -> Vec<&(usize, Hit)> {
+            let all = self.letters.iter().filter(|(k, o)| char(o) == char(h) && !is_same(*k));
+            all.take(COUNT.end).collect()
+        };
+        let other = |(total, gain, text, hits): &(f32, f32, &str, Vec<Hit>)| {
+            let near = first.0 - total < CLOSE && first.1 - gain < CLOSE;
+            if !near || hits.len() != first.3.len() || known.contains(first.2) && !known.contains(text) {
+                return false;
+            }
+            let small = |h: &Hit| char(h).is_lowercase();
+            let mut pairs = first.3.iter().zip(hits).filter(|(a, b)| a.letter != b.letter);
+            let (Some((a, b)), None) = (pairs.next(), pairs.next()) else {
+                return false;
+            };
+            let all = alike(a);
+            if !(small(a) && small(b)) || all.len() < COUNT.start || alike(b).len() >= FEW {
+                return false;
+            }
+            let wide = |h: &Hit| font.letters[h.letter].width;
+            let columns = HALO..wide(a).max(wide(b)) - HALO;
+            let of = |l: &Line, h: &Hit, shift| letter_ink((l, h.x), columns.clone(), shift);
+            let all: Vec<Vec<f32>> = all.iter().map(|(k, h)| of(&self.lines[*k], h, (0, 0))).collect();
+            let sum: Vec<f32> = (0..all[0].len()).map(|i| all.iter().map(|l| l[i]).sum()).collect();
+            let rest = |l: &Vec<f32>| -> Vec<f32> { sum.iter().zip(l).map(|(s, v)| s - v).collect() };
+            let unlike = |a: &[f32], b: &[f32]| 1.0 - cosine(a, b);
+            let mut own: Vec<f32> = all.iter().map(|l| unlike(l, &rest(l))).collect();
+            own.sort_by(f32::total_cmp);
+            let shifts = || (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (dx, dy)));
+            // Damage makes a letter unlike its kind as well, but no other letter of it.
+            let shapes = [a, b].map(|h| {
+                let left = h.x as i32 - a.x as i32;
+                shape_ink(&font.letters[h.letter], columns.clone(), left)
+            });
+            let best = shifts().max_by(|d, e| {
+                let like = |d: &(i32, i32)| cosine(&of(line, a, *d), &sum);
+                like(d).total_cmp(&like(e))
+            });
+            let here = of(line, a, best.unwrap_or_default());
+            unlike(&here, &sum) > RATIO * own[own.len() / 2] && is_rather(&here, &all, [&shapes[0], &shapes[1]])
+        };
+        others.iter().position(other).map(|k| k + 1)
+    }
+
     /// How much a letter looks like the most similar ones of the page, if there are enough
     fn likeness(&self, line: &Line, font: &Font, hit: &Hit, is_same: impl Fn(usize) -> bool) -> Option<f32> {
         const COUNT: usize = 3;
@@ -2418,6 +2481,60 @@ impl Seen {
         all.sort_by(|a, b| b.total_cmp(a));
         (all.len() >= COUNT).then(|| all[..COUNT].iter().sum::<f32>() / COUNT as f32)
     }
+}
+
+/// The ink of a letter that begins at a column of the line, or a bit beside it
+fn letter_ink((l, x): (&Line, usize), columns: Range<usize>, (dx, dy): (i32, i32)) -> Vec<f32> {
+    let at = |above: i32, c: usize| {
+        let row = usize::try_from(l.baseline + l.dy - above + dy);
+        let (x, y) = (usize::try_from((x + c) as i32 + dx), row);
+        let inside = x.ok().zip(y.ok()).filter(|p| p.0 < l.width && p.1 < l.height);
+        inside.map_or(0.0, |(x, y)| l.ink[y * l.width + x])
+    };
+    let rows = -(X_HEIGHT as i32)..(1.8 * X_HEIGHT) as i32;
+    let all = rows.flat_map(|y| columns.clone().map(move |c| (y, c)));
+    all.map(|(y, c)| at(y, c)).collect()
+}
+
+/// The same of a letter in the font. `left`: the column of its left edge
+fn shape_ink(l: &Letter, columns: Range<usize>, left: i32) -> Vec<f32> {
+    let at = |above: i32, c: usize| {
+        let (x, y) = (usize::try_from(c as i32 - left), usize::try_from(l.top - above));
+        let inside = x.ok().zip(y.ok()).filter(|p| p.0 < l.width && p.1 < l.height);
+        inside.map_or(0.0, |(x, y)| l.ink[y * l.width + x])
+    };
+    let rows = -(X_HEIGHT as i32)..(1.8 * X_HEIGHT) as i32;
+    rows.flat_map(|y| columns.clone().map(move |c| (y, c)))
+        .map(|(y, c)| at(y, c))
+        .collect()
+}
+
+/// Is the ink nearer to the second one of two shapes where they differ? It lacks more than half of what only the first one
+/// has, and has more than half of what only the second one has. `own`: the certain letters like the first one
+fn is_rather(ink: &[f32], own: &[Vec<f32>], shapes: [&[f32]; 2]) -> bool {
+    const DIFFERENT: f32 = 0.3;
+    /// Ink of a smaller difference in pixels
+    const SPECK: f32 = 1.0;
+    // The ink where only one of them has some, compared with that of its shape
+    let share = |ink: &[f32], [with, without]: [&[f32]; 2]| {
+        let only = || (0..with.len()).filter(|&i| with[i] - without[i] > DIFFERENT);
+        let all: f32 = only().map(|i| with[i]).sum();
+        (all > SPECK).then(|| only().map(|i| ink[i]).sum::<f32>() / all)
+    };
+    let usual = |shapes: [&[f32]; 2]| {
+        let mut all: Vec<f32> = own.iter().filter_map(|l| share(l, shapes)).collect();
+        all.sort_by(f32::total_cmp);
+        all.get(all.len() / 2).copied().unwrap_or(0.0).max(0.0)
+    };
+    let [first, second] = shapes;
+    let lost = share(ink, [first, second]).map(|v| v < 0.5 * usual([first, second]));
+    let new = share(ink, [second, first]).map(|v| v > 0.5 * (usual([second, first]) + 1.0));
+    lost.or(new).is_some() && lost != Some(false) && new != Some(false)
+}
+
+fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
+    dot(a, b) / (dot(a, a) * dot(b, b)).sqrt().max(0.01)
 }
 
 /// How similar the ink of two lines is, 0..1, each from its column on. `columns`: those that belong to the letter
@@ -2627,6 +2744,15 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
         }
         if last_round
             && let Some(k) = seen.better(&chunks[i].line, font, known, &results, |j| {
+                equal.iter().any(|v| v.chunk == j)
+            })
+        {
+            results[k].0 = results[0].0 + TIE;
+            results.swap(0, k);
+        }
+        if last_round
+            && !known.is_prose()
+            && let Some(k) = seen.unlike(&chunks[i].line, font, known, &results, |j| {
                 equal.iter().any(|v| v.chunk == j)
             })
         {
@@ -2881,6 +3007,40 @@ mod tests {
         // A known word does not become an unknown one, and short ones have too few letters.
         assert_eq!(read("ene", ["one", "ene"], 9), "one");
         assert_eq!(read("te", ["to", "te"], 9), "to");
+    }
+
+    #[test]
+    fn a_letter_unlike_its_kind_is_another_one() {
+        let font = Font::without_prices(printed(&crate::letters::fonts()[0], 0.35, 1.0));
+        let words: Vec<(Line, Vec<Hit>)> = ["ten", "see", "toe"].iter().map(|t| drawn(&font, t, t)).collect();
+        // The first result explains a bit more.
+        let read_damaged = |print: &str, texts: [&'static str; 2], count: usize, less: f32, hole: [Range<usize>; 2]| {
+            let all = (0..count).flat_map(|k| words[k % 3].1.iter().map(move |h| (k % 3, *h)));
+            let seen = Seen {
+                letters: all.collect(),
+                lines: words.iter().map(|w| w.0.clone()).collect(),
+            };
+            let mut line = drawn(&font, print, print).0;
+            let [rows, columns] = hole;
+            let holes = rows.flat_map(|y| columns.clone().map(move |x| (y, x)));
+            holes.for_each(|(y, x)| line.ink[(line.baseline as usize - y) * line.width + x] = 0.0);
+            let results = [(20.0, texts[0]), (20.0 - less, texts[1])];
+            let results = results.map(|r| (r.0, r.0, r.1, drawn(&font, print, r.1).1));
+            let better = seen.unlike(&line, &font, &Known::new(), &results, |_| false);
+            texts[better.unwrap_or(0)]
+        };
+        let read = |print, texts, count, less| read_damaged(print, texts, count, less, [0..0, 0..0]);
+        assert_eq!(read("car", ["ear", "car"], 6, 1.5), "car");
+        assert_eq!(read("ear", ["ear", "car"], 6, 1.5), "ear");
+        // It explains much less, or the page has too few of these letters.
+        assert_eq!(read("car", ["ear", "car"], 6, 2.5), "ear");
+        assert_eq!(read("car", ["ear", "car"], 2, 1.5), "ear");
+        // The page has letters of the other kind, see `better`.
+        assert_eq!(read("nor", ["eor", "nor"], 9, 1.5), "eor");
+        // An "e" without its left side, or without a part of its bar
+        for hole in [[0..12, 5..9], [5..9, 9..11]] {
+            assert_eq!(read_damaged("ear", ["ear", "car"], 6, 1.5, hole), "ear");
+        }
     }
 
     #[test]
