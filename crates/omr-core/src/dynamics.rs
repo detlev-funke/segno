@@ -749,7 +749,10 @@ fn on_staff(
     // A word or an accent can stand close behind a mark.
     let find = |word: &Blob| {
         let first = || if stemless { None } else { first_part(word, &parts) };
-        read(word).or_else(first).or_else(|| without_dot(word))
+        let whole = read(word);
+        let worn = whole.as_ref().is_some_and(|d| d.mark == "f" && d.score <= DOUBTFUL_F);
+        let (whole, worn) = if worn { (None, whole) } else { (whole, None) };
+        whole.or_else(first).or_else(|| without_dot(word)).or(worn)
     };
     let mut found: Vec<Dynamic> = clusters(parts.clone(), s).iter().filter_map(find).collect();
     if search == Search::Outside && !old {
@@ -1384,6 +1387,9 @@ fn best_mark(hits: &[Hit], blob: &Blob, s: f32, inside: bool) -> Option<(String,
                     && doubtful.as_ref().is_none_or(|b| q > b.1)
                 {
                     doubtful = Some((mark, q));
+                } else if mark == "f" && slanted && !inside && q >= DOUBTFUL_F && doubtful.is_none() {
+                    // Worn, but another staff can have the same mark there.
+                    doubtful = Some((mark, DOUBTFUL_F));
                 }
             }
         }
@@ -1874,6 +1880,38 @@ mod tests {
         };
         assert!(read(DOUBTFUL_F, "sf") && read(DOUBTFUL_F, "f") && read(0.9, "p"));
         assert!(!read(DOUBTFUL_F, "p"));
+    }
+
+    #[test]
+    fn a_worn_f_is_doubtful() {
+        // Thin strokes that rise from left to right, or stand upright
+        let read = |lean: f32, score: f32| {
+            let (w, h) = (46.0, 54.0);
+            let row = |y: u32| {
+                let x = (w - 4.0) * (0.5 + lean * (0.5 - y as f32 / h));
+                (0..4).map(move |k| (x as u32 + k, y))
+            };
+            let blob = Blob {
+                x0: 0.0,
+                y0: 0.0,
+                x1: w,
+                y1: h,
+                pixels: (0..h as u32).flat_map(row).collect(),
+            };
+            let hit = Hit {
+                name: 'f',
+                text: true,
+                size: 1.0,
+                x: w / 2.0,
+                y: h / 2.0,
+                half: (w / 2.0, h / 2.0),
+                score,
+            };
+            best_mark(&[hit], &blob, 20.0, false)
+        };
+        assert_eq!(read(1.0, 0.6), Some(("f".into(), 0.6)));
+        assert_eq!(read(1.0, 0.53), Some(("f".into(), DOUBTFUL_F)));
+        assert_eq!([read(1.0, 0.45), read(0.0, 0.53)], [None, None]);
     }
 
     #[test]
