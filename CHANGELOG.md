@@ -8,12 +8,15 @@
 - **Notes:** Black notes of old prints are no longer read as quarter rests. Worn copies with a few small staves are read as well as
   others.
 - **Signs:** Repeat signs are recognized even if their dots are pale or blurred, and a blurred time signature is no longer read
-  as notes, neither at the beginning nor within a line. A second piece on the page no longer changes the time signature of the first. More
-  accents above low notes and worn "f" are found.
+  as notes, neither at the beginning nor within a line. A second piece on the page no longer changes the time signature of the
+  first. More accents above low notes and worn "f" are found.
 - **Trills:** The wavy line behind a trill is read, drawn and written to the MusicXML file, also over several systems.
 - **Hairpins:** A hairpin that goes on on the next page is a single one in the MusicXML file.
 - **Fingerings:** A digit right behind a word such as "cresc." is read. Digits of larger numbers are no fingerings.
 - **Slurs and ties:** Ledger lines that touch are no longer read as a tie, and slurs over two staves begin at the right note.
+- **Texts:** "Sw." and other directions in the italics of old engravings are read, and a line with a colon, as in "Arr.: Name",
+  stays in one piece. Fewer letters of names and notes are misread because of other misread words.
+- **Lyrics:** Rare letters are told better from similar ones, as in "car" and "Ein".
 - **Fixed:** Blurred pages with ties could stop the recognition.
 
 ## 0.8.20
