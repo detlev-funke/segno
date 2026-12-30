@@ -65,6 +65,8 @@ const REACH: f32 = 5.8;
 /// How far a digit can stand to the left and to the right of the head
 const LEFT: f32 = 2.3;
 const RIGHT: f32 = 1.2;
+/// Width of a digit at the end of the box of a word
+const LAST: f32 = 1.2;
 
 /// Straightened paper around a staff
 struct Paper {
@@ -81,6 +83,8 @@ struct Paper {
     places: Vec<[f32; 4]>,
     /// The same for words and signs that are read already
     taken: Vec<[f32; 4]>,
+    /// The same for the last sign in the box of an abbreviation, which can be a digit behind it
+    ends: Vec<[f32; 4]>,
 }
 
 /// How the fingerings of a page are printed
@@ -164,6 +168,9 @@ pub(crate) fn detect_digits(level: &GrayImage, views: &[CleanStaff], page: &Page
             };
             let sides = [next(-1.0), next(1.0)];
             if !is_clear(&m, t, p, sides != [false; 2]) || t.digit == 1 && is_part_of_a_line(&m, t, p, sides) {
+                continue;
+            }
+            if p.is_in_word(&m, t) {
                 continue;
             }
             let digit = Digit {
@@ -475,16 +482,20 @@ impl Paper {
             hidden: vec![false; width * height],
             places,
             taken: Vec::new(),
+            ends: Vec::new(),
         };
         paper.hide_symbols(views, page);
-        paper.taken = others(page)
-            .into_iter()
-            .filter_map(|[x, y, w, h]| {
-                let (u, v) = place((x, y));
-                let k = s / view.staff.spacing_at(x);
-                let inside = v + h * k > top && v - h * k < bottom;
-                inside.then_some([u - w * k, v - h * k - top, u + w * k, v + h * k - top])
-            })
+        let area = |[x, y, w, h]: [f32; 4]| {
+            let (u, v) = place((x, y));
+            let k = s / view.staff.spacing_at(x);
+            let inside = v + h * k > top && v - h * k < bottom;
+            inside.then_some([u - w * k, v - h * k - top, u + w * k, v + h * k - top])
+        };
+        paper.taken = others(page).into_iter().filter_map(area).collect();
+        let short = page.directions.iter().filter(|d| d.text.ends_with('.'));
+        paper.ends = short
+            .filter_map(|d| area([d.x, d.y, d.half_width, d.half_height]))
+            .map(|[_, top, right, bottom]| [right - LAST * s, top, right, bottom])
             .collect();
         Some(paper)
     }
@@ -564,7 +575,17 @@ impl Paper {
     /// Can a digit stand here?
     fn is_place(&self, x: f32, y: f32) -> bool {
         let inside = |p: &[f32; 4]| (p[0]..p[2]).contains(&x) && (p[1]..p[3]).contains(&y);
-        self.places.iter().any(inside) && !self.taken.iter().any(inside)
+        self.places.iter().any(inside) && (!self.taken.iter().any(inside) || self.ends.iter().any(inside))
+    }
+
+    /// Is this a letter or the point of an abbreviation? A digit behind it can only be the last sign in its box.
+    fn is_in_word(&self, m: &Match, t: &Template) -> bool {
+        const OFF: f32 = 0.3;
+        let (x, y) = m.center(t);
+        let right = (m.x + t.width - BORDER) as f32;
+        let inside = |p: &&[f32; 4]| (p[0]..p[2]).contains(&x) && (p[1]..p[3]).contains(&y);
+        let mut words = self.ends.iter().filter(inside);
+        words.any(|p| t.digit == 1 || (p[2] - right).abs() > OFF * self.spacing)
     }
 
     /// Is there another sign of the same height right beside this digit? Then both are parts of a number, even if the other
@@ -1088,6 +1109,7 @@ fn mean(l: &Letter, (x, w): (usize, usize), (y, h): (usize, usize)) -> f32 {
 mod tests {
     use super::*;
     use crate::corrections::{Change, Corrections, FingeringAt};
+    use crate::directions::Direction;
     use crate::drawing::Drawing;
     use crate::heads::{Known, detect_heads};
     use crate::recognize::Recognizer;
@@ -1256,6 +1278,34 @@ mod tests {
     }
 
     #[test]
+    fn digit_right_behind_an_abbreviation() {
+        let mut page = page();
+        page.head(1000.0, 0, 1.0);
+        page.stem(1000.0, 0, 1.0, page.y(-7));
+        let above = page.y(4) - 25.0;
+        print(&mut page, UPRIGHT, '3', 1000.0, above);
+        let mut read = Recognizer::new(page.image()).run(&Corrections::default());
+        // The box of the word before it reaches to the right edge of the digit, or farther.
+        let mut found = |text: &str, right: f32| {
+            read.directions = vec![Direction {
+                staff: 0,
+                text: text.into(),
+                x: right - 50.0,
+                y: above,
+                half_width: 50.0,
+                half_height: 14.0,
+                score: 1.0,
+                framed: false,
+                manual: false,
+            }];
+            let all = detect_digits(&page.level(), &page.views(), &read);
+            all.iter().any(|d| d.digit == 3 && (d.x - 1000.0).abs() < 5.0)
+        };
+        assert!(found("cresc.", 1008.0));
+        assert!(!found("dolce", 1008.0) && !found("cresc.", 1020.0));
+    }
+
+    #[test]
     fn fingerings_by_hand() {
         let mut recognizer = Recognizer::new(page().image());
         let first = recognizer.run(&Corrections::default());
@@ -1377,6 +1427,7 @@ mod tests {
             hidden: vec![false; width * height],
             places: Vec::new(),
             taken: Vec::new(),
+            ends: Vec::new(),
         };
         for (t, &(_, x)) in all.iter().zip(digits) {
             for (row, u) in (0..height.min(t.height)).flat_map(|row| (0..t.width).map(move |u| (row, u))) {
