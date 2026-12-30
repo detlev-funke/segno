@@ -142,7 +142,7 @@ pub fn fonts() -> Vec<Vec<Letter>> {
     decode(include_bytes!("letters.bin"))
 }
 
-/// So many of [`prose_fonts`] are those of [`fonts`]. The others are bold.
+/// So many of [`prose_fonts`] are those of [`fonts`]. The other one is bold.
 pub(crate) const BOOK_FONTS: usize = 8;
 
 /// The same with characters that only occur in texts that are not sung.
@@ -151,8 +151,18 @@ pub(crate) fn prose_fonts() -> Vec<Vec<Letter>> {
     let marks = decode(include_bytes!("mark_letters.bin"));
     out.iter_mut().zip(marks).for_each(|(own, marks)| own.extend(marks));
     let count = out.len();
-    out.extend(decode(include_bytes!("prose_letters.bin")).into_iter().skip(count));
+    out.extend(more_fonts().into_iter().skip(count).take(1));
     out
+}
+
+fn more_fonts() -> Vec<Vec<Letter>> {
+    decode(include_bytes!("prose_letters.bin"))
+}
+
+/// Italics as in old engravings, whose "w" has a closed bowl. They are only for directions: compared with whole texts, their
+/// thin strokes look like the marks of other fonts.
+pub(crate) fn old_italic() -> Vec<Letter> {
+    more_fonts().pop().unwrap_or_default()
 }
 
 /// The same for chord symbols, with other fonts and characters.

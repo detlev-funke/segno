@@ -3,7 +3,7 @@
 
 use crate::barlines::{Barline, measure_index};
 use crate::chords::ChordSymbol;
-use crate::letters::{Fits, Font, Hit, Letter, Texts, fonts, printed, read, read_as};
+use crate::letters::{Fits, Font, Hit, Letter, Texts, fonts, old_italic, printed, read, read_as};
 use crate::lyrics::Syllable;
 use crate::margin::{Blob, INK, Margin, Margins};
 use crate::recognize::Page;
@@ -274,7 +274,8 @@ impl Reader {
 
     fn of(edge: f32) -> Reader {
         let all = [TERMS, SMALL, SIMILAR].into_iter().flat_map(str::split_whitespace);
-        let fonts = fonts();
+        let mut fonts = fonts();
+        fonts.push(old_italic());
         Reader {
             terms: all.flat_map(|t| [t.to_string(), capital(t)]).collect(),
             prints: (0..STYLES * fonts.len()).map(|_| OnceCell::new()).collect(),
@@ -361,8 +362,9 @@ impl Reader {
     }
 
     fn read_with_edge(&self, m: &Margin, words: &Words) -> Option<Reading> {
-        /// These are tried first. If they explain nearly nothing, neither do the others.
-        const COMMON: [usize; 4] = [1, 9, 3, 11];
+        // These are tried first. If they explain nearly nothing, neither do the others.
+        let slanted = self.fonts.len();
+        let common = [1, 1 + slanted, 3, 3 + slanted];
         const WORTH_IT: f32 = 0.13;
         const HOPELESS: f32 = 0.2;
         const HOPELESS_SHARE: f32 = 0.48;
@@ -384,11 +386,14 @@ impl Reader {
             sizes.push(usual(HIGHEST));
         }
         // An upright one and a slanted one show whether it is worth it.
-        let mut common = self.all(m, words, &sizes, |f| COMMON[..2].contains(&f), Wanted::Best(WORTH_IT));
-        let size = best(common.clone())?.size.capital;
+        let mut read = self.all(m, words, &sizes, |f| common[..2].contains(&f), Wanted::Best(WORTH_IT));
+        // The old italics are of another height and less common.
+        let old = self.all(m, words, &sizes, |f| f == slanted - 1, Wanted::Best(WORTH_IT));
+        let size = best(read.clone()).or_else(|| best(old.clone()))?.size.capital;
+        read.extend(old);
         sizes.retain(|s| (s.capital - size).abs() < 0.35);
-        common.extend(self.all(m, words, &sizes, |f| COMMON[2..].contains(&f), Wanted::Best(WORTH_IT)));
-        let mut first = best(common)?;
+        read.extend(self.all(m, words, &sizes, |f| common[2..].contains(&f), Wanted::Best(WORTH_IT)));
+        let mut first = best(read)?;
         first.free = self.free(m, words, &first);
         if first.score < HOPELESS || first.share() < HOPELESS_SHARE {
             return None;
@@ -1679,6 +1684,8 @@ mod tests {
     fn organ() {
         assert_eq!(read_line(1, "Ch."), ["Ch."]);
         assert_eq!(read_line(1, "Gt. both hands."), ["Gt. both hands."]);
+        // In italics whose "w" has a closed bowl
+        assert_eq!(read_text(&print_with(&old_italic(), &["Sw."])), ["Sw."]);
         for other in ["Chr.", "Oh,", "On.", "both"] {
             assert_eq!(read_line(1, other), Vec::<String>::new(), "{other}");
         }

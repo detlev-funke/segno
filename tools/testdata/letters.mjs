@@ -29,6 +29,7 @@ const FONTS = [
 /** More for texts that are not sung, where the page has more kinds of type */
 const PROSE_FONTS = [
   ['arimo', '700Bold/Arimo_700Bold', 'Arimo'],
+  ['old-standard-tt', '400Regular_Italic/OldStandardTT_400Regular_Italic', 'Old Standard TT'],
 ];
 const CHORD_FONTS = [
   ['tinos', '400Regular/Tinos_400Regular', 'Tinos'],
