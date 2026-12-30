@@ -10,6 +10,7 @@ use crate::recognize::Page;
 use crate::staff::Staff;
 use image::{GrayImage, Luma};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -60,6 +61,33 @@ impl TextLine {
     fn write(&mut self, text: String) {
         self.words = followed(&self.text, &self.words, &text);
         self.text = text;
+    }
+
+    /// From left to right. A part also shows what stands beside it, and the marks behind it belong to it.
+    fn of_parts(parts: &[TextLine]) -> TextLine {
+        let ends = |l: &TextLine| (l.x - l.half_width, l.x + l.half_width);
+        let mut words: Vec<(&str, [f32; 3])> = Vec::new();
+        for (k, l) in parts.iter().enumerate() {
+            let from = if k == 0 { f32::MIN } else { ends(l).0 };
+            let to = parts.get(k + 1).map_or(f32::MAX, |next| ends(next).0);
+            let places = l.places().unwrap_or_default();
+            let own = l.text.split(' ').zip(places.iter().copied());
+            words.extend(own.filter(|w| (from..to).contains(&w.1[0])));
+        }
+        let (left, right) = (ends(&parts[0]).0, parts.iter().map(|l| ends(l).1).fold(0.0, f32::max));
+        let all: f32 = parts.iter().map(|l| l.half_width).sum();
+        // The longer ones count more.
+        let mean = |of: fn(&TextLine) -> f32| parts.iter().map(|l| l.half_width * of(l)).sum::<f32>() / all;
+        TextLine {
+            text: words.iter().map(|w| w.0).collect::<Vec<_>>().join(" "),
+            x: (left + right) / 2.0,
+            y: mean(|l| l.y),
+            half_width: (right - left) / 2.0,
+            half_height: mean(|l| l.half_height),
+            score: mean(|l| l.score),
+            words: words.iter().map(|w| w.1).collect(),
+            ..TextLine::default()
+        }
     }
 
     /// Removes words beside its ends that belong to something that is known already.
@@ -156,7 +184,7 @@ fn is_number(word: &str) -> bool {
 }
 
 /// Connected ink that can be a letter: left, top, right and bottom edge
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Blob {
     x0: f32,
     y0: f32,
@@ -206,12 +234,12 @@ impl Found {
 
 const DARK: u8 = 140;
 
-/// Connected ink outside the staves and the known symbols
-fn blobs(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]], s: f32) -> Vec<Blob> {
+/// Connected ink outside the staves and the known symbols, and anything of the size of a period
+fn blobs(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]], s: f32) -> (Vec<Blob>, Vec<Blob>) {
     let (w, h) = (level.width() as usize, level.height() as usize);
     let raw = level.as_raw();
     let mut seen = vec![false; w * h];
-    let mut out = Vec::new();
+    let (mut out, mut small) = (Vec::new(), Vec::new());
     for start in 0..w * h {
         if seen[start] || raw[start] >= DARK {
             continue;
@@ -241,6 +269,9 @@ fn blobs(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]], s: f32) -> Vec
             y1: y1 as f32,
         };
         let height = b.height();
+        if (0.12 * s..0.4 * s).contains(&height) && b.x1 - b.x0 < 0.4 * s {
+            small.push(b);
+        }
         if !(0.4 * s..7.0 * s).contains(&height) || b.x1 - b.x0 > 8.0 * height {
             continue;
         }
@@ -264,7 +295,7 @@ fn blobs(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]], s: f32) -> Vec
             out.push(b);
         }
     }
-    out
+    (out, small)
 }
 
 /// The page without the symbols on staves with a single line. Words stand so close to it that their letters can touch them.
@@ -323,11 +354,26 @@ pub(crate) fn places(page: &Page) -> Vec<[f32; 4]> {
     out
 }
 
-/// Joins letters that stand side by side.
-fn rows_of(mut blobs: Vec<Blob>) -> Vec<Vec<Blob>> {
+/// The end of each letter with the punctuation behind it, for the gap to the next one
+fn ends(blobs: &[Blob], small: &[Blob]) -> Vec<f32> {
+    /// Largest gap in front of it, compared with the height of the letter
+    const GAP: f32 = 0.4;
+    let end = |b: &Blob| {
+        let behind = |d: &&Blob| {
+            let y = (d.y0 + d.y1) / 2.0;
+            (0.0..GAP * b.height()).contains(&(d.x0 - b.x1)) && (b.y0..b.y1).contains(&y)
+        };
+        small.iter().filter(behind).map(|d| d.x1).fold(b.x1, f32::max)
+    };
+    blobs.iter().map(end).collect()
+}
+
+/// Joins letters that stand side by side. `small`: the marks between them
+fn rows_of(mut blobs: Vec<Blob>, small: &[Blob]) -> Vec<Vec<Blob>> {
     const GAP: f32 = 1.3;
     const MAX_RATIO: f32 = 2.7;
     blobs.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    let ends = ends(&blobs, small);
     let highest = blobs.iter().map(Blob::height).fold(0.0, f32::max);
     let mut group: Vec<usize> = (0..blobs.len()).collect();
     fn root(group: &mut [usize], mut i: usize) -> usize {
@@ -340,12 +386,12 @@ fn rows_of(mut blobs: Vec<Blob>) -> Vec<Vec<Blob>> {
     for i in 0..blobs.len() {
         let a = blobs[i];
         for (k, &b) in blobs.iter().enumerate().skip(i + 1) {
-            if b.x0 - a.x1 > GAP * highest {
+            if b.x0 - ends[i] > GAP * highest {
                 break;
             }
             let (low, high) = (a.height().min(b.height()), a.height().max(b.height()));
             let overlap = a.y1.min(b.y1) - a.y0.max(b.y0);
-            if b.x0 - a.x1 < GAP * high
+            if b.x0 - ends[i] < GAP * high
                 && overlap > 0.5 * low
                 && high < MAX_RATIO * low
                 && (a.y1 - b.y1).abs() < 0.6 * high
@@ -574,7 +620,11 @@ pub fn read_prose(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]]) -> Ve
         all[all.len() / 2]
     };
     let level = &without_symbols(level, staves, known);
-    let rows = rows_of(blobs(level, staves, known, s)).into_iter();
+    let (letters, small) = blobs(level, staves, known, s);
+    // The gap behind a colon or a comma looks wider than it is. The parts are read on their own, because what stands
+    // together also decides how all other lines of this size are read.
+    let whole = rows_of(letters.clone(), &small);
+    let rows = rows_of(letters, &[]).into_iter();
     let mut found: Vec<Found> = rows.map(|blobs| Found::new(blobs, level)).collect();
     correct_heights(&mut found);
     found.sort_by(|a, b| a.x.total_cmp(&b.x));
@@ -648,8 +698,8 @@ pub fn read_prose(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]]) -> Ve
             }
         }
     }
-    let mut out: Vec<TextLine> = reader
-        .with_blurred(blurred)
+    let read = reader.with_blurred(blurred);
+    let mut out: Vec<TextLine> = joined(read, &|i| whole.iter().position(|w| w.contains(&found[i].blobs[0])))
         .into_iter()
         .map(|mut l| {
             l.leave_out(known);
@@ -661,6 +711,20 @@ pub fn read_prose(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]]) -> Ve
     out.sort_by(|a, b| a.y.total_cmp(&b.y));
     classify(&mut out, staves);
     out
+}
+
+/// Joins the parts of the same line if that is certainly text. `whole`: the number of the line that a part belongs to
+fn joined(read: Vec<(usize, TextLine)>, whole: &dyn Fn(usize) -> Option<usize>) -> Vec<TextLine> {
+    let mut lines: BTreeMap<Option<usize>, Vec<TextLine>> = BTreeMap::new();
+    for (i, line) in read {
+        lines.entry(whole(i)).or_default().push(line);
+    }
+    let one = |(number, mut parts): (Option<usize>, Vec<TextLine>)| {
+        parts.sort_by(|a, b| a.x.total_cmp(&b.x));
+        let line = number.filter(|_| parts.len() > 1).map(|_| TextLine::of_parts(&parts));
+        line.filter(TextLine::is_text).map_or(parts, |l| vec![l])
+    };
+    lines.into_iter().flat_map(one).collect()
 }
 
 /// The title, or who wrote the music or the words, without the word that says so. A name can stand in the next line.
@@ -1322,8 +1386,8 @@ impl Reader<'_> {
         out
     }
 
-    /// The best lines with those of the same reader for blurred letters
-    fn with_blurred(self, blurred: Reader) -> Vec<TextLine> {
+    /// The best lines, each with its number, with those of the same reader for blurred letters
+    fn with_blurred(self, blurred: Reader) -> Vec<(usize, TextLine)> {
         /// Specks that are taken for blurred letters are seldom so many.
         const MIN_LETTERS: usize = 6;
         let again = Reader {
@@ -1336,9 +1400,10 @@ impl Reader<'_> {
         let mut blurred: Vec<Reading> = blurred.with_better_words();
         let mut out = Vec::new();
         for sharp in self.with_better_words() {
-            let same = blurred.iter().position(|b| b.row.strip == sharp.row.strip);
+            let i = sharp.row.strip;
+            let same = blurred.iter().position(|b| b.row.strip == i);
             let Some(mut other) = same.map(|i| blurred.swap_remove(i)) else {
-                out.push(sharp.line);
+                out.push((i, sharp.line));
                 continue;
             };
             let shown = |r: &Reading| with_signs(&again.strips[r.row.strip], &r.row, r.x).chunks;
@@ -1346,10 +1411,9 @@ impl Reader<'_> {
             // A line that could not be read at all with sharp letters has nothing to keep.
             if !sharp.line.is_text() {
                 let is_text = other.line.is_text() && other.line.letters() >= MIN_LETTERS;
-                out.push(if is_text { other.line } else { sharp.line });
+                out.push((i, if is_text { other.line } else { sharp.line }));
                 continue;
             }
-            let i = sharp.row.strip;
             // Compares both words at the places of `row`, with the letters that fit best.
             let print = |row: &Row, own: &Words, texts: [&Words; 2], typesets: &[Rc<Typeset>]| -> Option<f32> {
                 let pairs = || texts[0].chunks.iter().zip(texts[1].chunks);
@@ -1372,7 +1436,7 @@ impl Reader<'_> {
             let chunks = [&sharp.row.chunks[..], &other.row.chunks];
             other.row.chunks = sharp_or_blurred(chunks, [&shown[0], &shown[1]], sharp.x, differ);
             let line = again.line(&other.row, sharp.x);
-            out.push(if line.is_text() { line } else { sharp.line });
+            out.push((i, if line.is_text() { line } else { sharp.line }));
         }
         out
     }
@@ -1846,6 +1910,48 @@ mod tests {
     }
 
     #[test]
+    fn a_colon_fills_the_gap_between_two_words() {
+        // Letters of 10 pixels height, and a gap of 15 between the words
+        let blob = |x0: f32, x1: f32, y0: f32, y1: f32| Blob { x0, y0, x1, y1 };
+        let letters: Vec<Blob> = [0.0, 10.0, 34.0, 44.0].map(|x| blob(x, x + 9.0, 20.0, 30.0)).to_vec();
+        let rows = |small: &[Blob]| rows_of(letters.clone(), small).len();
+        assert_eq!(rows(&[]), 2);
+        assert_eq!(rows(&[blob(21.0, 24.0, 21.0, 24.0), blob(21.0, 24.0, 27.0, 30.0)]), 1);
+        // Specks above the line and in the middle of the gap
+        assert_eq!(rows(&[blob(21.0, 24.0, 13.0, 16.0), blob(27.0, 30.0, 27.0, 30.0)]), 2);
+    }
+
+    #[test]
+    fn parts_of_a_line_are_joined() {
+        // Each part from one place to another, with the centers of its words
+        let part = |text: &str, x0: f32, x1: f32, words: &[f32]| TextLine {
+            text: text.to_string(),
+            x: (x0 + x1) / 2.0,
+            half_width: (x1 - x0) / 2.0,
+            score: 0.8,
+            words: words.iter().map(|&x| [x, 0.0, 10.0]).collect(),
+            ..TextLine::default()
+        };
+        let parts = || {
+            // The colon stands between them.
+            let name = part(": John Miller", 100.0, 200.0, &[95.0, 120.0, 170.0]);
+            vec![(0, name), (1, part("Music by :", 0.0, 90.0, &[20.0, 70.0, 95.0]))]
+        };
+        let texts = |whole: &dyn Fn(usize) -> Option<usize>| -> Vec<String> {
+            joined(parts(), whole).into_iter().map(|l| l.text).collect()
+        };
+        assert_eq!(texts(&|_| Some(3)), ["Music by : John Miller"]);
+        assert_eq!(texts(&|i| Some(i)), [": John Miller", "Music by :"]);
+        assert_eq!(joined(parts(), &|_| Some(3))[0].half_width, 100.0);
+        // What is no text spoils the rest.
+        let mut noise = parts();
+        noise[1].1.text = "/7-'. l’".to_string();
+        noise[1].1.score = 0.1;
+        noise[1].1.half_width = 60.0;
+        assert_eq!(joined(noise, &|_| Some(3)).len(), 2);
+    }
+
+    #[test]
     fn known_words_beside_a_line_are_left_out() {
         // The line is from 100 to 200, and the end of the word in front of it was read as well.
         let read = |known: &[[f32; 4]]| {
@@ -1879,7 +1985,7 @@ mod tests {
         let mut read = |single: bool| {
             staff.single = single;
             let staves = std::slice::from_ref(&staff);
-            let found = blobs(&without_symbols(&level, staves, &[rest]), staves, &[rest], 20.0);
+            let (found, _) = blobs(&without_symbols(&level, staves, &[rest]), staves, &[rest], 20.0);
             found.iter().map(|b| (b.x0 - k(x), b.y1 - k(y))).collect::<Vec<_>>()
         };
         assert_eq!(read(true), [(0.0, -30.0), (20.0, -29.0)]);
