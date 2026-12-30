@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.8.21
+
+- **Pale pages:** Photos and scans with weak contrast are read much better: thin stems and barlines no longer get lost.
+- **Small photos:** Staff lines are no longer taken for beams, half notes of old prints keep their holes, and half rests beside
+  blurred staff lines are found.
+- **Notes:** Black notes of old prints are no longer read as quarter rests. Worn copies with a few small staves are read as well as
+  others.
+- **Signs:** Repeat signs are recognized even if their dots are pale or blurred, and a blurred time signature is no longer read
+  as notes, neither at the beginning nor within a line. A second piece on the page no longer changes the time signature of the first. More
+  accents above low notes and worn "f" are found.
+- **Trills:** The wavy line behind a trill is read, drawn and written to the MusicXML file, also over several systems.
+- **Hairpins:** A hairpin that goes on on the next page is a single one in the MusicXML file.
+- **Fingerings:** A digit right behind a word such as "cresc." is read. Digits of larger numbers are no fingerings.
+- **Slurs and ties:** Ledger lines that touch are no longer read as a tie, and slurs over two staves begin at the right note.
+- **Fixed:** Blurred pages with ties could stop the recognition.
+
 ## 0.8.20
 
 - **Notes:** Chords of small and normal heads are no longer split into two voices, and small heads on ledger lines below others are
