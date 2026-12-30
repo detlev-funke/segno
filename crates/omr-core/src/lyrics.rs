@@ -1086,6 +1086,28 @@ impl Chunk {
         }
     }
 
+    /// Takes a period or comma that stands in front of the letters of the next word, right behind this one.
+    fn add_mark_of(&mut self, next: &mut Chunk, strip: &Strip, baseline: f32, x: f32) {
+        /// Distance from the letters of this word in x-heights, and how far commas reach below the line
+        const NEAR: f32 = 0.4;
+        const COMMA: f32 = 0.05;
+        if self.mark.is_some() || self.hyphen || self.around.1.is_some() || !self.text.ends_with(char::is_alphabetic) {
+            return;
+        }
+        let mut pieces: Vec<Piece> = next.pieces.iter().map(|&i| strip.pieces[i as usize - 1]).collect();
+        pieces.sort_by_key(|p| p.x0);
+        let [first, second, ..] = pieces[..] else { return };
+        let apart = pieces[1..].iter().all(|p| p.x0 >= first.x1);
+        // Two of them are a quotation mark.
+        let single = is_low_mark(&first, baseline, x) && !is_low_mark(&second, baseline, x);
+        if apart && single && first.x0 as f32 - self.x1 < NEAR * x {
+            let low = first.y1 as f32 - baseline > COMMA * x;
+            self.mark = Some((if low { ',' } else { '.' }, first.x1 as f32));
+            next.pieces.retain(|&i| i != first.id);
+            next.x0 = second.x0 as f32;
+        }
+    }
+
     /// Writes the mark that its shape tells behind the letters.
     fn add_mark(&mut self) {
         self.text = self.with_mark();
@@ -1818,6 +1840,10 @@ pub(crate) fn read_text(
             c.add_low_mark(&strips[r.strip], r.baseline, x, |t| {
                 is_known(&t.replace('’', "'").to_lowercase())
             });
+        }
+        for i in 1..r.chunks.len() {
+            let (words, next) = r.chunks.split_at_mut(i);
+            words[i - 1].add_mark_of(&mut next[0], &strips[r.strip], r.baseline, x);
         }
     }
     join_torn(&mut rows, x);
@@ -3946,6 +3972,30 @@ mod tests {
         first.pieces = strip.pieces.iter().map(|p| p.id).collect();
         first.add_apostrophe(&strip, 50.0, 21.0, |_| false);
         assert_eq!(first.text, "or");
+    }
+
+    #[test]
+    fn commas_can_stand_right_in_front_of_the_next_word() {
+        let read = |first: &str, marks: &[(Range<usize>, Range<usize>)]| {
+            let word = [(10..25, 30..50), (28..43, 30..50)];
+            let strip = drawn(&[&word, marks, &[(56..70, 30..50)]].concat());
+            let part = |text: &str, x0: usize, x1: usize| {
+                let own = strip.pieces.iter().filter(|p| p.x0 >= x0 && p.x1 <= x1);
+                Chunk {
+                    pieces: own.map(|p| p.id).collect(),
+                    ..chunk(text, x0 as f32, x1 as f32)
+                }
+            };
+            let (mut a, mut b) = (part(first, 10, 43), part("on", 46, 70));
+            a.add_mark_of(&mut b, &strip, 50.0, 20.0);
+            (a.with_mark(), b.x0)
+        };
+        assert_eq!(read("he", &[(46..51, 45..54)]), ("he,".to_string(), 56.0));
+        assert_eq!(read("he", &[(46..51, 45..50)]), ("he.".to_string(), 56.0));
+        // A number, a letter, and quotation marks
+        assert_eq!(read("2", &[(46..51, 45..54)]).0, "2");
+        assert_eq!(read("he", &[(46..51, 30..50)]).0, "he");
+        assert_eq!(read("he", &[(46..49, 45..54), (51..54, 45..54)]).0, "he");
     }
 
     #[test]
