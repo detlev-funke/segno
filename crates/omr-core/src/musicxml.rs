@@ -1913,6 +1913,24 @@ mod tests {
     }
 
     #[test]
+    fn small_heads_of_a_chord_keep_their_size() {
+        let mut page = Drawing::staff();
+        for x in [400.0, 600.0, 800.0, 1000.0] {
+            page.head(x, 1, 1.0);
+            page.head(x, -3, 1.0);
+            page.stem(x, -3, 1.0, page.y(8));
+        }
+        page.line((1200.0, page.y(4)), (1200.0, page.y(-4)), 4.0);
+        let mut read = crate::Recognizer::new(page.image()).run(&Default::default());
+        for h in read.heads.iter_mut().filter(|h| h.step == -3 && h.x < 700.0) {
+            h.size = 0.75;
+        }
+        let xml = crate::to_musicxml(&read);
+        let count = |tag: &str| xml.matches(tag).count();
+        assert_eq!([" size=\"cue\"", "<chord/>", "<note id"].map(count), [2, 4, 8]);
+    }
+
+    #[test]
     fn bracket_for_the_pedal_over_a_line_break() {
         let line = |staff: usize, opens: bool, closes: bool| PedalLine {
             staff,
