@@ -82,6 +82,9 @@ const MIN_WITH_S: f32 = 0.7;
 /// The same for an "ff" of a book font in one piece and for two letters
 const MIN_LIGATURE: f32 = 0.7;
 const MIN_PAIR: f32 = 0.63;
+/// The same for two clear letters that are taller than those of any word at the notes, with their height in staff spacings
+const MIN_TALL: f32 = 0.58;
+const TALL: f32 = 2.6;
 /// An f of a book font is tall. Flags, words and heads are not.
 const MIN_TEXT_HEIGHT: f32 = 2.0;
 /// Width of the shortest mark with an s, in staff spacings
@@ -1347,6 +1350,7 @@ fn best_mark(hits: &[Hit], blob: &Blob, s: f32, inside: bool) -> Option<(String,
         let explained = blob.pixels.iter().filter(inside).count() as f32 / blob.pixels.len() as f32;
         g.iter().map(|l| l.score).sum::<f32>() / g.len() as f32 - 1.5 * (1.0 - explained)
     };
+    let is_tall = blob.y1 - blob.y0 >= TALL * s;
     let slanted = is_slanted(blob, s, inside);
     let mut best: Option<(String, f32)> = None;
     let mut doubtful: Option<(String, f32)> = None;
@@ -1371,6 +1375,7 @@ fn best_mark(hits: &[Hit], blob: &Blob, s: f32, inside: bool) -> Option<(String,
                     m if m.contains(['s', 'z']) => MIN_WITH_S,
                     "ff" if g.len() == 1 => MIN_LIGATURE,
                     // Beside an f, an "a" is similar to a second one, but not as much.
+                    "ff" if g[0].text && is_tall && g.iter().all(|l| l.score >= MIN_SINGLE) => MIN_TALL,
                     "ff" if g[0].text && g.iter().all(|l| l.score >= MIN_PAIR) => MIN_PAIR,
                     "ff" if g[0].text => MIN_LIGATURE,
                     // Short words with a "y" at the end.
@@ -1998,17 +2003,18 @@ mod tests {
     fn two_letters_f_of_a_book_font() {
         let s = SPACING;
         // Quality of the second letter
-        let read = |second: f32| {
+        let read = |tall: bool, second: f32| {
             let hit = |x: f32, score: f32| Hit {
                 name: 'f',
                 text: true,
                 size: 1.05,
                 x,
                 y: 100.0,
-                half: (0.8 * s, 1.1 * s),
+                half: (0.8 * s, if tall { 1.15 * s } else { 1.1 * s }),
                 score,
             };
-            let rows = || (100 - s as u32..100 + s as u32).step_by(2);
+            let half = if tall { 1.31 * s } else { s };
+            let rows = || (100 - half as u32..100 + half as u32).step_by(2);
             let pixels = rows().flat_map(|y| (90..135).map(move |x| (x, y))).collect();
             let blob = Blob {
                 x0: 90.0,
@@ -2019,7 +2025,10 @@ mod tests {
             };
             best_mark(&[hit(100.0, 0.68), hit(100.0 + 1.15 * s, second)], &blob, s, false).map(|b| b.0)
         };
-        assert_eq!(read(0.635).as_deref(), Some("ff"));
-        assert_ne!(read(0.61).as_deref(), Some("ff"));
+        assert_eq!(read(false, 0.635).as_deref(), Some("ff"));
+        assert_ne!(read(false, 0.61).as_deref(), Some("ff"));
+        // Large letters with a little ink beside them
+        assert_eq!(read(true, 0.68).as_deref(), Some("ff"));
+        assert_ne!(read(true, 0.64).as_deref(), Some("ff"));
     }
 }
