@@ -771,7 +771,8 @@ pub(crate) fn complete_at_graces(staves: &[CleanStaff], signs: &mut Vec<Accident
                 }
                 a
             });
-            let found = found.or_else(|| is_small(h).then(|| tiny_sharp(staff, h.view, h.step)).flatten());
+            let tiny = || tiny_sharp(staff, h.view, h.step).or_else(|| bars_of_tiny_sharp(staff, h.view, h.step));
+            let found = found.or_else(|| is_small(h).then(tiny).flatten());
             // The sign of another voice can stand between them.
             let between = |a: &Accidental| {
                 let middle = (a.view[0] + a.view[2]) / 2.0;
@@ -800,7 +801,6 @@ fn tiny_sharp(staff: &CleanStaff, (head, middle): (f32, f32), step: i32) -> Opti
     const MIN_STROKE: f32 = 0.85;
     const MIN_BAR: f32 = 0.55;
     const MAX_PAPER: f32 = 0.35;
-    const SCORE: f32 = 0.4;
     let (s, cover) = (staff.spacing, &staff.cover);
     let (width, height) = (cover.width() as i32, cover.height() as i32);
     let rows = |from: f32, to: f32| {
@@ -856,12 +856,17 @@ fn tiny_sharp(staff: &CleanStaff, (head, middle): (f32, f32), step: i32) -> Opti
     let all = places.flat_map(|x| [0.32, 0.36, 0.4, 0.44, 0.48].map(|gap| (x, gap)));
     let found = all.filter_map(|(x, gap)| Some((x, fits(x, gap)?)));
     let (x, _) = found.max_by(|a, b| a.1.total_cmp(&b.1))?;
-    let symbol = KINDS.iter().position(|&k| k == AccidentalKind::Sharp)?;
+    sharp_at(staff, (x, middle), step)
+}
+
+fn sharp_at(staff: &CleanStaff, (x, y): (f32, f32), step: i32) -> Option<Accidental> {
+    const SCORE: f32 = 0.4;
+    let s = staff.spacing;
     let sign = Match {
-        symbol,
+        symbol: KINDS.iter().position(|&k| k == AccidentalKind::Sharp)?,
         step,
         x,
-        y: middle,
+        y,
         half_width: 0.35 * s,
         above: s,
         below: s,
@@ -870,6 +875,70 @@ fn tiny_sharp(staff: &CleanStaff, (head, middle): (f32, f32), step: i32) -> Opti
         small: true,
     };
     Some(Accidental::new(sign, staff, 0))
+}
+
+/// The same if hardly more than its two thick bars is left: both are short and rise to the right, with a trace of a stroke
+/// between them. No line ends right beside a small head like this.
+fn bars_of_tiny_sharp(staff: &CleanStaff, (head, middle): (f32, f32), step: i32) -> Option<Accidental> {
+    /// Half the length of the bars, and how much they rise on this way
+    const HALF: f32 = 0.22;
+    const RISES: [f32; 4] = [0.05, 0.1, 0.15, 0.2];
+    const MIN_BAR: f32 = 0.8;
+    const MAX_PAPER: f32 = 0.2;
+    /// Coverage of the stroke, and how much darker it is than the space beside it
+    const MIN_STROKE: f32 = 0.2;
+    const CONTRAST: f32 = 0.12;
+    let (s, cover) = (staff.spacing, &staff.cover);
+    let at = |x: f32, y: f32| {
+        let inside = x >= 0.0 && y >= 0.0 && x < cover.width() as f32 && y < cover.height() as f32;
+        if inside { cover.at(x as usize, y as usize) } else { 1.0 }
+    };
+    // Mean coverage of a piece of the line through `x` and `y` that rises like this
+    let mean = |piece: Range<f32>, (x, y): (f32, f32), rise: f32| {
+        let count = ((piece.end - piece.start) * s).ceil().max(1.0) as usize;
+        let columns = (0..count).map(|k| piece.start * s + k as f32);
+        columns.map(|d| at(x + d, y - rise / HALF * d)).sum::<f32>() / count as f32
+    };
+    let bar = |x: f32, y: f32, rise: f32| mean(-HALF..HALF, (x, y), rise);
+    // White above and below them and at their ends, even if these rise a little more or less?
+    let paper = |x: f32, (upper, lower): (f32, f32), rise: f32| {
+        let end = |y: f32| mean(-0.55..-0.45, (x, y), rise).max(mean(0.45..0.55, (x, y), rise));
+        let ends = [upper, lower]
+            .into_iter()
+            .flat_map(|y| (-2..=2).map(move |k| y + 0.075 * k as f32 * s));
+        let beyond = bar(x, upper - 0.45 * s, rise).max(bar(x, lower + 0.45 * s, rise));
+        ends.map(end).fold(beyond, f32::max)
+    };
+    let mut best: Option<(f32, f32, (f32, f32), f32)> = None;
+    for x in (0..15).map(|k| head - (0.65 + 0.05 * k as f32) * s) {
+        for y in (-5..=5).map(|k| middle + 0.05 * k as f32 * s) {
+            // Half the distance between the bars
+            for half in (0..6).map(|k| (0.275 + 0.025 * k as f32) * s) {
+                for rise in RISES {
+                    let bars = (y - half, y + half);
+                    let dark = bar(x, bars.0, rise).min(bar(x, bars.1, rise));
+                    if dark < MIN_BAR || best.is_some_and(|b| b.0 >= dark) {
+                        continue;
+                    }
+                    let white = paper(x, bars, rise);
+                    if white <= MAX_PAPER && best.is_none_or(|b| b.0 < dark - white) {
+                        best = Some((dark - white, x, bars, rise));
+                    }
+                }
+            }
+        }
+    }
+    let (_, x, bars, rise) = best?;
+    // Between them, in columns that lean like them
+    let y = (bars.0 + bars.1) / 2.0;
+    let column = |d: f32| {
+        let rows = [-0.075, -0.025, 0.025, 0.075].map(|k| at(x + d, y + k * s - rise / HALF * d));
+        rows.iter().sum::<f32>() / rows.len() as f32
+    };
+    let columns = (0..(2.0 * HALF * s) as usize).map(|k| column(k as f32 - HALF * s));
+    let (least, most) = columns.fold((1.0f32, 0.0f32), |a, v| (a.0.min(v), a.1.max(v)));
+    let stroke = most >= MIN_STROKE && most - least >= CONTRAST && least <= MAX_PAPER;
+    stroke.then(|| sharp_at(staff, (x, middle), step))?
 }
 
 /// Best place of a sign that is expected at this step and in these columns.
@@ -949,6 +1018,36 @@ mod tests {
         assert_eq!(found(&[], 0.95), None);
         assert_eq!(found(&[-0.32, 0.32], 3.0), None);
         assert_eq!(found(&[0.0], 0.95), None);
+    }
+
+    #[test]
+    fn worn_sharp_before_a_tiny_note() {
+        use crate::drawing::SPACING;
+        let found = |bars: &[f32], rise: f32, half: f32, stroke: bool| {
+            let mut page = Drawing::staff();
+            page.head(700.0, 5, 0.55);
+            let (x, y) = (700.0 - 0.95 * SPACING, page.y(5));
+            if stroke {
+                let x = x + 0.15 * SPACING;
+                page.pale(100, |p| p.line((x, y - 0.3 * SPACING), (x, y + 0.3 * SPACING), 2.0));
+            }
+            for d in bars {
+                let (a, b) = (x - half * SPACING, x + half * SPACING);
+                let y = y + d * SPACING;
+                page.line((a, y + rise * SPACING), (b, y - rise * SPACING), 4.0);
+            }
+            let view = page.views().remove(0);
+            let head = view.geometry.from_page(700.0, y);
+            assert!(tiny_sharp(&view, head, 5).is_none());
+            bars_of_tiny_sharp(&view, head, 5).map(|a| (a.step, a.kind))
+        };
+        let both = [-0.33, 0.33];
+        assert_eq!(found(&both, 0.12, 0.27, true), Some((5, AccidentalKind::Sharp)));
+        // No trace of a stroke, falling lines, longer lines, a single bar
+        assert_eq!(found(&both, 0.12, 0.27, false), None);
+        assert_eq!(found(&both, -0.12, 0.27, true), None);
+        assert_eq!(found(&both, 0.27, 0.6, true), None);
+        assert_eq!(found(&both[..1], 0.12, 0.27, true), None);
     }
 
     #[test]
