@@ -403,6 +403,7 @@ fn is_block(staff: &CleanStaff, m: &Match, min_corner: f32) -> bool {
     const MAX_BEYOND: f32 = 0.4;
     /// Darkness of all corners that a tie never has
     const SHARP: f32 = 0.97;
+    const SHARP_ALONE: f32 = 0.85;
     let s = staff.spacing;
     let mean = |x0: f32, x1: f32, y0: f32, y1: f32| {
         let rows = (y0.round() as i32..y1.round() as i32).map(|dy| Span {
@@ -425,10 +426,14 @@ fn is_block(staff: &CleanStaff, m: &Match, min_corner: f32) -> bool {
                 .all(|&x| mean(x, x + size, y, y + size) >= min_corner)
     });
     // The middle of a tie is round below or above.
-    let sharp = [top + inset, bottom - inset - size].iter().all(|&y| {
-        let ends = [-w + inset, w - inset - size];
-        known(y, y + size) && ends.iter().all(|&x| mean(x, x + size, y, y + size) >= SHARP)
-    });
+    let has_corners = |min: f32| {
+        [top + inset, bottom - inset - size].iter().all(|&y| {
+            let ends = [-w + inset, w - inset - size];
+            known(y, y + size) && ends.iter().all(|&x| mean(x, x + size, y, y + size) >= min)
+        })
+    };
+    // Beside a tie, there are notes.
+    let sharp = has_corners(SHARP) || m.step == 0 && has_corners(SHARP_ALONE) && is_alone(staff, m);
     // A little higher than the block, so that slanted beams do not slip past.
     let (y0, y1) = (top - 0.3 * s, bottom + 0.3 * s);
     let free = |x0: f32, x1: f32| mean(x0, x1, y0, y1) <= MAX_BESIDE;
@@ -1271,10 +1276,13 @@ mod tests {
 
     #[test]
     fn a_thick_line_goes_on_beside_a_half_rest() {
-        let found = |beside: f32| {
+        const BLURRED: u8 = 40;
+        let found = |gray: u8, beside: f32| {
             let mut page = Drawing::staff();
             let y = page.y(0);
-            page.line((700.0 - 7.0, y - 5.0), (700.0 + 7.0, y - 5.0), 9.0);
+            page.pale(gray, |page| {
+                page.line((700.0 - 7.0, y - 5.0), (700.0 + 7.0, y - 5.0), 9.0)
+            });
             // Every third point of the row below the line
             for k in 0..(beside * SPACING / 3.0) as i32 {
                 for x in [715.0 + 3.0 * k as f32, 685.0 - 3.0 * k as f32] {
@@ -1284,10 +1292,13 @@ mod tests {
             let rests = detect_rests(&page.views(), &[], false);
             rests.iter().map(|r| (r.value, r.step)).collect::<Vec<_>>()
         };
-        assert_eq!(found(0.0), [(2, 0)]);
-        assert_eq!(found(20.0), [(2, 0)]);
-        // The thin ends of a tie
-        assert!(found(0.9).is_empty());
+        // The corners of a blurred one are a little paler.
+        for gray in [0, BLURRED] {
+            assert_eq!(found(gray, 0.0), [(2, 0)]);
+            assert_eq!(found(gray, 20.0), [(2, 0)]);
+            // The thin ends of a tie
+            assert!(found(gray, 0.9).is_empty());
+        }
     }
 
     #[test]
