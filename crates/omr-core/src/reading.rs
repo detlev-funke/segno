@@ -2310,8 +2310,8 @@ fn without_dot(line: &Line, font: &Font, known: &Known, results: &[(f32, f32, &s
 /// "O" and "G", and explains about as much ink
 fn better_closed(line: &Line, font: &Font, known: &Known, results: &[(f32, f32, &str, Vec<Hit>)]) -> Option<usize> {
     /// Letters that look alike apart from that, the closed one first. An `e` is often broken, which says little.
-    const PAIRS: [(char, char); 3] = [('b', 'h'), ('O', 'C'), ('O', 'G')];
-    /// Difference of the ink that the texts explain if the best one is no known word
+    const PAIRS: [(char, char); 4] = [('b', 'h'), ('O', 'C'), ('O', 'G'), ('B', 'E')];
+    /// Difference of the ink that the texts explain if the best one is no known word, or has a "B" without any of its two bowls
     const NEAR: f32 = 2.5;
     /// White that is closed even by dark ink only, or open even with the palest ink
     const DARK: f32 = 0.2;
@@ -2320,9 +2320,8 @@ fn better_closed(line: &Line, font: &Font, known: &Known, results: &[(f32, f32, 
     let letter = |h: &Hit| &font.letters[h.letter];
     let closed = |h: &Hit, least: f32| is_closed(line, letter(h), h.x, least);
     let is_known = known.contains(first.2);
-    let least = first.1 - if is_known { 0.0 } else { NEAR };
     let better = |(_, gain, text, hits): &&(f32, f32, &str, Vec<Hit>)| {
-        if hits.len() != first.3.len() || *gain < least || is_known && !known.contains(text) {
+        if hits.len() != first.3.len() || *gain < first.1 - NEAR || is_known && !known.contains(text) {
             return false;
         }
         let mut pairs = first
@@ -2334,8 +2333,11 @@ fn better_closed(line: &Line, font: &Font, known: &Known, results: &[(f32, f32, 
             return false;
         };
         let (own, other) = (letter(a).char, letter(b).char);
-        PAIRS.contains(&(other, own)) && closed(b, DARK)
-            || PAIRS.contains(&(own, other)) && !closed(a, PALE) && !closed(b, PALE)
+        let pale = if own == 'B' { DARK } else { PALE };
+        let is_near = !is_known || own == 'B' || *gain >= first.1;
+        is_near
+            && (PAIRS.contains(&(other, own)) && closed(b, DARK)
+                || PAIRS.contains(&(own, other)) && !closed(a, pale) && !closed(b, pale))
     };
     let found = others.iter().enumerate().filter(|(_, r)| better(r));
     found.max_by(|a, b| a.1.1.total_cmp(&b.1.1)).map(|r| r.0 + 1)
@@ -3092,6 +3094,9 @@ mod tests {
         assert_eq!(read("be", ["he", "be"], 10.5), "be");
         assert_eq!(read("be", ["he", "be"], 9.5), "he");
         assert_eq!(read("Gone", ["One", "Gne"], 10.5), "One");
+        // But no "B" is open twice.
+        assert_eq!(read("Ein", ["Bin", "Ein"], 9.0), "Ein");
+        assert_eq!(read("Bin", ["Bin", "Ein"], 9.0), "Bin");
     }
 
     #[test]
