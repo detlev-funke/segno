@@ -323,6 +323,38 @@ fn follow(view: &CleanStaff, line: &Line, (from, to): (f32, f32)) -> (f32, f32) 
     (end(line.x0(), -1.0), end(line.x1(), 1.0))
 }
 
+/// Where a stroke ends that goes on from a point to one side
+fn run_on(view: &CleanStaff, start: (f32, f32), side: f32) -> (f32, f32) {
+    const REACH: f32 = 3.0;
+    /// Two strokes on each other
+    const THICK: f32 = 0.5;
+    /// Largest distance from the height at the start
+    const DRIFT: f32 = 0.3;
+    let (s, cover) = (view.spacing, &view.cover);
+    let is_ink = |x: f32, y: i32| (0..cover.height() as i32).contains(&y) && cover.at(x as usize, y as usize) >= INK;
+    let (mut end, mut first) = (start, None);
+    for d in 1..=(REACH * s) as i32 {
+        let (x, row) = (start.0 + side * d as f32, end.1 as i32);
+        if x < 0.0 || x as usize >= cover.width() {
+            break;
+        }
+        // The start lies between the two strokes, so not always on their ink.
+        let rows = &[0, -1, 1, -2, 2][..if d == 1 { 5 } else { 3 }];
+        let Some(y) = rows.iter().map(|d| row + d).find(|&y| is_ink(x, y)) else {
+            break;
+        };
+        let top = (0..y).rev().find(|&y| !is_ink(x, y)).map_or(0, |y| y + 1);
+        let bottom = (y..).find(|&y| !is_ink(x, y)).unwrap_or(y);
+        let middle = (top + bottom) as f32 / 2.0;
+        let first = *first.get_or_insert(middle);
+        if (bottom - top) as f32 > THICK * s || (middle - first).abs() > DRIFT * s {
+            break;
+        }
+        end = (x, middle);
+    }
+    end
+}
+
 /// Two lines that meet at one end.
 fn pairs(view: &CleanStaff, staff: usize, lines: &[Line]) -> Vec<Hairpin> {
     let s = view.spacing;
@@ -421,8 +453,14 @@ fn pairs(view: &CleanStaff, staff: usize, lines: &[Line]) -> Vec<Hairpin> {
                 HairpinKind::Crescendo => (steps.map(|d| x0 - d).take_while(|&x| ink(x)).last().unwrap_or(x0), x1),
                 HairpinKind::Diminuendo => (x0, steps.map(|d| x1 + d).take_while(|&x| ink(x)).last().unwrap_or(x1)),
             };
-            let from = view.geometry.to_page(x0, middle(x0));
-            let to = view.geometry.to_page(x1, middle(x1));
+            // Behind that point, they can run on as a single one.
+            let [mut from, mut to] = [x0, x1].map(|x| (x, middle(x)));
+            match kind {
+                _ if view.written || closed > CLOSED => {}
+                HairpinKind::Crescendo => from = run_on(view, from, -1.0),
+                HairpinKind::Diminuendo => to = run_on(view, to, 1.0),
+            }
+            let [from, to] = [from, to].map(|p| view.geometry.to_page(p.0, p.1));
             let opening = open * view.staff.spacing_at(from.0);
             let hairpin = Hairpin {
                 staff,
@@ -452,6 +490,25 @@ fn pairs(view: &CleanStaff, staff: usize, lines: &[Line]) -> Vec<Hairpin> {
 mod tests {
     use super::*;
     use crate::drawing::{Drawing, SPACING};
+
+    #[test]
+    fn both_strokes_run_on_as_one() {
+        // How far the end is beyond the point where they meet, with a slur that begins there or a single stroke
+        let read = |slur: bool| {
+            let mut page = Drawing::staff();
+            let (x, y, s) = (500.0, page.y(-10), SPACING);
+            let tip = (x + 10.0 * s, y);
+            for side in [-0.9, 0.9] {
+                page.line((x, y + side * s), tip, 3.0);
+            }
+            page.line(tip, (tip.0 + 2.4 * s, if slur { y + 1.8 * s } else { y }), 6.0);
+            let found = detect_hairpins(page.views().iter().enumerate(), false);
+            assert_eq!(found.len(), 1);
+            (found[0].to.0 - tip.0) / s
+        };
+        assert!((2.2..2.6).contains(&read(false)), "{}", read(false));
+        assert!(read(true) < 1.0, "{}", read(true));
+    }
 
     #[test]
     fn lines_of_old_prints_can_be_bent() {
