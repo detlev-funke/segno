@@ -1047,6 +1047,8 @@ pub(crate) fn detect_meter_changes(
     const MIN_CHANGE: f32 = 0.35;
     const MIN_SINGLE: f32 = 0.55;
     const MIN_EACH: f32 = 0.2;
+    /// Notes hardly look like the same two digits in more than two staves, so blurred digits are still sure there.
+    const MIN_DIGITS: f32 = 0.3;
     let shapes = meter_shapes();
     let mut out = Vec::new();
     for (index, system) in systems.iter().enumerate() {
@@ -1095,7 +1097,12 @@ pub(crate) fn detect_meter_changes(
             let score = mean(k);
             let (beats, beat_type, symbol) = meter(k);
             let same = (beats, beat_type, symbol) == (main.beats, main.beat_type, main.symbol);
-            let min = if readings.len() > 1 { MIN_CHANGE } else { MIN_SINGLE };
+            let min = match readings.len() {
+                1 => MIN_SINGLE,
+                2 => MIN_CHANGE,
+                _ if symbol.is_none() => MIN_DIGITS,
+                _ => MIN_CHANGE,
+            };
             if score < min || measure == 0 && same {
                 continue;
             }
@@ -1276,6 +1283,49 @@ mod tests {
         assert_eq!(kind(&found), Some(ClefKind::G));
         found[1] = None;
         assert_eq!(kind(&found), Some(ClefKind::F));
+    }
+
+    #[test]
+    fn blurred_digits_in_all_staves_are_a_meter() {
+        use crate::drawing::Drawing;
+        use crate::symbols::clean_staves;
+        let mut page = Drawing::staff();
+        page.symbol((glyphs::CLEF_G.0, &glyphs::CLEF_G.1), 100.0, -2, 1.0);
+        page.line((600.0, page.y(4)), (600.0, page.y(-4)), 6.0);
+        for step in [2, -2] {
+            page.symbol((glyphs::DIGIT_2.0, &glyphs::DIGIT_2.1), 640.0, step, 1.0);
+        }
+        let main = Meter {
+            beats: 3,
+            beat_type: 2,
+            symbol: None,
+            places: Vec::new(),
+            score: 1.0,
+        };
+        let found = |blur: f32, staves: usize| {
+            // Only the digits, or the staff gets lost first.
+            let (mut image, blurred) = (page.image().clone(), image::imageops::blur(page.image(), blur));
+            for (x, y, pixel) in image.enumerate_pixels_mut().filter(|p| (616..676).contains(&p.0)) {
+                let is_line = (-4..=4).step_by(2).any(|step| (y as f32 - page.y(step)).abs() < 2.0);
+                if !is_line {
+                    *pixel = *blurred.get_pixel(x, y);
+                }
+            }
+            let level = crate::level(&image, crate::Binarization::Auto);
+            let lines = crate::detect_staves(&crate::BinaryImage::from_level(&level));
+            let views: Vec<CleanStaff> = (0..staves).flat_map(|_| clean_staves(&level, &lines)).collect();
+            let systems = System::from_joints(&vec![crate::corrections::Joint::System; staves - 1]);
+            let (clefs, bars) = (detect_clefs(&views, &systems), crate::barlines::detect_barlines(&views));
+            let mut all = detect_meter_changes(&views, &systems, &clefs, &[], &bars, &main);
+            all.pop()
+                .map(|m| ((m.measure, m.meter.beats, m.meter.beat_type), m.meter.score))
+        };
+        // So blurred that the score alone says too little
+        let blurs = (10..60).map(|k| 0.1 * k as f32);
+        let vague = |blur: &f32| found(*blur, 3).is_some_and(|(_, score)| score < 0.35);
+        let blur = blurs.into_iter().find(vague).unwrap();
+        assert_eq!(found(blur, 3).map(|m| m.0), Some((1, 2, 2)));
+        assert_eq!(found(blur, 2), None);
     }
 
     #[test]
