@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.19
+
+- **Notes:** Tenor voices with a small 8 below the treble clef sound an octave lower, also in the MusicXML file. This clef can be
+  chosen by hand, too.
+- **Rhythm:** Small sixteenth notes above other voices are no longer read as triplets.
+- **Slurs and ties:** They are drawn up to their ends, and no longer into the dots and ledger lines beside them. The bow of a
+  letter is not taken for the beginning of a slur.
+- **Texts:** Small and blurred names and words are read better, also "©". Two words that nearly touch are divided. Abbreviations
+  like "SATB" are no longer replaced by words, and specks appear less often as text.
+
 ## 0.8.18
 
 - **Clapping:** staves of a single line are read, with crossed notes, rests and barlines, also in systems of two measures. They are written

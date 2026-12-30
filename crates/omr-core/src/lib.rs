@@ -97,7 +97,7 @@ pub use recognize::{Page, Recognizer, recognize};
 pub use rests::{Rest, detect_rests};
 pub use rhythm::{Fit, LocalLength, MeasureCheck, Printed, Rhythm, check_rhythm};
 pub use sheets::{Cut, Sheets, cut, cut_pages, find_sheets};
-pub use signatures::{Clef, ClefKind, Meter, MeterSymbol, detect_clefs, detect_keys, detect_meter};
+pub use signatures::{Clef, ClefKind, ClefSign, Meter, MeterSymbol, detect_clefs, detect_keys, detect_meter};
 pub use staff::{Polyline, Staff, detect_staves};
 pub use symbols::clean_staves;
 pub use systems::{System, detect_systems};

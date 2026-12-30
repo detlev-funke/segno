@@ -7418,6 +7418,7 @@ mod tests {
             staff: 0,
             kind: ClefKind::G,
             step: -2,
+            octave: 0,
             x: 0.0,
             y: 0.0,
             half_width: 1.0,

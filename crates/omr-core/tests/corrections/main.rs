@@ -388,8 +388,7 @@ fn clef_changes() {
         at: None,
         new: Some(ClefAt {
             on: on(staff, middle),
-            kind: ClefKind::F,
-            step: 2,
+            clef: (ClefKind::F, 2, 0),
         }),
     });
     let changed = recognizer.run(&by_hand);
@@ -413,6 +412,25 @@ fn clef_changes() {
     assert_eq!(to_musicxml(&recognizer.run(&by_hand)), to_musicxml(&first));
 }
 
+/// With a small 8 below the clef, all notes of the line sound an octave lower.
+#[test]
+fn tenor_clefs() {
+    let (_, mut recognizer, first) = start("melody", "clean");
+    assert_eq!(first.clefs[0].octave, 0);
+    let mut by_hand = Corrections::default();
+    let staff = &first.staves[0];
+    by_hand.clefs.push((on(staff, staff.x0 + 50.0), (ClefKind::G, -2, -1)));
+    let changed = recognizer.run(&by_hand);
+    let pitches = |p: &Page| -> Vec<i32> { sounds(p).iter().map(|s| s.pitch).collect() };
+    for ((before, after), h) in pitches(&first).iter().zip(pitches(&changed)).zip(&changed.heads) {
+        // An octave has 7 steps.
+        assert_eq!(after, before - if h.staff == 0 { 7 } else { 0 });
+    }
+    assert!(!to_musicxml(&first).contains("clef-octave-change"));
+    let lower = "<clef-octave-change>-1</clef-octave-change>";
+    assert_eq!(to_musicxml(&changed).matches(lower).count(), 1);
+}
+
 #[test]
 fn signatures_joints_and_texts() {
     let (_, mut recognizer, first) = start("piano", "clean");
@@ -421,7 +439,7 @@ fn signatures_joints_and_texts() {
     by_hand.keys.push((place(2), -5));
     let keys = recognizer.run(&by_hand).keys;
     assert_eq!((keys[0], keys[1], keys[2]), (first.keys[0], -5, first.keys[2]));
-    by_hand.clefs.push((place(1), ClefKind::C, 2));
+    by_hand.clefs.push((place(1), (ClefKind::C, 2, 0)));
     by_hand.meter = Some(Some((3, 2, None)));
     by_hand.titles.title = "Cats & Dogs".into();
     by_hand.titles.parts = vec!["Organ".into()];

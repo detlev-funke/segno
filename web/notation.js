@@ -1,5 +1,5 @@
 // Draws the recognized symbols as notation in their places on the page, to compare them with the print or to replace it.
-import { printed } from './geometry.js';
+import { partsOf, printed } from './geometry.js';
 import { OUTLINES } from './shapes.js';
 
 const UNITS = 250;
@@ -262,14 +262,17 @@ export function notation(page, { inPlace = false, tint } = {}) {
   }
   /** The clef for notes without a pitch */
   const strokes = (x, y, s) => [-0.35, 0.35].forEach((dx) => line('signatures', x + dx * s, y - s, x + dx * s, y + s, 0.35 * s));
+  /** The small 8 below a clef whose notes sound an octave lower. `y`: height of the line that the clef names */
+  const eight = (x, y, s) => text('signatures', x - 0.2 * s, y + 3.75 * s, 1.7 * s, '8', 'text-anchor="middle" font-weight="700"');
   for (const c of page.signatures) {
     own = c;
     const s = spacing(c.staff, c.x);
-    const sign = { 'Treble clef': ['clefG', 1], 'Bass clef': ['clefF', -1], 'Alto clef': ['clefC', 0], 'Tenor clef': ['clefC', -1], 'Common time': ['common', 0], 'Cut time': ['cut', 0] }[c.text];
+    const sign = { 'Treble clef': ['clefG', 1], 'Treble clef, an octave lower': ['clefG', 1], 'Bass clef': ['clefF', -1], 'Alto clef': ['clefC', 0], 'Tenor clef': ['clefC', -1], 'Common time': ['common', 0], 'Cut time': ['cut', 0] }[c.text];
     if (c.text === 'Percussion clef') {
       strokes(c.x, c.y, s);
     } else if (sign) {
       glyph('signatures', sign[0], c.x - c.w, c.y + sign[1] * s, s, c.text);
+      if (c.text.endsWith('lower')) eight(c.x, c.y + sign[1] * s, s);
     } else {
       const [over, under] = c.text.replace('Time signature ', '').split('/');
       text('signatures', c.x, c.y - 0.15 * s, 2.6 * s, over, 'text-anchor="middle" font-weight="700"');
@@ -279,9 +282,11 @@ export function notation(page, { inPlace = false, tint } = {}) {
   for (const c of page.changes) {
     own = c;
     const s = spacing(c.staff, c.x);
-    const name = { G: 'clefG', F: 'clefF', C: 'clefC' }[c.clef[0]];
+    const [letter, printedLine, octave] = partsOf(c.clef);
+    const name = { G: 'clefG', F: 'clefF', C: 'clefC' }[letter];
     if (!name) strokes(c.x, c.y, s);
-    else glyph('signatures', name, c.x - c.w, c.y + (3 - Number(c.clef.slice(1))) * s, 0.78 * s, 'Clef change');
+    else glyph('signatures', name, c.x - c.w, c.y + (3 - printedLine) * s, 0.78 * s, 'Clef change');
+    if (octave) eight(c.x, c.y + (3 - printedLine) * s, 0.78 * s);
   }
   for (const r of page.rests) {
     own = r;

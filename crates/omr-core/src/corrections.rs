@@ -24,7 +24,7 @@ use crate::octaves::OctaveLine;
 use crate::pedals::{PEDAL, RELEASE};
 use crate::prose::{TextKind, TextLine, creators};
 use crate::rests::Rest;
-use crate::signatures::{Clef, ClefKind, Meter, MeterSymbol};
+use crate::signatures::{Clef, ClefSign, Meter, MeterSymbol};
 use crate::staff::{LINES, Polyline, Staff, snap_staff};
 use crate::symbols::CleanStaff;
 use crate::systems::{System, continued};
@@ -217,8 +217,7 @@ pub struct ChordAt {
 pub struct ClefAt {
     /// On the middle line of the staff.
     pub on: Point,
-    pub kind: ClefKind,
-    pub step: i32,
+    pub clef: ClefSign,
 }
 
 /// Line of text that is not sung, with its center
@@ -248,7 +247,7 @@ pub struct Corrections {
     pub joints: Vec<(Point, Joint)>,
     pub barlines: Vec<Change<(Point, BarlineKind)>>,
     /// Those at the start of the lines.
-    pub clefs: Vec<(Point, ClefKind, i32)>,
+    pub clefs: Vec<(Point, ClefSign)>,
     pub clef_changes: Vec<Change<ClefAt>>,
     /// Number of sharps for the system at the point, negative for flats.
     pub keys: Vec<(Point, i32)>,
@@ -460,8 +459,8 @@ pub(crate) fn barlines(
     barlines.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
 }
 
-pub(crate) fn clefs(clefs: &mut [Clef], changes: &[(Point, ClefKind, i32)], views: &[CleanStaff]) {
-    for &(p, kind, step) in changes {
+pub(crate) fn clefs(clefs: &mut [Clef], changes: &[(Point, ClefSign)], views: &[CleanStaff]) {
+    for &(p, (kind, step, octave)) in changes {
         let Some(i) = on_view(views, p) else { continue };
         let staff = &views[i].staff;
         let clef = &mut clefs[i];
@@ -469,7 +468,7 @@ pub(crate) fn clefs(clefs: &mut [Clef], changes: &[(Point, ClefKind, i32)], view
             let s = staff.spacing_at(staff.x0);
             (clef.x, clef.half_width) = (staff.x0 + 2.0 * s, 1.3 * s);
         }
-        (clef.kind, clef.step, clef.octave, clef.score) = (kind, step, 0, 1.0);
+        (clef.kind, clef.step, clef.octave, clef.score) = (kind, step, octave, 1.0);
         clef.y = staff.y_at(-step as f32 / 2.0, clef.x);
     }
 }
@@ -485,13 +484,14 @@ pub(crate) fn clef_changes(clefs: &mut Vec<Clef>, changes: &[Change<ClefAt>], vi
         let staff = &views[i].staff;
         let x = new.on.0;
         let half_width = staff.spacing_at(x);
+        let (kind, step, octave) = new.clef;
         Some(Clef {
             staff: i,
-            kind: new.kind,
-            step: new.step,
-            octave: 0,
+            kind,
+            step,
+            octave,
             x,
-            y: staff.y_at(-new.step as f32 / 2.0, x),
+            y: staff.y_at(-step as f32 / 2.0, x),
             half_width,
             score: 1.0,
             old: false,

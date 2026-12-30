@@ -25,7 +25,7 @@ pub enum ClefKind {
 }
 
 /// Kind, step and octave of a clef
-pub(crate) type ClefSign = (ClefKind, i32, i32);
+pub type ClefSign = (ClefKind, i32, i32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Clef {

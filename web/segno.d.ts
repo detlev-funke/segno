@@ -54,6 +54,7 @@ export interface Page {
   notes: Note[];
   rests: Timed[];
   measures: Doubt[];
+  /** `clef`: letter and line, such as "G2"; "G2-1" with a small 8 below it, for notes that sound an octave lower */
   staves: { system: number; clef: string; key: number; sure: number; single: boolean }[];
   /** `line`: left and right end of the line behind it, x and y each, which shows how long it is held */
   lyrics: (Found & { text: string; verse: number; line: [number, number, number, number] | null })[];

@@ -5,7 +5,7 @@ use omr_core::corrections::{
     FingeringAt, HairpinAt, Joint, JumpAt, NoteAt, OctaveAt, Point, RestAt, StaffFrame, SyllableAt, TextAt, Titles,
 };
 use omr_core::{
-    AccidentalKind, ArticulationKind, BREATH, BarlineKind, ClefKind, CurveKind, Grace, HairpinKind, JumpKind,
+    AccidentalKind, ArticulationKind, BREATH, BarlineKind, ClefKind, ClefSign, CurveKind, Grace, HairpinKind, JumpKind,
     MeterSymbol, PEDAL, RELEASE, StemDirection, TextKind,
 };
 use serde::Deserialize;
@@ -367,12 +367,11 @@ pub fn corrections(edits: Vec<Edit>) -> Corrections {
             }
             Edit::Barlines { at, new } => out.barlines.push(change(at, new, |b| (b.on, bar(&b.kind)))),
             Edit::Clefs { on, clef } => {
-                let (kind, step) = clef_kind(&clef);
-                out.clefs.push((on, kind, step));
+                out.clefs.push((on, clef_sign(&clef)));
             }
             Edit::Changes { at, new } => out.clef_changes.push(change(at, new, |c| {
-                let (kind, step) = clef_kind(&c.clef);
-                ClefAt { on: c.on, kind, step }
+                let clef = clef_sign(&c.clef);
+                ClefAt { on: c.on, clef }
             })),
             Edit::Keys { on, key } => out.keys.push((on, key)),
             Edit::Meter { meter } => out.meter = Some(time(&meter)),
@@ -534,16 +533,18 @@ fn value(v: u32) -> u32 {
     v.clamp(1, 64).next_power_of_two()
 }
 
-/// Letter and number of the line, counted from the bottom.
-fn clef_kind(name: &str) -> (ClefKind, i32) {
+/// Letter and number of the line, counted from the bottom, then the octave if the notes sound lower
+fn clef_sign(name: &str) -> ClefSign {
     let kind = match name.as_bytes().first() {
         Some(b'F') => ClefKind::F,
         Some(b'C') => ClefKind::C,
         Some(b'P') => ClefKind::Percussion,
         _ => ClefKind::G,
     };
-    let line = name.get(1..).and_then(|l| l.parse::<i32>().ok()).unwrap_or(2);
-    (kind, 2 * (line.clamp(1, 5) - 3))
+    let number = |part: Option<&str>| part.and_then(|n| n.parse::<i32>().ok());
+    let line = number(name.get(1..2)).unwrap_or(2);
+    let octave = number(name.get(2..)).unwrap_or(0);
+    (kind, 2 * (line.clamp(1, 5) - 3), octave.clamp(-1, 0))
 }
 
 fn bar(name: &str) -> BarlineKind {
@@ -592,7 +593,7 @@ mod tests {
             {"layer":"directions","at":[5,6],"new":{"on":[1,2],"y":3,"text":"poco rit."}},
             {"layer":"fingerings","at":[5,6],"new":{"on":[1,2],"place":[1,9],"digit":3}},
             {"layer":"fingerings","at":[5,6],"new":{"on":[1,2],"place":[1,9],"digit":6}},
-            {"layer":"clefs","on":[1,2],"clef":"C4"},
+            {"layer":"clefs","on":[1,2],"clef":"C4"}, {"layer":"clefs","on":[3,4],"clef":"G2-1"},
             {"layer":"meter","meter":"6/8"},
             {"layer":"staves","at":null,"new":{"left":[1,2,3],"right":[9,2,3]}},
             {"layer":"titles","title":"A","composer":"","parts":[]}
@@ -626,7 +627,8 @@ mod tests {
         );
         let digits: Vec<_> = c.fingerings.iter().map(|f| f.new.map(|f| (f.digit, f.place))).collect();
         assert_eq!(digits, [Some((3, (1.0, 9.0))), None]);
-        assert_eq!(c.clefs[0], ((1.0, 2.0), ClefKind::C, 2));
+        assert_eq!(c.clefs[0], ((1.0, 2.0), (ClefKind::C, 2, 0)));
+        assert_eq!(c.clefs[1], ((3.0, 4.0), (ClefKind::G, -2, -1)));
         assert_eq!((c.meter, c.staves.len()), (Some(Some((6, 8, None))), 1));
         assert_eq!((time("C|"), time("x")), (Some((2, 2, Some(MeterSymbol::Cut))), None));
     }

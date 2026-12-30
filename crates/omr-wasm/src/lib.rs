@@ -265,6 +265,7 @@ fn accidental(kind: AccidentalKind) -> &'static str {
     }
 }
 
+/// Letter and number of the line, counted from the bottom, with "-1" behind it if the notes sound an octave lower
 fn clef_name(clef: &Clef) -> String {
     let kind = match clef.kind {
         ClefKind::G => "G",
@@ -272,7 +273,12 @@ fn clef_name(clef: &Clef) -> String {
         ClefKind::C => "C",
         ClefKind::Percussion => "P",
     };
-    format!("{kind}{}", 3 + clef.step / 2)
+    let octave = if clef.octave == 0 {
+        String::new()
+    } else {
+        clef.octave.to_string()
+    };
+    format!("{kind}{}{octave}", 3 + clef.step / 2)
 }
 
 pub fn to_json(page: &Page) -> String {
@@ -301,7 +307,7 @@ pub fn to_json(page: &Page) -> String {
                 _ => "separate",
             };
             json!({"sure": percent(sure.staves[i]), "lines": staff_lines(s), "s": round(s.spacing_at((s.x0 + s.x1) / 2.0)), "system": system,
-                "joint": joint, "clef": clef_name(clef), "octave": clef.octave,
+                "joint": joint, "clef": clef_name(clef),
                 "changes": page.clef_changes.iter().filter(|c| c.staff == i).map(|c| json!({"x": round(c.x), "clef": clef_name(c)})).collect::<Vec<_>>(), "key": page.keys[system], "single": s.single})
         })
         .collect();
@@ -487,6 +493,7 @@ pub fn to_json(page: &Page) -> String {
         .filter(|c| c.0.score > 0.0)
         .map(|(c, &clef)| {
             let kind = match (c.kind, c.step) {
+                (ClefKind::G, _) if c.octave < 0 => "Treble clef, an octave lower",
                 (ClefKind::G, _) => "Treble clef",
                 (ClefKind::F, _) => "Bass clef",
                 (ClefKind::C, 2) => "Tenor clef",
