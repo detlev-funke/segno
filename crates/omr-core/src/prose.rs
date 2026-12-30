@@ -1203,6 +1203,8 @@ fn consists_of_capitals(words: &[Words]) -> bool {
 fn better_words(words: &[Chunk], other: &[Chunk], shown: [&[Chunk]; 2], x: f32, same_font: bool) -> Option<Vec<Chunk>> {
     let (words, others) = (Words::groups(words, shown[0]), Words::groups(other, shown[1]));
     let capitals = consists_of_capitals(&words);
+    let count = |bracket: char| words.iter().map(|w| w.count(|c| c == bracket)).sum::<usize>();
+    let is_open = count('(') != count(')');
     let mut changed = false;
     let mut all: Vec<Chunk> = Vec::new();
     for own in &words {
@@ -1218,12 +1220,24 @@ fn better_words(words: &[Chunk], other: &[Chunk], shown: [&[Chunk]; 2], x: f32, 
             (false, false) => 0.05,
             (false, true) => 0.1,
         };
-        let better =
-            same.filter(|o| o.is_plausible_for(own, capitals) && o.worth(same_font) > own.worth(same_font) + margin);
+        let better = same.filter(|o| {
+            // The word that is known without its bracket can be another one.
+            let is_letter = is_open && has_letter_for_bracket(&own.text, &o.text);
+            let known = same_font && !is_letter;
+            (is_letter || o.is_plausible_for(own, capitals)) && o.worth(known) > own.worth(known) + margin
+        });
         changed |= better.is_some();
         all.extend_from_slice(better.unwrap_or(own).chunks);
     }
     changed.then_some(all)
+}
+
+/// Do two words only differ in a bracket of the first one that is a letter in the other one, like ")" and "t"?
+fn has_letter_for_bracket(own: &str, other: &str) -> bool {
+    let is_letter = |(a, b): (char, char)| "()".contains(a) && b.is_alphabetic();
+    own != other
+        && own.chars().count() == other.chars().count()
+        && own.chars().zip(other.chars()).all(|p| p.0 == p.1 || is_letter(p))
 }
 
 /// Are most letters of these heights so small that the blur of the image is as wide as their strokes? Blurred specks look like
@@ -2281,6 +2295,16 @@ mod tests {
         // A bracket is not lost.
         let (own, other) = (words(&[("(ein", 0.6, false)]), words(&[("ein", 0.7, false)]));
         assert!(better_words(&own, &other, 20.0).is_none());
+        // But one that closes nothing can be a letter, although the rest is a word.
+        let is_letter = |line: &str, score: f32| {
+            let line = (line, 0.6, false);
+            let (own, other) = (
+                words(&[line, ("bes)", 0.6, true)]),
+                words(&[line, ("best", score, false)]),
+            );
+            better_words(&own, &other, 20.0).is_some()
+        };
+        assert!(is_letter("the", 0.7) && !is_letter("the", 0.6) && !is_letter("(the", 0.7));
         // Less plausible: small letters among capitals, another period, an unknown word, and figures
         let replaced = |own: &str, other: &str, line: &str| {
             let line = (line, 0.6, false);
