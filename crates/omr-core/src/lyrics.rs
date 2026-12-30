@@ -3491,6 +3491,8 @@ fn take_mark(strip: &Strip, pieces: &mut Vec<Piece>, baseline: f32, x: f32) -> O
     const ASIDE: f32 = 0.25;
     /// Space in front of a mark that looks a bit like a letter, in x-heights
     const APART: f32 = 0.4;
+    /// Largest distance of the middles without this space
+    const STRAIGHT: f32 = 0.08;
     /// Share of the ink of a comma that is below the baseline, see `mark_behind`, and gray of the paper
     const COMMA: f32 = 0.1;
     const PAPER: f32 = 0.04;
@@ -3572,9 +3574,10 @@ fn take_mark(strip: &Strip, pieces: &mut Vec<Piece>, baseline: f32, x: f32) -> O
     } else {
         return None;
     };
-    // The end of a pale arm above a period looks like a colon, as in "by.".
+    // The end of a pale arm above a period looks like a colon, as in "by.", but the period is farther to the right.
     let space = |p: &Piece| own(p) || (left as f32 - p.x1 as f32) > APART * x;
-    if !(apart && pair) || ":;".contains(mark) && !pieces.iter().all(space) {
+    let straight = (middle(up) - middle(low)).abs() < STRAIGHT * x;
+    if !(apart && pair) || ":;".contains(mark) && !straight && !pieces.iter().all(space) {
         return None;
     }
     let end = up.x1.max(low.x1) as f32;
@@ -4809,6 +4812,8 @@ mod tests {
         // Its hook is broken.
         let broken = [(53..62, 20..23), (59..62, 23..26), (58..61, 27..34), (56..59, 33..42)];
         assert_eq!(read(&[&broken[..], std::slice::from_ref(&dot)].concat()), "word?");
+        // Close to the word, but one part is straight above the other
+        assert_eq!(read(&[(48..53, 32..37), (48..53, 45..50)]), "word:");
         // The end of the arm of a "y" above a period
         assert_eq!(read(&[(46..50, 30..50), (53..58, 30..38), (55..60, 45..50)]), "word");
         // A "y"
