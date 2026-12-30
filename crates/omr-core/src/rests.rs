@@ -1,6 +1,6 @@
 //! Rests, detected before the noteheads: the hook of a quarter rest looks like a small head on a stem.
 
-use crate::accidentals::Accidental;
+use crate::accidentals::{Accidental, CERTAIN};
 use crate::barlines::{Barline, measure_index};
 use crate::components::{Component, all_components, components};
 use crate::glyphs;
@@ -666,6 +666,13 @@ pub(crate) fn free_doubtful(
             && !known.rests.iter().any(|o| o.contains(r.x, r.y))
     };
     doubtful.into_iter().filter(free).collect()
+}
+
+/// Drops the blurred rests that were read a second time as the clear accidental of a note.
+pub(crate) fn without_signs(rests: &mut Vec<Rest>, signs: &[Accidental]) {
+    const CLEAR: f32 = 0.6;
+    let is_sign = |r: &Rest, a: &Accidental| a.staff == r.staff && a.score >= CERTAIN && r.contains(a.x, a.y);
+    rests.retain(|r| r.manual || r.value <= 2 || r.score >= CLEAR || !signs.iter().any(|a| is_sign(r, a)));
 }
 
 /// Drops the dashes right above or below noteheads: the note is to be held for its full length.
@@ -1372,6 +1379,34 @@ mod tests {
         assert_eq!(smeared(&places, SPACING), [(4, false), (4, true)]);
         // It stays doubtful if it is even less clear.
         assert_eq!(smeared(&[(0.0, 0.0), (9.0, 7.0)], 11.4), [(4, false), (4, true)]);
+    }
+
+    #[test]
+    fn blurred_rest_is_the_natural_of_a_note() {
+        use crate::accidentals::{AccidentalKind, detect_accidentals, drawing};
+        let page = |symbol: (f32, &'static [&'static str])| {
+            let mut page = Drawing::staff();
+            page.symbol(symbol, 700.0, 0, 1.0);
+            page.views()
+        };
+        let first = detect_rests(&page(quarter()), &[], false).remove(0);
+        let second = detect_accidentals(&page(drawing(AccidentalKind::Natural)), &[], false).remove(0);
+        let count = |rest: f32, sign: f32, x: f32| {
+            let mut rests = vec![Rest { score: rest, ..first }];
+            without_signs(
+                &mut rests,
+                &[Accidental {
+                    score: sign,
+                    x,
+                    ..second
+                }],
+            );
+            rests.len()
+        };
+        assert_eq!(count(0.5, 0.45, second.x), 0);
+        assert_eq!(count(0.8, 0.45, second.x), 1);
+        assert_eq!(count(0.5, 0.35, second.x), 1);
+        assert_eq!(count(0.5, 0.45, second.x + 40.0), 1);
     }
 
     #[test]

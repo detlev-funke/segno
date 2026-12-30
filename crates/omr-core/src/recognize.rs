@@ -41,7 +41,7 @@ use crate::prose::{TextLine, places, read_prose};
 use crate::repeats::Repeats;
 use crate::rests::{
     Rest, confirm_above_small_notes, confirm_together, detect_rests, free_doubtful, rests_in_empty_measures,
-    without_dashes,
+    without_dashes, without_signs,
 };
 use crate::rhythm::{LocalLength, Printed, Rhythm, check_rhythm};
 use crate::sharpen::sharpened;
@@ -629,6 +629,7 @@ impl Recognizer {
         let reach = |a: &Accidental| 0.45 * staves[a.staff].spacing_at(a.x);
         signs.retain(|a| a.manual || !corrections::is_removed(&by_hand.accidentals, (a.x, a.y), reach(a)));
         known.accidentals = assign_accidentals(&mut heads, signs, views);
+        without_signs(&mut known.rests, &known.accidentals);
         known.accidentals.extend(key_signs.iter().copied());
         known.accidentals.extend(new_keys.iter().copied());
         if !old {
