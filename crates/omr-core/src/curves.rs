@@ -2821,6 +2821,9 @@ fn curves_in(
         let certain = ties.len();
         ties_of_partners(view, &all[staff], heads, &own, &mut ties);
         short.extend(ties.drain(certain..));
+        if !known.old && !view.written && !view.is_coarse() {
+            separate_neighbors(&mut own, &all[staff], view.spacing);
+        }
         let graces = grace_slurs(view, &taken, staff, &all[staff], &mut own);
         // A slur from a grace note to a main note of the same pitch as the note before is no tie between these two.
         let slurs = own.iter().chain(&graces);
@@ -3497,6 +3500,50 @@ fn from_note_beside(mut f: Found, chords: &[Chord], heads: &[NoteHead], s: f32) 
     f.from = End::Chord(from.unwrap_or(i));
     f.to = End::Chord(to.unwrap_or(j));
     f
+}
+
+/// Two slurs on the same side that meet at a note end and begin right at it. If only one of them does, and the other one has its
+/// end over the note beside it, it belongs to that note.
+fn separate_neighbors(found: &mut [Found], chords: &[Chord], s: f32) {
+    /// Distances of an end from the note over which it is, from the one that both seem to share, and of the other curve from it
+    const OVER: f32 = 0.4;
+    const AWAY: f32 = 1.2;
+    const AT: f32 = 0.8;
+    // Note, column and side of the beginnings and ends
+    let place = |end: End, p: (f32, f32), above: bool| match end {
+        End::Chord(k) => Some((k, p.0, above)),
+        End::Open => None,
+    };
+    let starts: Vec<_> = found
+        .iter()
+        .filter_map(|f| place(f.from, f.arc.first(), f.above))
+        .collect();
+    let ends: Vec<_> = found
+        .iter()
+        .filter_map(|f| place(f.to, f.arc.last(), f.above))
+        .collect();
+    // The note beside `k` that a curve belongs to whose end is at `x`
+    let beside = |k: usize, x: f32, above: bool, next: Option<usize>, others: &[(usize, f32, bool)]| {
+        let (c, n) = (&chords[k], chords.get(next?)?);
+        let alike = !c.grace && !n.grace && n.stem == c.stem && n.voice == c.voice;
+        let meets = |o: &(usize, f32, bool)| o.0 == k && o.2 == above && (o.1 - c.x).abs() <= AT * s;
+        let over = (x - n.x).abs() <= OVER * s && (x - c.x).abs() >= AWAY * s;
+        (alike && over && others.iter().any(meets)).then_some(next?)
+    };
+    for f in found.iter_mut() {
+        if let (End::Chord(i), End::Chord(j)) = (f.from, f.to)
+            && let Some(before) = beside(j, f.arc.last().0, f.above, j.checked_sub(1), &starts)
+            && before > i
+        {
+            f.to = End::Chord(before);
+        }
+        if let (End::Chord(i), End::Chord(j)) = (f.from, f.to)
+            && let Some(next) = beside(i, f.arc.first().0, f.above, Some(i + 1), &ends)
+            && next < j
+        {
+            f.from = End::Chord(next);
+        }
+    }
 }
 
 /// A clear arc from a quarter or a longer note, which has no beam, even if a blurred photo seems to have one there
@@ -5725,6 +5772,49 @@ mod tests {
         };
         assert!(across_letters(&pieces(0.45), 20.0));
         assert!(!across_letters(&pieces(0.33), 20.0));
+    }
+
+    #[test]
+    fn slur_that_ends_over_the_note_before_the_next_one() {
+        let s = 20.0;
+        let chord = |k: usize| Chord {
+            heads: vec![k],
+            x: 100.0 + 40.0 * k as f32,
+            top: 100.0,
+            bottom: 100.0,
+            tip: Some((90.0 + 40.0 * k as f32, 160.0)),
+            stem: Some(StemDirection::Down),
+            voice: 0,
+            time: 64,
+            beam: true,
+            grace: false,
+        };
+        let chords: Vec<Chord> = (0..6).map(chord).collect();
+        let slur = |(from, to): (usize, usize), (x0, x1): (f32, f32), above: bool| Found {
+            staff: 0,
+            arc: Stroke {
+                points: vec![(x0, 80.0), ((x0 + x1) / 2.0, 65.0), (x1, 80.0)],
+            },
+            from: End::Chord(from),
+            to: End::Chord(to),
+            cost: 1.0,
+            above,
+            dashed: false,
+        };
+        let ends = |first: (f32, f32), second: (f32, f32), above: bool| {
+            let mut found = [slur((0, 3), first, true), slur((3, 5), second, above)];
+            separate_neighbors(&mut found, &chords, s);
+            found.map(|f| (f.from, f.to))
+        };
+        let chord = End::Chord;
+        let both = [(chord(0), chord(3)), (chord(3), chord(5))];
+        // The first one ends over the third note, or the second one begins over the fifth.
+        assert!(ends((100.0, 182.0), (225.0, 300.0), true) == [(chord(0), chord(2)), both[1]]);
+        assert!(ends((100.0, 215.0), (258.0, 300.0), true) == [both[0], (chord(4), chord(5))]);
+        // They meet, or leave out the same space, or lie on different sides.
+        assert!(ends((100.0, 215.0), (225.0, 300.0), true) == both);
+        assert!(ends((100.0, 182.0), (258.0, 300.0), true) == both);
+        assert!(ends((100.0, 182.0), (225.0, 300.0), false) == both);
     }
 
     #[test]
