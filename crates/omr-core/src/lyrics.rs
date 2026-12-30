@@ -1397,6 +1397,22 @@ fn drop_lonely(lines: &mut Vec<TextLine>) {
     }
 }
 
+/// Lines at different heights that only stand beside one another are not two verses if there are no two verses above one
+/// another on the whole page.
+fn join_verses(lines: &mut [TextLine]) {
+    let ends = |l: &TextLine| {
+        let x0 = l.words.iter().map(|w| w.x0).fold(f32::MAX, f32::min);
+        (x0, l.words.iter().map(|w| w.x1).fold(f32::MIN, f32::max))
+    };
+    let meet = |a: &TextLine, b: &TextLine| {
+        let ((a0, a1), (b0, b1)) = (ends(a), ends(b));
+        a.staff == b.staff && a0 < b1 && b0 < a1
+    };
+    if (0..lines.len()).all(|i| lines[..i].iter().all(|l| !meet(l, &lines[i]))) {
+        lines.iter_mut().for_each(|l| l.verse = 0);
+    }
+}
+
 /// The strips between the two lowest staves of systems where others sing, like those of a piano below a choir, and whether
 /// the two staves are certainly one instrument. If not, nothing may be sung below the lowest one.
 fn accompaniment(rows: &[Row], strips: &[Strip], systems: &[System]) -> HashMap<usize, bool> {
@@ -2138,6 +2154,7 @@ pub(crate) fn read_text(
             }
         }
     }
+    join_verses(&mut lines);
     // The syllables below a staff come first.
     for mut l in upper.into_iter().filter(|l| !l.words.is_empty()) {
         l.verse = verses[l.staff];
@@ -5840,6 +5857,33 @@ mod tests {
         };
         assert_eq!(found("his", 5), "the night and the his");
         assert_eq!(found("sprichst", -4), "the night and the sprichst");
+    }
+
+    #[test]
+    fn lines_beside_one_another_are_one_verse() {
+        let line = |&(staff, verse, x0, x1): &(usize, usize, f32, f32)| TextLine {
+            staff,
+            verse,
+            y: 0.0,
+            words: vec![Word {
+                x0,
+                x1,
+                text: "la".into(),
+                score: 1.0,
+                hyphen: false,
+                dy: 0.0,
+            }],
+        };
+        let joined = |all: &[(usize, usize, f32, f32)]| {
+            let mut lines: Vec<TextLine> = all.iter().map(line).collect();
+            join_verses(&mut lines);
+            lines.iter().map(|l| l.verse).collect::<Vec<_>>()
+        };
+        let beside = [(0, 0, 0.0, 50.0), (0, 1, 200.0, 400.0), (1, 0, 0.0, 400.0)];
+        assert_eq!(joined(&beside), [0, 0, 0]);
+        // Another staff has two verses.
+        let two = (1, 1, 100.0, 300.0);
+        assert_eq!(joined(&[&beside[..], &[two]].concat()), [0, 1, 0, 1]);
     }
 
     #[test]
