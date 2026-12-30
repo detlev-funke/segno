@@ -58,6 +58,8 @@ const MIN_SINGLE: f32 = 0.675;
 const MIN_DOUBTFUL: f32 = 0.6;
 /// Stands for the quality of an f that needs another staff in the same way.
 const DOUBTFUL_F: f32 = 0.5;
+/// The same for a clear f with a little ink beside it that only the "sf" of another staff explains
+const TORN_F: f32 = 0.45;
 /// The same for a "pp" that touches a stem: two heads look like one.
 const DOUBTFUL_PP: f32 = 0.4;
 /// The same for an f that also has the outline of one.
@@ -304,6 +306,7 @@ pub(crate) fn settle_doubtful(dynamics: &mut Vec<Dynamic>, systems: &[System], v
             d.mark = "sf".into();
         }
     }
+    dynamics.retain(|d| d.mark != "f" || d.score > TORN_F || views[d.staff].written);
 }
 
 /// Marks that touch the point of a hairpin, which can be thick or connected with a slur below it. Known are those at `known`.
@@ -743,6 +746,11 @@ fn on_staff(
             read(&mark).filter(|d| clear(d) && sure(d))
         })
     };
+    // The pieces that are left of an s can hide how slanted an f is.
+    let torn = |word: &Blob| {
+        let mark = tallest(word, &parts)?;
+        read(mark).filter(|d| d.mark == "f" && d.score == TORN_F)
+    };
     // A staccato dot can stand close below an "sf".
     let without_dot = |word: &Blob| {
         let rest = without_each_dot(word, &parts, s);
@@ -755,7 +763,8 @@ fn on_staff(
         let whole = read(word);
         let worn = whole.as_ref().is_some_and(|d| d.mark == "f" && d.score <= DOUBTFUL_F);
         let (whole, worn) = if worn { (None, whole) } else { (whole, None) };
-        whole.or_else(first).or_else(|| without_dot(word)).or(worn)
+        let found = whole.or_else(first).or_else(|| without_dot(word));
+        found.or(worn).or_else(|| torn(word))
     };
     let mut found: Vec<Dynamic> = clusters(parts.clone(), s).iter().filter_map(find).collect();
     if search == Search::Outside && !old {
@@ -797,6 +806,13 @@ fn on_staff(
         found.extend(behind.filter_map(|b| read(&b)).filter(|d| d.score >= CLEAR_P));
     }
     found
+}
+
+/// The largest letter of a word
+fn tallest<'a>(word: &Blob, parts: &'a [Blob]) -> Option<&'a Blob> {
+    let inside = |b: &&Blob| b.x0 >= word.x0 && b.x1 <= word.x1 && b.y0 >= word.y0 && b.y1 <= word.y1;
+    let own = parts.iter().filter(inside);
+    own.max_by(|a, b| (a.y1 - a.y0).total_cmp(&(b.y1 - b.y0)))
 }
 
 /// What remains of a word without one of its dots, for each of them.
@@ -1352,6 +1368,8 @@ fn best_mark(hits: &[Hit], blob: &Blob, s: f32, inside: bool) -> Option<(String,
     };
     let is_tall = blob.y1 - blob.y0 >= TALL * s;
     let slanted = is_slanted(blob, s, inside);
+    // The letter is clear, and at most about a quarter of the ink is beside it.
+    let torn = |g: &[Hit], q: f32| g[0].score >= MIN_SINGLE && g[0].score - q < 0.4;
     let mut best: Option<(String, f32)> = None;
     let mut doubtful: Option<(String, f32)> = None;
     // Marks of two letters with their quality and that of the letters
@@ -1392,9 +1410,16 @@ fn best_mark(hits: &[Hit], blob: &Blob, s: f32, inside: bool) -> Option<(String,
                     && doubtful.as_ref().is_none_or(|b| q > b.1)
                 {
                     doubtful = Some((mark, q));
-                } else if mark == "f" && slanted && !inside && q >= DOUBTFUL_F && doubtful.is_none() {
+                } else if mark == "f"
+                    && slanted
+                    && !inside
+                    && q >= DOUBTFUL_F
+                    && doubtful.as_ref().is_none_or(|d| d.1 == TORN_F)
+                {
                     // Worn, but another staff can have the same mark there.
                     doubtful = Some((mark, DOUBTFUL_F));
+                } else if mark == "f" && slanted && !inside && torn(g, q) && doubtful.is_none() {
+                    doubtful = Some((mark, TORN_F));
                 }
             }
         }
@@ -1840,7 +1865,7 @@ mod tests {
     #[test]
     fn another_staff_tells_a_torn_letter() {
         // Dots before the f, and the mark of the other staff
-        let read = |dots: bool, other: &str| {
+        let read = |dots: bool, other: &str, score: f32| {
             let mut page = Drawing::staff();
             let y = page.y(-10);
             page.letter(&glyphs::F, (500.0, y));
@@ -1859,11 +1884,15 @@ mod tests {
                 score: 0.9,
             };
             let mut all = vec![mark(0, "f"), mark(1, other)];
+            all[0].score = score;
             settle_doubtful(&mut all, &System::from_joints(&[Joint::System]), &views);
             all.remove(0).mark
         };
-        assert_eq!(read(true, "sf"), "sf");
-        assert_eq!([read(false, "sf"), read(true, "f")], ["f", "f"]);
+        assert_eq!(read(true, "sf", 0.9), "sf");
+        assert_eq!([read(false, "sf", 0.9), read(true, "f", 0.9)], ["f", "f"]);
+        // With ink around it, the f stays only as a part of the "sf". Otherwise only the other mark is left.
+        assert_eq!(read(true, "sf", TORN_F), "sf");
+        assert_eq!([read(false, "sf", TORN_F), read(true, "f", TORN_F)], ["sf", "f"]);
     }
 
     #[test]
@@ -1889,8 +1918,8 @@ mod tests {
 
     #[test]
     fn a_worn_f_is_doubtful() {
-        // Thin strokes that rise from left to right, or stand upright
-        let read = |lean: f32, score: f32| {
+        // Thin strokes that rise from left to right, or stand upright, and the share of their height that the letter explains
+        let read = |lean: f32, score: f32, height: f32| {
             let (w, h) = (46.0, 54.0);
             let row = |y: u32| {
                 let x = (w - 4.0) * (0.5 + lean * (0.5 - y as f32 / h));
@@ -1909,14 +1938,17 @@ mod tests {
                 size: 1.0,
                 x: w / 2.0,
                 y: h / 2.0,
-                half: (w / 2.0, h / 2.0),
+                half: (w / 2.0, height * h / 2.0),
                 score,
             };
             best_mark(&[hit], &blob, 20.0, false)
         };
-        assert_eq!(read(1.0, 0.6), Some(("f".into(), 0.6)));
-        assert_eq!(read(1.0, 0.53), Some(("f".into(), DOUBTFUL_F)));
-        assert_eq!([read(1.0, 0.45), read(0.0, 0.53)], [None, None]);
+        assert_eq!(read(1.0, 0.6, 1.0), Some(("f".into(), 0.6)));
+        assert_eq!(read(1.0, 0.53, 1.0), Some(("f".into(), DOUBTFUL_F)));
+        assert_eq!([read(1.0, 0.45, 1.0), read(0.0, 0.53, 1.0)], [None, None]);
+        // A clear one beside other ink
+        assert_eq!(read(1.0, 0.7, 0.7), Some(("f".into(), TORN_F)));
+        assert_eq!([read(1.0, 0.7, 0.5), read(1.0, 0.62, 0.7)], [None, None]);
     }
 
     #[test]
@@ -1955,6 +1987,33 @@ mod tests {
         };
         assert!(slanted(2.2, 2.6) && slanted(2.7, 2.6));
         assert!(!slanted(3.0, 2.6) && !slanted(2.2, 2.0));
+    }
+
+    #[test]
+    fn pieces_hide_a_slanted_letter() {
+        let s = 20.0;
+        let blob = |at: (f32, f32), size: (f32, f32), left: fn(f32) -> f32, width: u32| Blob {
+            x0: at.0,
+            y0: at.1,
+            x1: at.0 + size.0,
+            y1: at.1 + size.1,
+            pixels: (0..size.1 as u32)
+                .flat_map(|y| {
+                    let x = at.0 + left(y as f32 / size.1) * (size.0 - width as f32);
+                    (0..width).map(move |k| (x as u32 + k, at.1 as u32 + y))
+                })
+                .collect(),
+        };
+        // A stroke from the lower left to the upper right corner, and what is left of a letter beside it
+        let letter = blob((100.0, 100.0), (2.6 * s, 2.8 * s), |y| 1.0 - y, 4);
+        let pieces = [
+            blob((100.0, 119.0), (0.45 * s, 1.1 * s), |_| 0.0, 9),
+            blob((110.0, 121.0), (0.3 * s, 0.35 * s), |_| 0.0, 6),
+        ];
+        let mut word = letter.clone();
+        pieces.iter().for_each(|b| word.add(b));
+        let parts = [&pieces[..], &[letter]].concat();
+        assert!(!is_slanted(&word, s, false) && is_slanted(tallest(&word, &parts).unwrap(), s, false));
     }
 
     #[test]
@@ -2018,9 +2077,9 @@ mod tests {
             let pixels = rows().flat_map(|y| (90..135).map(move |x| (x, y))).collect();
             let blob = Blob {
                 x0: 90.0,
-                y0: 100.0 - s,
+                y0: 100.0 - half,
                 x1: 135.0,
-                y1: 100.0 + s,
+                y1: 100.0 + half,
                 pixels,
             };
             best_mark(&[hit(100.0, 0.68), hit(100.0 + 1.15 * s, second)], &blob, s, false).map(|b| b.0)
