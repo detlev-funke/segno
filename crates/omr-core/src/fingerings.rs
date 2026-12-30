@@ -185,7 +185,20 @@ pub(crate) fn detect_digits(level: &GrayImage, views: &[CleanStaff], page: &Page
             out.push(d);
         }
     }
+    let number: Vec<bool> = out.iter().map(|d| out.iter().any(|o| is_number(d, o))).collect();
+    let mut number = number.into_iter();
+    out.retain(|_| number.next() == Some(false));
     out
+}
+
+/// Do two digits form a number? Two fingers for one note stand farther apart.
+fn is_number(a: &Digit, b: &Digit) -> bool {
+    const GAP: f32 = 0.3;
+    let height = a.half_height + b.half_height;
+    let dx = (a.x - b.x).abs();
+    dx > a.half_width.max(b.half_width)
+        && dx - a.half_width - b.half_width < GAP * height
+        && (a.y - b.y).abs() < GAP * height
 }
 
 /// Middle, half width and half height of all words, numbers and signs that are no digits for the fingers
@@ -1170,6 +1183,22 @@ mod tests {
         print(&mut page, UPRIGHT, '1', 1000.0, above);
         let read = Recognizer::new(page.image()).run(&Corrections::default());
         assert_eq!(found(&read)[ALL.len()..], [(4, 1), (1, -1)]);
+    }
+
+    #[test]
+    fn numbers_are_no_fingerings() {
+        // Two digits right beside each other, or two fingers for one note
+        let read = |apart: f32| {
+            let mut page = page();
+            page.head(1000.0, 0, 1.0);
+            page.stem(1000.0, 0, 1.0, page.y(-7));
+            let above = page.y(4) - 25.0;
+            print(&mut page, UPRIGHT, '3', 990.0, above);
+            print(&mut page, UPRIGHT, '1', 990.0 + apart, above);
+            found(&Recognizer::new(page.image()).run(&Corrections::default()))
+        };
+        assert_eq!(read(17.0), ALL);
+        assert_eq!(read(26.0)[ALL.len()..], [(3, 0), (1, 0)]);
     }
 
     #[test]
