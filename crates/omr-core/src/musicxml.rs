@@ -194,6 +194,12 @@ fn continued<'a>(page: &'a Page, line: &OctaveLine, next: bool) -> Option<&'a Oc
     lines.find(|o| if next { joined(line, o) } else { joined(o, line) })
 }
 
+/// The hairpin with which one goes on in the next system: both are the halves of a single one.
+pub fn second_half(page: &Page, first: usize) -> Option<usize> {
+    let half = resumed(page, &page.hairpins[first], true)?;
+    page.hairpins.iter().position(|h| std::ptr::eq(h, half))
+}
+
 /// The other half of a hairpin that goes on in the next system, or that comes from the one before.
 fn resumed<'a>(page: &'a Page, hairpin: &Hairpin, next: bool) -> Option<&'a Hairpin> {
     let index = page.systems.iter().position(|s| s.staves.contains(&hairpin.staff))?;

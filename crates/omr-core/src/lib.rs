@@ -89,7 +89,7 @@ pub use heads::{Alternative, Candidate, HeadKind, Known, NoteHead, StemDirection
 pub use jumps::{Jump, JumpKind, Until};
 pub use key_changes::KeyChange;
 pub use lyrics::{Syllabic, Syllable};
-pub use musicxml::{ChordPlace, Sound, chord_places, sounds};
+pub use musicxml::{ChordPlace, Sound, chord_places, second_half, sounds};
 pub use octaves::OctaveLine;
 pub use pedals::{PEDAL, PedalLine, RELEASE};
 pub use prose::{TextKind, TextLine, read_prose};

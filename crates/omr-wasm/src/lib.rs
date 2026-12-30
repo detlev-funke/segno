@@ -6,8 +6,8 @@ use image::GrayImage;
 use omr_core::{
     AccidentalKind, ArticulationKind, BarlineKind, Clef, ClefKind, Corrections, CurveKind, Cut, Fit, Grace,
     HairpinKind, HeadKind, MeterSymbol, Page, Recognizer, Sheets, Staff, StemDirection, TextLine, chord_places,
-    confidence, cut, document_to_musicxml, find_sheets, harmony, instruments, is_german, read_prose, sounds,
-    to_musicxml, turned, turns,
+    confidence, cut, document_to_musicxml, find_sheets, harmony, instruments, is_german, read_prose, second_half,
+    sounds, to_musicxml, turned, turns,
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -394,10 +394,12 @@ pub fn to_json(page: &Page) -> String {
         .hairpins
         .iter()
         .zip(&sure.hairpins)
-        .map(|(h, &c)| {
+        .enumerate()
+        .map(|(i, (h, &c))| {
             let (x, y) = h.middle();
             json!({"sure": percent(c), "manual": h.manual, "staff": h.staff, "x": round(x), "y": round(y), "s": round(spacing(h.staff, x)), "from": [round(h.from.0), round(h.from.1)],
-                "to": [round(h.to.0), round(h.to.1)], "opening": round(h.opening), "opens": h.kind == HairpinKind::Crescendo})
+                "to": [round(h.to.0), round(h.to.1)], "opening": round(h.opening), "opens": h.kind == HairpinKind::Crescendo,
+                "next": second_half(page, i)})
         })
         .collect();
     let octaves: Vec<Value> = page
@@ -568,6 +570,7 @@ pub fn to_json(page: &Page) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use omr_core::Hairpin;
 
     #[test]
     fn empty_page_gives_empty_lists() {
@@ -575,6 +578,43 @@ mod tests {
         let json: Value = serde_json::from_str(&to_json(&page)).unwrap();
         assert_eq!(json["notes"], json!([]));
         assert_eq!(json["staves"], json!([]));
+    }
+
+    #[test]
+    fn halves_of_a_hairpin_are_linked() {
+        let path = format!("{}/../../testdata/fixtures/graces.png", env!("CARGO_MANIFEST_DIR"));
+        let mut page = omr_core::recognize(&image::open(path).unwrap().into_luma8());
+        let staves = [0, 1].map(|i| page.systems[i].staves.start);
+        let end = page.barlines.iter().filter(|b| b.staff == staves[0]).map(|b| b.x);
+        let end = end.fold(f32::MIN, f32::max);
+        let start = page.heads.iter().filter(|h| h.staff == staves[1]).map(|h| h.x);
+        let start = start.fold(f32::MAX, f32::min);
+        let hairpin = |staff: usize, from: f32, to: f32| {
+            let y = page.staves[staff].center_y(from) - 60.0;
+            Hairpin {
+                staff,
+                kind: HairpinKind::Crescendo,
+                from: (from, y),
+                to: (to, y),
+                opening: 10.0,
+                score: 1.0,
+                manual: true,
+            }
+        };
+        page.hairpins = vec![
+            hairpin(staves[0], end - 100.0, end),
+            hairpin(staves[1], start - 10.0, start + 90.0),
+            hairpin(staves[1], start + 100.0, start + 150.0),
+        ];
+        page.dynamics.clear();
+        let json: Value = serde_json::from_str(&to_json(&page)).unwrap();
+        let next: Vec<&Value> = json["hairpins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| &h["next"])
+            .collect();
+        assert_eq!(next, [&json!(1), &Value::Null, &Value::Null]);
     }
 
     /// The pages of a document may be read by different workers.
