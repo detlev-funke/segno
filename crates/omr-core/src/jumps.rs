@@ -145,11 +145,7 @@ const WORDS: [(&str, JumpKind); 23] = [
 const OTHERS: [&str; 6] = ["atempo", "Tempo", "rit.", "cresc.", "dim.", "accel."];
 
 pub(crate) fn detect_jumps(above: &[Margin], below: &[Margin], views: &[CleanStaff], systems: &[System]) -> Vec<Jump> {
-    let signs = [
-        (JumpKind::Segno, Picture::of_rows(&glyphs::SEGNO)),
-        (JumpKind::Segno, Picture::of_rows(&glyphs::OLD_SEGNO)),
-        (JumpKind::Coda, Picture::of_rows(&glyphs::CODA)),
-    ];
+    let signs = signs();
     // Such words are often slanted.
     let upright = fonts();
     let slant = |a: f32| {
@@ -266,7 +262,18 @@ fn joined(all: Vec<(JumpKind, Blob, f32)>, s: f32) -> Vec<(JumpKind, Blob, f32)>
     out
 }
 
-fn sign(m: &Margin, b: &Blob, signs: &[(JumpKind, Picture)]) -> Option<(JumpKind, Blob, f32)> {
+/// Pictures of the signs, and of what only looks similar
+fn signs() -> [(Option<JumpKind>, Picture); 4] {
+    [
+        (Some(JumpKind::Segno), Picture::of_rows(&glyphs::SEGNO)),
+        (Some(JumpKind::Segno), Picture::of_rows(&glyphs::OLD_SEGNO)),
+        (Some(JumpKind::Coda), Picture::of_rows(&glyphs::CODA)),
+        // The star where a pedal is released
+        (None, Picture::of_rows(&glyphs::RELEASE)),
+    ]
+}
+
+fn sign(m: &Margin, b: &Blob, signs: &[(Option<JumpKind>, Picture)]) -> Option<(JumpKind, Blob, f32)> {
     const HEIGHT: std::ops::Range<f32> = 1.7..5.0;
     const MIN_LIKENESS: f32 = 0.6;
     if !HEIGHT.contains(&(b.height() / m.spacing)) {
@@ -278,7 +285,7 @@ fn sign(m: &Margin, b: &Blob, signs: &[(JumpKind, Picture)]) -> Option<(JumpKind
         .filter(|(_, p)| (0.7..1.4).contains(&(own.ratio / p.ratio)));
     let like = like.map(|(kind, p)| (*kind, own.likeness(p)));
     let (kind, score) = like.max_by(|a, b| a.1.total_cmp(&b.1))?;
-    (score >= MIN_LIKENESS).then_some((kind, *b, score))
+    (score >= MIN_LIKENESS).then_some((kind?, *b, score))
 }
 
 /// Two words in a row that could be "to Coda", in a sentence like "2nd time to Coda"
@@ -331,6 +338,39 @@ fn words(m: &Margin, blobs: &[Blob]) -> (Vec<Words>, Vec<Words>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drawing::Drawing;
+
+    #[test]
+    fn star_of_the_pedal_is_no_coda() {
+        // The signs below the staff that are read with all pictures and without the last one
+        let read = |rows: &[&str]| {
+            let mut page = Drawing::staff();
+            // As thick as on a photo
+            for (dx, dy) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (dx, dy))) {
+                page.letter(rows, (700.0 + dx as f32, 440.0 + dy as f32));
+            }
+            let views = page.views();
+            let below = Margin::below(&page.level(), &views, 0).unwrap();
+            let all = signs();
+            [&all[..], &all[..3]].map(|signs| {
+                let found = below
+                    .blobs()
+                    .into_iter()
+                    .filter_map(|b| sign(&below, &b, signs))
+                    .map(|s| s.0);
+                found.collect::<Vec<_>>()
+            })
+        };
+        // The other picture is larger.
+        let coda: Vec<String> = glyphs::CODA
+            .iter()
+            .step_by(2)
+            .map(|r| r.chars().step_by(2).collect())
+            .collect();
+        let coda: Vec<&str> = coda.iter().map(|r| r.as_str()).collect();
+        assert_eq!(read(&coda), [[JumpKind::Coda], [JumpKind::Coda]]);
+        assert_eq!(read(&glyphs::RELEASE), [vec![], vec![JumpKind::Coda]]);
+    }
 
     #[test]
     fn pairs_within_a_sentence() {
