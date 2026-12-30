@@ -969,10 +969,13 @@ pub fn detect_meter(
     keys: &[Accidental],
     barlines: &[Barline],
 ) -> Option<Meter> {
+    /// Where there is no time signature, hardly anything is found at all, so a blurred one is certain if all staves agree.
+    const MIN_AGREEING: f32 = 0.2;
+    const MIN_FIRST: f32 = 0.7;
     let clefs = &aligned(clefs, staves, systems);
     let shapes = meter_shapes();
     // Index in the order of `meter` and score.
-    let mut best: Option<(usize, f32)> = None;
+    let mut found: Vec<(usize, f32)> = Vec::new();
     let mut all: Vec<Vec<Vec<Reading>>> = Vec::new();
     let mean = |system: &System, readings: &[Vec<Reading>], k: usize| {
         let own = with_signature(system, staves);
@@ -993,15 +996,17 @@ pub fn detect_meter(
                 read(&staves[i], &shapes, from as i32..to as i32)
             })
             .collect();
-        for k in 0..readings.first().map_or(0, Vec::len) {
-            let score = mean(system, &readings, k);
-            if score >= best.map_or(MIN_METER, |b| b.1) {
-                best = Some((k, score));
-            }
-        }
+        let own = with_signature(system, staves);
+        let each = |k: usize| own.iter().map(move |i| (i - system.staves.start, k));
+        let agree = |k: usize| own.len() > 1 && each(k).all(|(i, k)| readings[i][k].score >= MIN_AGREEING);
+        let scores = (0..readings.first().map_or(0, Vec::len)).map(|k| (k, mean(system, &readings, k)));
+        let certain = scores.filter(|&(k, score)| score >= MIN_METER || agree(k));
+        found.extend(certain.max_by(|a, b| a.1.total_cmp(&b.1)));
         all.push(readings);
     }
-    let (k, score) = best?;
+    // The next piece on the page can begin with a clearer one.
+    let best = found.iter().map(|f| f.1).fold(0.0, f32::max);
+    let (k, score) = *found.iter().find(|f| f.1 >= MIN_FIRST * best)?;
     // Another verse or section can repeat it, and there it must not be read as notes.
     let mut places = Vec::new();
     for (system, readings) in systems.iter().zip(&all) {
@@ -1326,6 +1331,49 @@ mod tests {
         let blur = blurs.into_iter().find(vague).unwrap();
         assert_eq!(found(blur, 3).map(|m| m.0), Some((1, 2, 2)));
         assert_eq!(found(blur, 2), None);
+    }
+
+    #[test]
+    fn meter_at_the_beginning() {
+        use crate::drawing::Drawing;
+        use crate::symbols::clean_staves;
+        let staff = |digits: [(f32, [&'static str; 40]); 2], blur: f32| {
+            let mut page = Drawing::staff();
+            page.symbol((glyphs::CLEF_G.0, &glyphs::CLEF_G.1), 100.0, -2, 1.0);
+            page.line((600.0, page.y(4)), (600.0, page.y(-4)), 6.0);
+            for ((origin, rows), step) in digits.into_iter().zip([2, -2]) {
+                page.symbol((origin, &rows), 170.0, step, 1.0);
+            }
+            let (mut image, blurred) = (page.image().clone(), image::imageops::blur(page.image(), blur));
+            for (x, y, pixel) in image.enumerate_pixels_mut().filter(|p| (146..196).contains(&p.0)) {
+                let is_line = (-4..=4).step_by(2).any(|step| (y as f32 - page.y(step)).abs() < 2.0);
+                if !is_line {
+                    *pixel = *blurred.get_pixel(x, y);
+                }
+            }
+            let level = crate::level(&image, crate::Binarization::Auto);
+            let lines = crate::detect_staves(&crate::BinaryImage::from_level(&level));
+            clean_staves(&level, &lines).remove(0)
+        };
+        let found = |views: &[CleanStaff], joint: crate::corrections::Joint| {
+            let systems = System::from_joints(&vec![joint; views.len() - 1]);
+            let (clefs, bars) = (detect_clefs(views, &systems), crate::barlines::detect_barlines(views));
+            detect_meter(views, &systems, &clefs, &[], &bars).map(|m| ((m.beats, m.beat_type), m.score))
+        };
+        use crate::corrections::Joint;
+        let (two, three, four) = (glyphs::DIGIT_2, glyphs::DIGIT_3, glyphs::DIGIT_4);
+        let pair = |blur: f32| [staff([two, two], blur), staff([two, two], blur)];
+        // So blurred that a single one says too little
+        let mut blurs = (10..60).map(|k| 0.1 * k as f32);
+        let blur = blurs.find(|&b| found(&pair(b)[..1], Joint::System).is_none()).unwrap();
+        let score = found(&pair(blur), Joint::System).unwrap();
+        assert!(score.0 == (2, 2) && score.1 < MIN_METER, "{score:?}");
+        // The next piece begins with a clearer one.
+        let mut blurs = (0..60).map(|k| 0.1 * k as f32);
+        let blurred = |b: f32| found(&pair(b)[..1], Joint::System).is_some_and(|m| m.1 < 0.6);
+        let first = staff([two, two], blurs.find(|&b| blurred(b)).unwrap());
+        let views = [first, staff([three, four], 0.0)];
+        assert_eq!(found(&views, Joint::Separate).map(|m| m.0), Some((2, 2)));
     }
 
     #[test]
