@@ -237,6 +237,19 @@ pub fn detect_clef_changes(
             out.push(clef(staff, i, kind, &m));
         }
     }
+    let eight = small_eights();
+    for c in out.iter_mut().filter(|c| c.kind == ClefKind::G) {
+        // The voice keeps that of the start of the line, or of the other lines.
+        let first = Some(&clefs[c.staff]).filter(|f| f.kind == c.kind).map(|f| f.octave);
+        let own = systems.iter().find(|s| s.staves.contains(&c.staff));
+        let voice = || own.and_then(|s| octave_of_voice(clefs, systems, s, c.staff - s.staves.start));
+        let read = || {
+            let height = (c.rows[1] - c.rows[0]) / staves[c.staff].staff.spacing_at(c.x);
+            let size = height * glyphs::PER_SPACE_FINE / glyphs::CLEF_G.1.len() as f32;
+            -i32::from(has_eight_below(&staves[c.staff], c, size, &eight))
+        };
+        c.octave = first.or_else(voice).unwrap_or_else(read);
+    }
     out
 }
 
@@ -354,13 +367,9 @@ pub fn detect_clefs(staves: &[CleanStaff], systems: &[System]) -> Vec<Clef> {
     let found: Vec<Option<Clef>> = (0..staves.len()).map(find).collect();
     let alike = |i: usize| found[i].or_else(|| clef_like_others(staves, i, columns(i), &found));
     let mut found: Vec<Option<Clef>> = (0..staves.len()).map(alike).collect();
-    let eight = Symbol {
-        ends: false,
-        ..symbol((glyphs::DIGIT_8.0, &glyphs::DIGIT_8.1))
-    };
-    let eight = Shapes::with_sizes(&[eight], EIGHT_SIZES[1], &EIGHT_SIZES);
+    let eight = small_eights();
     for clef in found.iter_mut().flatten().filter(|c| c.kind == ClefKind::G) {
-        clef.octave = -i32::from(has_eight_below(&staves[clef.staff], clef, &eight));
+        clef.octave = -i32::from(has_eight_below(&staves[clef.staff], clef, 1.0, &eight));
     }
     agree_on_octaves(&mut found, systems);
     (0..staves.len())
@@ -397,20 +406,35 @@ pub fn detect_clefs(staves: &[CleanStaff], systems: &[System]) -> Vec<Clef> {
         .collect()
 }
 
+/// The 8 below a clef
+fn small_eights() -> Shapes {
+    let eight = Symbol {
+        origin: glyphs::DIGIT_8.0,
+        rows: &glyphs::DIGIT_8.1,
+        open: false,
+        ends: false,
+        min: MIN_CLEF,
+        bonus: 0.0,
+        floats: false,
+    };
+    Shapes::with_sizes(&[eight], EIGHT_SIZES[1], &EIGHT_SIZES)
+}
+
 /// Is there a small 8 right below a G clef, so that the notes sound an octave lower? It can touch the tail of the clef.
-fn has_eight_below(staff: &CleanStaff, clef: &Clef, eight: &Shapes) -> bool {
+/// `size` of the clef compared with those at the start of a line
+fn has_eight_below(staff: &CleanStaff, clef: &Clef, size: f32, eight: &Shapes) -> bool {
     /// Those touching the tail reach 0.19, bits of other things 0.08.
     const MIN_EIGHT: f32 = 0.14;
-    /// Its middle, measured from the lowest line
-    const ROWS: Range<f32> = 1.9..2.8;
+    /// Its middle, measured from the step of the clef
+    const ROWS: Range<f32> = 2.9..3.8;
     const MAX_ASIDE: f32 = 0.6;
     /// Ink beside and below it, where words and numbers go on
     const MAX_AROUND: f32 = 0.15;
     let s = staff.spacing;
     let x = staff.geometry.from_page(clef.x, clef.y).0;
-    let line = staff.geometry.line_y(4);
+    let y = staff.step_y(clef.step);
     let columns = (x - MAX_ASIDE * s) as i32..(x + MAX_ASIDE * s) as i32;
-    let rows = (line + ROWS.start * s) as i32..=(line + ROWS.end * s) as i32;
+    let rows = (y + ROWS.start * size * s) as i32..=(y + ROWS.end * size * s) as i32;
     let Some(m) = eight.best_in(MIN_EIGHT, staff, 0, clef.step, (columns, rows)) else {
         return false;
     };
@@ -428,19 +452,26 @@ fn has_eight_below(staff: &CleanStaff, clef: &Clef, eight: &Shapes) -> bool {
 
 /// A voice has the 8 in all systems: one that cannot be read there would move it by an octave.
 fn agree_on_octaves(found: &mut [Option<Clef>], systems: &[System]) {
-    let before = found.to_vec();
+    let before: Vec<Clef> = found.iter().flatten().copied().collect();
     for own in systems {
-        let same = systems.iter().filter(|s| s.staves.len() == own.staves.len());
-        let starts: Vec<usize> = same.map(|s| s.staves.start).collect();
         for (place, i) in own.staves.clone().enumerate() {
-            let others = starts.iter().filter_map(|s| before[s + place]);
-            let octaves: Vec<i32> = others.filter(|c| c.kind == ClefKind::G).map(|c| c.octave).collect();
-            let lower = octaves.iter().filter(|&&o| o < 0).count();
             if let Some(clef) = found[i].as_mut().filter(|c| c.kind == ClefKind::G) {
-                clef.octave = -i32::from(lower > 0 && 2 * lower >= octaves.len());
+                clef.octave = octave_of_voice(&before, systems, own, place).unwrap_or(clef.octave);
             }
         }
     }
+}
+
+/// Octave of the G clefs at the start of a voice in all systems with as many staves. `place`: its staff within the system
+fn octave_of_voice(clefs: &[Clef], systems: &[System], own: &System, place: usize) -> Option<i32> {
+    let same = systems.iter().filter(|s| s.staves.len() == own.staves.len());
+    let starts: Vec<usize> = same.map(|s| s.staves.start + place).collect();
+    let all = clefs
+        .iter()
+        .filter(|c| c.kind == ClefKind::G && starts.contains(&c.staff));
+    let octaves: Vec<i32> = all.map(|c| c.octave).collect();
+    let lower = octaves.iter().filter(|&&o| o < 0).count();
+    (!octaves.is_empty()).then(|| -i32::from(lower > 0 && 2 * lower >= octaves.len()))
 }
 
 /// The clearest clef at the same place in other systems. Those with as many staves come first, because others can have more
@@ -1298,6 +1329,51 @@ mod tests {
         };
         assert_eq!(octaves([0, -1, 0, 0, 0, -1]), [0, -1, 0, -1, 0, -1]);
         assert_eq!(octaves([0, 0, 0, -1, 0, 0]), [0; 6]);
+    }
+
+    #[test]
+    fn small_eight_below_a_clef_within_the_line() {
+        use crate::corrections::Joint;
+        use crate::drawing::Drawing;
+        // The first of two lines begins with an F clef or with a G clef, with or without the 8.
+        let octaves = |first: (ClefKind, bool), eight: bool| -> Vec<i32> {
+            const SIZE: f32 = 0.8;
+            let digit = (glyphs::DIGIT_8.0, &glyphs::DIGIT_8.1[..]);
+            let (g, f) = (
+                (glyphs::CLEF_G.0, &glyphs::CLEF_G.1[..]),
+                (glyphs::CLEF_F.0, &glyphs::CLEF_F.1[..]),
+            );
+            let mut page = Drawing::staff();
+            if first.0 == ClefKind::G {
+                page.symbol(g, 100.0, -2, 1.0);
+                page.symbol(f, 400.0, 2, SIZE);
+            } else {
+                page.symbol(f, 100.0, 2, 1.0);
+            }
+            if first.1 {
+                page.symbol(digit, 98.0, -9, 0.55);
+            }
+            page.symbol(g, 700.0, -2, SIZE);
+            if eight {
+                page.symbol(digit, 698.5, -7, 0.55 * SIZE);
+            }
+            let mut next = Drawing::staff();
+            next.symbol(f, 100.0, 2, 1.0);
+            let staves = [page.views().remove(0), next.views().remove(0)];
+            let systems = System::from_joints(&[Joint::Separate]);
+            let clefs = detect_clefs(&staves, &systems);
+            let found = detect_clef_changes(&staves, &systems, &[], &clefs);
+            found
+                .iter()
+                .filter(|c| c.kind == ClefKind::G)
+                .map(|c| c.octave)
+                .collect()
+        };
+        assert_eq!(octaves((ClefKind::F, false), true), [-1]);
+        assert_eq!(octaves((ClefKind::F, false), false), [0]);
+        // It is the clef of the same voice.
+        assert_eq!(octaves((ClefKind::G, true), false), [-1]);
+        assert_eq!(octaves((ClefKind::G, false), false), [0]);
     }
 
     /// Two systems of one staff each with these clefs: line, column and size
