@@ -1010,6 +1010,9 @@ impl Marks<'_> {
                 }
             }
         }
+        if self.coarse {
+            self.close_gaps(stems, &mut links, &mut sides, &mut out);
+        }
         if self.old {
             /// A slur gets thinner towards its ends.
             const THIN: f32 = 0.8;
@@ -1112,6 +1115,86 @@ impl Marks<'_> {
             out[i].doubt = Some(left.max(right)).filter(|&n| n < count);
         }
         out
+    }
+
+    /// Beside a part of a beam, a dark staff line is one more part of it if the ink is the same: in a gap between two parts, and
+    /// below a part that has fewer beams than its neighbor.
+    fn close_gaps(
+        &self,
+        stems: &[Stem],
+        links: &mut Vec<(usize, usize)>,
+        sides: &mut [[(u32, f32, f32); 2]],
+        out: &mut [Beams],
+    ) {
+        const MIN_INK: f32 = 0.85;
+        const MAX_BEND: f32 = 0.3;
+        let s = self.staff.spacing;
+        let between = |i: usize, j: usize| {
+            let (a, b) = (&stems[i], &stems[j]);
+            let (n, ya, yb) = self.levels_or_lines((a.x, a.tip), (b.x, b.tip), a.sign, a.size);
+            let slope = (yb - ya) / (b.x - a.x);
+            let sides = [(n, slope, a.sign * (ya - a.tip)), (n, slope, b.sign * (yb - b.tip))];
+            (n > 0).then_some(sides)
+        };
+        // Ink around the beam number `k` between two stems
+        let ink = |(i, j): (usize, usize), sides: [(u32, f32, f32); 2], k: u32| {
+            let (a, b) = (&stems[i], &stems[j]);
+            let y = |stem: &Stem, side: (u32, f32, f32)| {
+                stem.tip + stem.sign * (side.2 + k as f32 * BEAM_DISTANCE * stem.size * s)
+            };
+            self.ink_around((a.x + 0.2 * s, y(a, sides[0])), (b.x - 0.2 * s, y(b, sides[1])))
+        };
+        let known = links.clone();
+        for (&left, &right) in known.iter().zip(known.iter().skip(1)) {
+            let (i, j) = (left.1, right.0);
+            let same_beam = (i + 1..=j).filter(|&m| stems[i].may_share_beam(&stems[m], s));
+            let chain: Vec<usize> = std::iter::once(i).chain(same_beam).collect();
+            if j <= i || chain.last() != Some(&j) {
+                continue;
+            }
+            let gaps: Option<Vec<_>> = chain.windows(2).map(|w| between(w[0], w[1])).collect();
+            let Some(gaps) = gaps else { continue };
+            let beside = [left, right].map(|l| ink(l, [sides[l.0][1], sides[l.1][0]], 0));
+            let min_ink = MIN_INK * beside[0].min(beside[1]);
+            let starts = std::iter::once(sides[i][0].2).chain(gaps.iter().map(|g| g[1].2));
+            let ends = gaps.iter().map(|g| g[0].2).chain([sides[j][1].2]);
+            let straight = starts.zip(ends).all(|(a, b)| (a - b).abs() < MAX_BEND * s);
+            let pairs = || chain.windows(2).map(|w| (w[0], w[1])).zip(&gaps);
+            if straight && pairs().all(|(l, &g)| ink(l, g, 0) >= min_ink) {
+                for ((i, j), g) in pairs() {
+                    (sides[i][1], sides[j][0]) = (g[0], g[1]);
+                    out[i].next = true;
+                    links.push((i, j));
+                }
+            }
+        }
+        links.sort_unstable();
+        for &(i, j) in links.iter() {
+            let n = sides[i][1].0;
+            let beside = links.iter().filter(|l| l.1 == i || l.0 == j);
+            let more = beside.filter(|l| sides[l.0][1].0 > n).copied().collect::<Vec<_>>();
+            let own = between(i, j).filter(|own| own[0].0 > n && !more.is_empty());
+            if let Some(own) = own
+                && more
+                    .iter()
+                    .all(|&l| ink((i, j), own, n) >= MIN_INK * ink(l, [sides[l.0][1], sides[l.1][0]], n))
+            {
+                (sides[i][1], sides[j][0]) = (own[0], own[1]);
+            }
+        }
+    }
+
+    /// Mean ink per column in the rows around a band
+    fn ink_around(&self, a: (f32, f32), b: (f32, f32)) -> f32 {
+        const REACH: f32 = 0.4;
+        let reach = (REACH * self.staff.spacing) as i32;
+        let columns = a.0 as i32..b.0 as i32;
+        let slope = (b.1 - a.1) / (b.0 - a.0).max(1.0);
+        let row = |x: i32| {
+            let y = floor(a.1 + slope * (x as f32 - a.0));
+            (-reach..=reach).map(move |d| self.staff.cover.mean_all(x, y + d, &GRAINY))
+        };
+        columns.clone().flat_map(row).sum::<f32>() / columns.len().max(1) as f32
     }
 
     /// By hand, a slur can run along the ends of the stems. Unlike most beams it bends towards the heads.
@@ -1311,6 +1394,22 @@ impl Marks<'_> {
 
     /// Number of beams between two stem tips, and where the first one meets the stems.
     fn levels(&self, a: (f32, f32), b: (f32, f32), sign: f32, size: f32) -> (u32, f32, f32) {
+        self.levels_if(a, b, sign, size, |a, b| !self.is_staff_line(a, b))
+    }
+
+    /// The same, but dark staff lines count as well.
+    fn levels_or_lines(&self, a: (f32, f32), b: (f32, f32), sign: f32, size: f32) -> (u32, f32, f32) {
+        self.levels_if(a, b, sign, size, |_, _| true)
+    }
+
+    fn levels_if(
+        &self,
+        a: (f32, f32),
+        b: (f32, f32),
+        sign: f32,
+        size: f32,
+        counts: impl Fn((f32, f32), (f32, f32)) -> bool,
+    ) -> (u32, f32, f32) {
         let s = self.staff.spacing;
         let margin = 0.2 * s;
         // `long`: extra tolerance for stems that seem to go on beyond the beam, for instance into a slur.
@@ -1327,7 +1426,7 @@ impl Marks<'_> {
                 let from = (a.0 + margin, ya + margin * slope);
                 let to = (b.0 - margin, yb - margin * slope);
                 let cost = da.abs() + db.abs();
-                if best.is_none_or(|b| cost < b.0) && self.is_band(from, to, size) && !self.is_staff_line(from, to) {
+                if best.is_none_or(|b| cost < b.0) && self.is_band(from, to, size) && counts(from, to) {
                     best = Some((cost, ya, yb));
                 }
             }
@@ -1512,7 +1611,6 @@ impl Marks<'_> {
 
     /// In small photos, a staff line can be as dark as a beam. But it is thinner and goes on to both sides.
     fn is_staff_line(&self, a: (f32, f32), b: (f32, f32)) -> bool {
-        const REACH: f32 = 0.4;
         const MAX_MORE: f32 = 1.25;
         const NEAR: f32 = 0.25;
         const MIN_SHARE: f32 = 0.85;
@@ -1533,11 +1631,7 @@ impl Marks<'_> {
             columns.clone().filter(dark).count() as f32 >= MIN_SHARE * columns.len() as f32
         };
         // A thin beam beside a line adds to its ink.
-        let ink = |from: f32, to: f32| {
-            let (columns, reach) = (from as i32..to as i32, (REACH * s) as i32);
-            let row = |x: i32| (-reach..=reach).map(move |d| self.staff.cover.mean_all(x, y as i32 + d, &GRAINY));
-            columns.clone().flat_map(row).sum::<f32>() / columns.len() as f32
-        };
+        let ink = |from: f32, to: f32| self.ink_around((from, y), (to, y));
         line(b.1) == Some(y)
             && goes_on(a.0 - 1.2 * s)
             && goes_on(b.0 + 0.4 * s)
@@ -2727,9 +2821,9 @@ mod tests {
         assert!((length(4.0, 0) - 2.0).abs() < 0.1);
     }
 
-    /// Values of notes on the lowest space in a small image, whose stems end at the second line and this far beyond it.
+    /// Notes on the lowest space in a small image, whose stems end at the second line and this far beyond it.
     /// `line`, `beam`: thickness of the staff lines and of the beam at the second one
-    fn small_values(tips: &[f32], line: f32, beam: f32) -> Vec<u32> {
+    fn small_notes(tips: &[f32], line: f32, beam: f32) -> Vec<NoteHead> {
         let mut page = Drawing::staff();
         let (s, y) = (SPACING, page.y(2));
         for step in [-4, -2, 0, 2, 4] {
@@ -2749,7 +2843,72 @@ mod tests {
         let mut heads = detect_heads(&views, &known);
         detect_durations(&views, &mut known, &mut heads);
         heads.sort_by(|a, b| a.x.total_cmp(&b.x));
+        heads
+    }
+
+    fn small_values(tips: &[f32], line: f32, beam: f32) -> Vec<u32> {
+        let heads = small_notes(tips, line, beam);
         heads.iter().map(|h| h.value).collect()
+    }
+
+    #[test]
+    fn thin_beam_on_a_staff_line_has_no_gap() {
+        for n in [4, 5] {
+            let heads = small_notes(&vec![0.0; n], 0.2, 0.28);
+            let read = heads.iter().map(|h| (h.value, h.beam));
+            let all = (0..n).map(|k| (8, k + 1 < n));
+            assert_eq!(read.collect::<Vec<_>>(), all.collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn second_beam_on_a_staff_line_goes_on() {
+        // Beams of the middle one of three parts, of which only one was found. The second beam is there as thick as this.
+        let found = |second: f32| {
+            let mut page = Drawing::staff();
+            let (s, y) = (SPACING, page.y(2));
+            let xs: Vec<f32> = (0..4).map(|k| 400.0 + 60.0 * k as f32).collect();
+            page.line((40.0, y), (1360.0, y), 0.25 * s);
+            page.line((xs[0], y - BEAM_DISTANCE * s), (xs[3], y - BEAM_DISTANCE * s), 0.5 * s);
+            for (k, beam) in [0.5, second, 0.5].into_iter().enumerate() {
+                page.line((xs[k], y), (xs[k + 1], y), beam * s);
+            }
+            let views = page.small_views();
+            let view = &views[0];
+            let marks = Marks {
+                staff: view,
+                bars: &[],
+                old: false,
+                coarse: true,
+            };
+            let zoom = 6.8 / SPACING;
+            let stems = xs.iter().map(|x| {
+                let place = |y: f32| view.geometry.from_page(x * zoom, y * zoom);
+                Stem {
+                    x: place(y).0,
+                    tip: place(y - (BEAM_DISTANCE + 0.25) * s).1,
+                    head: place(y + 3.0 * s).1,
+                    sign: 1.0,
+                    size: 1.0,
+                    small: false,
+                    heads: vec![0],
+                }
+            });
+            let stems: Vec<Stem> = stems.collect();
+            let mut links = vec![(0, 1), (1, 2), (2, 3)];
+            let start = marks.offset(0, 1.0);
+            let part = |n: u32| (n, 0.0, start);
+            let mut sides = [
+                [part(0), part(2)],
+                [part(2), part(1)],
+                [part(1), part(2)],
+                [part(2), part(0)],
+            ];
+            marks.close_gaps(&stems, &mut links, &mut sides, &mut [Beams::default(); 4]);
+            sides[1][1].0
+        };
+        assert_eq!(found(0.5), 2);
+        assert_eq!(found(0.0), 1);
     }
 
     #[test]
