@@ -118,6 +118,8 @@ struct Place {
     /// Heights of the outermost heads.
     top: f32,
     bottom: f32,
+    /// Their middles. In a second, one of them stands on the other side of the stem.
+    outer: [f32; 2],
     stem: Option<StemDirection>,
     tip: Option<(f32, f32)>,
     /// The stem ends at a beam.
@@ -284,7 +286,10 @@ fn placed(view: &CleanStaff, staff: usize, places: &[Place], marks: &[Mark]) -> 
                 let (x, y) = marks[k].center();
                 let (x, y) = view.geometry.to_page(x, y);
                 let zoom = view.staff.spacing_at(x) / s;
-                let middles = [Some(place.x), place.tip.map(|t| t.0)].into_iter().flatten();
+                let outer = place.outer[!above as usize];
+                let middles = [Some(place.x), Some(outer), place.tip.map(|t| t.0)]
+                    .into_iter()
+                    .flatten();
                 let off = middles.map(|m| (marks[k].center().0 - m).abs() / (BESIDE * s));
                 let found = Articulation {
                     staff,
@@ -546,7 +551,8 @@ fn stack(place: &Place, marks: &[Mark], above: bool, view: &CleanStaff) -> Vec<(
         };
         let stem = place.tip.filter(|_| toward_stem).map(|t| t.0);
         let near = |to: f32| (x - to).abs() <= most * s;
-        m.above.is_none_or(|a| a == above) && (near(place.x) || stem.is_some_and(near))
+        m.above.is_none_or(|a| a == above)
+            && (near(place.x) || near(place.outer[!above as usize]) || stem.is_some_and(near))
     };
     let mut order: Vec<usize> = (0..marks.len())
         .filter(|&k| fits(&marks[k]) && side * (marks[k].center().1 - head) >= MIN_DISTANCE * s)
@@ -606,6 +612,11 @@ fn places(view: &CleanStaff, staff: usize, heads: &[NoteHead], rests: &[Rest]) -
         };
         match out.iter_mut().find(same) {
             Some(p) => {
+                for (end, higher) in [(0, y < p.top), (1, y > p.bottom)] {
+                    if higher {
+                        p.outer[end] = x;
+                    }
+                }
                 p.top = p.top.min(y);
                 p.bottom = p.bottom.max(y);
             }
@@ -615,6 +626,7 @@ fn places(view: &CleanStaff, staff: usize, heads: &[NoteHead], rests: &[Rest]) -
                 x,
                 top: y,
                 bottom: y,
+                outer: [x; 2],
                 stem: h.stem,
                 tip: h.tip,
                 beam: h.beam || ends_beam(h),
@@ -630,6 +642,7 @@ fn places(view: &CleanStaff, staff: usize, heads: &[NoteHead], rests: &[Rest]) -
             x,
             top: y,
             bottom: y,
+            outer: [x; 2],
             stem: None,
             tip: None,
             beam: false,
@@ -1233,6 +1246,35 @@ mod tests {
     }
 
     #[test]
+    fn marks_above_the_other_head_of_a_second() {
+        // The outer head stands on either side of the stem, `up`: the stem goes up, and the line is below the heads
+        let read = |right: bool, up: bool, shift: f32| {
+            let mut page = crate::drawing::Drawing::staff();
+            let (x, side) = (500.0, if up { -1 } else { 1 });
+            let stem = page.stem(x, 4 * side, 1.0, page.y(-4 * side));
+            let beyond = 2.0 * stem - x;
+            let (outer, inner) = if right == (beyond > x) {
+                (beyond, x)
+            } else {
+                (x, beyond)
+            };
+            page.head(outer, 5 * side, 1.0);
+            page.head(inner, 4 * side, 1.0);
+            let (x, y) = (outer + shift, page.y(9 * side));
+            page.line((x - 10.0, y), (x + 10.0, y), 3.0);
+            let (views, mut known) = (page.views(), Known::default());
+            let mut heads = crate::detect_heads(&views, &known);
+            crate::detect_durations(&views, &mut known, &mut heads);
+            assert_eq!(heads.len(), 2);
+            detect_articulations(&views, &page.level(), &heads, &known).len()
+        };
+        for (right, up) in [(false, false), (false, true), (true, false), (true, true)] {
+            let away = if right { 20.0 } else { -20.0 };
+            assert_eq!([read(right, up, 0.0), read(right, up, away)], [1, 0], "{right} {up}");
+        }
+    }
+
+    #[test]
     fn between_a_stem_and_a_head_the_nearer_edge_counts() {
         let view = &crate::drawing::Drawing::staff().views()[0];
         let (s, x) = (view.spacing, 500.0);
@@ -1242,6 +1284,7 @@ mod tests {
             x,
             top: y,
             bottom: y,
+            outer: [x; 2],
             stem: Some(StemDirection::Down),
             tip: tip.map(|t| (x, t)),
             beam: false,
