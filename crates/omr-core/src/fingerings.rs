@@ -143,12 +143,27 @@ pub(crate) fn detect_digits(level: &GrayImage, views: &[CleanStaff], page: &Page
     let mut all: Vec<Digit> = Vec::new();
     for p in &papers {
         let g = &views[p.staff].geometry;
-        for m in p.matches(&learned) {
+        let own = p.matches(&learned);
+        // Digits above each other belong to one chord.
+        let sure: Vec<(f32, f32)> = (own.iter())
+            .map(|m| (m, &learned[m.template]))
+            .filter(|(m, t)| t.digit != 1 && is_clear(m, t, p))
+            .map(|(m, t)| m.center(t))
+            .collect();
+        for m in own {
             let t = &learned[m.template];
             let (x, y) = m.center(t);
             let page = g.to_page(x, p.top + y);
             let k = views[p.staff].staff.spacing_at(page.0) / p.spacing;
-            if !is_clear(&m, t, p) {
+            let next = |side: f32| {
+                let height = (t.height - 2 * BORDER) as f32;
+                let near = |o: &(f32, f32)| {
+                    (o.0 - x).abs() < 0.4 * height && (0.7..1.7).contains(&(side * (o.1 - y) / height))
+                };
+                sure.iter().any(near)
+            };
+            let sides = [next(-1.0), next(1.0)];
+            if !is_clear(&m, t, p) || t.digit == 1 && is_part_of_a_line(&m, t, p, sides) {
                 continue;
             }
             all.push(Digit {
@@ -690,6 +705,56 @@ fn is_clear(m: &Match, t: &Template, p: &Paper) -> bool {
     m.score >= least && is_distinct(m.score, m.next) && t.seen(p, m.x, m.y) >= seen
 }
 
+/// Is this 1 a piece of a longer stroke, as of a circle drawn with a pencil? That goes on above and below it, or into something
+/// that hides it. `sides`: is another digit there?
+fn is_part_of_a_line(m: &Match, t: &Template, p: &Paper, sides: [bool; 2]) -> bool {
+    /// Rows beyond the digit in heights of it, and how many of them have to be visible
+    const REACH: f32 = 0.5;
+    const VISIBLE: usize = 3;
+    /// So dark it is there, compared with the stroke of the digit
+    const DARK: f32 = 0.5;
+    /// Half the width in which the stroke stays, and where paper is beside it, in heights of the digit
+    const WIDTH: (f32, f32) = (0.25, 0.6);
+    let height = (t.height - 2 * BORDER) as f32;
+    let x = m.x + t.width / 2;
+    let columns = |half: f32| {
+        let half = (half * height) as usize;
+        x.saturating_sub(half)..(x + half + 1).min(p.width)
+    };
+    // The darkest pixel of the stroke in a row, nothing if it is hidden
+    let stroke = |y: usize| {
+        let at = |x: usize| y * p.width + x;
+        let own = columns(WIDTH.0);
+        let seen = y < p.height && !own.clone().any(|x| p.hidden[at(x)]);
+        seen.then(|| {
+            let dark = own.map(|x| p.ink[at(x)]).fold(0.0, f32::max);
+            let around = columns(WIDTH.1);
+            let edges = [around.start, around.end - 1].map(|x| p.ink[at(x)]);
+            // A beam or a staff line goes on to the sides.
+            if edges.iter().all(|&e| e >= 0.5 * dark) {
+                0.0
+            } else {
+                dark
+            }
+        })
+    };
+    let inside: Vec<f32> = (m.y + BORDER..m.y + t.height - BORDER).filter_map(stroke).collect();
+    let own = average(inside.into_iter());
+    let reach = (REACH * height) as usize;
+    let (top, bottom) = (m.y + BORDER, m.y + t.height - BORDER);
+    let beyond = [
+        top.saturating_sub(reach + 2)..top.saturating_sub(2),
+        bottom + 2..bottom + 2 + reach,
+    ];
+    // Whether the stroke goes on there, or nothing if that is hidden
+    let goes_on = beyond.map(|rows| {
+        let all: Vec<f32> = rows.filter_map(stroke).collect();
+        (all.len() >= VISIBLE).then(|| average(all.into_iter()) >= DARK * own)
+    });
+    let ends = [0, 1].map(|i| if sides[i] { Some(false) } else { goes_on[i] });
+    !ends.contains(&Some(false)) && ends.contains(&Some(true))
+}
+
 /// A place in a [`Paper`] that looks like a digit
 #[derive(Clone, Copy)]
 struct Match {
@@ -1095,6 +1160,19 @@ mod tests {
     }
 
     #[test]
+    fn digits_of_a_chord_right_above_each_other() {
+        let mut page = page();
+        let above = page.y(4) - 25.0;
+        page.head(1000.0, 1, 1.0);
+        page.head(1000.0, -1, 1.0);
+        page.stem(1000.0, 1, 1.0, page.y(-6));
+        print(&mut page, UPRIGHT, '4', 1000.0, above - 27.0);
+        print(&mut page, UPRIGHT, '1', 1000.0, above);
+        let read = Recognizer::new(page.image()).run(&Corrections::default());
+        assert_eq!(found(&read)[ALL.len()..], [(4, 1), (1, -1)]);
+    }
+
+    #[test]
     fn fingerings_by_hand() {
         let mut recognizer = Recognizer::new(page().image());
         let first = recognizer.run(&Corrections::default());
@@ -1233,6 +1311,46 @@ mod tests {
             score: 0.95,
             next: 0.7,
         }
+    }
+
+    #[test]
+    fn piece_of_a_longer_stroke_is_no_1() {
+        // What is above and below the 1: a stroke, a beam or something that hides it
+        #[derive(Clone, Copy, PartialEq)]
+        enum Beyond {
+            Paper,
+            Stroke,
+            Beam,
+            Hidden,
+        }
+        use Beyond::*;
+        let is_part = |beyond: [Beyond; 2]| {
+            let (mut paper, all) = paper(&[('1', 100)]);
+            let (t, w) = (&all[0], paper.width);
+            let high = t.height;
+            let empty = vec![0.0; w * high];
+            paper.ink = [&empty[..], &paper.ink, &empty].concat();
+            (paper.height, paper.hidden) = (3 * high, vec![false; 3 * w * high]);
+            for (what, rows) in beyond.into_iter().zip([0..high + BORDER, 2 * high - BORDER..3 * high]) {
+                let middle = 100 + t.width / 2;
+                let columns = if what == Beam { 0..w } else { middle - 1..middle + 2 };
+                for i in rows.flat_map(|y| columns.clone().map(move |x| y * w + x)) {
+                    match what {
+                        Paper => {}
+                        Stroke | Beam => paper.ink[i] = 0.7,
+                        Hidden => paper.hidden[i] = true,
+                    }
+                }
+            }
+            let found = Match {
+                y: high,
+                ..found_at(100)
+            };
+            is_part_of_a_line(&found, t, &paper, [false; 2])
+        };
+        assert!(is_part([Stroke, Stroke]) && is_part([Hidden, Stroke]) && is_part([Stroke, Hidden]));
+        assert!(!is_part([Paper, Paper]) && !is_part([Stroke, Paper]) && !is_part([Hidden, Hidden]));
+        assert!(!is_part([Beam, Beam]) && !is_part([Stroke, Beam]));
     }
 
     #[test]
