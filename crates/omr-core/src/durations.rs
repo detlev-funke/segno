@@ -1332,6 +1332,10 @@ impl Marks<'_> {
                 // Next to it, does a clear beam start further outside?
                 let outside = |k: usize, start: f32| {
                     let &(a, b) = links.iter().find(|&&(a, b)| (a == k || b == k) && (a, b) != (i, j))?;
+                    // The only line there can be a slur that hides the end of the beam below it.
+                    if sides[a][1].0 <= own.0.0 {
+                        return None;
+                    }
                     let d = start - if a == k { sides[a][1].2 } else { sides[b][0].2 };
                     let at = |m: &Stem, start: f32| (m.x, m.tip + m.sign * start);
                     let (p, q) = (at(&stems[a], sides[a][1].2), at(&stems[b], sides[b][0].2));
@@ -1410,6 +1414,8 @@ impl Marks<'_> {
         size: f32,
         counts: impl Fn((f32, f32), (f32, f32)) -> bool,
     ) -> (u32, f32, f32) {
+        /// Of one that is only found further outside than the first one
+        const MIN_LENGTH: f32 = 2.5;
         let s = self.staff.spacing;
         let margin = 0.2 * s;
         // `long`: extra tolerance for stems that seem to go on beyond the beam, for instance into a slur.
@@ -1461,11 +1467,25 @@ impl Marks<'_> {
             let d = BEAM_DISTANCE * size * s * sign;
             let outer = find(ya - d, yb - d, 3, 0);
             let outer = outer.filter(|&o| self.is_light_between(ends, o, (ya, yb)) && self.is_thick(ends, o));
-            let Some(outer) = outer else { break };
+            // Between two close notes, a slur is as straight as a beam, but no stem goes on to it.
+            let joined = |&o: &(f32, f32)| self.goes_on(a.0, (o.0, ya)) || self.goes_on(b.0, (o.1, yb));
+            let Some(outer) = outer.filter(|o| b.0 - a.0 >= MIN_LENGTH * s || joined(o)) else {
+                break;
+            };
             (ya, yb) = outer;
             n += 1;
         }
         (n, ya, yb)
+    }
+
+    /// Is there ink in all rows of a stem between two beams?
+    fn goes_on(&self, x: f32, (from, to): (f32, f32)) -> bool {
+        const MIN_INK: f32 = 0.3;
+        let cover = &self.staff.cover;
+        let rows = from.min(to).max(0.0) as i32 + 1..(from.max(to) as i32).min(cover.height() as i32);
+        let ink = |x: i32, y: i32| cover.mean_all(x, y, &GRAINY);
+        let dark = |y: i32| (-1..=1).any(|d| ink(x as i32 + d, y) >= MIN_INK);
+        rows.into_iter().all(dark)
     }
 
     /// Two beams of a small photo have to be separated by a lighter row, or a thick one would count twice.
@@ -2922,6 +2942,34 @@ mod tests {
     #[test]
     fn single_stem_that_goes_on_into_a_slur_has_no_second_beam() {
         assert_eq!(small_values(&[0.25, 1.2, 0.25], 0.1, 0.55), [8, 8, 8]);
+    }
+
+    #[test]
+    fn slur_along_a_beam_in_a_small_photo() {
+        // Distances of the notes and of the slur, and the stems that go on into it
+        for (apart, up, long) in [(2.0, 0.75, 0..0), (2.5, 0.9, 2..4)] {
+            let mut page = Drawing::staff();
+            let (s, y) = (SPACING, page.y(7));
+            for k in 0..5 {
+                let x = 400.0 + apart * s * k as f32;
+                page.head(x, 1, 1.0);
+                page.stem(x, 1, 1.0, if long.contains(&k) { y - up * s } else { y });
+            }
+            let (x, width) = (400.0 + 0.55 * s, 4.0 * apart * s);
+            page.line((x, y), (x + width, y), 0.5 * s);
+            let at = |k: i32| {
+                let t = k as f32 / 12.0;
+                let height = up + 0.25 - (2.0 * t - 1.0).powi(4) * (up + 0.1);
+                (x + t * width, y - height * s)
+            };
+            for k in 0..12 {
+                page.line(at(k), at(k + 1), 0.25 * s);
+            }
+            let (views, mut known) = (page.small_views(), Known::default());
+            let mut heads = detect_heads(&views, &known);
+            detect_durations(&views, &mut known, &mut heads);
+            assert_eq!(heads.iter().map(|h| h.value).collect::<Vec<_>>(), [8; 5], "{apart}");
+        }
     }
 
     #[test]
