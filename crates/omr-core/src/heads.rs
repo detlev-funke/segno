@@ -4191,7 +4191,9 @@ impl<'a> StaffFinder<'a> {
             y: head.view.1,
             score: head.score,
         };
-        let white = self.white(&hit, &self.normal);
+        // The usual shape reaches beyond the rim of a small head.
+        let small = head.size < 1.0 && !self.known.old && !self.coarse;
+        let white = self.white(&hit, if small { &self.cue } else { &self.normal });
         // A black head of the same chord that lets a little light through.
         if self.is_dull(&hit, white) && head.kind[0].value == HeadKind::Filled && head.tip == note.tip {
             return false;
@@ -8138,6 +8140,28 @@ mod tests {
         };
         assert_eq!(steps(true), [(-6, CUE_SIZE), (-4, CUE_SIZE)]);
         assert_eq!(steps(false), [(-4, CUE_SIZE)]);
+    }
+
+    #[test]
+    fn lower_small_head_is_no_gap_between_flags() {
+        let views = |low: Option<f32>| {
+            let mut page = Drawing::staff();
+            page.head(400.0, -4, CUE_SIZE);
+            if let Some(size) = low {
+                page.head(400.0, -6, size);
+            }
+            page.stem(400.0, -4, CUE_SIZE, page.y(-10));
+            page.views()
+        };
+        let mut chord = detect_heads(&views(Some(CUE_SIZE)), &Known::default());
+        chord.sort_by_key(|h| h.step);
+        let [low, high] = &chord[..] else { panic!("{chord:?}") };
+        let is_gap = |size: Option<f32>| {
+            let (views, known) = (views(size), Known::default());
+            StaffFinder::new(&views[0], 0, Vec::new(), &known).between_flags(low, high)
+        };
+        // A little smaller than most
+        assert_eq!([Some(CUE_SIZE), Some(0.55), None].map(is_gap), [false, false, true]);
     }
 
     #[test]
