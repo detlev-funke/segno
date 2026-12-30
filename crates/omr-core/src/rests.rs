@@ -329,6 +329,21 @@ fn most_usual(staves: &[CleanStaff], own: &[(usize, Match)]) -> Option<(usize, M
     most.filter(|_| own.len() >= 3).map(|m| *m.1)
 }
 
+/// The quarter rests of old prints look like black notes, but the stem of a note goes on below their end.
+fn goes_on_below(staff: &CleanStaff, m: &Match) -> bool {
+    const MIN_DARK: f32 = 0.45;
+    const MIN_SHARE: f32 = 0.85;
+    const ROWS: (f32, f32) = (0.2, 0.9);
+    let (s, cover) = (staff.spacing, &staff.cover);
+    let from = m.y + m.below;
+    let rows = (from + ROWS.0 * s) as usize..((from + ROWS.1 * s) as usize).min(cover.height());
+    let rows: Vec<usize> = rows.filter(|&y| cover.known(y)).collect();
+    let columns = (m.x - m.half_width - 0.2 * s).max(1.0) as usize..(m.x as usize).min(cover.width() - 1);
+    let dark = |x: usize, y: &usize| (x - 1..=x + 1).any(|x| cover.at(x, *y) >= MIN_DARK);
+    let is_stem = |x: usize| rows.iter().filter(|y| dark(x, y)).count() as f32 >= MIN_SHARE * rows.len() as f32;
+    rows.len() as f32 >= 0.25 * s && columns.into_iter().any(is_stem)
+}
+
 /// Is there an area as thick as a black head? The same chord several times in a row looks alike, too.
 fn has_head(staff: &CleanStaff, m: &Match) -> bool {
     const MIN_INK: f32 = 0.9;
@@ -843,9 +858,17 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
     let bars = |i: usize| -> Vec<Barline> { barlines.iter().filter(|b| b.staff == i).copied().collect() };
     let find = |(i, staff): (usize, &CleanStaff)| shapes::find(staff, &shapes, (-REACH..=REACH).step_by(2), &bars(i));
     let mut found: Vec<Vec<Match>> = staves.iter().enumerate().map(find).collect();
+    let without_notes = |found: &mut Vec<Vec<Match>>| {
+        for (staff, found) in staves.iter().zip(found).filter(|_| old) {
+            found.retain(|m| VALUES[m.symbol] != 4 || !goes_on_below(staff, m));
+        }
+    };
+    // They must not be taken for the usual shape of a rest either.
+    without_notes(&mut found);
     for group in of_same_size(staves) {
         find_alike(staves, &group, &bars, old, &mut found);
     }
+    without_notes(&mut found);
     for (i, (staff, found)) in staves.iter().zip(found).enumerate() {
         let mut all: Option<Vec<Component>> = None;
         // Small photos are blurred, but there nothing else has the right height.
@@ -973,6 +996,21 @@ mod tests {
         assert_eq!(doubtful(vec![at(0, 0.0), at(1, 40.0)]), [true, true]);
         // In another system
         assert_eq!(doubtful(vec![at(1, 0.0), at(2, 0.0)]), [true, true]);
+    }
+
+    #[test]
+    fn stem_of_a_note_goes_on_below_an_old_quarter_rest() {
+        let (origin, rows) = glyphs::OLD_REST_QUARTER;
+        let mut page = Drawing::staff();
+        page.symbol((origin, &rows), 300.0, 0, 1.0);
+        page.head(1000.0, 1, 1.0);
+        let (x, y) = (990.0, page.y(1));
+        page.pale(80, |page| {
+            page.line((x, y - 0.6 * SPACING), (x, y + 3.0 * SPACING), 2.0)
+        });
+        let rests = detect_rests(&page.views(), &[], true);
+        assert_eq!((rests.len(), rests[0].value), (1, 4));
+        assert!((rests[0].x - 300.0).abs() < 3.0);
     }
 
     #[test]
