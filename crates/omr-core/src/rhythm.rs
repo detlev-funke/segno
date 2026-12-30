@@ -902,6 +902,9 @@ pub(crate) fn events(staff: &Staff, index: usize, measure: usize, heads: &[NoteH
         }
     }
     join_odd_sizes(&mut notes);
+    // Without small notes, a doubtful small rest is a letter. Eighth rests have a clearer shape.
+    let small = notes.iter().any(|n| n.1.cue);
+    let possible = |r: &Rest| r.doubtful && (small || !r.cue || r.value != 4);
     let rests = rests.iter().enumerate();
     let rests = rests
         .filter(|(_, r)| r.staff == index && r.measure == measure)
@@ -922,7 +925,7 @@ pub(crate) fn events(staff: &Staff, index: usize, measure: usize, heads: &[NoteH
             bracket: 0,
             rest: Some(k),
             heads: Vec::new(),
-            alternatives: r.doubtful.then(|| Change::rest(r)).into_iter().collect(),
+            alternatives: possible(r).then(|| Change::rest(r)).into_iter().collect(),
         });
     for i in 0..notes.len() {
         let beside = |a: &NoteHead, b: &NoteHead| {
@@ -2114,7 +2117,9 @@ mod tests {
     use super::*;
     use crate::corrections::{StaffFrame, straight};
     use crate::drawing::Drawing;
+    use crate::glyphs;
     use crate::heads::{Known, detect_heads};
+    use crate::rests::detect_rests;
 
     fn event(stem: Option<StemDirection>, value: u32, dots: u32) -> Event {
         Event {
@@ -2365,6 +2370,29 @@ mod tests {
         );
         events.remove(3);
         assert!(small_with_rests(&events, WHOLE).is_none());
+    }
+
+    #[test]
+    fn doubtful_small_rests_need_small_notes() {
+        let possible = |size: f32, cue: bool, value: u32| {
+            let mut page = Drawing::staff();
+            page.head(300.0, 1, 1.0);
+            page.stem(300.0, 1, 1.0, page.y(8));
+            let rest = (glyphs::REST_QUARTER.0, &glyphs::REST_QUARTER.1[..]);
+            page.symbol(rest, 700.0, 0, 1.0);
+            let views = page.views();
+            let mut heads = detect_heads(&views, &Known::default());
+            heads[0].size = size;
+            let mut rests = detect_rests(&views, &[], false);
+            (rests[0].doubtful, rests[0].cue, rests[0].value) = (true, cue, value);
+            let events = events(&views[0].staff, 0, 0, &heads, &rests);
+            let rest = events.iter().find(|e| e.rest.is_some()).unwrap();
+            !rest.alternatives.is_empty()
+        };
+        assert!(!possible(1.0, true, 4));
+        assert!(possible(0.75, true, 4));
+        assert!(possible(1.0, false, 4));
+        assert!(possible(1.0, true, 8));
     }
 
     #[test]
