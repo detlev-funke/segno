@@ -4191,8 +4191,8 @@ impl<'a> StaffFinder<'a> {
             y: head.view.1,
             score: head.score,
         };
-        // The usual shape reaches beyond the rim of a small head.
-        let small = head.size < 1.0 && !self.known.old && !self.coarse;
+        // The usual shape reaches beyond the rim of a small head. Below a head of usual size, it is rather the root of a flag.
+        let small = head.size.max(note.size) < 1.0 && !self.known.old && !self.coarse;
         let white = self.white(&hit, if small { &self.cue } else { &self.normal });
         // A black head of the same chord that lets a little light through.
         if self.is_dull(&hit, white) && head.kind[0].value == HeadKind::Filled && head.tip == note.tip {
@@ -8162,6 +8162,13 @@ mod tests {
         };
         // A little smaller than most
         assert_eq!([Some(CUE_SIZE), Some(0.55), None].map(is_gap), [false, false, true]);
+        // Below a head of usual size, such a spot is the root of a flag.
+        let usual = NoteHead {
+            size: 1.0,
+            ..high.clone()
+        };
+        let (views, known) = (views(Some(0.55)), Known::default());
+        assert!(StaffFinder::new(&views[0], 0, Vec::new(), &known).between_flags(low, &usual));
     }
 
     #[test]
