@@ -64,6 +64,7 @@ pub mod staff;
 pub mod symbols;
 pub mod systems;
 mod trill_lines;
+mod verse_numbers;
 pub mod verticals;
 mod words;
 
@@ -103,4 +104,5 @@ pub use staff::{Polyline, Staff, detect_staves};
 pub use symbols::clean_staves;
 pub use systems::{System, detect_systems};
 pub use trill_lines::TrillLine;
+pub use verse_numbers::VerseNumber;
 pub use verticals::Verticals;

@@ -1440,6 +1440,7 @@ mod tests {
         let staves = [crate::drawing::Drawing::staff().views()[0].staff.clone()];
         let height = |x: f32, above: bool| staves[0].center_y(x) + if above { -80.0 } else { 80.0 };
         let syllable = |x: f32, above: bool| Syllable {
+            number: None,
             staff: 0,
             verse: 0,
             text: "la".to_string(),

@@ -1912,6 +1912,7 @@ fn split(
     let ids = |pieces: Vec<Piece>| pieces.iter().map(|p| p.id).collect();
     let rest = Chunk {
         shortened: c.shortened,
+        number: None,
         others: Vec::new(),
         expected: false,
         follows: None,

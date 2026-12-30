@@ -509,7 +509,7 @@ export function createEditor(host, root) {
     curves: (c) => ({ tie: c.tie, dashed: c.dashed ?? false, above: c.above ?? null, from: center(c.from), to: center(c.to) }),
     lyrics: (l) => {
       const { staff, x } = page.notes[l.note] ?? l;
-      return { on: on(page, staff, x), verse: l.verse, text: l.text, hyphen: l.hyphen, held: l.held ?? null };
+      return { on: on(page, staff, x), verse: l.verse, text: l.text, number: l.number?.text ?? null, hyphen: l.hyphen, held: l.held ?? null };
     },
     chords: (c) => ({ on: on(page, c.staff, c.on), place: c.added ? null : [c.x, c.y], text: c.text }),
   };
@@ -827,10 +827,14 @@ export function createEditor(host, root) {
     return next ? { layer: 'lyrics', index: next.index } : null;
   }
 
+  /** A syllable with the number of its verse, as in "1. Si", "(2.) God" and "1.–3. Du" */
+  const NUMBERED = /^(?:(\(?\d+[^\s\p{L}]*)\s+(?=\S))?(.*)$/su;
+
   /** Saves the text of an old or a new syllable; `go`: and goes on to the next one. */
   function saveSyllable(typed, go, from) {
     const hyphen = /\S\s*[-‐‑–]$/.test(typed.trim());
-    const text = typed.trim().replace(/\s*[-‐‑–]$/, '');
+    // "1. Si-": the number of the verse in front of it
+    const [, number, text] = typed.trim().replace(/\s*[-‐‑–]$/, '').match(NUMBERED);
     const { index, syllable: verse } = from;
     const fresh = verse !== undefined;
     const item = fresh ? { layer: 'notes', note: index, verse, staff: page.notes[index].staff, x: page.notes[index].x } : page.lyrics[index];
@@ -838,10 +842,10 @@ export function createEditor(host, root) {
     if (field()) field().shown = field().value;
     const edits = [];
     if (!text) edits.push(...(fresh ? [] : [removal('lyrics', item)]));
-    else if (fresh) edits.push({ layer: 'lyrics', at: null, new: NEW.lyrics({ ...item, text, hyphen }) });
-    else if (text !== item.text || (hyphen && !item.hyphen) || (go && !item.manual && item.sure <= DOUBTFUL)) {
+    else if (fresh) edits.push({ layer: 'lyrics', at: null, new: NEW.lyrics({ ...item, text, number: number && { text: number }, hyphen }) });
+    else if (text !== item.text || (number ?? '') !== (item.number?.text ?? '') || (hyphen && !item.hyphen) || (go && !item.manual && item.sure <= DOUBTFUL)) {
       // Going on from a doubtful syllable without a change confirms it.
-      edits.push(replace('lyrics', item, { text, hyphen: hyphen || item.hyphen }));
+      edits.push(replace('lyrics', item, { text, number: number && { text: number }, hyphen: hyphen || item.hyphen }));
     }
     const after = next ?? (fresh || !text ? null : from);
     commit(edits, after ? remembered(after) : text ? spot('lyrics', item) : null);

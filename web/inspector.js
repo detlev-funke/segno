@@ -105,6 +105,8 @@ function textField(text, save, name = 'Text') {
   });
   return make('label', { className: 'field' }, make('span', { textContent: name }), field);
 }
+/** The text of a syllable with the number of the verse in front of it */
+const numbered = ({ number, text }) => (number ? `${number.text} ${text}` : text);
 /** Verses from 1 to the one after the last. */
 const verses = (page, own) => {
   const count = Math.min(10, Math.max(own + 1, ...page.lyrics.map((l) => l.verse + 2)));
@@ -325,9 +327,9 @@ export function inspector(page, selection, act) {
       ];
       return [
         heading('Syllable', `${where}${sure}.${item.written ? '' : ` ${left}`}`),
-        textField(item.text, save),
+        textField(numbered(item), save, 'Text, also with the number of the verse'),
         row(button('Previous syllable', () => act.step(-1)), button('Next syllable', () => act.step(1))),
-        !item.manual && item.sure <= 50 && row(button('This is right', () => save(item.text, true), 'main')),
+        !item.manual && item.sure <= 50 && row(button('This is right', () => save(numbered(item), true), 'main')),
         choice('Word', ends, item.hyphen, (hyphen) => change({ hyphen })),
         !item.hyphen && choice('Held', lines, Boolean(item.line), (held) => change({ held })),
         select('Verse', verses(page, item.verse), item.verse, (verse) => change({ verse: Number(verse) })),

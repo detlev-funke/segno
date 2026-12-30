@@ -16,6 +16,7 @@ use crate::reading::{
 use crate::staff::LINES;
 use crate::symbols::{CleanStaff, coverage};
 use crate::systems::System;
+use crate::verse_numbers::{self, VerseNumber};
 use image::GrayImage;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -943,6 +944,8 @@ pub struct Syllable {
     /// From 0
     pub verse: usize,
     pub text: String,
+    /// The number of the verse in front of it
+    pub number: Option<VerseNumber>,
     pub syllabic: Syllabic,
     /// Is there a hyphen before the next one?
     pub hyphen: bool,
@@ -1016,6 +1019,8 @@ pub(crate) struct Chunk {
     pub(crate) expected: bool,
     /// How much lower it stands than its line
     pub(crate) dy: f32,
+    /// The number of the verse in front of it
+    pub(crate) number: Option<VerseNumber>,
 }
 
 impl Chunk {
@@ -1305,6 +1310,8 @@ struct Word {
     hyphen: bool,
     /// How much lower it stands than its line
     dy: f32,
+    /// The number of the verse in front of it
+    number: Option<VerseNumber>,
 }
 
 /// Joins words that were divided because both parts stand below notes of their own, if the page has the whole word elsewhere,
@@ -1443,7 +1450,7 @@ fn has_all_of(term: &str, word: &str) -> bool {
 }
 
 /// The word without the marks around it
-fn bare(text: &str) -> &str {
+pub(crate) fn bare(text: &str) -> &str {
     text.trim_matches(|c: char| !c.is_alphabetic())
 }
 
@@ -1885,6 +1892,8 @@ pub(crate) fn read_text(
         c.add_mark();
         c.add_around(&first);
     }
+    let mut print = None;
+    verse_numbers::find(&strips, views, &mut rows, x, &mut print);
     let system_of = |r: &Row| system[strips[r.strip].staff];
     let (terms, mut rows): (Vec<Row>, Vec<Row>) = rows.into_iter().partition(|r| r.is_direction(x));
     rows.retain(|r| !terms.iter().any(|t| system_of(t) == system_of(r) && r.is_part_of(t, x)));
@@ -1928,6 +1937,7 @@ pub(crate) fn read_text(
         score: c.sure,
         hyphen: c.hyphen,
         dy: c.dy,
+        number: c.number.clone(),
     };
     // Those above the upper voice of a staff
     let mut upper: Vec<TextLine> = Vec::new();
@@ -2127,6 +2137,7 @@ pub(crate) fn read_text(
         let places: Vec<(usize, f32)> = single.iter().map(|r| (r.strip, r.baseline)).collect();
         single.extend(samples.into_iter().take(SAMPLES).cloned());
         read_rows(&strips, &mut single, x, &system, (&sung.below, s));
+        verse_numbers::find(&strips, views, &mut single, x, &mut print);
         for mut r in single.into_iter().filter(|r| places.contains(&(r.strip, r.baseline))) {
             r.chunks.iter_mut().for_each(|c| {
                 c.add_mark();
@@ -2384,7 +2395,7 @@ fn joined(words: Vec<Word>, near: f32) -> Vec<Word> {
     for w in words {
         let part = torn(&w);
         match out.last_mut() {
-            Some(last) if (part || torn(last)) && !last.hyphen && w.x0 - last.x1 < near => {
+            Some(last) if (part || torn(last)) && !last.hyphen && w.number.is_none() && w.x0 - last.x1 < near => {
                 let (a, b) = (last.x1 - last.x0, w.x1 - w.x0);
                 last.score = (last.score * a + w.score * b) / (a + b);
                 last.text += &w.text;
@@ -2432,6 +2443,7 @@ impl Text {
                 staff: l.staff,
                 verse: l.verse,
                 text: w.text.clone(),
+                number: w.number.clone(),
                 syllabic: Syllabic::Single,
                 hyphen: w.hyphen,
                 x,
@@ -3873,6 +3885,7 @@ fn chunks(
                     mark,
                     around,
                     dy: 0.0,
+                    number: None,
                     line,
                     pieces,
                     hits: Vec::new(),
@@ -3889,7 +3902,7 @@ fn chunks(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::reading::fit_row;
 
@@ -4204,6 +4217,7 @@ mod tests {
         let views = crate::drawing::Drawing::staff().views();
         let word = |text: &str, x0: f32, hyphen: bool| Word {
             dy: 0.0,
+            number: None,
             x0,
             x1: x0 + 20.0,
             text: text.to_string(),
@@ -4301,6 +4315,7 @@ mod tests {
         let with = |text: &str, hyphen: bool, score: f32, next: &str| {
             let word = |text: &str, x0: f32, hyphen: bool, score: f32| Word {
                 dy: 0.0,
+                number: None,
                 x0,
                 x1: x0 + 20.0,
                 text: text.to_string(),
@@ -5338,7 +5353,7 @@ mod tests {
         assert_eq!(named(&["wil", "l"], &[0]), ["wil", "l"]);
     }
 
-    fn chunk(text: &str, x0: f32, x1: f32) -> Chunk {
+    pub(crate) fn chunk(text: &str, x0: f32, x1: f32) -> Chunk {
         Chunk {
             x0,
             x1,
@@ -5349,6 +5364,7 @@ mod tests {
             mark: None,
             around: (None, None),
             dy: 0.0,
+            number: None,
             pieces: Vec::new(),
             line: no_line(),
             hits: Vec::new(),
@@ -5509,7 +5525,7 @@ mod tests {
     }
 
     /// Prints lines of text with the built-in letters, `(text, left end, baseline, font)`.
-    fn typeset(lines: &[(&str, usize, usize, usize)]) -> Strip {
+    pub(crate) fn typeset(lines: &[(&str, usize, usize, usize)]) -> Strip {
         const SIZE: f32 = 1.5;
         let mut fonts = crate::letters::fonts();
         fonts.extend(crate::letters::prose_fonts().into_iter().skip(fonts.len()));
@@ -5872,6 +5888,7 @@ mod tests {
                 score: 1.0,
                 hyphen: false,
                 dy: 0.0,
+                number: None,
             }],
         };
         let joined = |all: &[(usize, usize, f32, f32)]| {
@@ -5896,6 +5913,7 @@ mod tests {
                 score,
                 hyphen: false,
                 dy: 0.0,
+                number: None,
             };
             let line = |words: &&[(&str, f32)]| TextLine {
                 staff: 0,

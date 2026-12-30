@@ -168,6 +168,7 @@ mod tests {
 
     fn syllable(x: f32) -> Syllable {
         Syllable {
+            number: None,
             staff: 0,
             verse: 0,
             text: "in".to_string(),

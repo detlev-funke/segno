@@ -339,6 +339,8 @@ pub struct Syllable {
     on: Point,
     verse: usize,
     text: String,
+    #[serde(default)]
+    number: Option<String>,
     hyphen: bool,
     #[serde(default)]
     held: Option<bool>,
@@ -522,6 +524,7 @@ pub fn corrections(edits: Vec<Edit>) -> Corrections {
                 on: s.on,
                 verse: s.verse.min(MAX_VERSE),
                 text: s.text,
+                number: s.number,
                 hyphen: s.hyphen,
                 held: s.held,
             })),

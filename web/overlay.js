@@ -120,6 +120,8 @@ function syllable(item) {
   const g = el('g', {});
   const { x, y, h } = item;
   g.append(centered(item), el('text', { x, y: y + (item.added ? 0.5 : 2.2) * h, 'font-size': 1.35 * h }, `${item.text}${item.hyphen ? '-' : ''}`));
+  const n = item.number;
+  if (n) g.append(centered({ ...n, h }), el('text', { x: n.x, y: n.y + (item.added ? 0.5 : 2.2) * h, 'font-size': 1.35 * h }, n.text));
   return g;
 }
 
@@ -174,7 +176,7 @@ const DISTANCE = {
   directions: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   texts: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   dynamics: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
-  lyrics: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
+  lyrics: (r, x, y) => Math.min(...[r, r.number].map((b) => (b ? outside(x, y, b.x - b.w, b.y - r.h, b.x + b.w, b.y + r.h) : Infinity))),
   chords: (r, x, y) => outside(x, y, r.x - r.w, r.y - r.h, r.x + r.w, r.y + r.h),
   accidentals: (a, x, y) => outside(x, y, a.x - a.w, a.y - a.above, a.x + a.w, a.y + a.below),
   barlines: (b, x, y) => outside(x, y, b.x, b.y - 2.2 * b.s, b.x, b.y + 2.2 * b.s),

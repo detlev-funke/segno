@@ -56,8 +56,11 @@ export interface Page {
   measures: Doubt[];
   /** `clef`: letter and line, such as "G2"; "G2-1" with a small 8 below it, for notes that sound an octave lower */
   staves: { system: number; clef: string; key: number; sure: number; single: boolean }[];
-  /** `line`: left and right end of the line behind it, x and y each, which shows how long it is held */
-  lyrics: (Found & { text: string; verse: number; line: [number, number, number, number] | null })[];
+  /**
+   * `number`: that of the verse, if it is printed in front of the syllable, such as "1." or "1.–3."
+   * `line`: left and right end of the line behind it, x and y each, which shows how long it is held
+   */
+  lyrics: (Found & { text: string; verse: number; number: { text: string; x: number; y: number; w: number } | null; line: [number, number, number, number] | null })[];
   chords: (Found & { text: string })[];
   /** Text that is not sung, one entry for each line. `verse`: number of a further verse below the staves */
   texts: (Omit<Found, 'staff'> & { text: string; kind: 'title' | 'subtitle' | 'composer' | 'lyricist' | 'arranger' | 'rights' | 'verse' | 'other'; verse: number | null })[];

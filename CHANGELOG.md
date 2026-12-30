@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.22
+
+- **Numbers of verses:** "1.", "(2.)" or "1.–3." in front of the lyrics is read, shown at its place, written to the MusicXML file,
+  and can be typed and corrected together with the syllable.
+- **Trills:** Wavy lines can be added, moved, stretched and deleted by hand. One that goes on from the page before is found without
+  "tr".
+- **Signs:** Octave lines, pedal brackets and trill lines go on over the end of a page. Accents across the outermost staff lines,
+  staccato dots right beside an "f", a large "ff" with ink beside it, an "sf" with a torn "s", and worn or blurred sharps and naturals
+  are read. Marks between two staves belong to the closer note.
+- **Hairpins:** They reach to the end of their point.
+- **Slurs and ties:** Two slurs in a row no longer meet at one note when the first ends at the note before.
+
 ## 0.8.21
 
 - **Pale pages:** Photos and scans with weak contrast are read much better: thin stems and barlines no longer get lost.

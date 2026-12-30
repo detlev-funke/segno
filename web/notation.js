@@ -226,6 +226,7 @@ export function notation(page, { inPlace = false, tint } = {}) {
       const size = sizes.get(`${l.staff}-${l.verse}`);
       const fit = l.added ? '' : ` textLength="${(2 * l.w).toFixed(1)}" lengthAdjust="spacingAndGlyphs"`;
       text('lyrics', l.x, l.y + 0.33 * size, size, escaped(l.text), `text-anchor="middle"${fit}`);
+      if (l.number) text('lyrics', l.number.x, l.number.y + 0.33 * size, size, escaped(l.number.text), `text-anchor="middle" textLength="${(2 * l.number.w).toFixed(1)}" lengthAdjust="spacingAndGlyphs"`);
       // Hyphens where they are printed, or right behind a syllable whose hyphen was added
       const behind = [l.x + l.w + 0.25 * size, l.y + 0.105 * size];
       if (l.hyphen) for (const [x, y] of l.hyphens?.length ? l.hyphens : [behind]) text('lyrics', x, y + 0.225 * size, size, '-', 'text-anchor="middle"');
@@ -234,6 +235,7 @@ export function notation(page, { inPlace = false, tint } = {}) {
     }
     const content = escaped(`${l.text}${l.hyphen ? '-' : ''}`);
     const [down, size] = crowded.has(l.staff) ? [1.35, 0.9] : [2.2, 1.35];
+    if (l.number) text('lyrics', l.number.x, l.y + down * l.h, size * l.h, escaped(l.number.text), 'text-anchor="middle"');
     text('lyrics', l.x, l.y + down * l.h, size * l.h, content, `text-anchor="middle"${l.written ? '' : ' class="doubtful"'}`);
   }
   // The chord symbols, above the printed ones.

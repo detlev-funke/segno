@@ -1020,6 +1020,31 @@ fn ties_and_slurs() {
     assert!(recognizer.run(&by_hand).curves.iter().all(|c| !c.manual));
 }
 
+#[test]
+fn numbers_of_verses() {
+    let (truth, mut recognizer, first) = start("lyrics", "clean");
+    assert!(first.lyrics.iter().all(|s| s.number.is_none()));
+    let old = first.lyrics.iter().find(|s| s.staff == 0 && s.verse == 0).unwrap();
+    let mut by_hand = Corrections::default();
+    let numbered = |number: Option<&str>| {
+        let mut change = syllable(&first, Some(old), old.head.unwrap(), 0, &old.text, old.hyphen);
+        change.new.as_mut().unwrap().number = number.map(Into::into);
+        change
+    };
+    by_hand.lyrics.push(numbered(Some(" 1. ")));
+    let page = recognizer.run(&by_hand);
+    let new = page.lyrics.iter().find(|s| s.number.is_some()).unwrap();
+    let number = new.number.as_ref().unwrap();
+    assert_eq!((number.text.as_str(), new.text.as_str()), ("1.", old.text.as_str()));
+    // In front of the syllable, on the same line
+    assert!(number.x + number.half_width < new.x - new.half_width && number.y == new.y);
+    let text = format!("<text>1.\u{a0}{}</text>", old.text);
+    assert_eq!(to_musicxml(&page).matches(&text).count(), 1);
+    assert_eq!(errors(&truth, &page), errors(&truth, &first));
+    by_hand.lyrics = vec![numbered(Some(" "))];
+    assert!(recognizer.run(&by_hand).lyrics.iter().all(|s| s.number.is_none()));
+}
+
 /// Another text, verse or note for a syllable.
 fn syllable(
     page: &Page,
@@ -1036,6 +1061,7 @@ fn syllable(
             on: on(&page.staves[h.staff], h.x),
             verse,
             text: text.into(),
+            number: old.and_then(|s| Some(s.number.as_ref()?.text.clone())),
             hyphen,
             held: None,
         }),

@@ -350,6 +350,8 @@ pub(crate) fn places(page: &Page) -> Vec<[f32; 4]> {
     let accidentals = page.accidentals.iter();
     out.extend(accidentals.map(|a| [a.x - a.half_width, a.y - a.above, a.x + a.half_width, a.y + a.below]));
     let sung = page.lyrics.iter().filter(|l| !l.added);
+    let numbers = sung.clone().filter_map(|l| Some((l.number.as_ref()?, l.half_height)));
+    out.extend(numbers.map(|(n, half_height)| around(n.x, n.y, n.half_width + 0.3 * half_height, 1.5 * half_height)));
     out.extend(sung.map(|l| around(l.x, l.y, l.half_width + 0.3 * l.half_height, 1.5 * l.half_height)));
     out
 }
@@ -2123,6 +2125,7 @@ mod tests {
             mark: None,
             around: (None, None),
             dy: 0.0,
+            number: None,
         }
     }
 

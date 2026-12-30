@@ -29,6 +29,7 @@ use crate::staff::{LINES, Polyline, Staff, snap_staff};
 use crate::symbols::CleanStaff;
 use crate::systems::{System, continued};
 use crate::trill_lines::TrillLine;
+use crate::verse_numbers::VerseNumber;
 use serde::{Deserialize, Serialize};
 
 /// Point on the page. For symbols on a staff, `y` is the height of its middle line at `x`.
@@ -224,6 +225,8 @@ pub struct SyllableAt {
     /// From 0
     pub verse: usize,
     pub text: String,
+    /// The number of the verse in front of it, as in "1."
+    pub number: Option<String>,
     /// The word goes on with the next syllable.
     pub hyphen: bool,
     /// Does a line behind it show how long it is held? `None`: if there is one in the image
@@ -1309,6 +1312,7 @@ pub(crate) fn lyrics(
             staff,
             verse: new.verse,
             text: text.to_string(),
+            number: number(old, new, [x, y, half_width, half_height]),
             syllabic: Syllabic::Single,
             hyphen: new.hyphen,
             hyphens: printed.filter(|_| new.hyphen).map_or(Vec::new(), |o| o.hyphens.clone()),
@@ -1327,6 +1331,24 @@ pub(crate) fn lyrics(
     // A note has one syllable of each verse. Those that were only read find another note.
     let same = |a: &Syllable, b: &Syllable| b.manual && a.head.is_some() && (a.verse, a.head) == (b.verse, b.head);
     apply(syllables, changes, distance, make, same);
+}
+
+/// The number in front of a syllable stays where it is printed. A new one gets a place on the left of the `place` of the
+/// syllable: its middle, half its width and half its height.
+fn number(old: Option<&Syllable>, new: &SyllableAt, [x, y, half_width, half_height]: [f32; 4]) -> Option<VerseNumber> {
+    let text = new.number.as_deref().map(str::trim).filter(|t| !t.is_empty())?;
+    let text = text.to_string();
+    if let Some(n) = old.filter(|o| o.verse == new.verse).and_then(|o| o.number.clone()) {
+        return Some(VerseNumber { text, ..n });
+    }
+    let own = 0.45 * half_height * text.chars().count() as f32;
+    let x = x - half_width - half_height - own;
+    Some(VerseNumber {
+        text,
+        x,
+        y,
+        half_width: own,
+    })
 }
 
 /// Is this chord symbol replaced or removed by a change at the place?

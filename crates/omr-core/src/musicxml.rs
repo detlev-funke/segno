@@ -1172,7 +1172,10 @@ impl<'a> Writer<'a> {
                 Syllabic::Middle => "middle",
                 Syllabic::End => "end",
             };
-            let text = escape(&s.text);
+            let text = match &s.number {
+                Some(n) => escape(&format!("{}\u{a0}{}", n.text, s.text)),
+                None => escape(&s.text),
+            };
             let number = s.verse + 1;
             let line = if s.extender.is_some() { "<extend/>" } else { "" };
             format!("<lyric number=\"{number}\"><syllabic>{syllabic}</syllabic><text>{text}</text>{line}</lyric>")
