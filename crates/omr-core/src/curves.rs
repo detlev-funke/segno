@@ -4915,12 +4915,10 @@ fn over_two_staves(views: &[CleanStaff], chords: &[Vec<Chord>], staff: usize, ar
         near.min_by(|a, b| a.0.abs().total_cmp(&b.0.abs()))
     };
     let to = nearest(arc.last(), -0.8..2.4, 1.0)?;
-    if let Some(from) = nearest(arc.first(), -0.8..0.8, 1.0) {
-        return (from.1 > staff && to.1 > staff).then(|| slur(from.2, to.2));
-    }
     // It can begin above a rest, before its first note.
-    let from = nearest(arc.first(), -5.0..-0.8, 1.0)?;
-    (to.1 > staff).then(|| slur(from.2, to.2))
+    let from = nearest(arc.first(), -5.0..1.2, 1.0)?;
+    let above_rest = from.0 < -0.8;
+    (to.1 > staff && (above_rest || from.1 > staff)).then(|| slur(from.2, to.2))
 }
 
 /// Slur from the line before that ends in the staff below its own: its staff, and the head where it ends
@@ -6331,6 +6329,14 @@ mod tests {
         assert_eq!(slur(250.0, 615.0), Some((0, 5)));
         assert_eq!(slur(150.0, 615.0), None);
         assert_eq!(slur(250.0, 495.0), None);
+        // It begins a little behind the first note, not above the second one.
+        let lower = [400.0, 460.0, 700.0, 760.0].iter().enumerate();
+        let chords = [Vec::new(), lower.map(|(k, &x)| chord(k, x)).collect()];
+        let arc = Stroke {
+            points: vec![(432.0, 60.0), (600.0, 40.0), (775.0, 60.0)],
+        };
+        let found = over_two_staves(&views, &chords, 0, &arc);
+        assert_eq!(found.map(|c| (c.from, c.to)), Some((0, 3)));
     }
 
     #[test]
