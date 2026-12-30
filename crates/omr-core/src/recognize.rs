@@ -36,7 +36,7 @@ use crate::margin::Margins;
 use crate::musicxml::{sounds, usual_meter};
 use crate::octaves::{OctaveLine, detect_octaves};
 use crate::ornaments::{detect_tremolos, detect_trills};
-use crate::pedals::{PedalLine, is_pedal, pedals_in_words};
+use crate::pedals::{PedalLine, hooks_before_simile, is_pedal, pedals_in_words};
 use crate::prose::{TextLine, places, read_prose};
 use crate::repeats::Repeats;
 use crate::rests::{
@@ -815,6 +815,9 @@ impl Recognizer {
             !corrections::is_removed(&by_hand.dynamics, (d.x, d.y), reach)
         });
         page.dynamics.extend(words);
+        let hooks = hooks_before_simile(&repeats.pedal_hooks, directions, &page.staves);
+        page.pedal_lines.extend(hooks);
+        page.pedal_lines.sort_by_key(|l| l.staff);
         without_terms(&mut page.lyrics, directions, &page.staves);
         without_marks(&mut page.chords, directions);
         let digits = cache

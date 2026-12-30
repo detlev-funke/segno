@@ -23,6 +23,8 @@ pub(crate) struct Repeats {
     pub pedals: Vec<Dynamic>,
     /// Brackets for it
     pub pedal_lines: Vec<PedalLine>,
+    /// Short lines that are brackets if the right word follows, see [`crate::pedals::hooks_before_simile`]
+    pub pedal_hooks: Vec<PedalLine>,
 }
 
 impl Repeats {
@@ -41,15 +43,18 @@ impl Repeats {
                 jumps: detect_da_capo(level, views, systems),
                 pedals: Vec::new(),
                 pedal_lines: Vec::new(),
+                pedal_hooks: Vec::new(),
             };
             return (found, None);
         }
         let paper = Margins::new(level, views, systems, None);
+        let (pedal_lines, pedal_hooks) = detect_pedal_lines(&with_staff(&paper), views, systems);
         let found = Self {
             endings: find_brackets(&paper.above, views, clefs),
             jumps: detect_jumps(&paper.above, &paper.below, views, systems),
             pedals: detect_pedals(&with_staff(&paper), views),
-            pedal_lines: detect_pedal_lines(&with_staff(&paper), views, systems),
+            pedal_lines,
+            pedal_hooks,
         };
         (found, Some(paper))
     }

@@ -5,6 +5,7 @@ use crate::directions::Direction;
 use crate::dynamics::Dynamic;
 use crate::glyphs;
 use crate::margin::{Blob, INK, Margin, Picture};
+use crate::staff::Staff;
 use crate::symbols::CleanStaff;
 use crate::systems::System;
 use serde::{Deserialize, Serialize};
@@ -63,16 +64,38 @@ pub(crate) fn pedals_in_words(directions: &mut Vec<Direction>) -> Vec<Dynamic> {
     marks.collect()
 }
 
-/// Brackets for the pedal below the systems. `margins`: the paper beside the staves, with the staff above it
+/// Brackets for the pedal that break off in front of the word "simile": it goes on like that, without being drawn.
+/// `hooks`: see [`detect_pedal_lines`]
+pub(crate) fn hooks_before_simile<'a>(
+    hooks: &'a [PedalLine],
+    words: &'a [Direction],
+    staves: &'a [Staff],
+) -> impl Iterator<Item = PedalLine> + 'a {
+    /// Between the line and the word, in staff spacings
+    const GAP: std::ops::Range<f32> = -0.5..2.0;
+    let word = |d: &Direction| matches!(d.text.trim_end_matches('.').to_lowercase().as_str(), "simile" | "sim");
+    let follows = move |d: &Direction, l: &PedalLine| {
+        let s = staves[l.staff].spacing_at(l.to.0);
+        let gap = (d.x - d.half_width - l.to.0) / s;
+        word(d) && GAP.contains(&gap) && (d.y - l.to.1).abs() < d.half_height + 0.5 * s
+    };
+    let own = hooks.iter().filter(move |l| words.iter().any(|d| follows(d, l)));
+    own.cloned()
+}
+
+/// Brackets for the pedal below the systems, and short lines that only open and could be anything else. `margins`: the paper
+/// beside the staves, with the staff above it
 pub(crate) fn detect_pedal_lines(
     margins: &[(&Margin, usize)],
     views: &[CleanStaff],
     systems: &[System],
-) -> Vec<PedalLine> {
+) -> (Vec<PedalLine>, Vec<PedalLine>) {
     const MIN_LENGTH: f32 = 4.0;
+    const MIN_HOOK: f32 = 3.0;
     /// Without a tip, it could be any other bracket.
     const MIN_PLAIN: f32 = 12.0;
     let mut out: Vec<PedalLine> = Vec::new();
+    let mut hooks: Vec<PedalLine> = Vec::new();
     for &(m, staff) in margins {
         // The first margin of a page is above the staff.
         let below = m.staff != staff || m.top > views[staff].step_y(0);
@@ -84,7 +107,8 @@ pub(crate) fn detect_pedal_lines(
             let ((x0, y0), (x1, y1)) = (line.from, line.to);
             let length = (x1 - x0) / s;
             let long = length >= if line.tips.is_empty() { MIN_PLAIN } else { MIN_LENGTH };
-            if !long || line.tips.is_empty() && !line.opens {
+            let hook = !long && length >= MIN_HOOK && line.tips.is_empty() && line.opens && !line.closes;
+            if !(long || hook) || line.tips.is_empty() && !line.opens {
                 continue;
             }
             let on_page = |x: f32, y: f32| m.to_page(views, x, y);
@@ -97,10 +121,11 @@ pub(crate) fn detect_pedal_lines(
                     && o.to.0 > new[0].0
                     && apart < views[staff].staff.spacing_at(new[0].0)
             };
-            if out.iter().any(twin) {
+            let own = if hook { &mut hooks } else { &mut out };
+            if own.iter().any(twin) {
                 continue;
             }
-            out.push(PedalLine {
+            own.push(PedalLine {
                 staff,
                 from: new[0],
                 to: new[1],
@@ -119,7 +144,7 @@ pub(crate) fn detect_pedal_lines(
         .collect::<Vec<_>>();
     let mut begun = begun(&places).into_iter();
     out.retain(|_| begun.next() == Some(true));
-    out
+    (out, hooks)
 }
 
 /// Which lines have a beginning? Ledger lines in a row and the single line of a drum can look like one, but without its hook.
@@ -455,6 +480,7 @@ fn groups(m: &Margin) -> Vec<Blob> {
 mod tests {
     use super::*;
     use crate::drawing::Drawing;
+    use crate::letters::fonts;
     use crate::recognize::Page;
     use crate::{recognize, to_musicxml};
 
@@ -578,6 +604,41 @@ mod tests {
         // Two ledger lines
         assert_eq!(read([true, false], &[440.0], 500.0, false).pedal_lines.len(), 1);
         assert_eq!(read([false, false], &[440.0], 500.0, false).pedal_lines, []);
+    }
+
+    /// A line that breaks off is only one for the pedal in front of this word.
+    #[test]
+    fn short_hook_before_simile() {
+        let read = |word: &str| {
+            let mut page = Drawing::staff();
+            for x in [300.0, 500.0, 700.0, 900.0] {
+                page.head(x, 1, 1.0);
+                page.stem(x, 1, 1.0, page.y(8));
+            }
+            let base = 420.0;
+            page.line((295.0, base), (380.0, base), 3.0);
+            page.line((295.0, base), (295.0, base - 20.0), 3.0);
+            let font = &fonts()[3];
+            let mut x = 395.0;
+            for c in word.chars() {
+                let l = font.iter().find(|l| l.char == c).unwrap();
+                let size = |n: i32| 1.3 * n as f32;
+                let (w, h) = (size(l.width as i32), size(l.height as i32));
+                page.print(l, (x + w / 2.0, base - size(l.top) + h / 2.0), h);
+                x += w + 2.0;
+            }
+            recognize(page.image())
+        };
+        let page = read("simile");
+        assert_eq!(page.directions.iter().map(|d| &d.text).collect::<Vec<_>>(), ["simile"]);
+        assert!(
+            matches!(&page.pedal_lines[..], [l] if l.opens && !l.closes),
+            "{:?}",
+            page.pedal_lines
+        );
+        let page = read("dolce");
+        assert_eq!(page.directions.iter().map(|d| &d.text).collect::<Vec<_>>(), ["dolce"]);
+        assert_eq!(page.pedal_lines, []);
     }
 
     #[test]
