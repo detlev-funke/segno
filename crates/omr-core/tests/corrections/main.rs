@@ -5,7 +5,7 @@ mod repeats;
 
 use omr_core::corrections::{
     AccidentalAt, ArticulationAt, Change, ChordAt, ClefAt, Corrections, CurveAt, DynamicAt, HairpinAt, Joint, NoteAt,
-    OctaveAt, PedalAt, RestAt, StaffFrame, SyllableAt,
+    OctaveAt, PedalAt, RestAt, StaffFrame, SyllableAt, TrillLineAt,
 };
 use omr_core::{
     AccidentalKind, ArticulationKind, BREATH, BarlineKind, ChordSymbol, ClefKind, CurveKind, Fit, Grace, HairpinKind,
@@ -610,6 +610,69 @@ fn pedal_brackets() {
         new: None,
     });
     assert_eq!(to_musicxml(&recognizer.run(&by_hand)), to_musicxml(&first));
+}
+
+#[test]
+fn wavy_lines_of_trills() {
+    let (_, mut recognizer, first) = start("piano", "clean");
+    let staff = &first.staves[0];
+    let s = staff.spacing_at(staff.x0);
+    let mut heads: Vec<&NoteHead> = first.heads.iter().filter(|h| h.staff == 0).collect();
+    heads.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let close = |w: &&[&NoteHead]| (2.0 * s..3.2 * s).contains(&(w[1].x - w[0].x));
+    let pair = heads.windows(2).find(close).unwrap();
+    let (a, b) = (pair[0], pair[1]);
+    // It begins closer to the second note, but behind the letters above the first one.
+    let from = (b.x - 0.95 * s, a.y - 6.0 * s);
+    let line = |x: f32| TrillLineAt {
+        on: on(staff, from.0),
+        from,
+        to: (x, from.1),
+        opens: true,
+        closes: true,
+    };
+    let ends = |p: &Page| {
+        let xml = to_musicxml(p);
+        ["start", "stop"].map(|k| {
+            let tag = format!("<wavy-line type=\"{k}\"");
+            let mut notes = xml.split("<note ").skip(1).filter(|n| n.contains(&tag));
+            let id = notes.next().and_then(|n| n.split('"').nth(1)).map(str::to_owned);
+            assert!(notes.next().is_none());
+            id
+        })
+    };
+    let mut by_hand = Corrections::default();
+    by_hand.articulations.push(Change {
+        at: None,
+        new: Some(ArticulationAt {
+            on: on(staff, a.x),
+            y: from.1,
+            kind: ArticulationKind::Trill,
+        }),
+    });
+    let letters = recognizer.run(&by_hand);
+    assert_eq!(ends(&letters), [None, None]);
+    by_hand.trill_lines.push(Change {
+        at: None,
+        new: Some(line(b.x + 0.5 * s)),
+    });
+    let short = recognizer.run(&by_hand);
+    let head = |p: &Page| p.heads[p.trill_lines[0].head].x;
+    assert!((head(&short) - a.x).abs() < 0.5 * s && short.trill_lines[0].staff == 0);
+    // Longer by its end
+    by_hand.trill_lines.push(Change {
+        at: Some(short.trill_lines[0].middle()),
+        new: Some(line(staff.x1)),
+    });
+    let long = recognizer.run(&by_hand);
+    assert_eq!((long.trill_lines.len(), head(&long)), (1, head(&short)));
+    let ([begin, end], [same, farther]) = (ends(&short), ends(&long));
+    assert!(begin.is_some() && begin == same && end != farther && farther.is_some());
+    by_hand.trill_lines.push(Change {
+        at: Some(long.trill_lines[0].middle()),
+        new: None,
+    });
+    assert_eq!(to_musicxml(&recognizer.run(&by_hand)), to_musicxml(&letters));
 }
 
 #[test]

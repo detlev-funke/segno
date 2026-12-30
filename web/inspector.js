@@ -276,6 +276,12 @@ export function inspector(page, selection, act) {
         row(button('Delete pedal bracket', remove, 'delete')),
       ];
     },
+    trilllines: () => [
+      heading('Wavy line of a trill', `${place(item)}. Drag an end on the page to move it.`),
+      choice('Begins', [[true, 'Here'], [false, 'In the line before']], item.opens, (opens) => change({ opens })),
+      choice('Ends', [[true, 'Here'], [false, 'In the next line']], item.closes, (closes) => change({ closes })),
+      row(button('Delete wavy line', remove, 'delete')),
+    ],
     endings: () => {
       const numbers = (text) => (text.match(/\d+/g) ?? []).map(Number);
       const lefts = [

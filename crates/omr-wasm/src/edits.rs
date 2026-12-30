@@ -3,7 +3,7 @@
 use omr_core::corrections::{
     AccidentalAt, ArticulationAt, Change, ChordAt, ClefAt, Corrections, CurveAt, DirectionAt, DynamicAt, EndingAt,
     FingeringAt, HairpinAt, Joint, JumpAt, NoteAt, OctaveAt, PedalAt, Point, RestAt, StaffFrame, SyllableAt, TextAt,
-    Titles,
+    Titles, TrillLineAt,
 };
 use omr_core::{
     AccidentalKind, ArticulationKind, BREATH, BarlineKind, ClefKind, ClefSign, CurveKind, Grace, HairpinKind, JumpKind,
@@ -67,6 +67,10 @@ pub enum Edit {
     Pedallines {
         at: Option<Point>,
         new: Option<PedalBracket>,
+    },
+    Trilllines {
+        at: Option<Point>,
+        new: Option<WavyLine>,
     },
     Hairpins {
         at: Option<Point>,
@@ -234,6 +238,16 @@ pub struct PedalBracket {
     from: Point,
     to: Point,
     changes: Vec<f32>,
+    opens: bool,
+    closes: bool,
+}
+
+/// Wavy line behind a trill. `opens` and `closes`: see [`PedalBracket`]
+#[derive(Deserialize)]
+pub struct WavyLine {
+    on: Point,
+    from: Point,
+    to: Point,
     opens: bool,
     closes: bool,
 }
@@ -447,6 +461,13 @@ pub fn corrections(edits: Vec<Edit>) -> Corrections {
                 opens: l.opens,
                 closes: l.closes,
             })),
+            Edit::Trilllines { at, new } => out.trill_lines.push(change(at, new, |l| TrillLineAt {
+                on: l.on,
+                from: l.from,
+                to: l.to,
+                opens: l.opens,
+                closes: l.closes,
+            })),
             Edit::Hairpins { at, new } => out.hairpins.push(change(at, new, |h| HairpinAt {
                 on: h.on,
                 kind: if h.opens {
@@ -608,6 +629,7 @@ mod tests {
             {"layer":"hairpins","at":[5,6],"new":{"on":[1,2],"opens":false,"from":[1,8],"to":[9,8]}},
             {"layer":"articulations","at":[5,6],"new":{"on":[1,2],"y":3,"kind":"fermata"}},
             {"layer":"pedallines","at":null,"new":{"on":[1,2],"from":[1,9],"to":[9,9],"changes":[4.5],"opens":true,"closes":false}},
+            {"layer":"trilllines","at":[5,6],"new":{"on":[1,2],"from":[1,3],"to":[9,3],"opens":false,"closes":true}},
             {"layer":"octaves","at":null,"new":{"on":[1,2],"above":true,"from":[1,8],"to":[9,8]}},
             {"layer":"endings","at":null,"new":{"on":[1,2],"numbers":[1,2],"from":[1,8],"to":[9,8],"begins":true,"closed":false}},
             {"layer":"jumps","at":[5,6],"new":{"on":[1,2],"y":3,"kind":"D.S. al Coda"}},
@@ -637,6 +659,11 @@ mod tests {
         assert_eq!(
             pedal.map(|l| (&l.changes[..], l.opens, l.closes)),
             Some((&[4.5][..], true, false))
+        );
+        let trill = c.trill_lines[0].new;
+        assert_eq!(
+            trill.map(|l| (l.to, l.opens, l.closes)),
+            Some(((9.0, 3.0), false, true))
         );
         assert_eq!(c.endings[0].new.as_ref().map(|e| e.numbers.len()), Some(2));
         let jumps: Vec<_> = c.jumps.iter().map(|j| j.new.map(|j| j.kind)).collect();

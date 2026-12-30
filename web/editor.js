@@ -21,6 +21,7 @@ const TOOLS = [
   ['hairpins', 'Crescendo'],
   ['octaves', 'Octave line'],
   ['pedallines', 'Pedal bracket'],
+  ['trilllines', 'Trill line'],
   ['lyrics', 'Lyrics'],
   ['chords', 'Chord symbol'],
   ['changes', 'Clef change'],
@@ -43,6 +44,7 @@ const HINTS = {
   hairpins: 'Click where the middle of the crescendo or diminuendo belongs, then drag its ends.',
   octaves: 'Click above or below the notes that sound an octave higher or lower, then drag the ends of the line.',
   pedallines: 'Click below the staff where the middle of the bracket belongs, then drag its ends.',
+  trilllines: 'Click behind the letters of the trill where its wavy line belongs, then drag its ends.',
   lyrics: 'Click a note, then type its syllable.',
   chords: 'Click above the note where the chord begins, then type its name.',
   changes: 'Click where the other clef begins to apply.',
@@ -499,6 +501,7 @@ export function createEditor(host, root) {
     hairpins: (h) => ({ on: on(page, h.staff, h.from[0]), opens: h.opens, from: h.from, to: h.to }),
     octaves: (o) => ({ on: on(page, o.staff, o.from[0]), above: o.above, from: o.from, to: o.to }),
     pedallines: (l) => ({ on: on(page, l.staff, l.from[0]), from: l.from, to: l.to, changes: l.changes, opens: l.opens, closes: l.closes }),
+    trilllines: (l) => ({ on: on(page, l.staff, l.from[0]), from: l.from, to: l.to, opens: l.opens, closes: l.closes }),
     endings: (e) => ({ on: on(page, e.staff, (e.from[0] + e.to[0]) / 2), numbers: e.numbers, from: e.from, to: e.to, begins: e.begins, closed: e.closed }),
     jumps: (j) => ({ on: on(page, j.staff, j.x), y: j.y, kind: j.kind }),
     keychanges: (k) => ({ on: on(page, k.staff, k.x), key: k.key }),
@@ -603,6 +606,7 @@ export function createEditor(host, root) {
     item.y ??= centerY(page.staves[item.staff], item.x);
     if (layer === 'hairpins' || layer === 'octaves') Object.assign(item, spread(item.staff, item.x, item.y));
     if (layer === 'pedallines') Object.assign(item, pedalAt(item.staff, item.x, item.y));
+    if (layer === 'trilllines') Object.assign(item, wavesAt(item.staff, item.x, item.y));
     if (layer === 'endings') Object.assign(item, bracket(item.staff, item.x, item.y));
     typing = ['chords', 'directions', 'texts'].includes(layer);
     commit([{ layer, at: null, new: NEW[layer](item) }], spot(layer, item));
@@ -644,7 +648,7 @@ export function createEditor(host, root) {
   }
 
   /** Symbols that reach from one place to another. */
-  const hasEnds = (layer) => ['hairpins', 'octaves', 'pedallines', 'endings'].includes(layer);
+  const hasEnds = (layer) => ['hairpins', 'octaves', 'pedallines', 'trilllines', 'endings'].includes(layer);
   /** An octave line above its staff means higher notes, one below it lower ones. */
   const isAbove = (staff, x, y) => y < centerY(page.staves[staff], x);
   /** Shape of a new hairpin or octave line around a point. */
@@ -677,7 +681,18 @@ export function createEditor(host, root) {
   function pedalAt(staff, x, y) {
     return { ...spread(staff, x, y), changes: [], opens: true, closes: true };
   }
-  /** Hairpin, octave line, pedal bracket or ending with one of its ends, one of its tips (2 and on), or all of it at another place. */
+  /** A new wavy line around a point. Close to the letters of a trill, it begins right behind them. */
+  function wavesAt(staff, x, y) {
+    const line = { ...spread(staff, x, y), opens: true, closes: true };
+    const { s } = line;
+    const behind = (a) => a.kind === 'trill' && a.staff === staff && x > a.x && x - a.x < 8 * s && Math.abs(y - a.y) < 2 * s;
+    const letters = page.articulations.filter(behind).sort((a, b) => b.x - a.x)[0];
+    if (!letters) return line;
+    const from = [letters.x + letters.w + 0.4 * s, letters.y];
+    const to = [Math.max(x + 3 * s, from[0] + 3 * s), letters.y];
+    return { ...line, from, to, x: (from[0] + to[0]) / 2, y: letters.y };
+  }
+  /** Hairpin, octave line, pedal bracket, wavy line or ending with one of its ends, one of its tips (2 and on), or all of it at another place. */
   function pulled(item, end, dx, dy) {
     const [from, to] = [item.from, item.to].map(([x, y], i) => (end === undefined ? [x + dx, y + dy] : i === end ? [x + dx, y] : [x, y]));
     const changes = item.changes?.map((x, i) => (end === undefined || end === i + 2 ? x + dx : x));
@@ -1177,7 +1192,7 @@ export function createEditor(host, root) {
     frame(target, page, selection);
     if (selection) element(target, selection.layer, selection.index)?.classList.add('on');
     if (selection?.layer === 'curves') curveElements(target, page, selection.index).forEach((e) => e.classList.add('on'));
-    if (['dynamics', 'directions', 'articulations', 'fingerings', 'hairpins', 'octaves', 'pedallines', 'lyrics', 'chords', 'endings', 'jumps', 'keychanges'].includes(selection?.layer)) {
+    if (['dynamics', 'directions', 'articulations', 'fingerings', 'hairpins', 'octaves', 'pedallines', 'trilllines', 'lyrics', 'chords', 'endings', 'jumps', 'keychanges'].includes(selection?.layer)) {
       for (const [layer, i, e] of elements(target, page)) if (layer === selection.layer && i === selection.index) e.classList.add('on');
     }
     if (selection?.layer === 'barlines') {
@@ -1241,7 +1256,7 @@ export function createEditor(host, root) {
   const DOUBTFUL = 50;
   /** Symbols that should be checked, the least certain first. */
   function doubtful() {
-    const layers = ['notes', 'rests', 'accidentals', 'curves', 'dynamics', 'directions', 'articulations', 'fingerings', 'hairpins', 'octaves', 'pedallines', 'barlines', 'changes', 'keychanges', 'endings', 'jumps', 'lyrics', 'chords', 'texts'];
+    const layers = ['notes', 'rests', 'accidentals', 'curves', 'dynamics', 'directions', 'articulations', 'fingerings', 'hairpins', 'octaves', 'pedallines', 'trilllines', 'barlines', 'changes', 'keychanges', 'endings', 'jumps', 'lyrics', 'chords', 'texts'];
     const all = layers.flatMap((layer) => page[layer].map((item, index) => ({ layer, index, item })));
     const found = all.filter(({ layer, item }) => item.sure <= DOUBTFUL && !(isEngraved() && ['accidentals', 'changes', 'texts'].includes(layer)));
     return found.sort((a, b) => a.item.sure - b.item.sure || a.item.staff - b.item.staff || a.item.x - b.item.x);
@@ -1294,6 +1309,7 @@ export function createEditor(host, root) {
     if (layer === 'fingerings') return finger({ staff, x, y, label: last.fingerings.digit });
     if (layer === 'hairpins' || layer === 'octaves') return { staff, x, ...spread(staff, x, y) };
     if (layer === 'pedallines') return { staff, x, ...pedalAt(staff, x, y) };
+    if (layer === 'trilllines') return { staff, x, ...wavesAt(staff, x, y) };
     if (layer === 'chords') return { staff: below(x, y, staff), x, y, label: last.chords.text };
     if (layer === 'rests') return { staff, x, step: Math.abs(step) < 5 ? 0 : 2 * Math.round(step / 2) };
     return { staff, x, step: stepOn(s, step), label: nameAt(s, step, x) };
@@ -1500,7 +1516,7 @@ export function createEditor(host, root) {
   const current = () => page && paper.xml === page.musicxml;
 
   /** They have no step on the staff. */
-  const FREE = ['dynamics', 'directions', 'articulations', 'fingerings', 'hairpins', 'octaves', 'pedallines', 'barlines', 'chords', 'endings', 'jumps', 'keychanges'];
+  const FREE = ['dynamics', 'directions', 'articulations', 'fingerings', 'hairpins', 'octaves', 'pedallines', 'trilllines', 'barlines', 'chords', 'endings', 'jumps', 'keychanges'];
   /** Where the dragged symbol, or a new one, would go: on the screen and on the page. */
   function drop(d, x, y) {
     const { layer, index } = d.target;
@@ -1538,7 +1554,7 @@ export function createEditor(host, root) {
       Object.assign(place, { on: still ? item.on : place.x, y: item.y });
       shown.label = item.text;
     }
-    if (['dynamics', 'directions', 'articulations', 'fingerings', 'hairpins', 'octaves', 'pedallines', 'endings', 'jumps'].includes(layer) && still && place.staff === item.staff && Math.abs(y - d.y) < place.line.s) place.y = item.y;
+    if (['dynamics', 'directions', 'articulations', 'fingerings', 'hairpins', 'octaves', 'pedallines', 'trilllines', 'endings', 'jumps'].includes(layer) && still && place.staff === item.staff && Math.abs(y - d.y) < place.line.s) place.y = item.y;
     if (layer === 'articulations') {
       Object.assign(place, beside(place, item));
       shown.label = ARTICULATIONS[item.kind];

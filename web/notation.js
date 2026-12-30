@@ -68,12 +68,12 @@ function articulation({ kind, x, y, w, h, above, strokes }) {
   return `${shape}<title>${kind[0].toUpperCase()}${kind.slice(1)}</title></${/^<(\w+)/.exec(shape)[1]}>`;
 }
 
-/** The wavy line of a trill, with waves as long as a staff space. */
-function wavyLine({ from: [x0, y0], to: [x1, y1], s }) {
+/** Path of the wavy line behind a trill, with waves as long as a staff space */
+export function wavesOf({ from: [x0, y0], to: [x1, y1], s }) {
   const n = Math.max(2, Math.round((2 * (x1 - x0)) / s));
   const at = (i, side) => `${(x0 + ((x1 - x0) * i) / n).toFixed(1)} ${(y0 + ((y1 - y0) * i) / n + side * 0.35 * s).toFixed(1)}`;
   const waves = Array.from({ length: n }, (_, i) => `Q${at(i + 0.5, i % 2 ? 1 : -1)} ${at(i + 1, 0)}`);
-  return `<path d="M${at(0, 0)}${waves.join('')}" fill="none" stroke-width="${(0.2 * s).toFixed(1)}"><title>Trill</title></path>`;
+  return `M${at(0, 0)}${waves.join('')}`;
 }
 
 /** Joins the stems of each beam, by `before` and `after`. */
@@ -199,7 +199,7 @@ export function notation(page, { inPlace = false, tint } = {}) {
     const at = (line) => line.reduce((a, b) => (Math.abs(b[0] - x) < Math.abs(a[0] - x) ? b : a))[1];
     return (at(lines[4]) - at(lines[0])) / 4;
   };
-  const groups = { staves: [], barlines: [], signatures: [], rests: [], accidentals: [], notes: [], curves: [], dynamics: [], directions: [], articulations: [], fingerings: [], hairpins: [], octaves: [], pedallines: [], repeats: [], chords: [], lyrics: [], texts: [], measures: [] };
+  const groups = { staves: [], barlines: [], signatures: [], rests: [], accidentals: [], notes: [], curves: [], dynamics: [], directions: [], articulations: [], fingerings: [], hairpins: [], octaves: [], pedallines: [], trilllines: [], repeats: [], chords: [], lyrics: [], texts: [], measures: [] };
   const glyph = (layer, name, x, y, s, title) => {
     const k = s / UNITS;
     put(layer, `<path transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${k.toFixed(4)} ${(-k).toFixed(4)})" d="${OUTLINES[name]}"><title>${title}</title></path>`);
@@ -356,9 +356,9 @@ export function notation(page, { inPlace = false, tint } = {}) {
     own = a;
     put('articulations', articulation(a));
   }
-  for (const l of page.trilllines ?? []) {
+  for (const l of page.trilllines) {
     own = l;
-    put('articulations', wavyLine(l));
+    put('trilllines', `<path d="${wavesOf(l)}" fill="none" stroke-width="${(0.2 * l.s).toFixed(1)}"><title>Trill</title></path>`);
   }
   for (const f of page.fingerings) {
     own = f;

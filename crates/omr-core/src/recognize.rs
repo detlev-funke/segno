@@ -783,7 +783,9 @@ impl Recognizer {
             let small = a.kind.is_articulation() || a.kind == ArticulationKind::Trill;
             a.manual || !small || !lyrics.iter().any(|l| in_text(a, l))
         });
-        let trill_lines = detect_trill_lines(views, &systems, &heads, &known.articulations);
+        let marks = &known.articulations;
+        let mut trill_lines = detect_trill_lines(views, &systems, &heads, marks);
+        corrections::trill_lines(&mut trill_lines, &by_hand.trill_lines, views, &heads, marks);
         let mut page = Page {
             rhythm,
             curves,

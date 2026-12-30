@@ -2,7 +2,7 @@
 // The colors at the top can be set from outside, for example `segno-editor { --cover: #7a1f3d }`.
 export const STYLE = `
 :host{display:block;height:min(90vh,900px);container-type:size;--desk:light-dark(#c9d8e8,#0d1c2e);--cover:light-dark(#1f4e86,#173a66);--on-cover:#fff;--panel:light-dark(#fff,#14283f);--ink:light-dark(#10202f,#e8eff7);--soft:light-dark(#50647a,#a5b7ca);--line:light-dark(#c3cfdc,#2d455f);--hot:#d8432b;
---notes:#0a8f4a;--values:#d8432b;--rests:#a2600a;--accidentals:#c0179f;--dynamics:#087f94;--directions:#7c5a10;--articulations:#a3245c;--fingerings:#4a6070;--barlines:#2563eb;--measures:#e11d1d;--staves:#5b8def;--signatures:#6d4bd8;--changes:#6d4bd8;--curves:#6b7d00;--hairpins:#0b6e4f;--octaves:#0f5f8c;--pedallines:#0a6f7a;--lyrics:#7a3db8;--texts:#94356f;--chords:#b0470e;--endings:#94620a;--jumps:#9a3324;--keychanges:#6d4bd8}
+--notes:#0a8f4a;--values:#d8432b;--rests:#a2600a;--accidentals:#c0179f;--dynamics:#087f94;--directions:#7c5a10;--articulations:#a3245c;--fingerings:#4a6070;--barlines:#2563eb;--measures:#e11d1d;--staves:#5b8def;--signatures:#6d4bd8;--changes:#6d4bd8;--curves:#6b7d00;--hairpins:#0b6e4f;--octaves:#0f5f8c;--pedallines:#0a6f7a;--trilllines:#8a2f7a;--lyrics:#7a3db8;--texts:#94356f;--chords:#b0470e;--endings:#94620a;--jumps:#9a3324;--keychanges:#6d4bd8}
 *{box-sizing:border-box;min-width:0}
 :host([hidden]){display:none}
 #app{height:100%;background:var(--desk);color:var(--ink);font:16px/1.5 "Avenir Next","Segoe UI",system-ui,sans-serif;display:grid;grid-template:auto minmax(0,1fr)/minmax(0,1fr) 320px}
@@ -71,6 +71,7 @@ main.drag{outline:4px dashed var(--hot);outline-offset:-10px}
 [data-look=both] #notation>[data-layer=hairpins]{--c:var(--hairpins)}
 [data-look=both] #notation>[data-layer=octaves]{--c:var(--octaves)}
 [data-look=both] #notation>[data-layer=pedallines]{--c:var(--pedallines)}
+[data-look=both] #notation>[data-layer=trilllines]{--c:var(--trilllines)}
 [data-look=both] #notation>[data-layer=lyrics]{--c:var(--lyrics)}
 [data-look=both] #notation>[data-layer=texts]{--c:var(--texts)}
 [data-look=both] #notation>[data-layer=chords]{--c:var(--chords)}

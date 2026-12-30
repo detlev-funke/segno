@@ -28,6 +28,7 @@ use crate::signatures::{Clef, ClefSign, Meter, MeterSymbol};
 use crate::staff::{LINES, Polyline, Staff, snap_staff};
 use crate::symbols::CleanStaff;
 use crate::systems::{System, continued};
+use crate::trill_lines::TrillLine;
 use serde::{Deserialize, Serialize};
 
 /// Point on the page. For symbols on a staff, `y` is the height of its middle line at `x`.
@@ -178,6 +179,19 @@ pub struct PedalAt {
     pub closes: bool,
 }
 
+/// Wavy line behind a trill.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrillLineAt {
+    /// Any point on the staff
+    pub on: Point,
+    pub from: Point,
+    pub to: Point,
+    /// Otherwise it goes on from the line before.
+    pub opens: bool,
+    /// Otherwise it goes on in the next line.
+    pub closes: bool,
+}
+
 /// Bracket above the measures of an ending.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EndingAt {
@@ -280,6 +294,8 @@ pub struct Corrections {
     pub octaves: Vec<Change<OctaveAt>>,
     /// `at` is the middle, see [`PedalLine::middle`].
     pub pedal_lines: Vec<Change<PedalAt>>,
+    /// `at` is the middle, see [`TrillLine::middle`].
+    pub trill_lines: Vec<Change<TrillLineAt>>,
     pub endings: Vec<Change<EndingAt>>,
     pub jumps: Vec<Change<JumpAt>>,
     pub notes: Vec<Change<NoteAt>>,
@@ -1023,6 +1039,52 @@ pub(crate) fn pedal_lines(lines: &mut Vec<PedalLine>, changes: &[Change<PedalAt>
     let same = |a: &PedalLine, b: &PedalLine| a.staff == b.staff && a.from.0 < b.to.0 && b.from.0 < a.to.0;
     apply(lines, changes, distance, make, same);
     lines.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.from.0.total_cmp(&b.from.0)));
+}
+
+/// `marks`: also the letters "tr", which tell the note of a line that begins behind them.
+pub(crate) fn trill_lines(
+    lines: &mut Vec<TrillLine>,
+    changes: &[Change<TrillLineAt>],
+    views: &[CleanStaff],
+    heads: &[NoteHead],
+    marks: &[Articulation],
+) {
+    let distance = |l: &TrillLine, p: Point| {
+        let middle = l.middle();
+        (middle.0 - p.0).hypot(middle.1 - p.1) / spacing(views, l.staff, middle.0)
+    };
+    let make = |_: Option<&TrillLine>, new: &TrillLineAt, _: &[TrillLine]| {
+        let staff = on_view(views, new.on)?;
+        let s = spacing(views, staff, new.from.0);
+        let head = trilled(heads, marks, staff, new.from, s)?;
+        (new.to.0 - new.from.0 > 0.5 * s).then_some(TrillLine {
+            staff,
+            head,
+            from: new.from,
+            to: new.to,
+            opens: new.opens,
+            closes: new.closes,
+            manual: true,
+        })
+    };
+    let same = |a: &TrillLine, b: &TrillLine| {
+        let far = (a.middle().1 - b.middle().1).abs() > 2.0 * spacing(views, a.staff, a.from.0);
+        a.staff == b.staff && !far && a.from.0 < b.to.0 && b.from.0 < a.to.0
+    };
+    apply(lines, changes, distance, make, same);
+    lines.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.from.0.total_cmp(&b.from.0)));
+}
+
+/// The note of a wavy line that begins at (x, y). `s`: staff spacing
+fn trilled(heads: &[NoteHead], marks: &[Articulation], staff: usize, (x, y): Point, s: f32) -> Option<usize> {
+    let letters = marks.iter().filter(|a| {
+        let gap = (x - a.x - a.half_width).abs();
+        a.kind == ArticulationKind::Trill && a.staff == staff && gap < 1.5 * s && (a.y - y).abs() < 1.5 * s
+    });
+    let own = letters.filter_map(|a| a.head).next();
+    let beside = |h: &NoteHead| (h.x - x).abs() / s + 0.01 * (h.y - y).abs() / s;
+    let notes = (0..heads.len()).filter(|&h| heads[h].staff == staff && heads[h].grace.is_none());
+    own.or_else(|| notes.min_by(|&a, &b| beside(&heads[a]).total_cmp(&beside(&heads[b]))))
 }
 
 pub(crate) fn endings(
