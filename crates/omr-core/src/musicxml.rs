@@ -210,24 +210,55 @@ fn resumed<'a>(page: &'a Page, hairpin: &Hairpin, next: bool) -> Option<&'a Hair
         return None;
     }
     let staff = hairpin.staff - own.staves.start + other.staves.start;
-    let above = |h: &Hairpin| h.middle().1 < page.staves[h.staff].center_y(h.middle().0);
-    let joined = |a: &Hairpin, b: &Hairpin| {
-        let bars = page.barlines.iter().filter(|x| x.staff == a.staff).map(|x| x.x);
-        let end = bars.fold(f32::MIN, f32::max);
-        let notes = page.heads.iter().filter(|h| h.staff == b.staff).map(|h| h.x);
-        let start = notes.fold(f32::MAX, f32::min);
-        let s = page.staves[a.staff].spacing_at(a.to.0);
-        above(a) == above(b) && goes_on([a, b], [end, start], &page.dynamics, s)
-    };
+    let joined = |halves| are_halves([page; 2], halves);
     let mut found = page.hairpins.iter().filter(|h| h.staff == staff);
-    found.find(|h| if next { joined(hairpin, h) } else { joined(h, hairpin) })
+    found.find(|h| joined(if next { [hairpin, h] } else { [h, hairpin] }))
+}
+
+/// The hairpin at the end of a page that goes on on the next one, and its other half. `staves`: the last staff of a line of
+/// the score on the first page, and the first one on the second page.
+pub(crate) fn hairpin_across(pages: [&Page; 2], staves: [usize; 2]) -> Option<[Half; 2]> {
+    // Other staves can be left out before or behind the break, but both halves need the same number.
+    let number = wedge_number(pages[0], staves[0]);
+    let own = |i: usize| {
+        pages[i]
+            .hairpins
+            .iter()
+            .enumerate()
+            .filter(move |h| h.1.staff == staves[i])
+    };
+    let mut pairs = own(0).flat_map(|a| own(1).map(move |b| (a, b)));
+    let (a, b) = pairs.find(|(a, b)| are_halves(pages, [a.1, b.1]))?;
+    Some([a.0, b.0].map(|hairpin| Half { hairpin, number }))
+}
+
+/// Hairpins of the staves of a system can overlap, so they are told apart by numbers.
+fn wedge_number(page: &Page, staff: usize) -> usize {
+    let system = page.systems.iter().find(|s| s.staves.contains(&staff));
+    staff - system.map_or(0, |s| s.staves.start) + 1
+}
+
+/// Do these hairpins on two staves form a single one? Both can be on the same page.
+fn are_halves(pages: [&Page; 2], halves: [&Hairpin; 2]) -> bool {
+    let above = |i: usize| {
+        let (x, y) = halves[i].middle();
+        y < pages[i].staves[halves[i].staff].center_y(x)
+    };
+    let bars = pages[0].barlines.iter().filter(|b| b.staff == halves[0].staff);
+    let end = bars.map(|b| b.x).fold(f32::MIN, f32::max);
+    let notes = pages[1].heads.iter().filter(|h| h.staff == halves[1].staff);
+    let start = notes.map(|h| h.x).fold(f32::MAX, f32::min);
+    let s = pages[0].staves[halves[0].staff].spacing_at(halves[0].to.0);
+    above(0) == above(1) && goes_on(halves, [end, start], pages.map(|p| &p.dynamics[..]), s)
 }
 
 /// Do two hairpins form a single one? The first one goes up to the last barline of its staff at `end`, the second one
-/// begins before the first note of the other staff at `start`, and nothing is written between them. `s`: staff spacing.
-fn goes_on([a, b]: [&Hairpin; 2], [end, start]: [f32; 2], dynamics: &[Dynamic], s: f32) -> bool {
-    let marked = |d: &Dynamic| d.staff == a.staff && d.x > a.to.0 || d.staff == b.staff && d.x < b.from.0;
-    a.kind == b.kind && a.to.0 >= end - s && b.from.0 < start && !dynamics.iter().any(marked)
+/// begins before the first note of the other staff at `start`, and nothing is written between them. `dynamics` of the page
+/// of each one, `s`: staff spacing.
+fn goes_on([a, b]: [&Hairpin; 2], [end, start]: [f32; 2], dynamics: [&[Dynamic]; 2], s: f32) -> bool {
+    let marked = dynamics[0].iter().any(|d| d.staff == a.staff && d.x > a.to.0)
+        || dynamics[1].iter().any(|d| d.staff == b.staff && d.x < b.from.0);
+    a.kind == b.kind && a.to.0 >= end - s && b.from.0 < start && !marked
 }
 
 /// Does a bracket for the pedal go on in the next line, or come from the one before?
@@ -376,6 +407,13 @@ pub(crate) struct Crossing {
     pub number: usize,
 }
 
+/// One of the two halves of a hairpin on both sides of a page break
+pub(crate) struct Half {
+    hairpin: usize,
+    /// Number of the whole one
+    number: usize,
+}
+
 pub(crate) struct Writer<'a> {
     page: &'a Page,
     pub sounds: Vec<Sound>,
@@ -390,6 +428,8 @@ pub(crate) struct Writer<'a> {
     /// Number of each slur, so that those that overlap can be told apart.
     pub slurs: Vec<usize>,
     trills: Vec<LongTrill>,
+    /// Hairpins that come from the page before, and those that go on on the next one
+    pub hairpins: [Vec<Half>; 2],
     /// Chord symbols with their meaning, `None` for any other text
     chords: Vec<(ChordPlace, &'a ChordSymbol, Option<Harmony>)>,
     length: u32,
@@ -419,6 +459,7 @@ impl<'a> Writer<'a> {
             arpeggios: arpeggio_numbers(&page.articulations, &page.heads, &page.systems),
             slurs: slur_numbers(page),
             trills: long_trills(page),
+            hairpins: Default::default(),
             chords: Vec::new(),
             length: page.rhythm.length.or(meter).unwrap_or(WHOLE),
             out: String::new(),
@@ -924,20 +965,20 @@ impl<'a> Writer<'a> {
         let bars = page.barlines.iter().filter(|b| b.staff == staff).count();
         let notes = page.heads.iter().filter(|h| h.staff == staff).map(|h| h.measure);
         let last = notes.max().unwrap_or(0).max(bars.saturating_sub(1));
-        let own = page.hairpins.iter().filter(|h| h.staff == staff);
-        // Those of different staves can overlap.
-        let system = page.systems.iter().find(|s| s.staves.contains(&staff));
+        let own = page.hairpins.iter().enumerate().filter(|(_, h)| h.staff == staff);
         // Both halves of a line that goes on in the next system need the same number.
-        let number = staff - system.map_or(0, |s| s.staves.start) + 1;
-        let hairpins = own.map(|h| {
+        let number = wedge_number(page, staff);
+        let hairpins = own.map(|(i, h)| {
             let kind = match h.kind {
                 HairpinKind::Crescendo => "crescendo",
                 HairpinKind::Diminuendo => "diminuendo",
             };
+            let across = [0, 1].map(|side| self.hairpins[side].iter().find(|half| half.hairpin == i));
+            let number = across[0].map_or(number, |half| half.number);
             let tag = |kind: &str| format!("<wedge type=\"{kind}\" number=\"{number}\"/>");
             let above = h.middle().1 < page.staves[staff].center_y(h.middle().0);
             let (from, to) = along_slur(page, h).unwrap_or((h.from.0, h.to.0));
-            let ends = [resumed(page, h, false).is_none(), resumed(page, h, true).is_none()];
+            let ends = [false, true].map(|next| resumed(page, h, next).is_none() && across[next as usize].is_none());
             (from, to, above, [tag(kind), tag("stop")], ends, true)
         });
         let lines = page.octaves.iter().filter(|o| o.staff == staff).map(|o| {
@@ -1772,7 +1813,7 @@ mod tests {
                 hairpin(0, HairpinKind::Crescendo, 400.0, to),
                 hairpin(2, kind, from, 300.0),
             ];
-            goes_on([&halves[0], &halves[1]], [500.0, 100.0], marks, 10.0)
+            goes_on([&halves[0], &halves[1]], [500.0, 100.0], [marks; 2], 10.0)
         };
         assert!(joined(
             495.0,

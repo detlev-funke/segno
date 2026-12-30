@@ -1,6 +1,8 @@
 //! Joins the pages of a piece and compares the result with the original score.
 
-use omr_core::{Page, Recognizer, corrections::Corrections, document_to_musicxml, instruments, to_musicxml};
+use omr_core::{
+    Hairpin, HairpinKind, Page, Recognizer, corrections::Corrections, document_to_musicxml, instruments, to_musicxml,
+};
 use omr_testkit::load_document;
 use omr_testkit::score::{curves, difference, notes, structure};
 use std::sync::OnceLock;
@@ -101,4 +103,70 @@ fn single_pages() {
     for page in pages {
         assert_eq!(to_musicxml(page), document_to_musicxml(&[page]));
     }
+}
+
+/// A hairpin at the end of a page and one of the same kind at the beginning of the next one are a single one.
+#[test]
+fn hairpins_go_on_over_the_page() {
+    let mut pages = document().0.clone();
+    let half = |page: &Page, last: bool, kind| {
+        let system = if last {
+            page.systems.last()
+        } else {
+            page.systems.first()
+        };
+        let staff = system.unwrap().staves.end - 1;
+        let (lines, s) = (&page.staves[staff], page.staves[staff].spacing_at(0.0));
+        let (from, to) = if last {
+            let bars = page.barlines.iter().filter(|b| b.staff == staff);
+            let end = bars.map(|b| b.x).fold(f32::MIN, f32::max);
+            (end - 6.0 * s, end)
+        } else {
+            let notes = page.heads.iter().filter(|h| h.staff == staff);
+            let first = notes.map(|h| h.x).fold(f32::MAX, f32::min);
+            (first - 2.0 * s, first + 4.0 * s)
+        };
+        let y = lines.center_y(from) + 5.0 * s;
+        Hairpin {
+            staff,
+            kind,
+            from: (from, y),
+            to: (to, y),
+            opening: s,
+            score: 1.0,
+            manual: false,
+        }
+    };
+    let ends = |pages: &[Page]| {
+        let xml = document_to_musicxml(&pages.iter().collect::<Vec<_>>());
+        ["type=\"crescendo\"", "type=\"diminuendo\"", "type=\"stop\""]
+            .map(|kind| xml.matches(&format!("<wedge {kind}")).count())
+    };
+    pages.iter_mut().for_each(|p| p.dynamics.clear());
+    let before = ends(&pages);
+    let (first, second) = (
+        half(&pages[0], true, HairpinKind::Crescendo),
+        half(&pages[1], false, HairpinKind::Crescendo),
+    );
+    pages[0].hairpins.push(first);
+    pages[1].hairpins.push(second);
+    assert_eq!(ends(&pages), [before[0] + 1, before[1], before[2] + 1]);
+    // The systems have different staves, but the number is the same.
+    let count = |p: &Page, last: bool| {
+        if last { p.systems.last() } else { p.systems.first() }
+            .unwrap()
+            .staves
+            .len()
+    };
+    assert_ne!(count(&pages[0], true), count(&pages[1], false));
+    let xml = document_to_musicxml(&pages.iter().collect::<Vec<_>>());
+    let number = |kind: &str| {
+        let tag = format!("<wedge type=\"{kind}\" number=\"");
+        let tags = xml.split(&tag).skip(1);
+        tags.filter_map(|t| t.split('"').next()).collect::<Vec<_>>()
+    };
+    assert_eq!(number("crescendo"), number("stop"));
+    // Another kind is another hairpin.
+    pages[1].hairpins.last_mut().unwrap().kind = HairpinKind::Diminuendo;
+    assert_eq!(ends(&pages), [before[0] + 1, before[1] + 1, before[2] + 2]);
 }
