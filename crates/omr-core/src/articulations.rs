@@ -663,7 +663,13 @@ fn marks(view: &CleanStaff, all: &[Component], staff: usize, heads: &[&NoteHead]
         let text = |(j, o): (usize, &Component)| {
             j != i && is_text(c, o, kind, heads, s, known.old) && !is_mark(o) && !is_sign(o) && !is_digit(o)
         };
-        if cut && kind != ArticulationKind::Accent || is_mark(c) || is_rest(c) || all.iter().enumerate().any(text) {
+        let slanted = kind == ArticulationKind::Staccato && is_dot_of_slanted(c, all, heads, s);
+        if slanted
+            || cut && kind != ArticulationKind::Accent
+            || is_mark(c)
+            || is_rest(c)
+            || all.iter().enumerate().any(text)
+        {
             continue;
         }
         let (x, y) = c.center();
@@ -734,6 +740,38 @@ fn is_text(c: &Component, o: &Component, kind: ArticulationKind, heads: &[&NoteH
     let same = other == Some(kind);
     let below = below && other.is_none();
     below || !same && gap < 0.7 * s && gap > -0.2 * s && level < 0.1 * s
+}
+
+/// Is it the dot of a slanted i or j? That stands to the right of its letter, which other letters are beside.
+fn is_dot_of_slanted(c: &Component, all: &[Component], heads: &[&NoteHead], s: f32) -> bool {
+    const HEIGHT: std::ops::Range<f32> = 0.4..1.7;
+    const WIDTH: std::ops::Range<f32> = 0.1..2.0;
+    /// How far the letter is below the dot
+    const BELOW: std::ops::Range<f32> = 0.0..0.6;
+    /// How far its right side is from the dot
+    const BESIDE: std::ops::RangeInclusive<f32> = -0.5..=0.2;
+    /// Other letters in the same row on both sides together
+    const REACH: f32 = 3.0;
+    const MIN_OTHERS: usize = 3;
+    let on_head = |o: &Component| {
+        let near = |a: f32, from: f32, to: f32| (from - 0.2 * s..to + 0.2 * s).contains(&a);
+        heads
+            .iter()
+            .any(|h| near(h.view.0, o.left, o.right) && near(h.view.1, o.top, o.bottom))
+    };
+    let letters = || {
+        let sized = |o: &&Component| HEIGHT.contains(&(o.height() / s)) && WIDTH.contains(&(o.width() / s));
+        all.iter().filter(sized).filter(|o| !on_head(o))
+    };
+    let is_i = |o: &&Component| BELOW.contains(&((o.top - c.bottom) / s)) && BESIDE.contains(&((o.right - c.left) / s));
+    letters().filter(is_i).any(|i| {
+        let beside = |o: &&Component| {
+            let gap = (o.left - i.right).max(i.left - o.right) / s;
+            let level = (o.bottom - i.bottom).abs().min((o.top - i.top).abs()) < 0.25 * s;
+            (0.0..REACH).contains(&gap) && level
+        };
+        letters().filter(beside).count() >= MIN_OTHERS
+    })
 }
 
 fn is_dot(c: &Component, s: f32) -> bool {
@@ -1079,6 +1117,24 @@ mod tests {
         // Below it, there are letters that touch each other, or something farther away.
         assert!(is_text(&dot, &block(100, 113, 80, 20), staccato, &[], 20.0, false));
         assert!(!is_text(&dot, &block(100, 125, 80, 20), staccato, &[], 20.0, false));
+    }
+
+    #[test]
+    fn dot_of_a_slanted_i() {
+        let block = |left: usize, top: usize, width: usize, height: usize| {
+            component((top..top + height).map(|y| (y, left, left + width)).collect())
+        };
+        // An i with its dot at the upper right and other letters beside it
+        let read = |dot: usize, others: usize| {
+            let mut all = vec![block(100, 113, 8, 22), block(118, 113, 14, 22), block(80, 113, 14, 22)];
+            all.push(block(140, 113, 14, 22));
+            all.truncate(1 + others);
+            is_dot_of_slanted(&block(dot, 98, 7, 7), &all, &[], 20.0)
+        };
+        assert!(read(108, 3));
+        assert!(!read(108, 1) && !read(125, 0));
+        // Far from the letters
+        assert!(!read(180, 3));
     }
 
     #[test]
