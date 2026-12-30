@@ -77,6 +77,18 @@ fn has_free_sides(staff: &CleanStaff, m: &Match) -> bool {
     ink(m.x - far, m.x - near).max(ink(m.x + near, m.x + far)) <= MAX_BESIDE
 }
 
+/// Is it an area of its own, unlike a part of a letter or the end of a flag?
+fn is_whole(m: &Match, all: &[Component], s: f32) -> bool {
+    const MAX_BEYOND: f32 = 0.5;
+    let (left, right, top, bottom) = (m.x - m.half_width, m.x + m.half_width, m.y - m.above, m.y + m.below);
+    let touches = |c: &&Component| c.left < right && c.right > left && c.top < bottom && c.bottom > top;
+    let beyond = |c: &Component| {
+        let across = (left - c.left).max(c.right - right);
+        across.max(top - c.top).max(c.bottom - bottom)
+    };
+    all.iter().filter(touches).all(|c| beyond(c) <= MAX_BEYOND * s)
+}
+
 /// Is there paper around it, unlike around a part of a word or a flag?
 fn has_margin(staff: &CleanStaff, m: &Match) -> bool {
     /// Share of ink in the frame
@@ -879,6 +891,11 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
             } else {
                 VALUES[m.symbol]
             };
+            // Far from the staff, letters look like them.
+            let far = VALUES[m.symbol] >= 8 && m.step.abs() >= 8 && !old && !staff.written;
+            if far && !is_whole(&m, all.get_or_insert_with(|| all_components(staff)), staff.spacing) {
+                continue;
+            }
             let view = (m.x, m.y + (m.below - m.above) / 2.0);
             // Before the staff, there are only brackets and names.
             if view.0 < staff.spacing {
@@ -991,6 +1008,27 @@ mod tests {
         for low in [0.0, 0.1, 0.2, 0.25, 0.3, 0.4] {
             assert_eq!(found(low), [(8, true)], "{low}");
         }
+    }
+
+    #[test]
+    fn rest_below_the_staff_that_goes_on_is_a_letter() {
+        let (origin, rows) = glyphs::REST_EIGHTH;
+        let found = |stroke: &[(f32, f32)]| {
+            let mut page = Drawing::staff();
+            // As thick as in most prints
+            for dx in [0.0, 1.0, 2.0] {
+                page.symbol((origin, &rows), 300.0 + dx, 0, 1.0);
+                page.symbol((origin, &rows), 700.0 + dx, -8, 1.0);
+            }
+            let at = |(dx, dy): (f32, f32)| (701.0 + dx * SPACING, page.y(-8) + dy * SPACING);
+            let points: Vec<_> = stroke.iter().map(|&p| at(p)).collect();
+            points.windows(2).for_each(|w| page.line(w[0], w[1], 3.0));
+            let rests = detect_rests(&page.views(), &[], false);
+            rests.iter().filter(|r| r.x > 600.0).count()
+        };
+        assert_eq!(found(&[]), 1);
+        assert_eq!(found(&[(-0.1, 0.9), (-0.4, 1.8), (-1.0, 1.9)]), 0);
+        assert_eq!(found(&[(0.3, -0.5), (0.8, -0.9), (1.2, -0.6)]), 0);
     }
 
     #[test]
