@@ -1206,7 +1206,14 @@ impl Chunk {
             let places = || self.text.char_indices().skip(1).map(|(i, _)| i);
             // or in front of a shortened word, as in "O’er" and "wir’s"
             let shortened = places().find(|&i| is_shortened(&self.text, i, share, &known));
-            if let Some(i) = places().find(|&i| known(&with(i))).or(shortened) {
+            // or in front of the "s" of a word that is not known
+            let others = || {
+                let known = known(bare(&self.text));
+                places().find(|&i| {
+                    !known && is_shortened(&self.text, i, share, |t| t.len() > 2) && self.text[i..].starts_with('s')
+                })
+            };
+            if let Some(i) = places().find(|&i| known(&with(i))).or(shortened).or_else(others) {
                 self.text = with(i);
             } else if let Some(text) = instead_of_letter(&self.text, share, &known) {
                 self.text = text;
@@ -3939,6 +3946,20 @@ mod tests {
         first.pieces = strip.pieces.iter().map(|p| p.id).collect();
         first.add_apostrophe(&strip, 50.0, 21.0, |_| false);
         assert_eq!(first.text, "or");
+    }
+
+    #[test]
+    fn apostrophes_stand_in_front_of_an_s_behind_unknown_syllables() {
+        let (letter, mark) = ((21, 0), (30, 18));
+        let edges = [letter, letter, letter, letter, mark, letter];
+        assert_eq!(with_apostrophe("vours", &edges), "vour’s");
+        // Another letter, and a word that needs none
+        assert_eq!(with_apostrophe("voure", &edges), "voure");
+        let strip = strip(&edges);
+        let mut word = chunk("vours", 0.0, strip.width as f32);
+        word.pieces = strip.pieces.iter().map(|p| p.id).collect();
+        word.add_apostrophe(&strip, 50.0, 21.0, |t| t == "vours");
+        assert_eq!(word.text, "vours");
     }
 
     #[test]
