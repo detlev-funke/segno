@@ -1045,8 +1045,14 @@ impl Marks<'_> {
             // Short extra beams reach only a little to one side.
             // A stem can seem to go on beyond the beam, for instance into a slur.
             let start = if left >= right { left_start } else { right_start };
-            // In small images the outermost beam is often too pale, and the one that was found is the second.
-            let start = if self.coarse { self.offset(0, stem.size) } else { start };
+            // In small images the outermost beam is often too pale, and the one that was found is the second. But then the stems
+            // beside it reach beyond it, too. At a single one, it is a slur that ends there.
+            let first = self.offset(0, stem.size);
+            let is_deep = |start: f32| start > first + 0.5 * BEAM_DISTANCE * stem.size * s;
+            let is_beside =
+                |&(a, b): &(usize, usize)| a == i && !is_deep(sides[b][0].2) || b == i && !is_deep(sides[a][1].2);
+            let at_slur = is_deep(start) && links.iter().any(is_beside);
+            let start = if self.coarse && !at_slur { first } else { start };
             let mut last = start + count.saturating_sub(1) as f32 * BEAM_DISTANCE * stem.size * s;
             let printed = !self.old && !self.staff.written;
             // The head at the end of a short stem is not a beam.
@@ -1059,6 +1065,7 @@ impl Marks<'_> {
                         let is_band = self.is_band((x0, at(x0, *d)), (x1, at(x1, *d)), stem.size);
                         *d < room
                             && is_band
+                            && !self.is_staff_line((x0, at(x0, *d)), (x1, at(x1, *d)))
                             && !(printed && self.is_line_beside(x0.min(x1)..x0.max(x1), at(x0, *d), at(x0, start)))
                     };
                     let next = last + BEAM_DISTANCE * stem.size * s;
@@ -1320,7 +1327,7 @@ impl Marks<'_> {
                 let from = (a.0 + margin, ya + margin * slope);
                 let to = (b.0 - margin, yb - margin * slope);
                 let cost = da.abs() + db.abs();
-                if best.is_none_or(|b| cost < b.0) && self.is_band(from, to, size) {
+                if best.is_none_or(|b| cost < b.0) && self.is_band(from, to, size) && !self.is_staff_line(from, to) {
                     best = Some((cost, ya, yb));
                 }
             }
@@ -1501,6 +1508,41 @@ impl Marks<'_> {
         let own = rows(y);
         let hidden = own.iter().all(|&y| !self.staff.cover.known(y as usize));
         hidden && (own.len() as f32) < MAX_SHARE * rows(beam).len() as f32
+    }
+
+    /// In small photos, a staff line can be as dark as a beam. But it is thinner and goes on to both sides.
+    fn is_staff_line(&self, a: (f32, f32), b: (f32, f32)) -> bool {
+        const REACH: f32 = 0.4;
+        const MAX_MORE: f32 = 1.25;
+        const NEAR: f32 = 0.25;
+        const MIN_SHARE: f32 = 0.85;
+        let s = self.staff.spacing;
+        let (a, b) = if a.0 <= b.0 { (a, b) } else { (b, a) };
+        let line = |y: f32| {
+            [4, 2, 0, -2, -4]
+                .map(|k| self.staff.step_y(k))
+                .into_iter()
+                .find(|l| (l - y).abs() < NEAR * s)
+        };
+        let (Some(y), true) = (line(a.1), self.coarse) else {
+            return false;
+        };
+        let goes_on = |from: f32| {
+            let columns = from as i32..(from + 0.8 * s) as i32;
+            let dark = |x: &i32| (-3..=3).any(|d| self.staff.cover.mean_all(*x, y as i32 + d, &GRAINY) >= DARK);
+            columns.clone().filter(dark).count() as f32 >= MIN_SHARE * columns.len() as f32
+        };
+        // A thin beam beside a line adds to its ink.
+        let ink = |from: f32, to: f32| {
+            let (columns, reach) = (from as i32..to as i32, (REACH * s) as i32);
+            let row = |x: i32| (-reach..=reach).map(move |d| self.staff.cover.mean_all(x, y as i32 + d, &GRAINY));
+            columns.clone().flat_map(row).sum::<f32>() / columns.len() as f32
+        };
+        line(b.1) == Some(y)
+            && goes_on(a.0 - 1.2 * s)
+            && goes_on(b.0 + 0.4 * s)
+            && !self.is_thick((a.0, b.0), (a.1, b.1))
+            && ink(a.0, b.0) <= MAX_MORE * ink(a.0 - 1.2 * s, a.0 - 0.4 * s).min(ink(b.0 + 0.4 * s, b.0 + 1.2 * s))
     }
 
     /// Is this only a blurred staff line, which is just as thick further to the right?
@@ -2683,6 +2725,44 @@ mod tests {
         assert!((length(4.0, 1) - 4.0).abs() < 0.2, "{}", length(4.0, 1));
         assert!((length(2.8, 1) - 2.0).abs() < 0.1);
         assert!((length(4.0, 0) - 2.0).abs() < 0.1);
+    }
+
+    /// Values of notes on the lowest space in a small image, whose stems end at the second line and this far beyond it.
+    /// `line`, `beam`: thickness of the staff lines and of the beam at the second one
+    fn small_values(tips: &[f32], line: f32, beam: f32) -> Vec<u32> {
+        let mut page = Drawing::staff();
+        let (s, y) = (SPACING, page.y(2));
+        for step in [-4, -2, 0, 2, 4] {
+            page.line((40.0, page.y(step)), (1360.0, page.y(step)), line * s);
+        }
+        let xs: Vec<f32> = (0..tips.len())
+            .map(|k| {
+                let x = 400.0 + 60.0 * k as f32;
+                page.head(x, -5, 1.0);
+                page.stem(x, -5, 1.0, y - tips[k] * s)
+            })
+            .collect();
+        if beam > 0.0 {
+            page.line((xs[0], y), (xs[xs.len() - 1], y), beam * s);
+        }
+        let (views, mut known) = (page.small_views(), Known::default());
+        let mut heads = detect_heads(&views, &known);
+        detect_durations(&views, &mut known, &mut heads);
+        heads.sort_by(|a, b| a.x.total_cmp(&b.x));
+        heads.iter().map(|h| h.value).collect()
+    }
+
+    #[test]
+    fn dark_staff_line_of_a_small_image_is_no_beam() {
+        assert_eq!(small_values(&[0.0; 2], 0.3, 0.0), [4, 4]);
+        assert_eq!(small_values(&[0.0; 2], 0.3, 0.55), [8, 8]);
+        // Worn beams are thin, too.
+        assert_eq!(small_values(&[0.0; 2], 0.12, 0.24), [8, 8]);
+    }
+
+    #[test]
+    fn single_stem_that_goes_on_into_a_slur_has_no_second_beam() {
+        assert_eq!(small_values(&[0.25, 1.2, 0.25], 0.1, 0.55), [8, 8, 8]);
     }
 
     #[test]
