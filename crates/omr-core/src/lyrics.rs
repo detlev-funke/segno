@@ -3508,14 +3508,32 @@ fn take_mark(strip: &Strip, pieces: &mut Vec<Piece>, baseline: f32, x: f32) -> O
         pieces.retain(|p| p.id != last.id);
         return Some((mark, last.x1 as f32));
     }
-    let &[.., a, b] = order.as_slice() else { return None };
-    let (upper, lower) = if pieces[a].y0 < pieces[b].y0 { (a, b) } else { (b, a) };
-    let (up, low) = (pieces[upper], pieces[lower]);
+    // The hook of a question mark can be broken: its two parts stand above one another and the dot.
+    let mut three: Vec<Piece> = order.iter().rev().take(3).map(|&i| pieces[i]).collect();
+    three.sort_by_key(|p| p.y0);
+    let broken = match three[..] {
+        [p, q, low] if p.y1.max(q.y1) < low.y0 => {
+            let columns = p.x1.min(q.x1).saturating_sub(p.x0.max(q.x0));
+            (2 * columns > p.width().min(q.width()) as usize).then_some((p, q, low))
+        }
+        _ => None,
+    };
+    let (mut up, part, low) = match (broken, order.as_slice()) {
+        (Some((p, q, low)), _) => (p, Some(q), low),
+        (None, &[.., a, b]) if pieces[a].y0 < pieces[b].y0 => (pieces[a], None, pieces[b]),
+        (None, &[.., a, b]) => (pieces[b], None, pieces[a]),
+        _ => return None,
+    };
+    if let Some(p) = part {
+        (up.x0, up.x1) = (up.x0.min(p.x0), up.x1.max(p.x1));
+        (up.y0, up.y1) = (up.y0.min(p.y0), up.y1.max(p.y1));
+    }
+    let own = |p: &Piece| p.id == up.id || p.id == low.id || part.is_some_and(|q| q.id == p.id);
     let middle = |p: Piece| (p.x0 + p.x1) as f32 / 2.0;
     let left = up.x0.min(low.x0);
     // Heights above the baseline, in x-heights
     let above = |y: usize| (baseline - y as f32) / x;
-    let apart = (0..pieces.len()).all(|i| i == a || i == b || pieces[i].x1 <= left);
+    let apart = pieces.iter().all(|p| own(p) || p.x1 <= left);
     let pair = low.y0 > up.y1
         && up.width().max(low.width()) < WIDE * x
         && (middle(up) - middle(low)).abs() < ASIDE * x
@@ -3540,21 +3558,27 @@ fn take_mark(strip: &Strip, pieces: &mut Vec<Piece>, baseline: f32, x: f32) -> O
         let share = ink(up.y0..up.y1, up.x0..up.x1) / (up.width() * up.height());
         if up.width() > 0.35 * x && share < 0.55 {
             '?'
-        } else {
+        } else if part.is_none() {
             '!'
+        } else {
+            return None;
         }
-    } else if (0.1..0.5).contains(&(up.height() / x)) && (0.6..1.15).contains(&above(up.y0)) && (dot || long) {
+    } else if (0.1..0.5).contains(&(up.height() / x))
+        && (0.6..1.15).contains(&above(up.y0))
+        && (dot || long)
+        && part.is_none()
+    {
         if long || tail() { ';' } else { ':' }
     } else {
         return None;
     };
     // The end of a pale arm above a period looks like a colon, as in "by.".
-    let space = |p: &Piece| p.id == up.id || p.id == low.id || (left as f32 - p.x1 as f32) > APART * x;
+    let space = |p: &Piece| own(p) || (left as f32 - p.x1 as f32) > APART * x;
     if !(apart && pair) || ":;".contains(mark) && !pieces.iter().all(space) {
         return None;
     }
     let end = up.x1.max(low.x1) as f32;
-    pieces.retain(|p| p.id != up.id && p.id != low.id);
+    pieces.retain(|p| !own(p));
     Some((mark, end))
 }
 
@@ -4782,6 +4806,9 @@ mod tests {
             ]),
             "word?"
         );
+        // Its hook is broken.
+        let broken = [(53..62, 20..23), (59..62, 23..26), (58..61, 27..34), (56..59, 33..42)];
+        assert_eq!(read(&[&broken[..], std::slice::from_ref(&dot)].concat()), "word?");
         // The end of the arm of a "y" above a period
         assert_eq!(read(&[(46..50, 30..50), (53..58, 30..38), (55..60, 45..50)]), "word");
         // A "y"
