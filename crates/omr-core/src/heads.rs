@@ -5644,7 +5644,8 @@ impl<'a> StaffFinder<'a> {
                 self.small_instead(stem, &mut best.1);
             }
         }
-        if self.known.worn {
+        // In small photos, no pores can be seen.
+        if self.known.worn || self.coarse {
             if best.1.is_empty() {
                 best.1 = self.ragged_third(stem);
             }
@@ -6222,7 +6223,7 @@ impl<'a> StaffFinder<'a> {
         let Some((direction, tip)) = heads.first().and_then(|h| Some((h.stem?, h.tip?))) else {
             return;
         };
-        if self.coarse || !heads.iter().all(filled) {
+        if !heads.iter().all(filled) {
             return;
         }
         let up = direction == StemDirection::Up;
@@ -9599,6 +9600,21 @@ mod tests {
         detect_durations(&views, &mut known, &mut heads);
         heads.sort_by_key(|h| ((h.x / 7.0) as i32, -h.step));
         heads.iter().map(|h| (h.step, h.value, h.stem.unwrap())).collect()
+    }
+
+    #[test]
+    fn ragged_head_of_a_third_in_a_small_photo() {
+        for (width, gap) in [(4.0, 4.0), (3.0, 5.0)] {
+            let mut page = Drawing::staff();
+            page.head(700.0, -5, 1.0);
+            page.stem(700.0, -3, 1.0, page.y(-12));
+            for k in -1..=1 {
+                let y = page.y(-3) + k as f32 * (width + gap);
+                page.line((692.0, y), (712.0, y), width);
+            }
+            let down = StemDirection::Down;
+            assert_eq!(small_notes_of(&page), [(-5, 4, down), (-3, 4, down)]);
+        }
     }
 
     #[test]
