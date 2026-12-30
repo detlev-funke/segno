@@ -179,6 +179,7 @@ pub(crate) fn add_expected(
             .filter(|&(kind, _)| !old || kind == AccidentalKind::Natural)
             .filter_map(|(kind, min)| best_sign(staff, &touched, kind, h.step, min, columns.clone()));
         let sign = own.chain(touching).max_by(|a, b| a.score.total_cmp(&b.score));
+        let sign = sign.or_else(|| (!old).then(|| blurred_outside(&whole, staff, h, columns)).flatten());
         let Some(mut sign) = sign else {
             continue;
         };
@@ -215,6 +216,30 @@ pub(crate) fn add_expected(
             signs.push(Accidental { staff: h.staff, ..sign });
         }
     }
+}
+
+/// Far outside of the staff, nothing but a sign stands right before a head. If it is dark enough and one kind fits clearly better
+/// than the others, a blurred one counts too.
+fn blurred_outside(shapes: &Shapes, staff: &CleanStaff, h: &NoteHead, columns: Range<i32>) -> Option<Accidental> {
+    /// In steps from the middle line. The staff ends far below the sign.
+    const OUTSIDE: i32 = 8;
+    const MIN: f32 = 0.15;
+    const MIN_INK: f32 = 0.68;
+    /// Largest score of the other kinds in relation to the best one
+    const OTHERS: f32 = 0.7;
+    if h.step.abs() < OUTSIDE {
+        return None;
+    }
+    let kinds = 0..KINDS.len();
+    let mut found: Vec<Match> = kinds
+        .filter_map(|k| shapes.best_above(0.0, staff, k, h.step, columns.clone()))
+        .collect();
+    found.sort_by(|a, b| b.score.total_cmp(&a.score));
+    let clear = |m: &Match| found.get(1).is_none_or(|o| o.score <= OTHERS * m.score);
+    let best = found
+        .first()
+        .filter(|m| m.score >= MIN && m.ink >= MIN_INK && clear(m))?;
+    Some(Accidental::new(*best, staff, h.staff))
 }
 
 /// The signs of a chord are placed like stairs. One of them can be fainter than the others or touch a barline.
@@ -1414,6 +1439,33 @@ mod tests {
             assert_eq!(expected(40, stem), [(AccidentalKind::Sharp, -3)]);
             assert_eq!(expected(100, stem), []);
         }
+    }
+
+    #[test]
+    fn blurred_sign_far_outside_of_the_staff() {
+        use crate::Known;
+        use AccidentalKind::{Natural, Sharp};
+        let expected = |kinds: &[AccidentalKind], step: i32, gray: u8| {
+            let mut page = Drawing::staff();
+            let y = page.y(step);
+            page.pale(145, |page| page.line((505.0, y - 30.0), (505.0, y + 30.0), 26.0));
+            for &kind in kinds {
+                page.pale_symbol(drawing(kind), 505.0, step, 1.0, gray);
+            }
+            page.head(540.0, step, 1.0);
+            page.stem(540.0, step, 1.0, page.y(step - 7));
+            let views = page.views();
+            let heads = crate::heads::detect_heads(&views, &Known::default());
+            assert_eq!(heads.len(), 1);
+            let mut signs = Vec::new();
+            add_expected(&heads, &views, &[], &mut signs, false);
+            signs.iter().map(|a| (a.kind, a.step)).collect::<Vec<_>>()
+        };
+        assert_eq!(expected(&[Sharp], 9, 50), [(Sharp, 9)]);
+        // In the staff, too pale, could be another kind
+        assert_eq!(expected(&[Sharp], -3, 50), []);
+        assert_eq!(expected(&[Sharp], 9, 60), []);
+        assert_eq!(expected(&[Natural, Sharp], 9, 50), []);
     }
 
     #[test]
