@@ -440,7 +440,7 @@ fn wedge(view: &CleanStaff, c: &Component, [left, top, right, bottom]: [f32; 4])
     (size && inked(0) && inked(1)).then(|| [first, at(0, first) - half, tip, at(1, first) + half])
 }
 
-/// Marks that belong to a note, from the inside to the outside, with the distance to the note or its stem.
+/// Marks that belong to a note, from the inside to the outside, with the distance to the edge of the note or its stem.
 fn stack(place: &Place, marks: &[Mark], above: bool, view: &CleanStaff) -> Vec<(usize, f32)> {
     /// Accents stand outside of the staff, so close to it, even if the stem of their note ends in it.
     const AT_STAFF: f32 = 1.5;
@@ -452,9 +452,9 @@ fn stack(place: &Place, marks: &[Mark], above: bool, view: &CleanStaff) -> Vec<(
         None => false,
     };
     let head = if above { place.top } else { place.bottom };
-    let mut from = match place.tip {
-        Some(tip) if toward_stem => tip.1,
-        _ => head,
+    let (mut from, half_height) = match place.tip {
+        Some(tip) if toward_stem => (tip.1, 0.0),
+        _ => (head, 0.5),
     };
     // A stem can seem to go on through a line or a dot right behind its end.
     let through = |m: &&Mark| {
@@ -521,7 +521,7 @@ fn stack(place: &Place, marks: &[Mark], above: bool, view: &CleanStaff) -> Vec<(
         // The next one stands further outwards than both.
         let y = marks[k].center().1;
         from = if side * (y - from) > 0.0 { y } else { from };
-        out.push((k, side * (y - note) / s));
+        out.push((k, side * (y - note) / s - half_height));
     }
     out
 }
@@ -1145,6 +1145,61 @@ mod tests {
         assert_eq!(read(-6, 4, 0.9, true), 1);
         // On the side of the head, it belongs to another voice.
         assert_eq!(read(4, -4, -0.7, false), 0);
+    }
+
+    #[test]
+    fn accents_on_the_edge_of_the_staff() {
+        use crate::{detect_durations, detect_heads, drawing::Drawing};
+        // An accent across the highest or lowest line, and one whose upper left end is missing
+        let read = |edge: i32, whole: bool| {
+            let mut page = Drawing::staff();
+            let (x, up) = (600.0, if edge > 0 { 1.0 } else { -1.0 });
+            let step = -7 * edge / 4;
+            page.head(x, step, 1.0);
+            page.stem(x, step, 1.0, page.y(0));
+            let y = page.y(edge);
+            let tip = (x + 22.0, y + 5.0 * up);
+            if whole {
+                page.line((x - 18.0, y - 6.0 * up), tip, 2.5);
+            }
+            page.line((x - 18.0, y + 12.0 * up), tip, 2.5);
+            let (views, mut known) = (page.views(), Known::default());
+            let mut heads = detect_heads(&views, &known);
+            detect_durations(&views, &mut known, &mut heads);
+            let found = detect_articulations(&views, &page.level(), &heads, &known);
+            found.iter().filter(|a| a.kind == ArticulationKind::Accent).count()
+        };
+        assert_eq!([read(4, true), read(-4, true)], [1, 1]);
+        assert_eq!([read(4, false), read(-4, false)], [0, 0]);
+    }
+
+    #[test]
+    fn between_a_stem_and_a_head_the_nearer_edge_counts() {
+        let view = &crate::drawing::Drawing::staff().views()[0];
+        let (s, x) = (view.spacing, 500.0);
+        let place = |y: f32, tip: Option<f32>| Place {
+            head: Some(0),
+            rest: None,
+            x,
+            top: y,
+            bottom: y,
+            stem: Some(StemDirection::Down),
+            tip: tip.map(|t| (x, t)),
+            beam: false,
+        };
+        // The line stands 1 staff spacing below the end of a stem and 0.7 above the edge of the next head.
+        let y = view.step_y(0);
+        let mark = Mark {
+            kind: ArticulationKind::Tenuto,
+            edges: [x - 0.6 * s, y - 0.1 * s, x + 0.6 * s, y + 0.1 * s],
+            above: None,
+            touched: false,
+            faint: false,
+        };
+        let distance = |place: Place, above: bool| stack(&place, &[mark], above, view)[0].1;
+        let stem = distance(place(y - 4.0 * s, Some(y - s)), false);
+        let head = distance(place(y + 1.2 * s, Some(y + 4.7 * s)), true);
+        assert!(head < stem, "{head} {stem}");
     }
 
     #[test]
