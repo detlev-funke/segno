@@ -2,6 +2,7 @@
 //! staves, straightened, and read like the lyrics, see [`crate::reading`].
 
 use crate::dewarp::sample;
+use crate::jumps::Jump;
 use crate::letters::is_prose_word;
 use crate::lyrics::{Chunk, Piece, Row, Strip, darken, read_lines, with_signs};
 use crate::reading::{Print, Typeset, fit_row, gains};
@@ -85,6 +86,14 @@ impl TextLine {
     /// Is the point within the line?
     pub(crate) fn has(&self, x: f32, y: f32) -> bool {
         (x - self.x).abs() < self.half_width && (y - self.y).abs() < self.half_height
+    }
+
+    /// Are there more words than those of a jump in the line, as in "2nd time to Coda (p. 7)"?
+    pub(crate) fn says_more(&self, jump: &Jump) -> bool {
+        const WIDER: f32 = 1.7;
+        const MORE: usize = 3;
+        let own = jump.kind.text().chars().filter(|c| c.is_alphabetic()).count();
+        self.half_width > WIDER * jump.half_width && self.letters() >= own + MORE
     }
 
     fn letters(&self) -> usize {
@@ -1760,6 +1769,7 @@ fn line(f: &Found, r: &Row, bullets: &[f32], x: f32) -> TextLine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jumps::JumpKind;
     use crate::letters::Line;
 
     /// A line with its left edge at 100
@@ -1810,6 +1820,29 @@ mod tests {
     fn neither_titles_nor_specks_are_small_print() {
         let small = |heights: [f32; 3]| are_small(heights.into_iter());
         assert!(small([7.0, 11.0, 30.0]) && !small([18.0, 30.0, 11.0]) && !small([1.2, 5.3, 11.0]));
+    }
+
+    #[test]
+    fn a_line_can_say_more_than_a_jump() {
+        let jump = |kind: JumpKind, half_width: f32| Jump {
+            staff: 0,
+            kind,
+            measure: 0,
+            x: 150.0,
+            y: 10.0,
+            half_width,
+            half_height: 10.0,
+            below: false,
+            score: 1.0,
+            manual: false,
+        };
+        let more = |text: &str, kind: JumpKind, half: f32| line(text, 10.0).says_more(&jump(kind, half));
+        assert!(more("2nd time to Coda (p. 7)", JumpKind::ToCoda, 35.0));
+        // The same words, badly read, and the word beside its sign
+        assert!(!more("t0 C0dai", JumpKind::ToCoda, 35.0));
+        assert!(!more("CODA", JumpKind::Coda, 10.0));
+        // Stray letters within the sign
+        assert!(!more("O D B i n", JumpKind::Coda, 40.0));
     }
 
     #[test]
