@@ -1059,10 +1059,12 @@ impl Chunk {
 
     /// Finds a period or comma that was not read, but has a piece of its own behind a known word.
     fn add_low_mark(&mut self, strip: &Strip, baseline: f32, x: f32, known: impl Fn(&str) -> bool) {
-        /// Commas reach farther below the line, and letters over a mark, in x-heights. Narrower ones belong to a letter.
+        /// Commas reach farther below the line, and letters over a mark, in x-heights. Narrower ones belong to a letter,
+        /// unless they are pale ones that stand apart from it.
         const COMMA: f32 = 0.05;
         const OVER: f32 = 0.15;
         const NARROW: f32 = 0.15;
+        const PALE: f32 = 0.1;
         if self.mark.is_some() || self.hyphen || self.around.1.is_some() || !known(&self.text) {
             return;
         }
@@ -1071,7 +1073,9 @@ impl Chunk {
             return;
         };
         let apart = |p: Piece| p.id == last.id || p.x1 as f32 <= last.x0 as f32 + OVER * x && p.x0 < last.x0;
-        let wide = last.width() > NARROW * x;
+        let end = pieces.clone().filter(|p| p.id != last.id).map(|p| p.x1).max();
+        let space = end.map_or(0.0, |end| last.x0 as f32 - end as f32);
+        let wide = last.width() > NARROW * x || last.width().min(space) > PALE * x;
         if wide && is_low_mark(&last, baseline, x) && pieces.clone().count() > 1 && pieces.clone().all(apart) {
             let mark = if last.y1 as f32 - baseline > COMMA * x {
                 ','
@@ -3604,7 +3608,7 @@ fn is_low(p: &Piece, baseline: f32, x: f32) -> bool {
 /// Does it have the size and the place of a period or a comma?
 fn is_low_mark(p: &Piece, baseline: f32, x: f32) -> bool {
     let above = |y: usize| (baseline - y as f32) / x;
-    let size = p.width() < 0.45 * x && p.height() > 0.15 * x;
+    let size = p.width() < 0.45 * x && p.height() > 0.12 * x;
     size && (0.12..0.5).contains(&above(p.y0)) && (-0.6..0.15).contains(&above(p.y1))
 }
 
@@ -5501,6 +5505,8 @@ mod tests {
         // A sliver of the last letter, another letter, and the foot of one that is torn
         assert_eq!(mark((44..46, 45..50), "he"), "he");
         assert_eq!(mark((46..60, 30..50), "he"), "he");
+        // A pale period is as narrow as a sliver, but stands apart.
+        assert_eq!(mark((47..50, 46..49), "he"), "he.");
         assert_eq!(mark((46..51, 45..50), "hr"), "hr");
     }
 
