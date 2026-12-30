@@ -152,7 +152,7 @@ impl<'a> Finder<'a> {
                 _ => groups.push(vec![*stroke]),
             }
         }
-        let start = self.staff.geometry.left_edge() + 1.0 * self.s;
+        let start = self.left_end();
         let mut bars: Vec<Barline> = groups
             .iter()
             .map(|g| self.classify(g))
@@ -486,6 +486,35 @@ impl<'a> Finder<'a> {
         (at(peak) >= min).then_some((peak - left, peak + right + 1))
     }
 
+    /// Which of these lines are thick compared with the others? In blurred prints, thin ones are wide as well.
+    fn thick_ones(&self, group: &[Stroke]) -> Vec<bool> {
+        const THICK: f32 = 0.4;
+        const MIN_SHARE: f32 = 0.67;
+        let width = |s: &Stroke| s.u1 - s.u0;
+        let min = group
+            .iter()
+            .map(|s| MIN_SHARE * width(s))
+            .fold(THICK * self.s, f32::max);
+        group.iter().map(|s| width(s) >= min).collect()
+    }
+
+    /// Does a repeat end or start here even without its dots? A final barline has one thick line, which is the last one.
+    fn repeats(&self, group: &[Stroke]) -> (bool, bool) {
+        // There it is a bracket.
+        if group[0].u0 <= self.left_end() {
+            return (false, false);
+        }
+        let thick = self.thick_ones(group);
+        let two = thick.iter().filter(|t| **t).count() > 1;
+        let starts = two || thick.contains(&true) && !thick[thick.len() - 1];
+        (two || starts && !thick[0], starts)
+    }
+
+    /// Lines up to here belong to the beginning of the system.
+    fn left_end(&self) -> f32 {
+        self.staff.geometry.left_edge() + 1.0 * self.s
+    }
+
     /// Average width of a barline, in staff spacings
     fn line_width(&self, bar: &Barline) -> f32 {
         let x = (bar.u0 + bar.u1) / 2.0;
@@ -567,7 +596,7 @@ impl<'a> Finder<'a> {
         /// The two flags of a sixteenth lie like dots, but go on to both sides.
         const MAX_AT_SINGLE: f32 = 0.12;
         let (mut u0, mut u1) = (group[0].u0, group[group.len() - 1].u1);
-        let mut heavy = group.iter().any(|s| self.is_thick(s));
+        let mut heavy = group.iter().any(|s| self.is_thick(s)) || self.thick_ones(group) == [false, true];
         let mut double = group.len() > 1;
         if self.small {
             heavy = group.iter().any(|s| self.is_wide(s));
@@ -580,12 +609,15 @@ impl<'a> Finder<'a> {
         }
         // A single line never has dots.
         let dots = |edge: f32, side: f32, max_around: f32| {
-            (!self.small || heavy || double) && self.has_dots(edge, side, max_around)
+            let sure = !self.small || heavy || double;
+            sure && self.has_dots(edge, side, max_around) || heavy && self.has_pale_dots(edge, side)
         };
         // The stem and bowl of a flat after it look like dots as well.
         let start = self.staff.written || heavy || double;
         let max_around = if start { MAX_AROUND } else { MAX_AT_SINGLE };
-        let (left, right) = (dots(u0, -1.0, max_around), start && dots(u1, 1.0, max_around));
+        let (ends, starts) = self.repeats(group);
+        let left = ends || dots(u0, -1.0, max_around);
+        let right = starts || start && dots(u1, 1.0, max_around);
         // By hand, single lines are as thick as anything else.
         heavy &= double || !self.staff.written;
         let kind = match (left, right) {
@@ -610,7 +642,15 @@ impl<'a> Finder<'a> {
     /// Repeat dots in the two middle spaces. `max_around`: ink around each of them
     fn has_dots(&self, edge: f32, side: f32, max_around: f32) -> bool {
         // In small photos the dots are blurred.
-        let min_dot = if self.small { 0.4 } else { 0.72 };
+        self.has_dots_with(edge, side, if self.small { 0.4 } else { 0.72 }, max_around)
+    }
+
+    /// Dots of blurred or faded prints, on white paper beside a thick line. Nothing else stands there like this.
+    fn has_pale_dots(&self, edge: f32, side: f32) -> bool {
+        self.has_dots_with(edge, side, 0.5, 0.12)
+    }
+
+    fn has_dots_with(&self, edge: f32, side: f32, min_dot: f32, max_around: f32) -> bool {
         // There the second line is always known, so that the dots are close.
         let reach = if self.small { 0.6 } else { 1.1 };
         let steps = (0.25 * self.s) as i32..=(reach * self.s) as i32;
@@ -775,6 +815,73 @@ mod tests {
         assert_eq!(kind(3.0, true), Some(BarlineKind::Single));
         // The thick line of a repeat is not always found.
         assert_eq!(kind(3.0, false), Some(BarlineKind::RepeatEnd));
+    }
+
+    /// Lines and dots at the end, in the middle and at the beginning of a staff
+    fn kind_of_lines(x: f32, widths: &[f32], dots: Option<(f32, u8)>) -> Option<BarlineKind> {
+        use crate::drawing::SPACING;
+        let mut page = Drawing::staff();
+        let mut right = x;
+        for width in widths {
+            let x = right + width * SPACING / 2.0;
+            page.line((x, page.y(4)), (x, page.y(-4)), width * SPACING);
+            right += (width + 0.45) * SPACING;
+        }
+        if let Some((side, gray)) = dots {
+            let at = if side < 0.0 {
+                x - 0.6 * SPACING
+            } else {
+                right + 0.15 * SPACING
+            };
+            page.pale(gray, |page| {
+                for y in [page.y(1), page.y(-1)] {
+                    page.line((at, y), (at, y), 0.4 * SPACING);
+                }
+            });
+        }
+        let bars = detect_barlines(&page.views());
+        bars.iter().find(|b| (b.x - x).abs() < 2.0 * SPACING).map(|b| b.kind)
+    }
+
+    /// Only a final barline ends with its thick line.
+    #[test]
+    fn order_of_the_lines_of_a_repeat() {
+        let kind = |widths: &[f32]| kind_of_lines(700.0, widths, None);
+        assert_eq!(kind(&[0.15, 0.5]), Some(BarlineKind::Final));
+        assert_eq!(kind(&[0.5, 0.15]), Some(BarlineKind::RepeatStart));
+        assert_eq!(kind(&[0.15, 0.5, 0.15]), Some(BarlineKind::RepeatBoth));
+        assert_eq!(kind(&[0.5, 0.5]), Some(BarlineKind::RepeatBoth));
+        // The bracket of a system
+        assert_eq!(kind_of_lines(41.0, &[0.5, 0.15], None), None);
+    }
+
+    #[test]
+    fn pale_dots_beside_a_thick_line() {
+        let kind = |widths: &[f32], gray: u8| kind_of_lines(700.0, widths, Some((-1.0, gray)));
+        assert_eq!(
+            [0, 120].map(|gray| kind(&[0.15, 0.5], gray)),
+            [Some(BarlineKind::RepeatEnd); 2]
+        );
+        assert_eq!(kind(&[0.15, 0.5], 160), Some(BarlineKind::Final));
+        assert_eq!(kind(&[0.15, 0.15], 120), Some(BarlineKind::Double));
+    }
+
+    /// In blurred prints, the staff lines are nearly as thick.
+    #[test]
+    fn thick_line_beside_a_thin_one() {
+        let kind = |second: f32, lines: f32| {
+            use crate::drawing::SPACING;
+            let mut page = Drawing::staff();
+            for step in [-4, -2, 0, 2, 4] {
+                page.line((100.0, page.y(step)), (1300.0, page.y(step)), lines * SPACING);
+            }
+            for (x, width) in [(700.0, 0.25), (700.0 + SPACING * (0.5 + second / 2.0), second)] {
+                page.line((x, page.y(4)), (x, page.y(-4)), width * SPACING);
+            }
+            detect_barlines(&page.views()).first().map(|b| b.kind)
+        };
+        assert_eq!([0.1, 0.3].map(|lines| kind(0.48, lines)), [Some(BarlineKind::Final); 2]);
+        assert_eq!(kind(0.3, 0.3), Some(BarlineKind::Double));
     }
 
     /// The stroke ends within the last space, as in worn prints.
