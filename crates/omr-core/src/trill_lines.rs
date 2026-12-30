@@ -4,8 +4,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::articulations::{Articulation, ArticulationKind};
 use crate::heads::NoteHead;
+use crate::staff::Staff;
 use crate::symbols::CleanStaff;
 use crate::systems::System;
+
+/// Largest distance of a line that goes on from the end of its system, in staff spacings
+const REACH: f32 = 2.0;
 
 /// The part of a wavy line that lies in one system
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -30,6 +34,15 @@ impl TrillLine {
         ((self.from.0 + self.to.0) / 2.0, (self.from.1 + self.to.1) / 2.0)
     }
 
+    /// Can it go on in the next line? It says so, or ends close to the end of its staff.
+    pub(crate) fn leaves(&self, staves: &[Staff]) -> bool {
+        !self.closes || self.reaches(&staves[self.staff])
+    }
+
+    fn reaches(&self, staff: &Staff) -> bool {
+        self.to.0 >= staff.x1 - REACH * staff.spacing_at(self.to.0)
+    }
+
     /// The last note that is trilled
     pub(crate) fn last(&self, heads: &[NoteHead]) -> usize {
         let own = |h: &usize| {
@@ -49,8 +62,6 @@ pub(crate) fn detect_trill_lines(
     heads: &[NoteHead],
     trills: &[Articulation],
 ) -> Vec<TrillLine> {
-    /// Largest distance of a line that goes on from the end of its system, in staff spacings
-    const REACH: f32 = 2.0;
     let mut out: Vec<TrillLine> = Vec::new();
     for a in trills.iter().filter(|a| a.kind == ArticulationKind::Trill) {
         let Some(head) = a.head else { continue };
@@ -69,7 +80,7 @@ pub(crate) fn detect_trill_lines(
             };
             let staff = next.staves.start + place;
             let end = &views[line.staff].staff;
-            if line.to.0 < end.x1 - REACH * end.spacing_at(line.to.0) {
+            if !line.reaches(end) {
                 break;
             }
             let lettered = |h: usize| trills.iter().any(|t| t.kind == a.kind && t.head == Some(h));

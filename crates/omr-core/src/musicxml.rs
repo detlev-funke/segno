@@ -181,18 +181,18 @@ fn continued<'a>(page: &'a Page, line: &OctaveLine, next: bool) -> Option<&'a Oc
         return None;
     }
     let staff = line.staff - own.staves.start + other.staves.start;
+    let joined = |both| is_one_line([page; 2], both);
+    let mut lines = page.octaves.iter().filter(|o| o.staff == staff);
+    lines.find(|o| joined(if next { [line, o] } else { [o, line] }))
+}
+
+/// Do these octave lines on two staves form a single one? Both can be on the same page.
+fn is_one_line(pages: [&Page; 2], [a, b]: [&OctaveLine; 2]) -> bool {
     // The first half goes up to the end of the staff, the second one begins before the first note.
-    let joined = |a: &OctaveLine, b: &OctaveLine| {
-        let bars = page.barlines.iter().filter(|x| x.staff == a.staff).map(|x| x.x);
-        let end = bars.fold(f32::MIN, f32::max) - MAX_OPEN * page.staves[a.staff].spacing_at(a.to.0);
-        let mut notes = page.heads.iter().filter(|h| h.staff == b.staff);
-        a.to.0 >= end && notes.all(|h| h.x > b.from.0)
-    };
-    let mut lines = page
-        .octaves
-        .iter()
-        .filter(|o| o.staff == staff && o.above == line.above);
-    lines.find(|o| if next { joined(line, o) } else { joined(o, line) })
+    let bars = pages[0].barlines.iter().filter(|x| x.staff == a.staff).map(|x| x.x);
+    let end = bars.fold(f32::MIN, f32::max) - MAX_OPEN * pages[0].staves[a.staff].spacing_at(a.to.0);
+    let mut notes = pages[1].heads.iter().filter(|h| h.staff == b.staff);
+    a.above == b.above && a.to.0 >= end && notes.all(|h| h.x > b.from.0)
 }
 
 /// The hairpin with which one goes on in the next system: both are the halves of a single one.
@@ -215,21 +215,49 @@ fn resumed<'a>(page: &'a Page, hairpin: &Hairpin, next: bool) -> Option<&'a Hair
     found.find(|h| joined(if next { [hairpin, h] } else { [h, hairpin] }))
 }
 
-/// The hairpin at the end of a page that goes on on the next one, and its other half. `staves`: the last staff of a line of
-/// the score on the first page, and the first one on the second page.
-pub(crate) fn hairpin_across(pages: [&Page; 2], staves: [usize; 2]) -> Option<[Half; 2]> {
-    // Other staves can be left out before or behind the break, but both halves need the same number.
-    let number = wedge_number(pages[0], staves[0]);
-    let own = |i: usize| {
-        pages[i]
-            .hairpins
-            .iter()
-            .enumerate()
-            .filter(move |h| h.1.staff == staves[i])
-    };
-    let mut pairs = own(0).flat_map(|a| own(1).map(move |b| (a, b)));
-    let (a, b) = pairs.find(|(a, b)| are_halves(pages, [a.1, b.1]))?;
-    Some([a.0, b.0].map(|hairpin| Half { hairpin, number }))
+/// Lines that go on from the last system of a page to the first one of the next page. `lines`: the staves of an instrument
+/// in both systems, unless they are left out there.
+pub(crate) fn join([first, second]: [&mut Writer; 2], lines: &[[Option<usize>; 2]]) {
+    let pages = [first.page, second.page];
+    for staves in lines.iter().filter_map(|&[a, b]| Some([a?, b?])) {
+        // Other staves can be left out before or behind the break, but both halves need the same number.
+        let number = wedge_number(pages[0], staves[0]);
+        let hairpins = pages.map(|p| &p.hairpins[..]);
+        if let Some(both) = pair(hairpins, |i, h| h.staff == staves[i], |h| are_halves(pages, h)) {
+            first.hairpins[1].push((both[0], number));
+            second.hairpins[0].push((both[1], number));
+        }
+        let octaves = pages.map(|p| &p.octaves[..]);
+        if let Some(both) = pair(octaves, |i, o| o.staff == staves[i], |o| is_one_line(pages, o)) {
+            first.octaves[1].push((both[0], number));
+            second.octaves[0].push((both[1], number));
+        }
+        let mut trills = first.trills.iter_mut().filter(|t| t.leaves == Some(staves[0]));
+        let mut others = second.trills.iter_mut().filter(|t| t.comes == Some(staves[1]));
+        if let (Some(a), Some(b)) = (trills.next(), others.next()) {
+            (a.stops, b.starts) = (false, false);
+            let number = a.number.or(b.number);
+            (a.number, b.number) = (number, number);
+        }
+    }
+    // As in the systems of a page, the pedal can be printed below another staff.
+    let own = |i: usize, l: &PedalLine| lines.iter().any(|both| both[i] == Some(l.staff));
+    let last = pages[0].pedal_lines.iter().rposition(|l| own(0, l));
+    let next = pages[1].pedal_lines.iter().position(|l| own(1, l));
+    if let (Some(a), Some(b)) = (last, next)
+        && !pages[0].pedal_lines[a].closes
+        && !pages[1].pedal_lines[b].opens
+    {
+        (first.pedals[1], second.pedals[0]) = (Some(a), Some(b));
+    }
+}
+
+/// The first two of these symbols on both sides of a page break that belong together
+fn pair<T>(all: [&[T]; 2], is_own: impl Fn(usize, &T) -> bool, is_one: impl Fn([&T; 2]) -> bool) -> Option<[usize; 2]> {
+    let own = |i: usize| (0..all[i].len()).filter(|&k| is_own(i, &all[i][k])).collect::<Vec<_>>();
+    let next = own(1);
+    let mut pairs = own(0).into_iter().flat_map(|a| next.iter().map(move |&b| [a, b]));
+    pairs.find(|&[a, b]| is_one([&all[0][a], &all[1][b]]))
 }
 
 /// Hairpins of the staves of a system can overlap, so they are told apart by numbers.
@@ -407,13 +435,6 @@ pub(crate) struct Crossing {
     pub number: usize,
 }
 
-/// One of the two halves of a hairpin on both sides of a page break
-pub(crate) struct Half {
-    hairpin: usize,
-    /// Number of the whole one
-    number: usize,
-}
-
 pub(crate) struct Writer<'a> {
     page: &'a Page,
     pub sounds: Vec<Sound>,
@@ -428,8 +449,11 @@ pub(crate) struct Writer<'a> {
     /// Number of each slur, so that those that overlap can be told apart.
     pub slurs: Vec<usize>,
     trills: Vec<LongTrill>,
-    /// Hairpins that come from the page before, and those that go on on the next one
-    pub hairpins: [Vec<Half>; 2],
+    /// Hairpins that come from the page before, and those that go on on the next one, with the number of the whole one
+    hairpins: [Vec<(usize, usize)>; 2],
+    octaves: [Vec<(usize, usize)>; 2],
+    /// The same for brackets for the pedal
+    pedals: [Option<usize>; 2],
     /// Chord symbols with their meaning, `None` for any other text
     chords: Vec<(ChordPlace, &'a ChordSymbol, Option<Harmony>)>,
     length: u32,
@@ -460,6 +484,8 @@ impl<'a> Writer<'a> {
             slurs: slur_numbers(page),
             trills: long_trills(page),
             hairpins: Default::default(),
+            octaves: Default::default(),
+            pedals: [None; 2],
             chords: Vec::new(),
             length: page.rhythm.length.or(meter).unwrap_or(WHOLE),
             out: String::new(),
@@ -968,24 +994,30 @@ impl<'a> Writer<'a> {
         let own = page.hairpins.iter().enumerate().filter(|(_, h)| h.staff == staff);
         // Both halves of a line that goes on in the next system need the same number.
         let number = wedge_number(page, staff);
+        let across = |halves: &[Vec<(usize, usize)>; 2], i: usize| {
+            [0, 1].map(|side| halves[side].iter().find(|half| half.0 == i).map(|half| half.1))
+        };
         let hairpins = own.map(|(i, h)| {
             let kind = match h.kind {
                 HairpinKind::Crescendo => "crescendo",
                 HairpinKind::Diminuendo => "diminuendo",
             };
-            let across = [0, 1].map(|side| self.hairpins[side].iter().find(|half| half.hairpin == i));
-            let number = across[0].map_or(number, |half| half.number);
+            let across = across(&self.hairpins, i);
+            let number = across[0].unwrap_or(number);
             let tag = |kind: &str| format!("<wedge type=\"{kind}\" number=\"{number}\"/>");
             let above = h.middle().1 < page.staves[staff].center_y(h.middle().0);
             let (from, to) = along_slur(page, h).unwrap_or((h.from.0, h.to.0));
             let ends = [false, true].map(|next| resumed(page, h, next).is_none() && across[next as usize].is_none());
             (from, to, above, [tag(kind), tag("stop")], ends, true)
         });
-        let lines = page.octaves.iter().filter(|o| o.staff == staff).map(|o| {
+        let lines = page.octaves.iter().enumerate().filter(|(_, o)| o.staff == staff);
+        let lines = lines.map(|(i, o)| {
             // The notes are printed lower than they sound, or higher.
             let kind = if o.above { "down" } else { "up" };
+            let across = across(&self.octaves, i);
+            let number = across[0].unwrap_or(number);
             let tag = |kind: &str| format!("<octave-shift type=\"{kind}\" size=\"8\" number=\"{number}\"/>");
-            let ends = [continued(page, o, false).is_none(), continued(page, o, true).is_none()];
+            let ends = [false, true].map(|next| continued(page, o, next).is_none() && across[next as usize].is_none());
             (o.from.0, o.to.0, o.above, [tag(kind), tag("stop")], ends, false)
         });
         let all = hairpins
@@ -1060,9 +1092,10 @@ impl<'a> Writer<'a> {
         } else {
             bar - 1.0
         };
-        let lines = page.pedal_lines.iter().filter(|l| l.staff == staff);
-        let lines = lines.flat_map(|l| {
-            let [before, after] = [false, true].map(|next| pedal_goes_on(page, l, next));
+        let lines = page.pedal_lines.iter().enumerate().filter(|(_, l)| l.staff == staff);
+        let lines = lines.flat_map(|(i, l)| {
+            let [before, after] =
+                [false, true].map(|next| pedal_goes_on(page, l, next) || self.pedals[next as usize] == Some(i));
             let start = (!before).then_some((l.from.0, "start"));
             let changes = l.changes.iter().map(|&x| (x, "change"));
             start
@@ -1459,6 +1492,12 @@ struct LongTrill {
     heads: Vec<usize>,
     /// Its last note
     last: usize,
+    /// Otherwise it goes on from the page before, or on the next one.
+    starts: bool,
+    stops: bool,
+    /// The staff where it can come from the page before, and the one where it can go on on the next page
+    comes: Option<usize>,
+    leaves: Option<usize>,
     /// Only if there is another one at the same time in the same part
     number: Option<usize>,
 }
@@ -1499,10 +1538,19 @@ fn long_trills(page: &Page) -> Vec<LongTrill> {
         let several = (0..all.len()).any(|j| j != i && at_once(a, &all[j]));
         numbers.push(several.then(|| (1..).find(|n| !taken.contains(n)).unwrap_or(1)));
     }
-    let trill = |(lines, number): (Vec<&TrillLine>, Option<usize>)| LongTrill {
-        heads: lines.iter().map(|l| l.head).collect(),
-        last: lines[lines.len() - 1].last(&page.heads),
-        number,
+    let trill = |(lines, number): (Vec<&TrillLine>, Option<usize>)| {
+        let (first, last) = (lines[0], lines[lines.len() - 1]);
+        let system = |l: &TrillLine| place(l).map(|p| p.0);
+        let comes = !first.opens && system(first) == Some(0);
+        LongTrill {
+            heads: lines.iter().map(|l| l.head).collect(),
+            last: last.last(&page.heads),
+            starts: true,
+            stops: true,
+            comes: comes.then_some(first.staff),
+            leaves: (last.leaves(&page.staves) && system(last) == Some(page.systems.len() - 1)).then_some(last.staff),
+            number,
+        }
     };
     all.into_iter().zip(numbers).map(trill).collect()
 }
@@ -1513,9 +1561,10 @@ fn wavy_lines(trills: &[LongTrill], chord: &[usize]) -> String {
     for t in trills {
         let number = t.number.map_or(String::new(), |n| format!(" number=\"{n}\""));
         let first = t.heads.iter().position(|h| chord.contains(h));
-        let last = chord.contains(&t.last);
-        let begins = first.filter(|&i| i == 0 || !last);
-        let begins = begins.map(|i| if i == 0 { "start" } else { "continue" });
+        let last = t.stops && chord.contains(&t.last);
+        let starts = |i: usize| i == 0 && t.starts;
+        let begins = first.filter(|&i| starts(i) || !last);
+        let begins = begins.map(|i| if starts(i) { "start" } else { "continue" });
         for kind in begins.into_iter().chain(last.then_some("stop")) {
             let _ = write!(out, "<wavy-line type=\"{kind}\"{number}/>");
         }
@@ -1928,6 +1977,7 @@ mod tests {
         let read = |lines: Vec<TrillLine>| {
             let joints = [Joint::Part, Joint::Separate, Joint::Part, Joint::Separate, Joint::Part];
             let page = Page {
+                staves: vec![drawn.views()[0].staff.clone(); 6],
                 heads: (0..12).map(head).collect(),
                 systems: System::from_joints(&joints),
                 trill_lines: lines,

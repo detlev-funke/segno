@@ -8,7 +8,7 @@
 use crate::curves::OpenCurve;
 use crate::heads::NoteHead;
 use crate::lyrics::Syllable;
-use crate::musicxml::{Before, Crossing, Writer, escape, hairpin_across};
+use crate::musicxml::{Before, Crossing, Writer, escape, join};
 use crate::prose::TextKind;
 use crate::recognize::Page;
 use crate::repeats::brackets;
@@ -34,12 +34,12 @@ pub fn document_to_musicxml(pages: &[&Page]) -> String {
     }
     for i in 1..pages.len() {
         connect(&layout, pages, &mut writers, i);
-        let (last, first) = (layout.staves[i - 1].last(), layout.staves[i].first());
-        let lines = last.into_iter().flatten().zip(first.into_iter().flatten());
-        for (a, b) in lines.filter_map(|(a, b)| a.zip(*b)) {
-            if let Some([a, b]) = hairpin_across([pages[i - 1], pages[i]], [a, b]) {
-                writers[i - 1].hairpins[1].push(a);
-                writers[i].hairpins[0].push(b);
+        if let (Some(last), Some(first)) = (layout.staves[i - 1].last(), layout.staves[i].first())
+            && let [before, writer] = &mut writers[i - 1..=i]
+        {
+            for lines in &layout.instruments {
+                let lines: Vec<_> = lines.clone().map(|l| [last[l], first[l]]).collect();
+                join([before, writer], &lines);
             }
         }
     }

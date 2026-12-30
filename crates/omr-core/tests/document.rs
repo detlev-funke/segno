@@ -1,7 +1,8 @@
 //! Joins the pages of a piece and compares the result with the original score.
 
 use omr_core::{
-    Hairpin, HairpinKind, Page, Recognizer, corrections::Corrections, document_to_musicxml, instruments, to_musicxml,
+    Hairpin, HairpinKind, OctaveLine, Page, PedalLine, Recognizer, TrillLine, corrections::Corrections,
+    document_to_musicxml, instruments, to_musicxml,
 };
 use omr_testkit::load_document;
 use omr_testkit::score::{curves, difference, notes, structure};
@@ -105,52 +106,69 @@ fn single_pages() {
     }
 }
 
+/// Place of a line in the lowest staff at the end of a page, or at the beginning
+fn place_of_line(page: &Page, at_end: bool) -> (usize, f32, (f32, f32), (f32, f32)) {
+    let system = if at_end {
+        page.systems.last()
+    } else {
+        page.systems.first()
+    };
+    let staff = system.unwrap().staves.end - 1;
+    let (lines, s) = (&page.staves[staff], page.staves[staff].spacing_at(0.0));
+    let (from, to) = if at_end {
+        let bars = page.barlines.iter().filter(|b| b.staff == staff);
+        let end = bars.map(|b| b.x).fold(f32::MIN, f32::max);
+        (end - 6.0 * s, end)
+    } else {
+        let notes = page.heads.iter().filter(|h| h.staff == staff);
+        let first = notes.map(|h| h.x).fold(f32::MAX, f32::min);
+        (first - 2.0 * s, first + 4.0 * s)
+    };
+    let y = lines.center_y(from) + 5.0 * s;
+    (staff, s, (from, y), (to, y))
+}
+
+/// Tags of this name and type in the joined pages, with their numbers
+fn tags(pages: &[Page], tag: &str, kind: &str) -> Vec<String> {
+    let xml = document_to_musicxml(&pages.iter().collect::<Vec<_>>());
+    let start = format!("<{tag} type=\"{kind}\"");
+    let number = |t: &str| {
+        let own = t.split('>').next().unwrap_or_default();
+        own.split("number=\"")
+            .nth(1)
+            .and_then(|n| n.split('"').next())
+            .unwrap_or("-")
+            .to_owned()
+    };
+    xml.split(&start).skip(1).map(number).collect()
+}
+
 /// A hairpin at the end of a page and one of the same kind at the beginning of the next one are a single one.
 #[test]
 fn hairpins_go_on_over_the_page() {
     let mut pages = document().0.clone();
-    let half = |page: &Page, last: bool, kind| {
-        let system = if last {
-            page.systems.last()
-        } else {
-            page.systems.first()
-        };
-        let staff = system.unwrap().staves.end - 1;
-        let (lines, s) = (&page.staves[staff], page.staves[staff].spacing_at(0.0));
-        let (from, to) = if last {
-            let bars = page.barlines.iter().filter(|b| b.staff == staff);
-            let end = bars.map(|b| b.x).fold(f32::MIN, f32::max);
-            (end - 6.0 * s, end)
-        } else {
-            let notes = page.heads.iter().filter(|h| h.staff == staff);
-            let first = notes.map(|h| h.x).fold(f32::MAX, f32::min);
-            (first - 2.0 * s, first + 4.0 * s)
-        };
-        let y = lines.center_y(from) + 5.0 * s;
+    let half = |page: &Page, at_end: bool, kind| {
+        let (staff, s, from, to) = place_of_line(page, at_end);
         Hairpin {
             staff,
             kind,
-            from: (from, y),
-            to: (to, y),
+            from,
+            to,
             opening: s,
             score: 1.0,
             manual: false,
         }
     };
-    let ends = |pages: &[Page]| {
-        let xml = document_to_musicxml(&pages.iter().collect::<Vec<_>>());
-        ["type=\"crescendo\"", "type=\"diminuendo\"", "type=\"stop\""]
-            .map(|kind| xml.matches(&format!("<wedge {kind}")).count())
-    };
+    let counts = |pages: &[Page]| ["crescendo", "diminuendo", "stop"].map(|kind| tags(pages, "wedge", kind).len());
     pages.iter_mut().for_each(|p| p.dynamics.clear());
-    let before = ends(&pages);
+    assert_eq!(counts(&pages), [0; 3]);
     let (first, second) = (
         half(&pages[0], true, HairpinKind::Crescendo),
         half(&pages[1], false, HairpinKind::Crescendo),
     );
     pages[0].hairpins.push(first);
     pages[1].hairpins.push(second);
-    assert_eq!(ends(&pages), [before[0] + 1, before[1], before[2] + 1]);
+    assert_eq!(counts(&pages), [1, 0, 1]);
     // The systems have different staves, but the number is the same.
     let count = |p: &Page, last: bool| {
         if last { p.systems.last() } else { p.systems.first() }
@@ -159,14 +177,78 @@ fn hairpins_go_on_over_the_page() {
             .len()
     };
     assert_ne!(count(&pages[0], true), count(&pages[1], false));
-    let xml = document_to_musicxml(&pages.iter().collect::<Vec<_>>());
-    let number = |kind: &str| {
-        let tag = format!("<wedge type=\"{kind}\" number=\"");
-        let tags = xml.split(&tag).skip(1);
-        tags.filter_map(|t| t.split('"').next()).collect::<Vec<_>>()
-    };
-    assert_eq!(number("crescendo"), number("stop"));
+    assert_eq!(tags(&pages, "wedge", "crescendo"), tags(&pages, "wedge", "stop"));
     // Another kind is another hairpin.
     pages[1].hairpins.last_mut().unwrap().kind = HairpinKind::Diminuendo;
-    assert_eq!(ends(&pages), [before[0] + 1, before[1] + 1, before[2] + 2]);
+    assert_eq!(counts(&pages), [1, 1, 2]);
+}
+
+#[test]
+fn octave_lines_go_on_over_the_page() {
+    let mut pages = document().0.clone();
+    for (i, page) in pages.iter_mut().enumerate() {
+        let (staff, _, from, to) = place_of_line(page, i == 0);
+        page.octaves.push(OctaveLine {
+            staff,
+            above: false,
+            from,
+            to,
+            score: 1.0,
+            manual: false,
+        });
+    }
+    let starts = tags(&pages, "octave-shift", "up");
+    assert_eq!((starts.len(), &starts), (1, &tags(&pages, "octave-shift", "stop")));
+    // Above the staff, it is another one.
+    pages[1].octaves[0].above = true;
+    assert_eq!(tags(&pages, "octave-shift", "stop").len(), 2);
+}
+
+#[test]
+fn pedal_brackets_go_on_over_the_page() {
+    let mut pages = document().0.clone();
+    for (i, page) in pages.iter_mut().enumerate() {
+        let (staff, _, from, to) = place_of_line(page, i == 0);
+        page.pedal_lines.push(PedalLine {
+            staff,
+            from,
+            to,
+            changes: Vec::new(),
+            opens: i == 0,
+            closes: i == 1,
+            manual: false,
+        });
+    }
+    let counts = |pages: &[Page]| ["start", "stop"].map(|kind| tags(pages, "pedal", kind).len());
+    assert_eq!(counts(&pages), [1, 1]);
+    // The pedal is released at the end of the page.
+    pages[0].pedal_lines[0].closes = true;
+    assert_eq!(counts(&pages), [2, 2]);
+}
+
+#[test]
+fn trill_lines_go_on_over_the_page() {
+    let mut pages = document().0.clone();
+    for (i, page) in pages.iter_mut().enumerate() {
+        let (staff, _, from, to) = place_of_line(page, i == 0);
+        let own = (0..page.heads.len()).filter(|&h| page.heads[h].staff == staff && page.heads[h].x > from.0);
+        let head = own
+            .min_by(|&a, &b| page.heads[a].x.total_cmp(&page.heads[b].x))
+            .unwrap();
+        page.trill_lines.push(TrillLine {
+            staff,
+            head,
+            from,
+            to,
+            opens: i == 0,
+            closes: true,
+            manual: false,
+        });
+    }
+    let counts = |pages: &[Page]| ["start", "stop"].map(|kind| tags(pages, "wavy-line", kind).len());
+    assert_eq!(counts(&pages), [1, 1]);
+    // It ends long before the end of the page.
+    let line = &mut pages[0].trill_lines[0];
+    line.to.0 = line.from.0 + 0.4 * (line.to.0 - line.from.0);
+    assert_eq!(counts(&pages), [2, 2]);
 }
