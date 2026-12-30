@@ -6591,6 +6591,24 @@ impl<'a> StaffFinder<'a> {
         if t.size < 1.0 && main.iter().any(normal) {
             return Vec::new();
         }
+        // The ledger line on both sides of a further small head makes it fit worse, but its middle is all black.
+        if t.size < 1.0 && !self.known.old && !self.coarse {
+            const MIN_FIT: f32 = 0.7;
+            const MIN_CORE: f32 = 0.95;
+            const BLACK: f32 = 0.03;
+            const BLACK_OTHERS: f32 = 0.05;
+            let on_ledger = |k: &i32| k.abs() >= 6 && k % 2 == 0;
+            for h in steps.iter().filter(|k| on_ledger(k)).map(|&k| at_stem(k)) {
+                let core = self.staff.cover_solid.mean(h.x, h.y, &t.core);
+                let full = core >= MIN_CORE && self.white(&h, t) <= BLACK;
+                let apart = |m: &Hit| (m.step - h.step).abs() >= 2 && self.white(m, t) <= BLACK_OTHERS;
+                let apart = main.iter().all(apart);
+                let fits = h.score >= MIN_FIT && full && !normal(&h) && self.has_ledgers(&h, t);
+                if fits && apart && !main.is_empty() && !self.is_short_beam(&h, stem) {
+                    main.push(h);
+                }
+            }
+        }
         // The gap between two flags looks like a hollow head at the wrong end of the stem.
         let white = |h: &Hit| self.white(h, t);
         if wide {
@@ -8098,6 +8116,28 @@ mod tests {
             let printed: Vec<_> = steps.iter().map(|&step| (step, HeadKind::Whole)).collect();
             assert_eq!(found, if steps.len() > 1 { printed } else { Vec::new() });
         }
+    }
+
+    #[test]
+    fn small_head_on_a_thick_ledger_line() {
+        let steps = |on_ledger: bool| {
+            let mut page = Drawing::staff();
+            page.head(400.0, -4, CUE_SIZE);
+            if on_ledger {
+                page.head(400.0, -6, CUE_SIZE);
+            }
+            let y = page.y(-6);
+            page.line((400.0 - SPACING, y), (400.0 + SPACING, y), 0.2 * SPACING);
+            // It becomes thicker towards the head.
+            page.line((400.0, y), (400.0 + 0.56 * SPACING, y), 0.4 * SPACING);
+            page.stem(400.0, -4, CUE_SIZE, page.y(-10));
+            let found = detect_heads(&page.views(), &Known::default());
+            let mut found: Vec<_> = found.iter().map(|h| (h.step, h.size)).collect();
+            found.sort_by_key(|h| h.0);
+            found
+        };
+        assert_eq!(steps(true), [(-6, CUE_SIZE), (-4, CUE_SIZE)]);
+        assert_eq!(steps(false), [(-4, CUE_SIZE)]);
     }
 
     #[test]
