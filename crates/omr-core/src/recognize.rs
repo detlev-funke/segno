@@ -117,6 +117,13 @@ impl Page {
     }
 }
 
+/// Handwriting and small photos have their own rules for ragged heads.
+fn may_have_pores(views: &[CleanStaff]) -> bool {
+    // A few small staves do not make a small photo.
+    let coarse = views.iter().filter(|v| v.is_coarse()).count();
+    2 * coarse < views.len() && !views.iter().any(|v| v.written)
+}
+
 /// Copies of copies have black heads with many white pores. If the heads found so far are like that, the page without them.
 fn without_pores(
     level: &GrayImage,
@@ -502,8 +509,7 @@ impl Recognizer {
         let found: Vec<Vec<NoteHead>> = found.collect();
         if !self.checked && !old {
             self.checked = true;
-            // Handwriting and small photos have their own rules for ragged heads.
-            if !views.iter().any(|v| v.written || v.is_coarse()) {
+            if may_have_pores(views) {
                 self.solid = without_pores(&self.level, staves, views, &found, &known.accidentals);
             }
             if let Some(solid) = &self.solid {
@@ -1118,6 +1124,19 @@ mod tests {
         };
         assert_eq!(read(page.image()), (false, printed.clone()));
         assert_eq!(read(&page.worn()), (true, printed));
+    }
+
+    #[test]
+    fn small_staves_do_not_make_a_small_photo() {
+        let page = Drawing::staff();
+        let all = |usual: usize, small: usize| {
+            let usual = (0..usual).flat_map(|_| page.views());
+            usual
+                .chain((0..small).flat_map(|_| page.small_views()))
+                .collect::<Vec<_>>()
+        };
+        assert!(may_have_pores(&all(2, 1)));
+        assert!(!may_have_pores(&all(1, 2)));
     }
 
     /// The gaps between the strokes of a sign are hardly larger than pores.
