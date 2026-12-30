@@ -123,13 +123,12 @@ fn otsu_threshold(img: &GrayImage) -> u8 {
     ((first + last) / 2) as u8
 }
 
-/// Compares the paper brightness (90th percentile) over a coarse grid of tiles.
-fn background_is_uneven(img: &GrayImage) -> bool {
+/// Brightness at each of these shares of the pixels, for the tiles of a coarse grid. Nothing for tiny images.
+fn levels_of_tiles<const N: usize>(img: &GrayImage, shares: [f32; N]) -> Vec<[usize; N]> {
     const TILES: usize = 12;
-    const MAX_SPREAD: usize = 30;
     let (w, h) = (img.width() as usize, img.height() as usize);
     if w < TILES * 4 || h < TILES * 4 {
-        return false;
+        return Vec::new();
     }
     let raw = img.as_raw();
     let mut levels = Vec::with_capacity(TILES * TILES);
@@ -143,26 +142,47 @@ fn background_is_uneven(img: &GrayImage) -> bool {
                     n += 1;
                 }
             }
-            let mut acc = 0;
-            levels.push(
-                hist.iter()
-                    .position(|&c| {
-                        acc += c;
-                        acc * 10 >= n * 9
-                    })
-                    .unwrap_or(255),
-            );
+            levels.push(shares.map(|share| {
+                let mut acc = 0;
+                let reached = hist.iter().position(|&c| {
+                    acc += c;
+                    acc as f32 >= share * n as f32
+                });
+                reached.unwrap_or(255)
+            }));
         }
     }
-    levels.sort_unstable();
-    let at = |p: usize| levels[(levels.len() - 1) * p / 100];
-    at(95) - at(5) > MAX_SPREAD
+    levels
 }
 
-/// Adaptive threshold T = m · (1 + k · (σ/R − 1)) over a square window.
+/// Compares the paper brightness over a coarse grid of tiles.
+fn background_is_uneven(img: &GrayImage) -> bool {
+    const MAX_SPREAD: usize = 30;
+    let mut levels = levels_of_tiles(img, [0.9]);
+    levels.sort_unstable();
+    let at = |p: usize| levels[(levels.len() - 1) * p / 100][0];
+    !levels.is_empty() && at(95) - at(5) > MAX_SPREAD
+}
+
+/// How much darker is the ink than the paper around it, as a share of the brightness of the paper?
+fn contrast(img: &GrayImage) -> Option<f32> {
+    /// Tiles with less have no ink.
+    const MIN_CONTRAST: f32 = 0.15;
+    let tiles = levels_of_tiles(img, [0.015, 0.7]);
+    let share = |[ink, paper]: [usize; 2]| 1.0 - ink as f32 / paper.max(1) as f32;
+    let mut found: Vec<f32> = tiles.into_iter().map(share).filter(|c| *c >= MIN_CONTRAST).collect();
+    found.sort_unstable_by(f32::total_cmp);
+    found.get(found.len() / 2).copied()
+}
+
+/// Adaptive threshold T = m · (1 + k · (σ/R − 1)) over a square window. The usual k and R are made for black ink. On pale
+/// pages, the threshold would be so close to it that thin strokes get lost, so both follow the contrast of the page.
 fn sauvola(img: &GrayImage) -> GrayImage {
     const K: f64 = 0.2;
     const R: f64 = 128.0;
+    /// Pages with at least this contrast stay as they are.
+    const USUAL_CONTRAST: f32 = 0.6;
+    let pale = f64::from(contrast(img).map_or(1.0, |c| (c / USUAL_CONTRAST).min(1.0)));
     let (w, h) = (img.width() as usize, img.height() as usize);
     let raw = img.as_raw();
     // The window has to be much larger than a notehead, otherwise filled heads become hollow.
@@ -191,8 +211,8 @@ fn sauvola(img: &GrayImage) -> GrayImage {
         let n = ((x1 - x0) * (y1 - y0)) as f64;
         let mean = area(&sum) / n;
         let std = (area(&sq) / n - mean * mean).max(0.0).sqrt();
-        let threshold = mean * (1.0 + K * (std / R - 1.0));
-        Luma([(raw[y * w + x] as f64 - threshold + INK_LEVEL as f64)
+        let threshold = mean * (1.0 + K * pale * (std / (R * pale) - 1.0));
+        Luma([((raw[y * w + x] as f64 - threshold) / pale + INK_LEVEL as f64)
             .floor()
             .clamp(0.0, 255.0) as u8])
     })
@@ -355,5 +375,28 @@ mod tests {
                 assert_eq!(bin.get(x as usize, y as usize), ink(x, y), "({x}, {y})");
             }
         }
+    }
+
+    #[test]
+    fn thin_strokes_of_pale_pages_are_ink() {
+        // Heads and between them thin strokes, which are blurred to less than half of the contrast
+        let share = |x: u32, y: u32| match (x % 50, y % 40) {
+            (0..14, 0..10) => 1.0,
+            (30..32, _) => 0.42,
+            _ => 0.0,
+        };
+        // At the corners of the heads, a few pixels are always wrong.
+        let wrong = |contrast: f32| {
+            let img = GrayImage::from_fn(600, 400, |x, y| {
+                let paper = 230.0 - 110.0 * x as f32 / 600.0;
+                Luma([(paper * (1.0 - contrast * share(x, y))) as u8])
+            });
+            let bin = binarize(&img, Binarization::Auto);
+            let pixels = (0..400).flat_map(|y| (0..600).map(move |x| (x, y)));
+            let is_wrong = |&(x, y): &(u32, u32)| bin.get(x as usize, y as usize) != (share(x, y) > 0.0);
+            pixels.filter(is_wrong).count()
+        };
+        let all = [0.8, 0.6, 0.45, 0.35].map(wrong);
+        assert!(all.iter().all(|n| *n < 10), "{all:?}");
     }
 }
