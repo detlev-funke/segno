@@ -276,7 +276,7 @@ fn placed(view: &CleanStaff, staff: usize, places: &[Place], marks: &[Mark]) -> 
     let mut used = vec![false; marks.len()];
     for place in places {
         for above in [true, false] {
-            for (k, distance) in stack(place, marks, above, s) {
+            for (k, distance) in stack(place, marks, above, view) {
                 if std::mem::replace(&mut used[k], true) {
                     continue;
                 }
@@ -349,7 +349,9 @@ fn touching_accents(view: &CleanStaff, all: &[Component], places: &[Place], old:
                 let side = if above { -1.0 } else { 1.0 };
                 let tip = place.tip.filter(|t| side * (t.1 - end) > 0.0);
                 let (x, inner) = tip.map_or((place.x, end + 0.5 * side * s), |t| (t.0, t.1 - 1.1 * side * s));
-                let outer = inner + 3.4 * side * s;
+                // Above the staff if the stem ends in it
+                let edge = view.step_y(if above { 4 } else { -4 });
+                let outer = side * (side * inner).max(side * edge) + 3.4 * side * s;
                 let (top, bottom) = (inner.min(outer), inner.max(outer));
                 if c.right < x || c.left > x + 0.5 * s || c.top > bottom || c.bottom < top {
                     continue;
@@ -439,8 +441,11 @@ fn wedge(view: &CleanStaff, c: &Component, [left, top, right, bottom]: [f32; 4])
 }
 
 /// Marks that belong to a note, from the inside to the outside, with the distance to the note or its stem.
-fn stack(place: &Place, marks: &[Mark], above: bool, s: f32) -> Vec<(usize, f32)> {
-    let side = if above { -1.0 } else { 1.0 };
+fn stack(place: &Place, marks: &[Mark], above: bool, view: &CleanStaff) -> Vec<(usize, f32)> {
+    /// Accents stand outside of the staff, so close to it, even if the stem of their note ends in it.
+    const AT_STAFF: f32 = 1.5;
+    let (s, side) = (view.spacing, if above { -1.0 } else { 1.0 });
+    let line = view.step_y(if above { 4 } else { -4 });
     let toward_stem = match place.stem {
         Some(StemDirection::Up) => above,
         Some(StemDirection::Down) => !above,
@@ -508,7 +513,9 @@ fn stack(place: &Place, marks: &[Mark], above: bool, s: f32) -> Vec<(usize, f32)
             ArticulationKind::Staccato if toward_stem && out.is_empty() => 1.2,
             _ => marks[k].reach(),
         };
-        if distance > reach {
+        let wedge = matches!(marks[k].kind, ArticulationKind::Accent | ArticulationKind::Marcato);
+        let at_staff = wedge && toward_stem && (0.0..AT_STAFF).contains(&(side * (marks[k].center().1 - line) / s));
+        if distance > reach && !at_staff {
             continue;
         }
         // The next one stands further outwards than both.
@@ -1106,6 +1113,38 @@ mod tests {
         let found = detect_articulations(&views, &page.level(), &heads, &known);
         assert_eq!(found.len(), 2);
         assert!(found.iter().all(|a| a.kind == ArticulationKind::Accent && a.above));
+    }
+
+    /// Accents with a level lower stroke stand right above the staff, although their stem ends in it.
+    #[test]
+    fn accents_far_from_a_low_note() {
+        use crate::{detect_durations, detect_heads, drawing::Drawing};
+        // The place of the head and of the accent, and does its tip touch a tie?
+        let read = |step: i32, edge: i32, lift: f32, tie: bool| {
+            let mut page = Drawing::staff();
+            let x = 600.0;
+            page.head(x, step, 1.0);
+            page.stem(x, step, 1.0, page.y(step + 5));
+            let y = page.y(edge) - lift * SPACING;
+            page.line((x - 16.0, y - 14.0), (x + 22.0, y - 2.0), 3.0);
+            page.line((x - 16.0, y + 1.0), (x + 22.0, y - 2.0), 3.0);
+            if tie {
+                page.line((x + 22.0, y - 2.0), (x + 82.0, y - 6.0), 3.0);
+                page.line((x + 82.0, y - 6.0), (x + 112.0, y + 2.0), 3.0);
+            }
+            let (views, mut known) = (page.views(), Known::default());
+            let mut heads = detect_heads(&views, &known);
+            detect_durations(&views, &mut known, &mut heads);
+            let found = detect_articulations(&views, &page.level(), &heads, &known);
+            found
+                .iter()
+                .filter(|a| a.kind == ArticulationKind::Accent && a.above == (edge > 0))
+                .count()
+        };
+        assert_eq!([0.7, 3.0].map(|lift| read(-6, 4, lift, false)), [1, 0]);
+        assert_eq!(read(-6, 4, 0.9, true), 1);
+        // On the side of the head, it belongs to another voice.
+        assert_eq!(read(4, -4, -0.7, false), 0);
     }
 
     #[test]
