@@ -2477,7 +2477,8 @@ pub(crate) fn complete(
         let view = &views[staff];
         let part = in_view(view, points);
         let near = heads_near(view, staff, heads, [part[0].0, part[part.len() - 1].0]);
-        if let Some(whole) = grown(view, &part, &near) {
+        let dots = dots_near(view, staff, heads, [part[0], part[part.len() - 1]]);
+        if let Some(whole) = grown(view, &part, &near, &dots) {
             *points = whole.iter().map(|p| view.geometry.to_page(p.0, p.1)).collect();
         }
     };
@@ -4080,6 +4081,8 @@ struct Around<'a> {
     view: &'a CleanStaff,
     /// Middle and size of the heads close to it
     heads: &'a [(f32, f32, f32)],
+    /// Middle and radius of the augmentation dots close to its ends
+    dots: &'a [(f32, f32, f32)],
     /// Usual height of its ink in a column
     thick: f32,
 }
@@ -4128,7 +4131,7 @@ impl Around<'_> {
         (above + below) as f32 > (HIGH * s).max(1.6 * self.thick) && self.level(x, y) as f32 > WIDE * s
     }
 
-    /// Is it in a head of `size` times its usual size?
+    /// Is it in a head of `size` times its usual size, or in a dot?
     fn in_head(&self, x: f32, y: f32, size: f32) -> bool {
         /// Half the width and height of a head
         const HEAD: (f32, f32) = (0.8, 0.6);
@@ -4136,7 +4139,7 @@ impl Around<'_> {
         self.heads.iter().any(|h| {
             let (width, height) = (HEAD.0 * h.2 * s, HEAD.1 * h.2.min(1.0) * s);
             ((x - h.0) / width).powi(2) + ((y - h.1) / height).powi(2) < 1.0
-        })
+        }) || self.dots.iter().any(|d| (x - d.0).hypot(y - d.1) <= d.2 + 1.0)
     }
 
     /// Does this lead up or down to a head along its stem?
@@ -4381,9 +4384,65 @@ fn heads_near(view: &CleanStaff, staff: usize, heads: &[NoteHead], [left, right]
         .collect()
 }
 
+/// Middle and radius of the dots of the dotted notes that are close to one of these places: small, round and on their own
+fn dots_near(view: &CleanStaff, staff: usize, heads: &[NoteHead], ends: [(f32, f32); 2]) -> Vec<(f32, f32, f32)> {
+    /// Where they are from the middle of the head, to the right and up or down
+    const BESIDE: (f32, f32) = (0.7, 2.8);
+    const OFF: f32 = 0.9;
+    const SIZE: (f32, f32) = (0.3, 0.65);
+    const NEAR: f32 = 1.5;
+    let s = view.spacing;
+    let (width, height) = (view.cover.width() as i32, view.cover.height() as i32);
+    let dark = |x: i32, y: i32| {
+        (0..width).contains(&x) && is_clear(view, y) && y < height && view.cover.at(x as usize, y as usize) >= 0.4
+    };
+    let dotted = heads.iter().filter(|h| h.dots > 0 && h.staff.abs_diff(staff) <= 1);
+    let mut out: Vec<(f32, f32, f32)> = Vec::new();
+    for (x, y) in dotted.map(|h| view.geometry.from_page(h.x, h.y)) {
+        let places = ((x + BESIDE.0 * s) as i32..(x + BESIDE.1 * s) as i32)
+            .flat_map(|q| ((y - OFF * s) as i32..=(y + OFF * s) as i32).map(move |r| (q, r)));
+        for (q, r) in places {
+            let is_near = ends.iter().any(|e| (e.0 - q as f32).hypot(e.1 - r as f32) < NEAR * s);
+            let known = out.iter().any(|d| (d.0 - q as f32).hypot(d.1 - r as f32) < d.2 + 1.0);
+            if !is_near || known || !dark(q, r) {
+                continue;
+            }
+            // All of its ink, unless it is larger than a dot
+            let mut ink = vec![(q, r)];
+            let mut i = 0;
+            let most = (SIZE.1 * s).powi(2) as usize;
+            while i < ink.len() && ink.len() <= most {
+                let (a, b) = ink[i];
+                for p in [(a - 1, b), (a + 1, b), (a, b - 1), (a, b + 1)] {
+                    if dark(p.0, p.1) && !ink.contains(&p) {
+                        ink.push(p);
+                    }
+                }
+                i += 1;
+            }
+            let side = |of: fn(&(i32, i32)) -> i32| {
+                let all = ink.iter().map(of);
+                let (a, b) = all.fold((i32::MAX, i32::MIN), |m, v| (m.0.min(v), m.1.max(v)));
+                ((a + b + 1) as f32 / 2.0, (b - a + 1) as f32)
+            };
+            let ((x, wide), (y, high)) = (side(|p| p.0), side(|p| p.1));
+            let fits = |v: f32| (SIZE.0 * s..=SIZE.1 * s).contains(&v);
+            if ink.len() <= most && fits(wide) && fits(high) && wide < 2.0 * high {
+                out.push((x, y, wide.max(high) / 2.0));
+            }
+        }
+    }
+    out
+}
+
 /// Follows both ends of a curve along its ink, behind staff lines and barlines and around the bend at its end, up to a head.
-/// Gives nothing if both are whole. `heads`: middle and size of those close to it
-fn grown(view: &CleanStaff, part: &[(f32, f32)], heads: &[(f32, f32, f32)]) -> Option<Vec<(f32, f32)>> {
+/// Gives nothing if both are whole. `heads` and `dots`: middle and size of those close to it
+fn grown(
+    view: &CleanStaff,
+    part: &[(f32, f32)],
+    heads: &[(f32, f32, f32)],
+    dots: &[(f32, f32, f32)],
+) -> Option<Vec<(f32, f32)>> {
     /// Longest end that can be wrong
     const LONGEST: f32 = 1.5;
     /// So much ink is on the way on, or so much paper on the end
@@ -4416,6 +4475,7 @@ fn grown(view: &CleanStaff, part: &[(f32, f32)], heads: &[(f32, f32, f32)]) -> O
     let mut ink = Around {
         view,
         heads,
+        dots,
         thick: 0.0,
     };
     let on = points
@@ -7552,7 +7612,7 @@ mod tests {
         let part: Vec<(f32, f32)> = columns.map(place).collect();
         let head = |h: &(f32, i32)| (view.geometry.from_page(h.0, page.y(h.1)), 1.0);
         let heads: Vec<(f32, f32, f32)> = heads.iter().map(head).map(|(p, size)| (p.0, p.1, size)).collect();
-        let whole = grown(view, &part, &heads)?;
+        let whole = grown(view, &part, &heads, &[])?;
         Some([whole[0], whole[whole.len() - 1]].map(|p| view.geometry.to_page(p.0, p.1)))
     }
 
@@ -7665,6 +7725,41 @@ mod tests {
         assert!(end(8, 5.0, &[(575.0, 5)]).0 > 555.0);
         // Within the staff
         assert!(end(1, 5.0, &[(575.0, 1)]).0 > 555.0);
+    }
+
+    #[test]
+    fn curve_begins_behind_the_dot_of_its_note() {
+        let mut page = Drawing::staff();
+        let step = -8;
+        let y = page.y(step);
+        page.head(380.0, step, 1.0);
+        page.stem(380.0, step, 1.0, page.y(-1));
+        page.line((407.0, y), (409.0, y), 7.0);
+        let real = [
+            (422.0, y + 4.0),
+            (440.0, y + 12.0),
+            (480.0, y + 16.0),
+            (520.0, y + 12.0),
+            (545.0, y),
+        ];
+        path(&mut page, &real, 3.0);
+        let views = page.views();
+        let view = &views[0];
+        let mut heads = detect_heads(&views, &Known::default());
+        assert_eq!(heads.len(), 1);
+        let mut found = real.to_vec();
+        found[0] = (404.0, y);
+        let part = in_view(view, &found);
+        // First place of the curve if the note has so many dots
+        let mut first = |dots: u32| {
+            heads[0].dots = dots;
+            let near = heads_near(view, 0, &heads, [part[0].0, part[4].0]);
+            let dots = dots_near(view, 0, &heads, [part[0], part[4]]);
+            let whole = grown(view, &part, &near, &dots).unwrap_or(part.clone());
+            view.geometry.to_page(whole[0].0, whole[0].1).0
+        };
+        let (with, without) = (first(1), first(0));
+        assert!((412.0..424.0).contains(&with) && without < 412.0, "{with} {without}");
     }
 
     #[test]
