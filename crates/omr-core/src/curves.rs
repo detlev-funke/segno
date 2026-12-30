@@ -4517,6 +4517,13 @@ fn grown(
         if !is_end(k) {
             continue;
         }
+        // The ink of a stem or barline at the end is none of its own, if there is only paper behind it.
+        let upright = |p: &(f32, f32)| ink.is_upright(p.0 as i32, p.1 as i32);
+        let own = |p: &(f32, f32)| ink.is_on(p) && is_clear(view, p.1 as i32) && !upright(p);
+        let last = points[..=k].iter().rposition(own).filter(|&i| is_end(i));
+        let beyond = points[k + 1..].iter().filter(|p| is_clear(view, p.1 as i32)).count();
+        let past = last.filter(|&i| beyond > 1 && points[i + 1..=k].iter().any(upright));
+        let k = past.unwrap_or(k);
         let seen = |way: &[(i32, i32)]| way.iter().filter(|p| ink.dark(p.0, p.1)).count() as f32 >= LEAST * s;
         // Behind the bend, it can have gone on along a line, while its own ink leads farther down.
         let steep = |k: usize| sign as f32 * slope(k);
@@ -4575,7 +4582,13 @@ fn grown(
             changed = true;
         } else {
             let paper = points[k + 1..].iter().filter(bare).count() as f32;
-            points.truncate(if paper >= LEAST * s { k } else { outside } + 1);
+            points.truncate(
+                if past.is_some() || paper >= LEAST * s {
+                    k
+                } else {
+                    outside
+                } + 1,
+            );
             changed |= points.len() < whole;
         }
     }
@@ -7676,6 +7689,28 @@ mod tests {
         assert!(down(14.0, &[]) > 10.0);
         assert!(down(14.0, &[(529.0, -3)]) < 3.0);
         assert!(down(40.0, &[]) < 3.0);
+    }
+
+    #[test]
+    fn curve_ends_before_the_stem_of_its_note() {
+        // Last place of a curve that was followed from 400 to there, if its ink ends here
+        let end = |ink: f32, there: f32, stem: bool| {
+            let mut page = Drawing::staff();
+            let y = page.y(3);
+            let steep = |x: f32| (x, y + 0.8 * (x - 520.0));
+            let real = [(400.0, y + 6.0), (420.0, y), (520.0, y), steep(ink)];
+            path(&mut page, &real, 3.0);
+            if stem {
+                page.line((541.0, page.y(8)), (541.0, page.y(-3)), 3.0);
+            }
+            let found = [real[0], real[1], real[2], steep(there)];
+            ends_of(&page, &found, &[]).map_or(there, |e| e[1].0)
+        };
+        let before = end(536.0, 556.0, true);
+        assert!((530.0..540.0).contains(&before), "{before}");
+        // One that really leads across it, and one that ends at a line
+        assert!(end(555.0, 556.0, true) > 550.0);
+        assert!(end(526.0, 534.0, false) > 532.0);
     }
 
     #[test]
