@@ -147,7 +147,7 @@ pub(crate) fn detect_digits(level: &GrayImage, views: &[CleanStaff], page: &Page
         // Digits above each other belong to one chord.
         let sure: Vec<(f32, f32)> = (own.iter())
             .map(|m| (m, &learned[m.template]))
-            .filter(|(m, t)| t.digit != 1 && is_clear(m, t, p))
+            .filter(|(m, t)| t.digit != 1 && is_clear(m, t, p, false))
             .map(|(m, t)| m.center(t))
             .collect();
         for m in own {
@@ -163,7 +163,7 @@ pub(crate) fn detect_digits(level: &GrayImage, views: &[CleanStaff], page: &Page
                 sure.iter().any(near)
             };
             let sides = [next(-1.0), next(1.0)];
-            if !is_clear(&m, t, p) || t.digit == 1 && is_part_of_a_line(&m, t, p, sides) {
+            if !is_clear(&m, t, p, sides != [false; 2]) || t.digit == 1 && is_part_of_a_line(&m, t, p, sides) {
                 continue;
             }
             all.push(Digit {
@@ -712,9 +712,17 @@ fn is_distinct(score: f32, next: f32) -> bool {
     score > next + if score >= SURE { 0.025 } else { 0.05 }
 }
 
-/// Is it certain enough? A 1 is hardly more than a stroke, so it has to be clearer than the others.
-fn is_clear(m: &Match, t: &Template, p: &Paper) -> bool {
-    let (least, seen) = if t.digit == 1 { (0.9, 0.65) } else { (0.86, 0.4) };
+/// Is it certain enough? A 1 is hardly more than a stroke, so it has to be clearer than the others, unless it stands right
+/// above or below one of them (`beside`).
+fn is_clear(m: &Match, t: &Template, p: &Paper, beside: bool) -> bool {
+    /// No other digit is nearly as similar.
+    const APART: f32 = 0.1;
+    let (least, seen) = match t.digit {
+        1 if beside => (0.86, 0.65),
+        1 => (0.9, 0.65),
+        _ if m.score > m.next + APART => (0.85, 0.4),
+        _ => (0.86, 0.4),
+    };
     m.score >= least && is_distinct(m.score, m.next) && t.seen(p, m.x, m.y) >= seen
 }
 
@@ -1343,6 +1351,21 @@ mod tests {
     }
 
     #[test]
+    fn digits_beside_others_or_unlike_them_can_be_less_clear() {
+        let clear = |digit: char, score: f32, next: f32, beside: bool| {
+            let (paper, all) = paper(&[(digit, 100)]);
+            let found = Match {
+                score,
+                next,
+                ..found_at(100)
+            };
+            is_clear(&found, &all[0], &paper, beside)
+        };
+        assert_eq!([true, false].map(|b| clear('1', 0.88, 0.75, b)), [true, false]);
+        assert_eq!([0.7, 0.79].map(|next| clear('4', 0.855, next, false)), [true, false]);
+    }
+
+    #[test]
     fn piece_of_a_longer_stroke_is_no_1() {
         // What is above and below the 1: a stroke, a beam or something that hides it
         #[derive(Clone, Copy, PartialEq)]
@@ -1387,7 +1410,7 @@ mod tests {
         let clear = |digit: char, share: f32| {
             let (mut paper, all) = paper(&[(digit, 100)]);
             paper.hide((0.0, paper.width as f32), (0.0, share * paper.height as f32));
-            is_clear(&found_at(100), &all[0], &paper)
+            is_clear(&found_at(100), &all[0], &paper, false)
         };
         assert_eq!((clear('1', 0.2), clear('1', 0.5)), (true, false));
         assert_eq!((clear('4', 0.2), clear('4', 0.5)), (true, true));
