@@ -182,6 +182,9 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             marks.follow_beams(&mut stems);
         } else {
             marks.end_at_beams(&mut stems);
+            if !staff.written {
+                marks.go_on_to_beams(&mut stems);
+            }
         }
         let beams = marks.beams(&stems);
         shorten_stems(staff, &stems, &beams, heads);
@@ -956,6 +959,63 @@ impl Marks<'_> {
                 (fits && self.is_band((x0, at(x0)), (x1, at(x1)), a.size)).then_some(tip)
             });
             if let Some(tip) = found {
+                stems[to].tip = tip;
+            }
+        }
+    }
+
+    /// The last part of a stem can be so pale that it seems to end before the beam that starts at its neighbor.
+    fn go_on_to_beams(&self, stems: &mut [Stem]) {
+        const MAX_LENGTH: f32 = 10.0;
+        const MAX_SLOPE: f32 = 0.3;
+        const MISSING: std::ops::Range<f32> = 0.3..1.2;
+        /// Ink in each row of the pale part
+        const MIN_TRACE: f32 = 0.12;
+        let s = self.staff.spacing;
+        let n = stems.len();
+        for (from, right) in (0..n).map(|i| (i, true)).chain((0..n).rev().map(|i| (i, false))) {
+            let fits = |k: &usize| stems[from].may_share_beam(&stems[*k], s);
+            let to = if right {
+                (from + 1..n).find(fits)
+            } else {
+                (0..from).rev().find(fits)
+            };
+            let Some(to) = to else { continue };
+            let (a, b) = (&stems[from], &stems[to]);
+            let (left, last) = if right { (a, b) } else { (b, a) };
+            let length = b.x - a.x;
+            if length.abs() > MAX_LENGTH * s
+                || a.is_small() != b.is_small()
+                || self.bars.iter().any(|m| m.u0 > left.x && m.u1 < last.x)
+                || self.levels((left.x, left.tip), (last.x, last.tip), a.sign, a.size).0 > 0
+            {
+                continue;
+            }
+            let half = self.offset(0, a.size) * a.sign;
+            let out = length.signum() * s;
+            let pale = |end: f32| {
+                let cover = &self.staff.cover;
+                let ink = |y: i32, d: i32| cover.at((b.x as i32 + d).max(0) as usize, y.max(0) as usize);
+                let rows = end.min(b.tip) as i32..end.max(b.tip) as i32;
+                rows.into_iter().all(|y| (-2..=2).any(|d| ink(y, d) >= MIN_TRACE))
+            };
+            let beam = |(shift, rise): (i32, i32)| {
+                let start = a.tip + half + shift as f32 * 0.08 * s;
+                let at = |x: f32| start + rise as f32 * (x - a.x) / length;
+                let band = |x0: f32, x1: f32| self.is_band((x0, at(x0)), (x1, at(x1)), a.size);
+                let tip = at(b.x) - half;
+                let missing = MISSING.contains(&(b.sign * (b.tip - tip) / s));
+                // It ends at both stems, unlike a staff line.
+                let ends = || !band(a.x - out, a.x - 0.3 * out) && !band(b.x + 0.3 * out, b.x + out);
+                let found = missing && band(a.x + 0.2 * out, b.x - 0.2 * out) && ends() && pale(tip);
+                found.then_some(tip)
+            };
+            let steps = (MAX_SLOPE * length.abs()) as i32;
+            // The straightest band first
+            let mut slopes: Vec<i32> = (-steps..=steps).collect();
+            slopes.sort_by_key(|d| d.abs());
+            let places = slopes.into_iter().flat_map(|d| (-2..=2).map(move |k| (k, d)));
+            if let Some(tip) = places.into_iter().find_map(beam) {
                 stems[to].tip = tip;
             }
         }
@@ -2955,6 +3015,29 @@ mod tests {
     #[test]
     fn single_stem_that_goes_on_into_a_slur_has_no_second_beam() {
         assert_eq!(small_values(&[0.25, 1.2, 0.25], 0.1, 0.55), [8, 8, 8]);
+    }
+
+    #[test]
+    fn pale_end_of_a_stem_goes_on_to_the_beam_of_its_neighbor() {
+        // Gray of the last part of the second stem
+        let values = |gray: Option<u8>| {
+            let mut page = Drawing::staff();
+            let (s, y) = (SPACING, page.y(7));
+            for x in [400.0, 520.0] {
+                page.head(x, 0, 1.0);
+            }
+            page.stem(400.0, 0, 1.0, y);
+            let x = page.stem(520.0, 0, 1.0, y + 0.95 * s);
+            if let Some(gray) = gray {
+                page.pale(gray, |p| p.line((x, y), (x, y + 0.95 * s), 3.0));
+            }
+            page.line((400.0 + 0.55 * s, y), (x, y), 0.5 * s);
+            let (views, mut known) = (page.views(), Known::default());
+            let mut heads = detect_heads(&views, &known);
+            detect_durations(&views, &mut known, &mut heads);
+            heads.iter().map(|h| h.value).collect::<Vec<_>>()
+        };
+        assert_eq!([values(Some(190)), values(None)], [[8, 8], [8, 4]]);
     }
 
     #[test]
