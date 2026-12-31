@@ -18,7 +18,7 @@ use crate::staff::{LINES, Staff};
 use crate::symbols::CleanStaff;
 use crate::systems::System;
 use serde::{Deserialize, Serialize};
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CurveKind {
@@ -825,6 +825,8 @@ fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, usize)> {
     /// What a staff line leaves of a dash. It can only continue a curve.
     const BIT: Range<f32> = 0.18..0.33;
     const MAX_BIT_GAP: f32 = 1.3;
+    /// Size of a speck; noise is smaller.
+    const SPECK: RangeInclusive<f32> = 0.12..=0.33;
     const SPACE: Range<f32> = 0.12..0.9;
     /// Part of the dash can be hidden by a staff line.
     const HIDDEN: f32 = 2.6;
@@ -879,6 +881,13 @@ fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, usize)> {
         .filter_map(|c| dash(c, &BIT, s))
         .filter(|d| !taken.contains(d.middle()))
         .collect();
+    // Specks that are left of the thin last dash
+    let specks: Vec<(f32, f32)> = all
+        .iter()
+        .filter(|c| outside(c.top, c.bottom) && [c.width(), c.height()].iter().all(|d| SPECK.contains(&(d / s))))
+        .map(|c| ((c.left + c.right) / 2.0, (c.top + c.bottom) / 2.0))
+        .filter(|p| !taken.contains(*p))
+        .collect();
     // Dashes at the end of the curve that are cut by a staff line
     let continued = |mut arc: Stroke| -> Stroke {
         let side = arc.arch().signum();
@@ -905,6 +914,15 @@ fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, usize)> {
                     let expected = |x: f32| value(&c, x - x0);
                     crossing_dash(view, from, end, side, &expected)
                 }) else {
+                    let speck = specks.iter().find(|p| {
+                        let off = -side * (p.1 - value(&c, p.0 - x0)) / s;
+                        (0.3..MAX_BIT_GAP).contains(&(end * (p.0 - from.0) / s)) && (-0.2..0.4).contains(&off)
+                    });
+                    match speck {
+                        Some(p) if end > 0.0 => arc.points.push(*p),
+                        Some(p) => arc.points.insert(0, *p),
+                        None => {}
+                    }
                     break;
                 };
                 if end > 0.0 {
@@ -6425,6 +6443,37 @@ mod tests {
         let begin = |x: f32| [(x, -14.0, x + 9.0, -33.0), (x + 26.0, -42.0, x + 38.0, -36.0)];
         assert_eq!(found_of(&begin(300.0), 5.0), []);
         assert_eq!(found_of(&begin(1315.0), 5.0), [CONTINUED]);
+    }
+
+    #[test]
+    fn dashed_curve_goes_on_to_the_speck_at_its_end() {
+        // `speck`: place from the top line, and size
+        let end = |speck: Option<(f32, f32, f32)>| {
+            let mut page = Drawing::staff();
+            let top = page.y(4);
+            for (x0, y0, x1, y1) in [
+                (300.0, -40.0, 310.0, -46.0),
+                (320.0, -50.0, 332.0, -53.0),
+                (342.0, -53.0, 354.0, -50.0),
+                (364.0, -46.0, 374.0, -40.0),
+            ] {
+                page.line((x0, top + y0), (x1, top + y1), 2.0);
+            }
+            if let Some((x, y, size)) = speck {
+                page.line((x, top + y), (x, top + y), size);
+            }
+            let views = page.views();
+            let taken = Taken::new(&views, 0, &[], &Known::default(), &[]);
+            let end = dashed_arcs(&views[0], &taken)[0].0.last();
+            views[0].geometry.to_page(end.0, end.1).0
+        };
+        let whole = end(None);
+        assert!((whole - 374.0).abs() < 3.0, "{whole}");
+        assert!((end(Some((390.0, -27.0, 4.0))) - 390.0).abs() < 2.0);
+        // Noise of a scan, too large, and too far below
+        assert_eq!(end(Some((390.0, -27.0, 1.0))), whole);
+        assert_eq!(end(Some((390.0, -27.0, 9.0))), whole);
+        assert_eq!(end(Some((390.0, -8.0, 4.0))), whole);
     }
 
     #[test]
