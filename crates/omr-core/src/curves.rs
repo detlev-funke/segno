@@ -2475,7 +2475,7 @@ pub(crate) fn complete(
     views: &[CleanStaff],
     systems: &[System],
     heads: &[NoteHead],
-    curves: &mut [Curve],
+    curves: &mut Vec<Curve>,
     open: &mut [OpenCurve],
 ) {
     if views.iter().any(|v| v.written) {
@@ -2499,6 +2499,65 @@ pub(crate) fn complete(
             .for_each(|(staff, part)| complete(staff, part));
     }
     open.iter_mut().for_each(|c| complete(c.staff, &mut c.points));
+    join_halves(views, heads, curves);
+}
+
+/// How far a curve comes back between two places that are farther out
+fn dent(a: &Stroke) -> f32 {
+    let (p, q) = (a.first(), a.last());
+    let side = a.arch().signum();
+    let away = |r: &(f32, f32)| side * (r.1 - p.1 - (q.1 - p.1) * (r.0 - p.0) / (q.0 - p.0).max(1.0));
+    let heights: Vec<f32> = a.points.iter().map(away).collect();
+    let most = |h: &[f32]| h.iter().copied().fold(f32::MIN, f32::max);
+    (0..heights.len())
+        .map(|i| most(&heights[..=i]).min(most(&heights[i..])) - heights[i])
+        .fold(0.0, f32::max)
+}
+
+/// Joins two curves that meet at a note and are drawn along the same ink for some way there: what crosses or touches a single
+/// curve has cut it. Two real ones come back to the note, so that there is a dent where one of them was followed too far.
+fn join_halves(views: &[CleanStaff], heads: &[NoteHead], curves: &mut Vec<Curve>) {
+    /// Least length of the way, and how far they can be apart there, in staff spacings
+    const SHARED: f32 = 1.5;
+    const PLAY: f32 = 0.15;
+    /// Deepest dent in the whole one, in staff spacings
+    const DENT: f32 = 0.08;
+    let whole = |a: &Curve, b: &Curve| {
+        let end = a.parts[0][a.parts[0].len() - 1].0;
+        let rest = b.parts[0].iter().filter(|p| p.0 > end);
+        Stroke {
+            points: a.parts[0].iter().chain(rest).copied().collect(),
+        }
+    };
+    let spacing = |c: &Curve| views[c.staff].staff.spacing_at(heads[c.to].x);
+    let halves = |a: &Curve, b: &Curve| {
+        let ([p], [q]) = (&a.parts[..], &b.parts[..]) else {
+            return false;
+        };
+        let s = spacing(a);
+        let (from, to) = (q[0].0, p[p.len() - 1].0);
+        let shared: Vec<(f32, f32)> = p.iter().filter(|p| p.0 >= from).copied().collect();
+        (a.staff, a.above) == (b.staff, b.above)
+            && !(a.manual || b.manual || a.dashed || b.dashed)
+            && (heads[a.to].x - heads[b.from].x).abs() < s
+            && p[0].0 < from
+            && to < q[q.len() - 1].0
+            && to - from >= SHARED * s
+            && all_along(q, &shared, PLAY * s)
+            && dent(&whole(a, b)) <= DENT * s
+    };
+    while let Some((i, j)) = (0..curves.len())
+        .flat_map(|i| (0..curves.len()).map(move |j| (i, j)))
+        .find(|&(i, j)| i != j && halves(&curves[i], &curves[j]))
+    {
+        let b = curves[j].clone();
+        let a = &mut curves[i];
+        a.parts = vec![whole(a, &b).points];
+        a.to = b.to;
+        a.kind = CurveKind::Slur;
+        a.score = a.score.min(b.score);
+        curves.remove(j);
+    }
 }
 
 /// Adds a curve that was found on the edges of the staff lines if it is a clear bow and nothing else is there, or takes its place
@@ -2594,13 +2653,18 @@ fn is_same_print(wide: &Curve, other: &Curve, s: f32) -> bool {
 /// Does nearly all of the known part of a curve lie on this one?
 fn goes_along(new: &[(f32, f32)], old: &[(f32, f32)], s: f32) -> bool {
     const PLAY: f32 = 0.12;
+    all_along(new, old, PLAY * s)
+}
+
+/// Is nearly all of the second line so close to the first one?
+fn all_along(new: &[(f32, f32)], old: &[(f32, f32)], play: f32) -> bool {
     const SHARE: f32 = 0.8;
     let height = |x: f32| {
         let w = new.windows(2).find(|w| w[0].0 <= x && x <= w[1].0)?;
         let t = (x - w[0].0) / (w[1].0 - w[0].0).max(0.01);
         Some(w[0].1 + t * (w[1].1 - w[0].1))
     };
-    let on = |p: &&(f32, f32)| height(p.0).is_some_and(|y| (y - p.1).abs() <= PLAY * s);
+    let on = |p: &&(f32, f32)| height(p.0).is_some_and(|y| (y - p.1).abs() <= play);
     old.iter().filter(on).count() as f32 >= SHARE * old.len() as f32
 }
 
@@ -8046,7 +8110,7 @@ mod tests {
         path(&mut page, &real, 3.0);
         let views = page.views();
         let changes = |parts: &[Vec<(f32, f32)>], manual: bool| {
-            let mut curves = [Curve {
+            let mut curves = vec![Curve {
                 staff: 0,
                 kind: CurveKind::Tie,
                 above: false,
@@ -8065,6 +8129,69 @@ mod tests {
         // A printed one of which only the kind was changed
         let printed: Vec<(f32, f32)> = (405..545).map(|x| (x as f32, height_at(&real, x as f32))).collect();
         assert!(changes(&[printed], true));
+    }
+
+    #[test]
+    fn halves_of_one_curve_are_joined() {
+        let mut page = Drawing::staff();
+        for x in [200.0, 400.0, 600.0] {
+            page.head(x, -1, 1.0);
+            page.stem(x, -1, 1.0, page.y(6));
+        }
+        let views = page.views();
+        let heads = detect_heads(&views, &Known::default());
+        assert_eq!(heads.len(), 3);
+        // A bow between two places
+        let bow = |a: f32, b: f32| move |x: f32| 60.0 - 160.0 * (x - a) * (b - x) / (b - a).powi(2);
+        let points = |from: i32, to: i32, y: &dyn Fn(f32) -> f32| -> Vec<(f32, f32)> {
+            (from..=to).step_by(4).map(|x| (x as f32, y(x as f32))).collect()
+        };
+        let curve = |ends: (usize, usize), part: Vec<(f32, f32)>| Curve {
+            staff: 0,
+            kind: CurveKind::Slur,
+            above: true,
+            from: ends.0,
+            to: ends.1,
+            parts: vec![part],
+            score: 1.0,
+            manual: false,
+            dashed: false,
+        };
+        let joined = |a: Curve, b: Curve| {
+            let mut all = vec![b, a];
+            join_halves(&views, &heads, &mut all);
+            all
+        };
+        let one = bow(200.0, 600.0);
+        let (first, second) = (
+            curve((0, 1), points(200, 440, &one)),
+            curve((1, 2), points(380, 600, &one)),
+        );
+        let whole = joined(first.clone(), second.clone());
+        assert_eq!(whole, [curve((0, 2), points(200, 600, &one))]);
+        // Hardly any way together, on different sides, or drawn by hand
+        let short = curve((1, 2), points(420, 600, &one));
+        assert_eq!(joined(first.clone(), short).len(), 2);
+        let below = Curve {
+            above: false,
+            ..second.clone()
+        };
+        assert_eq!(joined(first.clone(), below).len(), 2);
+        let by_hand = Curve { manual: true, ..second };
+        assert_eq!(joined(first, by_hand).len(), 2);
+        // Two bows, and the first one was followed into the second one
+        let (left, right) = (bow(200.0, 400.0), bow(390.0, 600.0));
+        let mut far = points(200, 392, &left);
+        far.extend(points(404, 480, &right));
+        let two = joined(curve((0, 1), far), curve((1, 2), points(392, 600, &right)));
+        assert_eq!(two.len(), 2);
+        // Two bows that cross where they meet
+        let (first, second) = (bow(200.0, 440.0), bow(380.0, 600.0));
+        let two = joined(
+            curve((0, 1), points(200, 440, &first)),
+            curve((1, 2), points(380, 600, &second)),
+        );
+        assert_eq!(two.len(), 2);
     }
 
     #[test]
