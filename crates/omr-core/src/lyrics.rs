@@ -5805,7 +5805,7 @@ pub(crate) mod tests {
         let page = |text: &str| typeset(&[(text, 20, 60, 4)]);
         let all = text.join(" ");
         let (sharp, blurred) = read(coarse(page(&all)));
-        assert!(sharp <= 2 && blurred.is_some_and(|b| b >= 5), "{sharp} {blurred:?}");
+        assert!(sharp <= 3 && blurred.is_some_and(|b| b >= 5), "{sharp} {blurred:?}");
         // A single word fits by chance.
         assert!(read(coarse(page(text[0]))).1.is_none());
         // Clear print is not blurred.

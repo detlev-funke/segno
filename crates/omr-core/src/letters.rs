@@ -549,23 +549,26 @@ impl Font {
     ) -> Vec<Letter> {
         /// Weight of the built-in shape compared to one letter of the page.
         const BUILT_IN: f32 = 5.0;
-        const MIN_COUNT: usize = 3;
+        const MIN_COUNT: f32 = 3.0;
         /// So many letters from known words are enough without the others.
         const MIN_SURE: usize = 4;
         /// More say nothing new.
-        const MAX_COUNT: usize = 25;
+        const MAX_COUNT: f32 = 25.0;
         /// Ink of other letters that hides a stroke. Less is only their blurred edge.
         const BESIDE: f32 = 0.3;
-        let mut samples: Vec<Vec<Vec<f32>>> = vec![Vec::new(); self.letters.len()];
-        // The same ones without the ink of the letters beside them, because some letters mostly stand beside the same others
-        let mut alone = samples.clone();
+        // In texts that are not sung, most lines are short and the names in them never known. Every letter counts there, but
+        // less if it is not certain: with limits, one letter more or less would change the shape and other lines with it.
+        const MIN_WEIGHT: f32 = 1.0;
+        const UNKNOWN: f32 = 0.3;
+        /// Misread ones would be read again and again with the shapes learned from them.
+        const DOUBTFUL: f32 = 0.1;
+        let mut samples: Vec<Vec<Sample>> = vec![Vec::new(); self.letters.len()];
         // How often each one was read in known words
         let mut known = vec![0; self.letters.len()];
         let mut enough = vec![false; self.letters.len()];
         let prose = is_prose(&self.letters);
-        let mut doubtful = Vec::new();
         for (i, (line, hits)) in read.iter().enumerate() {
-            if i == sure {
+            if i == sure && !prose {
                 enough = samples.iter().map(|s| s.len() >= MIN_SURE).collect();
             }
             let mut all = vec![0.0f32; line.ink.len()];
@@ -577,7 +580,7 @@ impl Font {
                     known[h.letter] += 1;
                 }
                 let l = &self.letters[h.letter];
-                if samples[h.letter].len() < MAX_COUNT {
+                if weight(&samples[h.letter]) < MAX_COUNT {
                     let at = |i: usize| {
                         let y = line.baseline + line.dy - l.top + (i / l.width) as i32;
                         let row = usize::try_from(y).ok().filter(|&y| y < line.height);
@@ -591,40 +594,33 @@ impl Font {
                         let beside = if beside > BESIDE { beside } else { 0.0 };
                         l.ink[i].clamp(ink(i) - beside, ink(i))
                     };
-                    let ink: Vec<f32> = (0..l.ink.len()).map(ink).collect();
-                    let own: Vec<f32> = (0..l.ink.len()).map(own).collect();
-                    if prose && i >= sure && is_doubtful(line, &self.letters, h, &all) {
-                        doubtful.push((h.letter, ink, own));
-                    } else {
-                        samples[h.letter].push(ink);
-                        alone[h.letter].push(own);
-                    }
+                    let weight = match i < sure || !prose {
+                        true => 1.0,
+                        false if is_doubtful(line, &self.letters, h, &all) => DOUBTFUL,
+                        false => UNKNOWN,
+                    };
+                    samples[h.letter].push(Sample {
+                        ink: (0..l.ink.len()).map(ink).collect(),
+                        own: (0..l.ink.len()).map(own).collect(),
+                        weight,
+                    });
                 }
             }
         }
-        // Misread ones would be read again and again with the shapes learned from them. They only help where there are too few.
-        // The names in texts that are not sung are never known, unlike most syllables.
-        let few: Vec<bool> = samples.iter().map(|s| s.len() < MIN_COUNT).collect();
-        for (l, ink, own) in doubtful {
-            if few[l] {
-                samples[l].push(ink);
-                alone[l].push(own);
-            }
-        }
-        let median = |(l, own): (&Letter, &Vec<Vec<f32>>)| {
-            let pixel = |i: usize| {
-                let mut all: Vec<f32> = own.iter().map(|o| o[i]).collect();
-                all.sort_by(f32::total_cmp);
-                all[all.len() / 2]
+        let least = if prose { MIN_WEIGHT } else { MIN_COUNT };
+        let typical = |part: fn(&Sample) -> &[f32]| -> Vec<Option<Letter>> {
+            let one = |(l, samples): (&Letter, &Vec<Sample>)| {
+                let ink = || (0..l.ink.len()).map(|i| middle(samples.iter().map(|s| (part(s)[i], s.weight)), prose));
+                (weight(samples) >= least).then(|| Letter {
+                    ink: ink().collect(),
+                    ..l.clone()
+                })
             };
-            (own.len() >= MIN_COUNT).then(|| Letter {
-                ink: (0..l.ink.len()).map(pixel).collect(),
-                ..l.clone()
-            })
+            self.letters.iter().zip(&samples).map(one).collect()
         };
-        let whole: Vec<Option<Letter>> = self.letters.iter().zip(&samples).map(median).collect();
-        let medians: Vec<Option<Letter>> = self.letters.iter().zip(&alone).map(median).collect();
-        let counts: Vec<usize> = samples.iter().map(Vec::len).collect();
+        let whole = typical(|s| &s.ink);
+        let medians = typical(|s| &s.own);
+        let counts: Vec<usize> = samples.iter().map(|s| weight(s).round() as usize).collect();
         let built_in: &[Letter] = shapes;
         let taken = taken_for(&medians, built_in, others, &counts);
         let checked = |built_in: &[Letter]| -> Vec<Option<Letter>> {
@@ -639,11 +635,11 @@ impl Font {
         let built_in: Vec<Letter> = built_in.iter().map(|l| style.print(l)).collect();
         let built_in = built_in.as_slice();
         let learned = checked(built_in);
-        let adapt = |((l, own), m): ((&Letter, &Vec<Vec<f32>>), &Option<Letter>)| {
+        let adapt = |((l, samples), m): ((&Letter, &Vec<Sample>), &Option<Letter>)| {
             let Some(m) = m else {
                 return with_marks(l, &learned, built_in);
             };
-            let n = own.len() as f32;
+            let n = weight(samples);
             let mix = |(m, l): (&f32, &f32)| (n * m + BUILT_IN * l) / (n + BUILT_IN);
             Letter {
                 ink: m.ink.iter().zip(&l.ink).map(mix).collect(),
@@ -673,6 +669,37 @@ impl Font {
 /// Only the letters for texts that are not sung have this one.
 fn is_prose(letters: &[Letter]) -> bool {
     letters.iter().any(|l| l.char == '©')
+/// A letter as it is printed at one place
+#[derive(Clone)]
+struct Sample {
+    ink: Vec<f32>,
+    /// Without the ink of the letters beside it, because some letters mostly stand beside the same others
+    own: Vec<f32>,
+    /// How certain it is, 1 = in a known word
+    weight: f32,
+}
+
+fn weight(samples: &[Sample]) -> f32 {
+    samples.iter().map(|s| s.weight).sum()
+}
+
+/// The median of some values with their weights. `mean`: the mean of the middle half, which changes less if one of them does
+fn middle(values: impl Iterator<Item = (f32, f32)>, mean: bool) -> f32 {
+    let mut all: Vec<(f32, f32)> = values.collect();
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if !mean {
+        return all[all.len() / 2].0;
+    }
+    let total: f32 = all.iter().map(|v| v.1).sum();
+    let (mut before, mut sum) = (0.0, 0.0);
+    for (value, weight) in all {
+        let inside = (before + weight).min(0.75 * total) - before.max(0.25 * total);
+        sum += inside.max(0.0) * value;
+        before += weight;
+    }
+    sum / (0.5 * total)
+}
+
 }
 
 /// Can the print of a letter almost as well be another one of the same case and size? `all`: the ink of all letters of the line
@@ -2480,7 +2507,7 @@ mod tests {
     }
 
     #[test]
-    fn doubtful_letters_are_not_learned() {
+    fn doubtful_letters_count_little() {
         let ring = [(2..4, 0..10), (2..10, 0..2), (2..10, 8..10), (8..10, 5..10)];
         let o = small_letter('o', 12, &[&ring[..], &[(8..10, 2..5)]].concat());
         let e = small_letter('e', 12, &[&ring[..], &[(4..8, 4..6)]].concat());
@@ -2501,10 +2528,33 @@ mod tests {
             let learned = font.adapted(&mut font.letters.clone(), &[], &read, sure);
             difference(&learned[0], &o)
         };
-        assert!(learned(3, 0) < 0.005, "{}", learned(3, 0));
-        // In known words, or if there are no others
-        assert!(learned(3, 9) > 0.02, "{}", learned(3, 9));
-        assert!(learned(0, 0) > 0.005, "{}", learned(0, 0));
+        // Known words count fully.
+        let (unknown, known) = (learned(6, 0), learned(6, 12));
+        assert!(unknown < 0.6 * known, "{unknown} {known}");
+    }
+
+    #[test]
+    fn one_letter_more_changes_a_shape_only_a_little() {
+        let bar = [(2..4, 0..10)];
+        let l = small_letter('l', 12, &bar);
+        let sign = small_letter('©', 12, &[(2..10, 0..10)]);
+        let font = Font::without_prices(vec![l, sign]);
+        // Printed with a foot
+        let line = line(&[(4..6, 1..11), (4..12, 1..3)]);
+        let hits = [Hit {
+            letter: 0,
+            x: 2,
+            gain: 1.0,
+        }];
+        // Ink of the foot
+        let learned = |count: usize, sure: usize| {
+            let read = vec![(&line, &hits[..]); count];
+            font.adapted(&mut font.letters.clone(), &[], &read, sure)[0].ink[9 * 12 + 6]
+        };
+        let all: Vec<f32> = (0..=20).map(|count| learned(count, 0)).collect();
+        assert!(all.is_sorted() && all[20] > 0.5, "{all:?}");
+        assert!(all.windows(2).all(|w| w[1] - w[0] < 0.2), "{all:?}");
+        assert!(learned(6, 6) > learned(6, 0) + 0.1, "known words count more");
     }
 
     #[test]
