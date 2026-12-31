@@ -43,7 +43,7 @@ use crate::prose::{TextLine, places, read_prose};
 use crate::repeats::Repeats;
 use crate::rests::{
     Rest, confirm_above_small_notes, confirm_together, detect_rests, free_doubtful, rests_in_empty_measures,
-    without_dashes, without_signs,
+    torn_eighths, without_dashes, without_signs,
 };
 use crate::rhythm::{LocalLength, Printed, Rhythm, check_rhythm};
 use crate::sharpen::sharpened;
@@ -488,6 +488,9 @@ impl Recognizer {
         let meters = || meter.iter().chain(meter_changes.iter().map(|c| &c.meter));
         let on_meter = |r: &Rest| meters().any(|m| m.contains(r.x, r.y));
         rests.retain(|r| !on_clef(r.x, r.y) && !on_meter(r) && !on_chord(r.x, r.y));
+        if !old {
+            rests.extend(torn_eighths(&rests, &systems, views, &barlines));
+        }
         confirm_together(&mut rests, &systems, staves);
         let doubtful: Vec<Rest> = rests.extract_if(.., |r| r.doubtful).collect();
         corrections::rests(&mut rests, &by_hand.rests, views, &barlines);

@@ -618,6 +618,71 @@ pub(crate) fn confirm_together(rests: &mut [Rest], systems: &[System], staves: &
     }
 }
 
+/// Eighth rests without their stroke in worn prints: only the dot is left, where another staff of the system has the whole
+/// rest. They still are doubtful.
+pub(crate) fn torn_eighths(
+    rests: &[Rest],
+    systems: &[System],
+    staves: &[CleanStaff],
+    barlines: &[Barline],
+) -> Vec<Rest> {
+    const WIDTH: Range<f32> = 0.55..1.1;
+    const HEIGHT: Range<f32> = 0.4..0.9;
+    const MIN_FILLED: f32 = 0.6;
+    /// Distance from the dot of the other rest, across and in height
+    const REACH: (f32, f32) = (0.9, 0.25);
+    /// Ink where its stroke would be
+    const MAX_BELOW: f32 = 0.08;
+    const CLEAR: f32 = 0.55;
+    let mut out: Vec<Rest> = Vec::new();
+    let whole = |r: &&Rest| r.value == 8 && !r.doubtful && !r.cue && r.step.abs() <= 2 && r.score >= CLEAR;
+    for r in rests.iter().filter(whole) {
+        let system = systems.iter().find(|s| s.staves.contains(&r.staff));
+        let others = system
+            .into_iter()
+            .flat_map(|s| s.staves.clone())
+            .filter(|&i| i != r.staff);
+        for (i, staff) in others.map(|i| (i, &staves[i])) {
+            if staff.written || staff.is_coarse() {
+                continue;
+            }
+            let s = staff.spacing;
+            let (_, page_y) = staff.geometry.to_page(0.0, staff.step_y(r.step));
+            let at = (
+                staff.geometry.from_page(r.x, page_y).0 - 0.2 * s,
+                staff.step_y(r.step + 1),
+            );
+            let is_dot = |c: &Component| {
+                let (x, y) = c.center();
+                let near = (x - at.0).abs() <= REACH.0 * s && (y - at.1).abs() <= REACH.1 * s;
+                let shaped = WIDTH.contains(&(c.width() / s)) && HEIGHT.contains(&(c.height() / s));
+                let columns = c.left as i32..(c.right + 0.2 * s) as i32;
+                let below = (at.1 + 0.7 * s) as i32..(at.1 + 1.3 * s) as i32;
+                near && shaped && c.filled() >= MIN_FILLED && staff.cover.mean_in(columns, below) <= MAX_BELOW
+            };
+            let dots = components(staff, at.1 - s..at.1 + s).into_iter().filter(is_dot);
+            for c in dots {
+                let view = (c.center().0 + 0.2 * s, staff.step_y(r.step));
+                let (x, y) = staff.geometry.to_page(view.0, view.1);
+                out.push(Rest {
+                    staff: i,
+                    measure: measure_index(barlines, i, x),
+                    x,
+                    y,
+                    view,
+                    view_half_width: 0.5 * s,
+                    score: (MIN_SHAPE + MIN_DOUBTFUL) / 2.0,
+                    doubtful: true,
+                    dots: 0,
+                    manual: false,
+                    ..*r
+                });
+            }
+        }
+    }
+    out
+}
+
 /// Moves the doubtful rests out of `rests` if nothing else is printed there.
 /// A quarter rest right above a small note: one voice pauses where the other text or the other instrument has a note.
 pub(crate) fn confirm_above_small_notes(rests: &mut [Rest], heads: &[NoteHead], staves: &[CleanStaff]) {
@@ -990,6 +1055,35 @@ mod tests {
     use crate::corrections::Joint;
     use crate::drawing::{Drawing, SPACING};
     use crate::heads::{CUE_SIZE, detect_heads};
+
+    #[test]
+    fn dot_of_a_torn_eighth_rest_below_a_whole_one() {
+        let whole = |x: f32| {
+            let mut page = Drawing::staff();
+            let (origin, rows) = glyphs::REST_EIGHTH;
+            page.symbol((origin, &rows), x, 0, 1.0);
+            page.views().remove(0)
+        };
+        let torn = |stroke: bool| {
+            let mut page = Drawing::staff();
+            page.small_blot(698.0, page.y(1), 0.65);
+            if stroke {
+                page.line((702.0, page.y(0)), (698.0, page.y(-3)), 3.0);
+            }
+            page.views().remove(0)
+        };
+        let systems = System::from_joints(&[Joint::System]);
+        let found = |views: [CleanStaff; 2]| {
+            let rests = detect_rests(&views, &[], false);
+            let own = torn_eighths(&rests, &systems, &views, &[]);
+            own.iter()
+                .map(|r| (r.staff, r.step, r.value, r.doubtful))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(found([whole(700.0), torn(false)]), [(1, 0, 8, true)]);
+        assert_eq!(found([whole(700.0), torn(true)]), []);
+        assert_eq!(found([whole(800.0), torn(false)]), []);
+    }
 
     #[test]
     fn half_rests_confirm_each_other() {
