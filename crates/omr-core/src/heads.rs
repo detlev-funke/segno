@@ -5050,6 +5050,8 @@ impl<'a> StaffFinder<'a> {
     /// kept as such if there are other notes of a second voice nearby.
     fn without_letters(&self, chords: &mut [Chord]) {
         const NEARBY: f32 = 8.0;
+        /// A second stem at the same head does not make it fit better.
+        const ALIKE: f32 = 0.1;
         let s = self.s;
         let all: Vec<NoteHead> = chords.iter().flat_map(|c| c.1.iter().cloned()).collect();
         let twins = |a: &NoteHead, b: &NoteHead| {
@@ -5062,7 +5064,8 @@ impl<'a> StaffFinder<'a> {
             all.iter().any(|o| near(o) && !is_twin(o))
         };
         // The lyrics are below the staff.
-        let letter = |h: &NoteHead| h.stem == Some(StemDirection::Down) && is_twin(h) && !second_voice(h);
+        let better = |h: &NoteHead| all.iter().all(|o| !twins(h, o) || h.score >= o.score + ALIKE);
+        let letter = |h: &NoteHead| h.stem == Some(StemDirection::Down) && is_twin(h) && !second_voice(h) && !better(h);
         for (stem, heads) in chords {
             heads.retain(|h| !letter(h) || self.stands_alone(stem, h.y));
         }
@@ -10261,6 +10264,31 @@ mod tests {
         assert!(left(&[(4, white), (-2, white)], 0.85).is_empty());
         // The curve of a flag looks a little like a black head.
         assert!(left(&[(2, black), (-2, white)], 0.7).is_empty());
+    }
+
+    #[test]
+    fn stem_of_a_better_head_is_no_letter() {
+        let page = Drawing::staff();
+        let (views, known) = (page.small_views(), Known::default());
+        let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+        let (s, y) = (finder.s, |step: i32| views[0].step_y(step));
+        // Score of the same head on the stem of the voice above
+        let left = |score: f32| {
+            let stem = |side: f32, top: f32, bottom: f32| Stem {
+                x: 300.0 + side * 0.55 * s,
+                top,
+                bottom,
+            };
+            let upper = head_at(&finder, 4, 300.0, score, StemDirection::Up, y(12));
+            let lower = head_at(&finder, 3, 300.0, 0.95, StemDirection::Down, y(0));
+            let mut chords = vec![
+                (stem(1.0, y(12), y(4)), vec![upper]),
+                (stem(-1.0, y(3), y(0)), vec![lower]),
+            ];
+            finder.without_letters(&mut chords);
+            chords[1].1.len()
+        };
+        assert_eq!([left(0.8), left(0.95)], [1, 0]);
     }
 
     #[test]
