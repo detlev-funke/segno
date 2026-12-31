@@ -6730,6 +6730,29 @@ impl<'a> StaffFinder<'a> {
             without_shifted(&mut candidates, |h| (h.y - self.staff.step_y(h.step)).abs() / s, black);
         }
         let mut main = independent(&candidates);
+        // In blurred scans, the outer head of a third melts into the other one, but its shape is black and the stem ends there.
+        if !self.known.old && !self.coarse && t.size == 1.0 && !wide {
+            const MIN_FIRST: f32 = 0.88;
+            const BLURRED: f32 = 0.6;
+            const MIN_INSIDE: f32 = 0.92;
+            const PAPER: f32 = 0.5;
+            let away = if up { -2 } else { 2 };
+            let first = main
+                .iter()
+                .copied()
+                .min_by(|a, b| (a.y - end).abs().total_cmp(&(b.y - end).abs()));
+            let first = first.filter(|h| h.score >= MIN_FIRST && self.white(h, t) <= 0.05);
+            let outer = first
+                .map(|h| h.step + away)
+                .filter(|k| self.steps.contains(k))
+                .map(at_stem);
+            main.extend(outer.filter(|h| {
+                let black = self.staff.cover_solid.mean(h.x, h.y, &t.inside) >= MIN_INSIDE && self.white(h, t) <= 0.05;
+                let ends = (h.y - end).abs() <= END_TOLERANCE * s;
+                let paper = self.white(&at_stem(h.step + away.signum()), t) >= PAPER;
+                (BLURRED..min_score).contains(&h.score) && black && ends && paper && self.has_ledgers(h, t)
+            }));
+        }
         // A blurred head on a ledger line looks like two with the line between them, but fits better as a single one.
         if !self.known.old && t.size == 1.0 && !wide {
             const VAGUE: f32 = 0.8;
@@ -9164,6 +9187,34 @@ mod tests {
             page.line((700.0 + from, page.y(step)), (700.0 + to, page.y(step)), 2.0);
         }
         assert_eq!(notes(&page, 650.0..750.0), [(-9, 4, StemDirection::Up)]);
+    }
+
+    #[test]
+    fn heads_of_a_third_that_run_into_each_other() {
+        // `below`: the ink goes on below the outer head.
+        let steps = |below: bool| {
+            let mut page = Drawing::staff();
+            page.head(700.0, 0, 1.0);
+            page.head(700.0, -2, 1.0);
+            let x = page.stem(700.0, -2, 1.0, page.y(8));
+            page.line((691.0, page.y(-1)), (709.0, page.y(-1)), 10.0);
+            if below {
+                page.line((700.0, page.y(-2)), (700.0, page.y(-5)), 9.0);
+            }
+            let views = page.views();
+            let known = Known::default();
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let stem = Stem {
+                x: finder.staff.geometry.from_page(x, 300.0).0,
+                top: finder.staff.step_y(8),
+                bottom: finder.staff.step_y(-2),
+            };
+            let mut heads = finder.chord(&stem, StemDirection::Up, &finder.normal);
+            heads.sort_by_key(|h| h.step);
+            heads.iter().map(|h| h.step).collect::<Vec<_>>()
+        };
+        assert_eq!(steps(false), [-2, 0]);
+        assert_eq!(steps(true), [0]);
     }
 
     #[test]
