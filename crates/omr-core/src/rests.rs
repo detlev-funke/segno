@@ -232,8 +232,17 @@ fn find_alike(
                 let m = typical.best(staff, m.step, columns, (0.3 * staff.spacing) as i32, MIN_DOUBTFUL_HIGH)?;
                 (ink(staff, &m) >= MIN_INK_SMALL * usual_ink).then_some(m)
             });
+            // The voice of another verse can pause far below the staff. This only counts at a note, see [`confirm_below_notes`].
+            let low = (-SMALL_REACH..-REACH).filter(|_| clean && symbol == 3);
+            let low = low.flat_map(|step| typical.find(staff, step, from, MIN_LIKENESS, &bars(i)));
+            let low = low.filter(|m| ink(staff, m) >= MIN_INK_SMALL * usual_ink && has_margin(staff, m));
+            let low = low.map(|m| Match {
+                score: m.score.min(MIN_HIGH - 0.001),
+                ..m
+            });
             let mut more: Vec<Match> = odd
                 .chain(high)
+                .chain(low)
                 .chain(outside.map(|m| Match { small: true, ..m }))
                 .collect();
             more.sort_by(|a, b| b.score.total_cmp(&a.score));
@@ -615,6 +624,18 @@ pub(crate) fn confirm_together(rests: &mut [Rest], systems: &[System], staves: &
         let same =
             |o: &Rest| o.staff != r.staff && o.step == r.step && system(o) == system(r) && (o.x - r.x).abs() < reach;
         r.doubtful = !half.iter().any(same);
+    }
+}
+
+/// An eighth rest far below the staff, right below an eighth note: one verse pauses where another one has a note.
+pub(crate) fn confirm_below_notes(rests: &mut [Rest], heads: &[NoteHead], staves: &[CleanStaff]) {
+    const REACH_ASIDE: f32 = 0.5;
+    for r in rests.iter_mut().filter(|r| r.value == 8 && !r.cue && r.step < -REACH) {
+        let reach = REACH_ASIDE * staves[r.staff].spacing;
+        let above = |h: &NoteHead| h.staff == r.staff && h.value == r.value && (h.view.0 - r.view.0).abs() <= reach;
+        if heads.iter().any(above) {
+            r.doubtful = false;
+        }
     }
 }
 
@@ -1083,6 +1104,30 @@ mod tests {
         assert_eq!(found([whole(700.0), torn(false)]), [(1, 0, 8, true)]);
         assert_eq!(found([whole(700.0), torn(true)]), []);
         assert_eq!(found([whole(800.0), torn(false)]), []);
+    }
+
+    #[test]
+    fn eighth_rest_far_below_a_note() {
+        let mut page = Drawing::staff();
+        let (origin, rows) = glyphs::REST_EIGHTH;
+        page.symbol((origin, &rows), 400.0, 0, 1.0);
+        page.symbol((origin, &rows), 700.0, -12, 1.0);
+        page.head(700.0, 5, 1.0);
+        page.stem(700.0, 5, 1.0, page.y(-2));
+        let views = page.views();
+        let mut heads = detect_heads(&views, &Known::default());
+        let mut far = |value: u32| {
+            heads.iter_mut().for_each(|h| h.value = value);
+            let mut rests = detect_rests(&views, &[], false);
+            rests.retain(|r| r.x > 600.0);
+            assert_eq!(
+                rests.iter().map(|r| (r.step, r.cue, r.doubtful)).collect::<Vec<_>>(),
+                [(-12, false, true)]
+            );
+            confirm_below_notes(&mut rests, &heads, &views);
+            rests[0].doubtful
+        };
+        assert_eq!([far(8), far(4)], [false, true]);
     }
 
     #[test]

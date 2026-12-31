@@ -42,8 +42,8 @@ use crate::pedals::{PedalLine, hooks_before_simile, is_pedal, pedals_in_words};
 use crate::prose::{TextLine, places, read_prose};
 use crate::repeats::Repeats;
 use crate::rests::{
-    Rest, confirm_above_small_notes, confirm_together, detect_rests, free_doubtful, rests_in_empty_measures,
-    torn_eighths, without_dashes, without_signs,
+    Rest, confirm_above_small_notes, confirm_below_notes, confirm_together, detect_rests, free_doubtful,
+    rests_in_empty_measures, torn_eighths, without_dashes, without_signs,
 };
 use crate::rhythm::{LocalLength, Printed, Rhythm, check_rhythm};
 use crate::sharpen::sharpened;
@@ -689,6 +689,7 @@ impl Recognizer {
         doubtful.retain(|r| !on_arpeggio(r));
         dots_of_rests(views, &known, &heads, &mut doubtful);
         confirm_above_small_notes(&mut doubtful, &heads, views);
+        confirm_below_notes(&mut doubtful, &heads, views);
         let mut late = doubtful;
         if !old {
             // Doubtful small ones are mostly letters.
