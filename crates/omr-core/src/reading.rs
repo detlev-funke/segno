@@ -677,15 +677,13 @@ fn find_print(
     all: &[Vec<Letter>],
     how: (bool, Option<Print>),
 ) -> (Print, Option<Print>) {
-    /// Less of the ink of capitals is explained by small letters, but so much more of it by the right capitals.
-    const SMALL: f32 = 0.45;
-    const BETTER: f32 = 1.1;
     let (print, other, share) = find_print_of(strips, rows, x, all, how, is_small);
-    if !is_prose(&all[0]) || how.1.is_some() || share > SMALL {
+    if !is_prose(&all[0]) || how.1.is_some() {
         return (print, other);
     }
+    // The strokes of capitals look like small letters, too, but the right capitals explain more of them.
     let (capitals, _, more) = find_print_of(strips, rows, x, all, how, is_capital);
-    if more > BETTER * share {
+    if more > share {
         (capitals, Some(print))
     } else {
         (print, other)

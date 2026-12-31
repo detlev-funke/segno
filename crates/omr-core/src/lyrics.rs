@@ -5800,11 +5800,18 @@ pub(crate) mod tests {
 
     #[test]
     fn the_font_of_capitals_is_found_with_capitals() {
-        for font in [0, 2, 5] {
-            let page = typeset(&[("GARDEN SONGS", 20, 60, font)]);
+        let read = |text: &'static str, font: usize| {
+            let page = typeset(&[(text, 20, 60, font)]);
             let (rows, _) = super::read_lines(&[page], &[0], (60.0, 18.0, None), &mut None).unwrap();
             let words: Vec<&str> = rows[0].chunks.iter().map(|c| c.text.as_str()).collect();
-            assert_eq!(words, ["GARDEN", "SONGS"], "{font}");
+            words.join(" ")
+        };
+        for font in [0, 2, 5, 10, 11] {
+            assert_eq!(read("GARDEN SONGS", font), "GARDEN SONGS", "{font}");
+        }
+        // Small letters like "l" explain much of these.
+        for font in [1, 2, 5, 7, 8, 9, 11] {
+            assert_eq!(read("WINTER HILL", font), "WINTER HILL", "{font}");
         }
     }
 
@@ -5850,7 +5857,7 @@ pub(crate) mod tests {
         let page = |text: &str| typeset(&[(text, 20, 60, 4)]);
         let all = text.join(" ");
         let (sharp, blurred) = read(coarse(page(&all)));
-        assert!(sharp <= 3 && blurred.is_some_and(|b| b >= 5), "{sharp} {blurred:?}");
+        assert!(sharp <= 2 && blurred.is_some_and(|b| b >= 5), "{sharp} {blurred:?}");
         // A single word fits by chance.
         assert!(read(coarse(page(text[0]))).1.is_none());
         // Clear print is not blurred.
