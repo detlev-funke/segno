@@ -11,7 +11,14 @@ pub(crate) fn odd_strokes(line: &Line, font: &Font, hits: &[Hit]) -> usize {
         return 0;
     }
     let letters = hits.iter().filter(|h| is_odd(line, font, h, h.x > hits[0].x));
-    letters.count() + hits.windows(2).filter(|p| are_odd(line, font, &p[0], &p[1])).count()
+    // An "l" between capitals was read for an "I".
+    let mut chars = hits.iter().map(|h| font.letters[h.letter].char);
+    let capitals = chars.all(|c| c == 'l' || !c.is_lowercase());
+    letters.count()
+        + hits
+            .windows(2)
+            .filter(|p| are_odd(line, font, [&p[0], &p[1]], capitals))
+            .count()
 }
 
 /// `inside`: is it not the first letter of a word?
@@ -22,17 +29,19 @@ fn is_odd(line: &Line, font: &Font, hit: &Hit, inside: bool) -> bool {
         'i' if inside => has_clear_dots(font) && !view.has_dot(0.8),
         'l' if inside => has_clear_dots(font) && view.has_dot(0.5),
         'm' => arches(line, view.columns()).is_some_and(is_broken),
-        'o' => view.is_open(2..6),
+        'o' => view.is_open(2..6) && view.has_bar(),
         'e' => !view.has_foot(),
         'O' | '0' => view.is_open(7..14) || view.has_corners(),
+        '6' => view.is_open(4..8),
         '8' => view.has_corners(),
         'C' => !view.is_open(6..11),
         'G' => view.is_open(5..7),
         '1' | 'I' => view.has_right_foot(),
         '/' => view.has_bar_on_top(),
         'ä' | 'ö' if !view.has_ink_above(14..18) => true,
-        'ü' => !view.has_ink_above(14..18) || has_clear_dots(font) && view.has_high_stem(),
+        'ü' => !view.has_ink_above(14..18) || view.has_high_stem(),
         'Ä' | 'Ö' | 'Ü' => !view.has_ink_above(19..23),
+        'h' if inside && view.has_dot_on_the_right() => true,
         'b' | 'h' | 'k' => view.has_broken_stem(0.0..0.4),
         'd' => view.has_broken_stem(0.6..0.95),
         'U' => view.has_open_foot(),
@@ -40,14 +49,15 @@ fn is_odd(line: &Line, font: &Font, hit: &Hit, inside: bool) -> bool {
     }
 }
 
-/// The same for two letters
-fn are_odd(line: &Line, font: &Font, first: &Hit, second: &Hit) -> bool {
+/// The same for two letters. `capitals`: are there no small ones in the word?
+fn are_odd(line: &Line, font: &Font, [first, second]: [&Hit; 2], capitals: bool) -> bool {
     /// Nearly as dark as the other arch
     const CLOSED: f32 = 0.85;
     let (a, b) = (View::new(line, font, first), View::new(line, font, second));
     match (font.letters[first.letter].char, font.letters[second.letter].char) {
-        // A dot behind a stroke does not touch it, but the foot of an "L" does.
-        ('I' | '1' | 'l', '.' | ',') => a.has_foot_up_to(&b),
+        // A dot behind a stroke does not touch it, but the foot of an "L" does. An "l" has a foot of its own in many fonts.
+        ('I' | '1', '.' | ',') => a.has_foot_up_to(&b),
+        ('l', '.' | ',') if capitals => a.has_foot_up_to(&b),
         // An "F" is joined with the "I" behind it at the top only, but the bowl of an "R" is closed.
         ('F' | 'P', 'I') => a.is_joined_with(&b),
         // An arch from the "r" to the "n" makes them an "m".
@@ -225,11 +235,29 @@ impl<'a> View<'a> {
         self.palest_row(0.6..1.0, rows.clone()) < WHITE * self.darkest(0.0..0.4, rows)
     }
 
-    /// Do the stems of an "ü" go up into its dots, as in "li"?
+    /// Is there ink in the middle of a round letter, as in an "e"? The gap of a broken "o" has none beside it.
+    fn has_bar(&self) -> bool {
+        const FILLED: f32 = 0.5;
+        self.darkest(0.35..0.65, 5..8) > FILLED * self.darkest(0.0..0.4, 2..6)
+    }
+
+    /// Is there a dot above the second stem of an "h", as in "li"?
+    fn has_dot_on_the_right(&self) -> bool {
+        const DOT: f32 = 0.4;
+        const WHITE: f32 = 0.5;
+        let right = |rows| self.darkest(0.6..0.95, rows);
+        let dot = right(14..17);
+        dot > DOT * right(3..8) && self.palest_row(0.6..0.95, 11..15) < WHITE * dot
+    }
+
+    /// Does one stem of an "ü" go up into its dot, as in "li"? In heavy print, both dots can touch their stems.
     fn has_high_stem(&self) -> bool {
         const FILLED: f32 = 0.7;
-        let palest = |columns: Range<f32>| self.palest_row(columns, 10..15);
-        palest(0.0..0.45).max(palest(0.55..1.0)) > FILLED * self.darkest(0.0..1.0, 3..10)
+        const WHITE: f32 = 0.6;
+        let stem = |columns: Range<f32>| (self.palest_row(columns.clone(), 10..15), self.darkest(columns, 3..10));
+        let (left, right) = (stem(0.0..0.45), stem(0.55..1.0));
+        let (high, other) = if left.0 > right.0 { (left, right) } else { (right, left) };
+        high.0 > FILLED * high.1 && other.0 < WHITE * high.0
     }
 
     /// Is there ink where the dots of an umlaut are?
@@ -363,7 +391,7 @@ mod tests {
             .collect();
         match &hits[..] {
             [one] => is_odd(&line, &font, one, true) as usize,
-            [a, b] => are_odd(&line, &font, a, b) as usize,
+            [a, b] => are_odd(&line, &font, [a, b], false) as usize,
             _ => unreachable!(),
         }
     }
@@ -419,10 +447,20 @@ mod tests {
             (8..10, 13..15),
         ];
         assert!(differs('o', O, E));
+        let broken: Strokes = &[(0..2, 2..10), (2..8, 0..2), (2..8, 10..12), (8..10, 6..10)];
+        assert!(!differs('o', O, broken));
         assert!(differs('e', E, &[(0..2, 0..12), (2..8, 10..12)]), "r");
         assert!(differs('0', CAPITAL_O, C));
         assert!(differs('G', G, C));
         assert!(differs('C', C, CAPITAL_O));
+        const SIX: Strokes = &[
+            (0..2, 2..14),
+            (2..8, 0..2),
+            (2..8, 9..11),
+            (8..10, 2..9),
+            (2..8, 15..17),
+        ];
+        assert!(differs('6', SIX, C));
     }
 
     #[test]
@@ -469,6 +507,10 @@ mod tests {
             differs('ü', dotted, &[(1..3, 0..17), (7..9, 0..11), (7..9, 14..17)]),
             "li"
         );
+        assert!(
+            !differs('ü', dotted, &[(1..3, 0..17), (7..9, 0..17), (2..8, 0..2)]),
+            "heavy print"
+        );
         let round: Strokes = &[O, DOTS].concat();
         assert!(differs('ö', round, O));
         let high: Strokes = &[CAPITAL_O, &[(1..3, 19..22), (7..9, 19..22)]].concat();
@@ -482,6 +524,9 @@ mod tests {
         let broken = |x: usize| [(x..x + 2, 0..11), (x..x + 2, 14..17), (2..8, 0..2), (2..8, 9..11)];
         assert!(differs('d', D, &broken(8)));
         assert!(differs('b', B, &broken(0)));
+        const H: Strokes = &[(0..2, 0..17), (2..8, 10..12), (8..10, 0..12)];
+        const LI: Strokes = &[(0..2, 0..17), (8..10, 0..11), (8..10, 14..17)];
+        assert!(differs('h', H, LI));
     }
 
     #[test]
@@ -496,6 +541,23 @@ mod tests {
             odd_strokes(&line(&with(L, &[(14..16, 0..17)])), &font, &hits)
         };
         assert_eq!((odd(true), odd(false)), (1, 0));
+    }
+
+    #[test]
+    fn an_l_between_capitals_has_no_foot() {
+        const DOT: Strokes = &[(2..4, 0..2)];
+        let odd = |first: char| {
+            let letters = vec![letter(first, 6, L), letter('l', 7, L), letter('.', 5, DOT)];
+            let font = Font::with_prices(letters, true);
+            let hits = [0, 1, 2].map(|n| Hit {
+                letter: n,
+                x: FIRST + [0, 6, 13][n],
+                gain: 0.0,
+            });
+            // The foot goes on to the place of the period.
+            odd_strokes(&line(&[(4..6, 0..17), (10..12, 0..17), (12..17, 0..2)]), &font, &hits)
+        };
+        assert_eq!((odd('E'), odd('x')), (1, 0));
     }
 
     #[test]
