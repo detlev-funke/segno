@@ -15,6 +15,7 @@ use crate::words::{Size, Words, cut, slanted, smaller};
 use image::GrayImage;
 use serde::{Deserialize, Serialize};
 use std::cell::OnceCell;
+use std::rc::Rc;
 
 /// Words for the musicians, with the center and half the size of their box on the page.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -93,10 +94,11 @@ struct Print {
 impl Print {
     fn new(letters: &[Letter], terms: &[String], end: char, edge: f32) -> Print {
         const BOLD: f32 = 1.2;
-        let used = |l: &&Letter| l.char.is_ascii_alphabetic() || ".,ü".contains(l.char);
+        let known = |c: char| terms.iter().any(|t| t.contains(c));
+        let used = |l: &&Letter| l.char.is_ascii_alphabetic() || ".,ü".contains(l.char) || known(l.char);
         let letters: Vec<Letter> = letters.iter().filter(used).cloned().collect();
         let letters = printed(&letters, edge, BOLD);
-        let needed = |l: &&Letter| l.char == end || terms.iter().any(|t| t.contains(l.char));
+        let needed = |l: &&Letter| l.char == end || known(l.char);
         let own: Vec<Letter> = letters.iter().filter(needed).cloned().collect();
         let place = |c: char| own.iter().position(|l| l.char == c);
         let all = terms.iter().filter_map(|t| t.chars().map(place).collect()).collect();
@@ -121,17 +123,17 @@ impl Print {
 
 /// What a word looks like.
 #[derive(Clone, Debug)]
-struct Reading {
-    text: String,
+pub(crate) struct Reading {
+    pub text: String,
     /// Share of the ink that its letters explain
-    score: f32,
+    pub score: f32,
     /// The same for the second best term, and for the best row of any letters
     other: f32,
     free: f32,
     /// The second best term
     second: String,
     print: usize,
-    size: Size,
+    pub size: Size,
 }
 
 impl Reading {
@@ -147,11 +149,11 @@ impl Reading {
     }
 
     /// Share of what any letters explain
-    fn share(&self) -> f32 {
+    pub fn share(&self) -> f32 {
         self.score / self.free.max(0.01)
     }
 
-    fn quality(&self) -> f32 {
+    pub fn quality(&self) -> f32 {
         self.score * self.share().min(1.0).powi(2)
     }
 
@@ -176,17 +178,34 @@ impl Reading {
     }
 
     /// Another word is explained better by other letters, and one that is hardly explained can be anything.
-    fn is_clear(&self) -> bool {
+    pub fn is_clear(&self) -> bool {
+        self.is_clear_with(0.88)
+    }
+
+    /// `most`: see [`Self::is_distinct`]
+    fn is_clear_with(&self, most: f32) -> bool {
         if self.initials().is_some() || self.is_other() {
             return false;
         }
         // Anything is explained by one letter.
         let least = if self.plain().chars().count() == 1 { 0.4 } else { 0.24 };
-        self.score >= least && self.share() >= 0.88 && self.is_distinct(0.88)
+        self.score >= least && self.share() >= 0.88 && self.is_distinct(most)
+    }
+
+    /// Names of voices and instruments are about the same in several languages, such as "Violine" and "Violino".
+    pub fn is_clear_name(&self) -> bool {
+        const LETTERS: usize = 4;
+        const MOST: f32 = 0.95;
+        let own = self.plain();
+        let own = own.trim_end_matches('.');
+        let same = own.chars().zip(self.second.chars()).take_while(|(a, b)| a == b).count();
+        let ends = |t: &str| t.trim_end_matches('.').chars().count() - same;
+        let related = same >= LETTERS && ends(own) <= 1 && ends(&self.second) <= 1;
+        self.is_clear_with(if related { MOST } else { 0.88 })
     }
 
     /// The same for words that are expected, because they stand between others or in the other staves as well
-    fn is_likely(&self) -> bool {
+    pub fn is_likely(&self) -> bool {
         self.score >= 0.2 && self.share() >= 0.72 && self.is_distinct(0.97) && !self.is_other()
     }
 
@@ -201,7 +220,7 @@ impl Reading {
         VOICES.split_whitespace().any(|v| v == text)
     }
 
-    fn is_between(&self) -> bool {
+    pub fn is_between(&self) -> bool {
         let text = self.plain();
         BETWEEN.split_whitespace().any(|v| v == text)
     }
@@ -254,10 +273,13 @@ enum Wanted {
 const STYLES: usize = 5;
 const CAPITALS: usize = 2;
 const LETTERS: usize = 4;
+/// Numbers of the fonts that are compared first: with serifs, and without
+const BOOK: [usize; 2] = [1, 3];
+const PLAIN: [usize; 2] = [4, 2];
 
-struct Reader {
+pub(crate) struct Reader {
     fonts: Vec<Vec<Letter>>,
-    terms: Vec<String>,
+    terms: Rc<Terms>,
     /// Each font in all styles, prepared when it is needed first
     prints: Vec<OnceCell<Print>>,
     /// Weight of the neighbors of a pixel, see [`printed`]
@@ -266,18 +288,40 @@ struct Reader {
     soft: OnceCell<Box<Reader>>,
 }
 
+/// What a [`Reader`] knows, in small letters: words, those that can also be printed in capitals, what stands between these,
+/// and the initials
+pub(crate) struct Terms {
+    pub words: Vec<String>,
+    pub capitals: Vec<&'static str>,
+    pub between: Vec<&'static str>,
+    pub initials: Vec<String>,
+}
+
 impl Reader {
     fn new() -> Reader {
-        const EDGE: f32 = 0.35;
-        Reader::of(EDGE)
+        let words = |text: &'static str| text.split_whitespace();
+        Reader::with(Terms {
+            words: [TERMS, SMALL, SIMILAR]
+                .into_iter()
+                .flat_map(words)
+                .map(str::to_string)
+                .collect(),
+            capitals: words(VOICES).collect(),
+            between: words(BETWEEN).collect(),
+            initials: words(INITIALS).map(str::to_string).collect(),
+        })
     }
 
-    fn of(edge: f32) -> Reader {
-        let all = [TERMS, SMALL, SIMILAR].into_iter().flat_map(str::split_whitespace);
+    pub fn with(terms: Terms) -> Reader {
+        const EDGE: f32 = 0.35;
+        Reader::of(EDGE, Rc::new(terms))
+    }
+
+    fn of(edge: f32, terms: Rc<Terms>) -> Reader {
         let mut fonts = fonts();
         fonts.push(old_italic());
         Reader {
-            terms: all.flat_map(|t| [t.to_string(), capital(t)]).collect(),
+            terms,
             prints: (0..STYLES * fonts.len()).map(|_| OnceCell::new()).collect(),
             fonts,
             edge,
@@ -295,16 +339,17 @@ impl Reader {
             if style < CAPITALS {
                 let slant = if style == 0 { 0.0 } else { SLANT };
                 let letters: Vec<Letter> = letters.iter().map(|l| slanted(l, slant)).collect();
-                return Print::new(&letters, &self.terms, ',', self.edge);
+                let words = self.terms.words.iter();
+                let words: Vec<String> = words.flat_map(|t| [t.clone(), capital(t)]).collect();
+                return Print::new(&letters, &words, ',', self.edge);
             }
-            let (voices, between) = (VOICES.split_whitespace(), BETWEEN.split_whitespace());
+            let (voices, between) = (self.terms.capitals.iter(), self.terms.between.iter());
             let large = letters.iter().filter(|l| !l.char.is_lowercase()).cloned();
             if style == LETTERS {
-                let terms: Vec<String> = INITIALS.split_whitespace().map(str::to_string).collect();
-                return Print::new(&large.collect::<Vec<_>>(), &terms, ',', self.edge);
+                return Print::new(&large.collect::<Vec<_>>(), &self.terms.initials, ',', self.edge);
             }
             if style > CAPITALS {
-                let terms: Vec<String> = voices.chain(between).map(str::to_uppercase).collect();
+                let terms: Vec<String> = voices.chain(between).map(|t| t.to_uppercase()).collect();
                 return Print::new(&large.collect::<Vec<_>>(), &terms, '.', self.edge);
             }
             let small = letters.iter().filter(|l| l.char.is_ascii_uppercase());
@@ -312,59 +357,84 @@ impl Reader {
                 char: l.char.to_ascii_lowercase(),
                 ..smaller(l, SMALLER)
             });
-            let terms: Vec<String> = voices.map(capital).chain(between.map(str::to_string)).collect();
+            let terms: Vec<String> = voices
+                .map(|t| capital(t))
+                .chain(between.map(|t| t.to_string()))
+                .collect();
             Print::new(&large.chain(small).collect::<Vec<_>>(), &terms, '.', self.edge)
         })
     }
 
-    /// Reads a word of capital letters, or only initials.
-    fn read_capitals(&self, m: &Margin, words: &Words, initials: bool) -> Option<Reading> {
+    /// Reads a word of capital letters, or only initials. `wide`: how wide they can be printed
+    fn read_capitals(&self, m: &Margin, words: &Words, initials: bool, wide: &[f32]) -> Option<Reading> {
         const SIZES: [f32; 2] = [1.5, 1.65];
-        /// They are often printed wide.
-        const WIDE: [f32; 3] = [1.0, 1.15, 1.3];
         const WORTH_IT: f32 = 0.15;
         let words = &level(m, words);
         let size = |capital: f32| {
-            WIDE.map(|wide| Size {
+            wide.iter().map(move |&wide| Size {
                 capital,
                 wide,
                 raised: 0.0,
             })
         };
-        let sizes = SIZES.map(size);
+        let sizes: Vec<Size> = SIZES.into_iter().flat_map(size).collect();
         let fonts = self.fonts.len();
         let own = if initials {
             LETTERS * fonts..STYLES * fonts
         } else {
             CAPITALS * fonts..LETTERS * fonts
         };
-        let found = self.all(
-            m,
-            words,
-            sizes.as_flattened(),
-            |f| own.contains(&f),
-            Wanted::Best(WORTH_IT),
-        );
+        let found = self.all(m, words, &sizes, |f| own.contains(&f), Wanted::Best(WORTH_IT));
         self.refined(m, words, &best(found)?)
+    }
+
+    /// The same, also if they are narrow, or blurred as in [`Self::read`]
+    pub fn read_all_capitals(&self, m: &Margin, words: &Words) -> Option<Reading> {
+        const WIDE: [f32; 5] = [0.8, 0.9, 1.0, 1.15, 1.3];
+        let own = self.read_capitals(m, words, false, &WIDE);
+        if own.as_ref().is_some_and(Reading::is_likely) || !is_blurred(m, words) {
+            return own;
+        }
+        let soft = self.soft().read_capitals(m, words, false, &WIDE);
+        soft.filter(Reading::is_likely).or(own)
     }
 
     /// Reads a word. Sharp letters explain nothing of a blurred one. If they do, soft ones are less certain, because they all
     /// look more alike.
-    fn read(&self, m: &Margin, words: &Words) -> Option<Reading> {
-        const SOFT: f32 = 1.0;
-        const { assert!(SOFT < crate::letters::BLURRED) };
-        let own = self.read_with_edge(m, words);
+    pub fn read(&self, m: &Margin, words: &Words) -> Option<Reading> {
+        self.read_from(m, words, BOOK)
+    }
+
+    /// The same for words that can also be printed without serifs
+    pub fn read_any(&self, m: &Margin, words: &Words) -> Option<Reading> {
+        let own = self.read(m, words);
+        if own.as_ref().is_some_and(Reading::is_likely) {
+            return own;
+        }
+        let other = self.read_from(m, words, PLAIN);
+        let quality = |r: &Option<Reading>| r.as_ref().map_or(0.0, Reading::quality);
+        if quality(&other) > quality(&own) { other } else { own }
+    }
+
+    fn read_from(&self, m: &Margin, words: &Words, first: [usize; 2]) -> Option<Reading> {
+        let own = self.read_with_edge(m, words, first);
         if own.as_ref().is_some_and(Reading::is_likely) || !is_blurred(m, words) {
             return own;
         }
-        let soft = self.soft.get_or_init(|| Box::new(Reader::of(SOFT)));
-        soft.read_with_edge(m, words).filter(Reading::is_clear).or(own)
+        let soft = self.soft().read_with_edge(m, words, first);
+        soft.filter(Reading::is_clear).or(own)
     }
 
-    fn read_with_edge(&self, m: &Margin, words: &Words) -> Option<Reading> {
+    fn soft(&self) -> &Reader {
+        const SOFT: f32 = 1.0;
+        const { assert!(SOFT < crate::letters::BLURRED) };
+        self.soft.get_or_init(|| Box::new(Reader::of(SOFT, self.terms.clone())))
+    }
+
+    fn read_with_edge(&self, m: &Margin, words: &Words, first: [usize; 2]) -> Option<Reading> {
         // These are tried first. If they explain nearly nothing, neither do the others.
         let slanted = self.fonts.len();
-        let common = [1, 1 + slanted, 3, 3 + slanted];
+        let common = [first[0], first[0] + slanted, first[1], first[1] + slanted];
         const WORTH_IT: f32 = 0.13;
         const HOPELESS: f32 = 0.2;
         const HOPELESS_SHARE: f32 = 0.48;
@@ -857,6 +927,8 @@ fn parts(reader: &Reader, m: &Margin, line: &[Words]) -> Vec<Part> {
     };
     /// Capital letters are all rather similar.
     const CAPITALS_LEAST: f32 = 0.3;
+    /// They are often printed wide.
+    const WIDE: [f32; 3] = [1.0, 1.15, 1.3];
     // Headings are larger, and words beside small staves are smaller. These have to be clear.
     let small = |w: &Words, r: &Reading| {
         let least = if r.is_clear() && !r.is_small() { 0.5 } else { 0.6 };
@@ -866,7 +938,7 @@ fn parts(reader: &Reader, m: &Margin, line: &[Words]) -> Vec<Part> {
     // `voices`: can it also be one of those? Then all fonts are compared once more.
     let one = |w: &Words, voices: bool| {
         if w.has_initials() {
-            let initials = reader.read_capitals(m, w, true);
+            let initials = reader.read_capitals(m, w, true, &WIDE);
             return initials.filter(|r| r.is_likely() && small(w, r)).or_else(|| plain(w));
         }
         let own = plain(w);
@@ -874,7 +946,7 @@ fn parts(reader: &Reader, m: &Margin, line: &[Words]) -> Vec<Part> {
             return own;
         }
         let capitals = reader
-            .read_capitals(m, w, false)
+            .read_capitals(m, w, false, &WIDE)
             .filter(|r| r.is_clear() && (r.is_between() || r.score > CAPITALS_LEAST) && small(w, r));
         capitals.or(own)
     };
@@ -1319,7 +1391,7 @@ fn halves(w: &Words, s: f32) -> Vec<(Words, Words)> {
 }
 
 /// Words side by side in lines of text
-fn lines(blobs: &[Blob], s: f32) -> Vec<Vec<Words>> {
+pub(crate) fn lines(blobs: &[Blob], s: f32) -> Vec<Vec<Words>> {
     /// Largest gap between two words, and between two letters
     const WORDS: f32 = 1.5;
     const LETTERS: f32 = 0.32;
@@ -1716,7 +1788,7 @@ mod tests {
             let m = blurred(sharp, 1.5);
             assert!(is_blurred(&m, &word(&m)));
             // Sharp letters explain nothing of it.
-            assert!(Reader::new().read_with_edge(&m, &word(&m)).is_none());
+            assert!(Reader::new().read_with_edge(&m, &word(&m), BOOK).is_none());
             assert_eq!(read_text(&m), ["cresc."]);
         }
     }

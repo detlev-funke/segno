@@ -21,7 +21,7 @@ const JUMPS = { segno: 'Segno (sign)', coda: 'Coda (sign)', 'To Coda': 'To Coda'
 const METERS = ['C', 'C|', '2/2', '3/2', '4/2', '2/4', '3/4', '4/4', '5/4', '6/4', '7/4', '3/8', '6/8', '7/8', '9/8', '12/8'];
 const METER_NAMES = { C: 'C (common time)', 'C|': 'C with a stroke (cut time)' };
 
-const TEXTS = { title: 'Title', subtitle: 'Subtitle', composer: 'Composer', lyricist: 'Words by', arranger: 'Arranger', rights: 'Copyright', verse: 'Verse', other: 'Other text' };
+const TEXTS = { title: 'Title', subtitle: 'Subtitle', composer: 'Composer', lyricist: 'Words by', arranger: 'Arranger', rights: 'Copyright', verse: 'Verse', name: 'Voice or instrument', other: 'Other text' };
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 export const keyName = (key) => (key === 0 ? 'No sharps or flats' : plural(Math.abs(key), key > 0 ? 'sharp' : 'flat'));
@@ -429,10 +429,11 @@ function staff(page, { index, measure }, act) {
 export function piece(page, titles, act) {
   const meter = page.meter ?? '';
   const meters = METERS.includes(meter) || !meter ? METERS : [meter, ...METERS];
+  // The printed names, unless others were typed. Two voices on one staff have a line each.
   const parts = Array.from({ length: page.parts }, (_, i) =>
-    input(page.parts > 1 ? `Instrument ${i + 1}` : 'Instrument', titles.parts[i] ?? '', (name) => {
+    input(page.parts > 1 ? `Instrument ${i + 1}` : 'Instrument', (page.titles.parts[i] ?? '').replaceAll('\n', ' / '), (name) => {
       const names = Array.from({ length: page.parts }, (_, k) => titles.parts[k] ?? '');
-      names[i] = name;
+      names[i] = name.replaceAll(' / ', '\n');
       act.titles({ parts: names });
     }),
   );

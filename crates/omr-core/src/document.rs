@@ -9,7 +9,7 @@ use crate::curves::OpenCurve;
 use crate::heads::NoteHead;
 use crate::lyrics::Syllable;
 use crate::musicxml::{Before, Crossing, Writer, escape, join};
-use crate::prose::TextKind;
+use crate::prose::{TextKind, TextLine};
 use crate::recognize::Page;
 use crate::repeats::brackets;
 use crate::signatures::{Clef, ClefKind, ClefSign};
@@ -129,6 +129,41 @@ fn credits(pages: &[&Page]) -> String {
     out
 }
 
+/// Names of the instruments of a page, from the lines of text in front of their staves. Two voices on one staff have a line
+/// each.
+pub(crate) fn printed_names(page: &Page) -> Vec<String> {
+    let layout = Layout::new(&[page]);
+    let mut found: Vec<Vec<(usize, &TextLine)>> = vec![Vec::new(); layout.instruments.len()];
+    for text in page.texts.iter().filter(|t| t.kind == TextKind::Name) {
+        // The instrument whose staves are closest, with its system
+        let mut nearest: Option<(f32, usize, usize)> = None;
+        for (system, own) in layout.staves[0].iter().enumerate() {
+            for (i, lines) in layout.instruments.iter().enumerate() {
+                let staves: Vec<usize> = own[lines.clone()].iter().flatten().copied().collect();
+                let (Some(&first), Some(&last)) = (staves.first(), staves.last()) else {
+                    continue;
+                };
+                let y = |staff: usize, t: f32| page.staves[staff].y_at(t, page.staves[staff].x0);
+                let far = (y(first, -2.0) - text.y).max(text.y - y(last, 2.0)).max(0.0);
+                if nearest.is_none_or(|n| far < n.0) {
+                    nearest = Some((far, i, system));
+                }
+            }
+        }
+        if let Some((_, i, system)) = nearest {
+            found[i].push((system, text));
+        }
+    }
+    let name = |mut lines: Vec<(usize, &TextLine)>| {
+        lines.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.y.total_cmp(&b.1.y)));
+        // They are often repeated.
+        let first = lines.first().map(|l| l.0);
+        let own = lines.iter().filter(|l| Some(l.0) == first);
+        own.map(|l| l.1.text.as_str()).collect::<Vec<_>>().join("\n")
+    };
+    found.into_iter().map(name).collect()
+}
+
 /// Number of instruments of a page.
 pub fn instruments(page: &Page) -> usize {
     Layout::new(&[page]).instruments.len()
@@ -239,12 +274,14 @@ impl Layout {
     /// Names of the instruments. Each page has its own ones, given in the order of the instruments on it.
     fn names(&self, pages: &[&Page]) -> Vec<Option<String>> {
         let mut out: Vec<Option<String>> = vec![None; self.instruments.len()];
+        let mut printed: Vec<(usize, String)> = Vec::new();
         for (page, systems) in pages.iter().zip(&self.staves) {
             if page.titles.parts.iter().all(String::is_empty) {
                 continue;
             }
             let own = Layout::new(&[page]);
-            for (name, lines) in page.titles.parts.iter().zip(&own.instruments) {
+            let found = printed_names(page);
+            for (k, (name, lines)) in page.titles.parts.iter().zip(&own.instruments).enumerate() {
                 // The same staff in the whole score
                 let mut both = own.staves[0].iter().zip(systems);
                 let line = both.find_map(|(here, there)| {
@@ -252,10 +289,18 @@ impl Layout {
                     there.iter().position(|s| s.as_ref() == Some(staff))
                 });
                 let place = line.and_then(|l| self.instruments.iter().position(|i| i.contains(&l)));
-                if let Some(place) = place.filter(|_| !name.is_empty()) {
-                    out[place].get_or_insert_with(|| name.clone());
+                match place.filter(|_| !name.is_empty()) {
+                    Some(place) if found.get(k) == Some(name) => printed.push((place, name.clone())),
+                    Some(place) => {
+                        out[place].get_or_insert_with(|| name.clone());
+                    }
+                    None => (),
                 }
             }
+        }
+        // What was typed goes first, on whatever page.
+        for (place, name) in printed {
+            out[place].get_or_insert(name);
         }
         out
     }

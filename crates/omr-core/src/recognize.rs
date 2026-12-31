@@ -17,6 +17,7 @@ use crate::cross_staff::{cross_staves, first_notes_beside, groups_between};
 use crate::curves::{Curve, CurveKind, OpenCurve, complete, detect_curves, is_inside, without_letters};
 use crate::dewarp::DewarpOptions;
 use crate::directions::{Direction, detect_directions, without_marks, without_terms};
+use crate::document::printed_names;
 use crate::dot_places::find_dot_places;
 use crate::durations::{detect_durations, dots_of_rests, join_beams};
 use crate::dynamics::{Dynamic, detect_dynamics, detect_inside, is_flag, marks_at_hairpins, settle_doubtful};
@@ -38,6 +39,7 @@ use crate::margin::Margins;
 use crate::musicxml::{sounds, usual_meter};
 use crate::octaves::{OctaveLine, detect_octaves};
 use crate::ornaments::{detect_tremolos, detect_trills};
+use crate::part_names::detect_part_names;
 use crate::pedals::{PedalLine, hooks_before_simile, is_pedal, pedals_in_words};
 use crate::prose::{TextLine, places, read_prose};
 use crate::repeats::Repeats;
@@ -232,6 +234,8 @@ struct Cache {
     digits: Option<Vec<Digit>>,
     /// See [`Recognizer::read_texts`]
     texts: Option<Vec<TextLine>>,
+    /// Lines of the names in front of the staves
+    names: Memo<Vec<System>, Vec<TextLine>>,
     /// See [`Recognizer::known_places`]
     known: Option<Vec<[f32; 4]>>,
 }
@@ -371,11 +375,23 @@ impl Recognizer {
 
     fn add_texts(&self, page: &mut Page, by_hand: &Corrections) {
         page.texts = self.cache.texts.clone().unwrap_or_default();
+        if let Some((_, names)) = &self.cache.names.0 {
+            page.texts.retain(|t| !names.iter().any(|n| t.has(n.x, n.y)));
+            page.texts.extend(names.iter().cloned());
+        }
         // The jump says the same as its line, unless that goes on.
         page.texts
             .retain(|t| !page.jumps.iter().any(|j| t.has(j.x, j.y) && !t.says_more(j)));
         corrections::texts(&mut page.texts, &by_hand.texts, &page.staves);
+        let printed = printed_names(page);
         page.titles = Titles::with_texts(&by_hand.titles, &page.texts);
+        let own = &mut page.titles.parts;
+        own.resize(own.len().max(printed.len()), String::new());
+        for (own, printed) in own.iter_mut().zip(printed) {
+            if own.is_empty() {
+                *own = printed;
+            }
+        }
     }
 
     pub fn run(&mut self, by_hand: &Corrections) -> Page {
@@ -889,6 +905,11 @@ impl Recognizer {
             c.kind = CurveKind::Slur;
         }
         add_written_meters(&mut page, views, &key_signs, by_hand.meter.is_none());
+        // Handwriting has no fixed shapes.
+        if !views.iter().any(|v| v.written) {
+            let find = |systems: &Vec<System>| detect_part_names(&self.level, staves, systems);
+            cache.names.get(page.systems.clone(), find);
+        }
         if *by_hand == untouched {
             self.cache.known = Some(places(&page));
         }

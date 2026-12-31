@@ -105,7 +105,11 @@ Goal: recognize printed sheet music directly in the browser and in an app, **wit
   other term. Words like "sotto" only count beside others that they usually stand with
 - The names of voices, such as "Sopranos and Altos", are also read in capital letters, large and small ones. Initials like
   "S." and "B." are only right if other voices stand at the same place of another staff, in their order. All of them are
-  words above the staff; names to the left of the first system are not read
+  words above the staff
+- The names to the left of the first system are compared in the same way with those of voices and instruments. One is only
+  right if all of its lines can be read. An initial (S, A, T, B, perhaps with a number) is compared with the shapes of all
+  capital letters in its own size, and only counts if others in this order stand beside the staves. The lines keep their place
+  as texts of the page, and make the name of the instrument, one line for each voice
 - What stands within a sentence, a name or a heading is left out: a wrong word is worse than a missing one
 - The same words are printed in the same way everywhere on a page: others that look like a word that was read are the same,
   even if they cannot be read alone. A part of them may touch a slur or reach into the staff

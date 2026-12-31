@@ -19,7 +19,9 @@ fn song_sheet() {
     let mut recognizer = Recognizer::new(&sheet());
     let none = Corrections::default();
     let mut page = recognizer.run(&none);
-    assert!(page.texts.is_empty());
+    // The name of the voice is read together with the notes.
+    assert_eq!(page.texts.len(), 1);
+    assert_eq!(of(&page, TextKind::Name), ["Voice"]);
     let notes = page.heads.len();
     recognizer.read_texts(&mut page, &none);
     assert_eq!(page.heads.len(), notes);
@@ -143,4 +145,59 @@ fn removed_lyrics_are_no_other_text() {
     assert!(again.lyrics.is_empty() && again.heads.is_empty() && !page.lyrics.is_empty());
     let texts = |p: &Page| p.texts.iter().map(|l| l.text.clone()).collect::<Vec<_>>();
     assert_eq!(texts(&again), texts(&page));
+}
+
+/// Names of the instruments that are printed in front of the first system
+#[test]
+fn names_of_the_parts() {
+    let path = format!("{}/../../testdata/fixtures/trio.png", env!("CARGO_MANIFEST_DIR"));
+    let mut recognizer = Recognizer::new(&image::open(path).unwrap().into_luma8());
+    let page = recognizer.run(&Corrections::default());
+    assert_eq!(of(&page, TextKind::Name), ["Violin", "Viola", "Cello"]);
+    assert_eq!(page.titles.parts, ["Violin", "Viola", "Cello"]);
+    assert!(to_musicxml(&page).contains("<part-name>Viola</part-name>"));
+
+    // Corrected and deleted. What was typed for an instrument goes before what is printed, and two lines are two voices.
+    let at = |k: usize| (page.texts[k].x, page.texts[k].y);
+    let name = |on: (f32, f32), text: &str| TextAt {
+        on,
+        text: text.into(),
+        kind: TextKind::Name,
+        verse: None,
+    };
+    let below = (at(1).0, at(1).1 + 2.5 * page.texts[1].half_height);
+    let by_hand = Corrections {
+        texts: vec![
+            Change {
+                at: Some(at(0)),
+                new: None,
+            },
+            Change {
+                at: Some(at(1)),
+                new: Some(name(at(1), "Viola 1")),
+            },
+            Change {
+                at: None,
+                new: Some(name(below, "Viola 2")),
+            },
+        ],
+        titles: Titles {
+            parts: vec![String::new(), String::new(), "Bass".into()],
+            ..Titles::default()
+        },
+        ..Corrections::default()
+    };
+    let next = recognizer.run(&by_hand);
+    assert_eq!(next.titles.parts, ["", "Viola 1\nViola 2", "Bass"]);
+    let xml = to_musicxml(&next);
+    for part in ["Part 1", "Viola 1\nViola 2", "Bass"] {
+        assert!(xml.contains(&format!("<part-name>{part}</part-name>")), "{part}");
+    }
+    assert!(!xml.contains("<credit"));
+
+    // A name that was typed on another page goes first as well.
+    let xml = document_to_musicxml(&[&page, &next]);
+    for part in ["Violin", "Viola", "Bass"] {
+        assert!(xml.contains(&format!("<part-name>{part}</part-name>")), "{part}");
+    }
 }

@@ -155,8 +155,8 @@ export async function readPages(main, images, { scans, isNew, skip = () => false
 
 /**
  * Reads the notes of one or several pages without showing anything. Several images are the pages of one piece, and photos can
- * show two of them. With `crop: false`, every image is one page. With `texts: false`, the title, names, further verses and other
- * text around the staves are not read, which saves about a third of the time.
+ * show two of them. With `crop: false`, every image is one page. With `texts: false`, the title, who wrote it, further verses and
+ * other text around the staves are not read, which saves about a third of the time.
  * Answers { musicxml, pages }: the whole piece, and what was found on each page.
  */
 export async function recognize(source, { onProgress, signal, crop = true, texts = true } = {}) {

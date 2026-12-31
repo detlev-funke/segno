@@ -64,10 +64,10 @@ export interface Page {
    */
   lyrics: (Found & { text: string; verse: number; number: { text: string; x: number; y: number; w: number } | null; line: [number, number, number, number] | null })[];
   chords: (Found & { text: string })[];
-  /** Text that is not sung, one entry for each line. `verse`: number of a further verse below the staves */
-  texts: (Omit<Found, 'staff'> & { text: string; kind: 'title' | 'subtitle' | 'composer' | 'lyricist' | 'arranger' | 'rights' | 'verse' | 'other'; verse: number | null })[];
-  /** From these texts, or as the user has typed them; empty if there is nothing */
-  titles: { title: string; composer: string; lyricist: string; arranger: string };
+  /** Text that is not sung, one entry for each line. `verse`: number of a further verse below the staves, `name`: that of a voice or an instrument in front of its staff */
+  texts: (Omit<Found, 'staff'> & { text: string; kind: 'title' | 'subtitle' | 'composer' | 'lyricist' | 'arranger' | 'rights' | 'verse' | 'name' | 'other'; verse: number | null })[];
+  /** From these texts, or as the user has typed them; empty if there is nothing. `parts`: names of the instruments, with one line for each voice */
+  titles: { title: string; composer: string; lyricist: string; arranger: string; parts: string[] };
   [list: string]: unknown;
 }
 
@@ -78,7 +78,7 @@ export interface Options {
   signal?: AbortSignal;
   /** Find the pages in photos and cut them out; true by default. If false, every image is one page. */
   crop?: boolean;
-  /** Read the title, names, further verses and other text around the staves as well; true by default. Without them it is faster. */
+  /** Read the title, who wrote it, further verses and other text around the staves as well; true by default. Without them it is faster. */
   texts?: boolean;
 }
 

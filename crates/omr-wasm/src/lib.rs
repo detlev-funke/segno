@@ -449,7 +449,7 @@ pub fn to_json(page: &Page) -> String {
         })
         .collect();
     let titles = &page.titles;
-    let titles = json!({"title": titles.title, "composer": titles.composer, "lyricist": titles.lyricist, "arranger": titles.arranger});
+    let titles = json!({"title": titles.title, "composer": titles.composer, "lyricist": titles.lyricist, "arranger": titles.arranger, "parts": titles.parts});
     let fingerings: Vec<Value> = page
         .fingerings
         .iter()

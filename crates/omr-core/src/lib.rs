@@ -45,6 +45,7 @@ mod margin;
 pub mod musicxml;
 mod octaves;
 mod ornaments;
+mod part_names;
 mod pedals;
 pub mod prose;
 mod reading;

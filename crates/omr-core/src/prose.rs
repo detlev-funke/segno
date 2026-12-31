@@ -26,6 +26,8 @@ pub enum TextKind {
     Rights,
     /// Line of a verse that is printed as a text
     Verse,
+    /// Name of a voice or an instrument in front of its staff, see [`crate::part_names`]
+    Name,
     #[default]
     Other,
 }
