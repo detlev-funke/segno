@@ -2831,6 +2831,12 @@ impl Row {
         // Single strokes without a note, like stems, are no words, nor are single signs that hardly look like a letter.
         let stray = |(c, p): &(&Chunk, &Option<usize>)| p.is_none() && (c.is_stroke() || c.is_speck());
         let count = places.len() - self.words().zip(places).filter(stray).count();
+        // In long lines, the numbers of verses count as words without a note: below the music, these can stand side by side.
+        let count = if count >= Self::TEXT {
+            count + self.numbers()
+        } else {
+            count
+        };
         // Some words are torn.
         let most = events.len() + 2 + count / 10;
         // Of a few clear words, one note may be missing.
@@ -2861,6 +2867,11 @@ impl Row {
         self.is_sung(&own.2, events, typical) && is_for_next(upper, own)
     }
 
+    /// Numbers of verses in front of its words
+    fn numbers(&self) -> usize {
+        self.words().filter(|c| c.number.is_some()).count()
+    }
+
     /// Is it running text like a footnote? The gaps between its words are alike, it is not divided into syllables, and its
     /// words stand anywhere below the notes. `x`: height of the small letters
     fn is_running(&self, events: &[Sung], x: f32, s: f32) -> bool {
@@ -2870,7 +2881,7 @@ impl Row {
         const GAP: f32 = 1.5;
         const DISTANCE: f32 = 0.34;
         let words: Vec<&Chunk> = self.words().collect();
-        if words.len() < MIN_WORDS || 10 * words.iter().filter(|c| c.hyphen).count() > words.len() {
+        if words.len() + self.numbers() < MIN_WORDS || 10 * words.iter().filter(|c| c.hyphen).count() > words.len() {
             return false;
         }
         let share = |mut all: Vec<f32>, k: f32| {
@@ -3963,6 +3974,22 @@ pub(crate) mod tests {
         // Spaces of 8 pixels between the words of a footnote
         assert!(row(&|i| 20.0 + 38.0 * i as f32).is_running(&events, 12.0, 12.0));
         assert!(!row(&|i| 50.0 * i as f32).is_running(&events, 12.0, 12.0));
+        // Two verses side by side, with and without their numbers
+        let columns = |number: Option<VerseNumber>| {
+            let mut row = row(&|i| 20.0 + 38.0 * i as f32);
+            row.chunks.truncate(14);
+            for i in [0, 7] {
+                row.chunks[i].number = number.clone();
+            }
+            row.is_running(&events, 12.0, 12.0)
+        };
+        let number = VerseNumber {
+            text: "3.".to_string(),
+            x: 0.0,
+            y: 0.0,
+            half_width: 5.0,
+        };
+        assert!(columns(Some(number)) && !columns(None));
         // Syllables at the notes, even if these stand close together
         let events: Vec<Sung> = events.into_iter().map(|e| Sung { x: 0.76 * e.x, ..e }).collect();
         assert!(!row(&|i| 38.0 * i as f32).is_running(&events, 12.0, 12.0));
@@ -4139,6 +4166,45 @@ pub(crate) mod tests {
         assert_eq!(read(&[]), [(2, false), (1, false)]);
         assert_eq!(read(std::slice::from_ref(&blot)), [(2, true), (1, false)]);
         assert_eq!(read(&[blot, speck]), [(2, true), (1, false)]);
+    }
+
+    #[test]
+    fn numbered_verses_side_by_side_are_not_sung() {
+        let events: Vec<Sung> = (0..16)
+            .map(|i| Sung {
+                x: 40.0 * i as f32,
+                head: i,
+                held: false,
+            })
+            .collect();
+        // `near`: words at a note, out of 12
+        let is_sung = |near: usize, numbers: &[usize]| {
+            let mut chunks: Vec<Chunk> = (0..12)
+                .map(|_| Chunk {
+                    score: 0.9,
+                    sure: 0.9,
+                    ..chunk("word", 0.0, 10.0)
+                })
+                .collect();
+            for &i in numbers {
+                chunks[i].number = Some(VerseNumber {
+                    text: "3.".to_string(),
+                    x: 0.0,
+                    y: 0.0,
+                    half_width: 5.0,
+                });
+            }
+            let row = Row {
+                strip: 0,
+                baseline: 0.0,
+                own: None,
+                chunks,
+            };
+            let places: Vec<Option<usize>> = (0..12).map(|i| (i < near).then_some(i)).collect();
+            row.is_sung(&places, &events, 0.8)
+        };
+        assert!(is_sung(9, &[]) && !is_sung(9, &[0, 6]));
+        assert!(is_sung(12, &[0, 6]));
     }
 
     #[test]

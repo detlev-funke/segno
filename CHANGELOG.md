@@ -4,13 +4,17 @@
 
 - **Numbers of verses:** "1.", "(2.)" or "1.–3." in front of the lyrics is read, shown at its place, written to the MusicXML file,
   and can be typed and corrected together with the syllable.
+- **Texts:** Titles in capitals are read much better, and footers, order numbers and years in small print more reliably. "Hm" is read as
+  a sung syllable, and a line that begins with "O" is no longer taken for a new verse.
 - **Trills:** Wavy lines can be added, moved, stretched and deleted by hand. One that goes on from the page before is found without
   "tr".
 - **Signs:** Octave lines, pedal brackets and trill lines go on over the end of a page. Accents across the outermost staff lines,
   staccato dots right beside an "f", a large "ff" with ink beside it, an "sf" with a torn "s", and worn or blurred sharps and naturals
   are read. Marks between two staves belong to the closer note.
 - **Hairpins:** They reach to the end of their point.
-- **Slurs and ties:** Two slurs in a row no longer meet at one note when the first ends at the note before.
+- **Slurs and ties:** Two slurs in a row no longer meet at one note when the first ends at the note before. A slur that touches a
+  hairpin is no longer read as two.
+- **Fermatas:** Over or under two voices, they belong to the voice on their side.
 - **Poor photos and worn copies:** Very pale stems are found by their whole length, ragged heads in chords are read, black heads in
   thirds that run into each other stand at the right height, and a slur along a beam is no second beam. The half note right below
   a black head is kept, and more blurred sharps are found.
