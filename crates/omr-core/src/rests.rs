@@ -487,6 +487,20 @@ fn is_block(staff: &CleanStaff, m: &Match, min_corner: f32) -> bool {
     filled && !head && !beam && !tie && free(-w - 0.6 * s, -w - 0.15 * s) && right
 }
 
+/// Is a block outside of the staff with its short line all that is printed there? The end of a tie is thinner and pointed.
+fn is_whole_block(staff: &CleanStaff, m: &Match) -> bool {
+    const WIDTH: Range<f32> = 1.3..1.9;
+    const HEIGHT: Range<f32> = 0.4..0.65;
+    const MIN_FILLED: f32 = 0.78;
+    let s = staff.spacing;
+    let y = m.y + (m.below - m.above) / 2.0;
+    components(staff, y - 2.0 * s..y + 2.0 * s).iter().any(|c| {
+        let at = (c.center().0 - m.x).abs() < 0.3 * s && (c.center().1 - y).abs() < 0.4 * s;
+        let shaped = WIDTH.contains(&(c.width() / s)) && HEIGHT.contains(&(c.height() / s));
+        at && shaped && c.filled() >= MIN_FILLED
+    })
+}
+
 /// Is there another short, thin stroke right beside a block outside of the staff? Then it is a part of a dashed line.
 fn is_dash(m: &Match, all: &[Component], s: f32) -> bool {
     const WIDTH: Range<f32> = 0.25..1.4;
@@ -1004,7 +1018,11 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
                 // The rest of a lower voice below the staff, where nothing else has clean corners.
                 let below =
                     VALUES[m.symbol] == 1 && m.step == -4 && m.score >= MIN_BLOCK_BELOW && is_block(staff, &m, 0.78);
-                if !clear && !pale && !small_half && !below
+                // Above the staff on a line of its own, where nothing else touches it, even a badly blurred one is clear.
+                let on_line = m.step >= 6 && !old && m.score >= MIN_BLOCK && !staff.is_coarse();
+                let on_line = on_line && hangs(staff, &m) == Some(true) && is_block(staff, &m, 0.45);
+                let on_line = on_line && is_whole_block(staff, &m);
+                if !clear && !pale && !small_half && !below && !on_line
                     || m.step.abs() > 4 && is_dash(&m, all.get_or_insert_with(|| all_components(staff)), staff.spacing)
                 {
                     continue;
@@ -1477,6 +1495,23 @@ mod tests {
         let y = page.y(2) + 2.0;
         page.line((698.0, y), (702.0, y), 11.0);
         assert!(detect_rests(&page.views(), &[], false).is_empty());
+    }
+
+    #[test]
+    fn blurred_whole_rest_on_a_line_of_its_own() {
+        // Half its width at the top and at the bottom
+        let found = |top: f32, bottom: f32| {
+            let mut page = Drawing::staff();
+            for k in 0..10 {
+                let (half, y) = (top + (bottom - top) * k as f32 / 9.0, page.y(8) + 3.0 + k as f32);
+                page.line((700.0 - half, y), (700.0 + half, y), 1.0);
+            }
+            let rests = detect_rests(&page.views(), &[], false);
+            rests.iter().map(|r| (r.value, r.step)).collect::<Vec<_>>()
+        };
+        assert_eq!(found(15.0, 8.5), [(1, 8)]);
+        // Pointed like the end of a tie
+        assert_eq!(found(16.0, 6.0), []);
     }
 
     #[test]
