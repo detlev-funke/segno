@@ -274,13 +274,36 @@ fn marks_of_staff(view: &CleanStaff, i: usize, heads: &[NoteHead], known: &Known
 
 /// The marks at the notes and rests that they belong to, with the distance.
 fn placed(view: &CleanStaff, staff: usize, places: &[Place], marks: &[Mark]) -> Vec<(f32, Articulation)> {
+    /// Largest distance between the notes of two voices at the same time, in staff spacings
+    const SAME_TIME: f32 = 1.5;
     let s = view.spacing;
     let mut out = Vec::new();
     let mut used = vec![false; marks.len()];
-    for place in places {
-        for above in [true, false] {
-            for (k, distance) in stack(place, marks, above, view) {
-                if std::mem::replace(&mut used[k], true) {
+    // Above and below each place
+    let sides = |place| [true, false].map(|above| stack(place, marks, above, view));
+    let stacks: Vec<[Vec<(usize, f32)>; 2]> = places.iter().map(sides).collect();
+    // How far outwards a note or rest is. Of two notes at the same height, the one with its stem on that side
+    let outwards = |p: &Place, above: bool| {
+        let (toward, y) = if above {
+            (StemDirection::Up, -p.top)
+        } else {
+            (StemDirection::Down, p.bottom)
+        };
+        y + if p.stem == Some(toward) { 0.25 * s } else { 0.0 }
+    };
+    // Fermatas stand at any distance, so that the notes of all voices reach them. They belong to the closest voice.
+    let has_closer = |p: &Place, above: bool, k: usize| {
+        marks[k].kind == ArticulationKind::Fermata
+            && places.iter().zip(&stacks).any(|(o, sides)| {
+                (o.x - p.x).abs() < SAME_TIME * s
+                    && outwards(o, above) > outwards(p, above)
+                    && sides[!above as usize].iter().any(|m| m.0 == k)
+            })
+    };
+    for (place, sides) in places.iter().zip(&stacks) {
+        for (above, own) in [true, false].into_iter().zip(sides) {
+            for &(k, distance) in own {
+                if has_closer(place, above, k) || std::mem::replace(&mut used[k], true) {
                     continue;
                 }
                 let [left, top, right, bottom] = marks[k].edges;
@@ -1285,6 +1308,52 @@ mod tests {
             let away = if right { 20.0 } else { -20.0 };
             assert_eq!([read(right, up, 0.0), read(right, up, away)], [1, 0], "{right} {up}");
         }
+    }
+
+    #[test]
+    fn fermatas_belong_to_the_closest_voice() {
+        let view = &crate::drawing::Drawing::staff().views()[0];
+        let (s, x) = (view.spacing, 500.0);
+        let note = |head: usize, step: i32, stem: StemDirection| {
+            let y = view.step_y(step);
+            let tip = if stem == StemDirection::Up {
+                y - 3.5 * s
+            } else {
+                y + 3.5 * s
+            };
+            Place {
+                head: Some(head),
+                rest: None,
+                x,
+                top: y,
+                bottom: y,
+                outer: [x; 2],
+                stem: Some(stem),
+                tip: Some((x, tip)),
+                beam: false,
+            }
+        };
+        let mark = |above: bool| {
+            let y = view.step_y(if above { 14 } else { -14 });
+            Mark {
+                kind: ArticulationKind::Fermata,
+                edges: [x - 1.2 * s, y - 0.7 * s, x + 1.2 * s, y + 0.7 * s],
+                above: Some(above),
+                touched: false,
+                faint: false,
+            }
+        };
+        let notes_of = |places: &[Place]| {
+            let mut found = placed(view, 0, places, &[mark(true), mark(false)]);
+            found.sort_by_key(|a| !a.1.above);
+            found.iter().filter_map(|a| a.1.head).collect::<Vec<_>>()
+        };
+        let (up, down) = (StemDirection::Up, StemDirection::Down);
+        // The voices in any order, two of them on one head, and only one
+        assert_eq!(notes_of(&[note(1, 2, up), note(2, -2, down)]), [1, 2]);
+        assert_eq!(notes_of(&[note(2, -2, down), note(1, 2, up)]), [1, 2]);
+        assert_eq!(notes_of(&[note(2, 0, down), note(1, 0, up)]), [1, 2]);
+        assert_eq!(notes_of(&[note(1, 0, up)]), [1, 1]);
     }
 
     #[test]
