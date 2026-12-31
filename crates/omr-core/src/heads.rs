@@ -5684,6 +5684,7 @@ impl<'a> StaffFinder<'a> {
     fn heads_on(&self, stem: &Stem) -> Vec<NoteHead> {
         const SURE: f32 = 0.88;
         const VAGUE: f32 = 0.76;
+        const CLEAR: f32 = 0.95;
         const MIN_OWN: f32 = 0.8;
         const MIN_BEYOND: f32 = 0.7;
         let mut best: (f32, Vec<NoteHead>) = (0.0, Vec::new());
@@ -5751,6 +5752,15 @@ impl<'a> StaffFinder<'a> {
                     && !hollow
                     && filled(HeadKind::Hollow)
                     && best.1.iter().all(|h| h.stem != Some(direction));
+                // Neither does it because of a doubtful second beside the clear black head.
+                let clear = !self.coarse
+                    && hollow
+                    && filled(HeadKind::Filled)
+                    && best.1.iter().all(|h| h.stem != Some(direction));
+                let clearest = best.1.iter().map(|h| h.score).filter(|_| clear).fold(0.0, f32::max);
+                if clearest >= CLEAR && clearest > mean && t.size == 1.0 {
+                    continue;
+                }
                 if whole || small || mean > best.0 + if single_cue { 0.1 } else { 0.0 } + if beam { 0.05 } else { 0.0 }
                 {
                     let tip = match direction {
@@ -9118,6 +9128,27 @@ mod tests {
         assert_eq!(found([0.82; 3]), [true; 3]);
         // Only some heads are printed a little smaller.
         assert_eq!(found([0.82, 1.0, 0.82]), [false; 3]);
+    }
+
+    #[test]
+    fn white_beside_a_beam_is_no_half_note() {
+        // The next head stands so close that it looks like a second that fits badly.
+        let mut page = Drawing::staff();
+        page.head(700.0, -5, 1.0);
+        let x = page.stem(700.0, -5, 1.0, page.y(4));
+        page.head(x + 0.55 * SPACING + 6.0, -6, 1.0);
+        page.hollow_head(x + 0.55 * SPACING, 4);
+        let views = page.views();
+        let known = Known::default();
+        let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+        let at = |x: f32, y: f32| finder.staff.geometry.from_page(x, y);
+        let stem = Stem {
+            x: at(x, 300.0).0,
+            top: finder.staff.step_y(4),
+            bottom: finder.staff.step_y(-5),
+        };
+        let heads = finder.heads_on(&stem);
+        assert!(heads.iter().all(|h| h.stem == Some(StemDirection::Up)), "{heads:?}");
     }
 
     #[test]
