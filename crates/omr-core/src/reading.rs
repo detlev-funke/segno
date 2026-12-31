@@ -771,6 +771,10 @@ fn find_print_of(
     const ENOUGH: f32 = 0.4;
     /// So few words fit by chance.
     const MIN_WORDS: usize = 3;
+    /// Width of a word that is quickly compared, in x-heights
+    const WIDEST: f32 = 9.0;
+    /// Less text does not show the font, in x-heights.
+    const LEAST: f32 = 4.5;
     const WIDTHS: [f32; 4] = [0.72, 0.82, 0.92, 1.03];
     /// Chunks that decide between fonts that are about equally good, and the worth of known words compared with that of ink
     const WORDS: usize = 48;
@@ -783,14 +787,20 @@ fn find_print_of(
         let ends = c.pieces.iter().map(|&i| strips[r.strip].pieces[i as usize - 1].x1);
         ends.max().map_or(c.x1, |end| c.x1.max(end as f32)) - c.x0
     };
-    let long: Vec<(&Row, &Chunk)> = rows
-        .iter()
-        .filter(|r| partial || r.own.is_none())
-        .flat_map(|r| r.chunks.iter().map(move |c| (r, c)))
-        .filter(|c| (2.0 * x..9.0 * x).contains(&width(c)))
-        // Letters that were cut off a line are not quite whole.
-        .filter(|(r, c)| !c.pieces.iter().any(|i| strips[r.strip].cut.contains(i)))
-        .collect();
+    let words = |widest: f32| -> Vec<(&Row, &Chunk)> {
+        rows.iter()
+            .filter(|r| partial || r.own.is_none())
+            .flat_map(|r| r.chunks.iter().map(move |c| (r, c)))
+            .filter(|c| (2.0 * x..widest * x).contains(&width(c)))
+            // Letters that were cut off a line are not quite whole.
+            .filter(|(r, c)| !c.pieces.iter().any(|i| strips[r.strip].cut.contains(i)))
+            .collect()
+    };
+    let mut long = words(WIDEST);
+    if long.iter().map(width).sum::<f32>() < LEAST * x {
+        // A title can be a single long word, and its number does not show the font.
+        long = words(3.0 * WIDEST);
+    }
     let sample: Vec<(&Row, &Chunk)> = long
         .iter()
         .step_by(long.len().div_ceil(SAMPLES).max(1))

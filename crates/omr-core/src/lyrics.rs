@@ -5909,6 +5909,13 @@ pub(crate) mod tests {
         assert_eq!(read("Gamot", "Gamot"), None);
     }
 
+    #[test]
+    fn the_print_of_a_title_is_not_that_of_its_number() {
+        for font in [0, 1, 4, 5, 6, 7, 9, 11] {
+            let page = typeset(&[("11. WANDERLIEDCHEN", 20, 60, font)]);
+            let (rows, _) = super::read_lines(&[page], &[0], (60.0, 18.0, None), &mut None).unwrap();
+            assert_eq!(rows[0].chunks[1].text, "WANDERLIEDCHEN", "{font}");
+        }
     }
 
     #[test]
