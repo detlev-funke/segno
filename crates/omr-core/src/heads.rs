@@ -4335,6 +4335,20 @@ impl<'a> StaffFinder<'a> {
         if self.is_dull(&hit, white) && head.kind[0].value == HeadKind::Filled && head.tip == note.tip {
             return false;
         }
+        // The same in a pale print, where the note itself is just as light.
+        let all_light = || {
+            let own = Hit {
+                step: note.step,
+                x: note.view.0,
+                y: note.view.1,
+                score: note.score,
+            };
+            white <= self.white(&own, &self.normal) + 0.05
+        };
+        let filled = head.kind[0].value == HeadKind::Filled;
+        if !self.known.old && filled && head.tip == note.tip && head.size == note.size && all_light() {
+            return false;
+        }
         let kinds = white > MIN_HOLE && note.kind[0].value == HeadKind::Filled;
         // There is no room for a head of usual size between the flags of a small note.
         let kinds = kinds && (note.size >= 0.9 || head.size < 0.9);
@@ -10289,6 +10303,31 @@ mod tests {
             chords[1].1.len()
         };
         assert_eq!([left(0.8), left(0.95)], [1, 0]);
+    }
+
+    #[test]
+    fn two_gray_heads_are_no_gap_between_flags() {
+        let is_gap = |lower: bool| {
+            let mut page = Drawing::staff();
+            page.pale(180, |page| {
+                page.head(700.0, 4, 1.0);
+                if lower {
+                    page.head(700.0, 2, 1.0);
+                }
+            });
+            let (views, known) = (page.small_views(), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let x = views[0].geometry.from_page(700.0 * 6.8 / SPACING, 40.0).0;
+            let tip = views[0].step_y(-5);
+            let mut heads = [4, 2].map(|step| head_at(&finder, step, x, 0.8, StemDirection::Down, tip));
+            for h in &mut heads {
+                h.tip = Some((x - 0.55 * finder.s, tip));
+            }
+            let light = finder.white(&finder.match_step(&finder.normal, 4, x, false), &finder.normal);
+            assert!(light > MIN_HOLE, "{light}");
+            finder.between_flags(&heads[1], &heads[0])
+        };
+        assert_eq!([is_gap(true), is_gap(false)], [false, true]);
     }
 
     #[test]
