@@ -1989,22 +1989,30 @@ fn is_within_number(before: &str, after: &str, gap: f32) -> bool {
 fn bullets(strip: &Strip, r: &Row, x: f32) -> Vec<f32> {
     /// Width and height, and height of the middle above the baseline, in x-heights
     const SIZE: Range<f32> = 0.18..0.62;
-    const MIDDLE: Range<f32> = 0.4..0.9;
+    const MIDDLE: Range<f32> = 0.4..1.0;
     const ROUND: f32 = 1.5;
     /// Least gap to the words. Blurred hyphens stand closer to them.
     const GAP: f32 = 0.36;
+    /// A little less is enough for a large one in the middle between them, with gaps that differ less.
+    const LEAST: f32 = 0.3;
+    const EVEN: f32 = 1.5;
+    const LARGE: f32 = 0.4;
     let dot = |p: &&Piece| {
         let (w, h) = (p.width() / x, p.height() / x);
         let middle = (r.baseline - (p.y0 + p.y1) as f32 / 2.0) / x;
         SIZE.contains(&w) && SIZE.contains(&h) && MIDDLE.contains(&middle) && w.max(h) < ROUND * w.min(h)
     };
     let apart = |p: &&Piece| {
-        let near = |o: &Piece| {
-            let height = (r.baseline - 1.6 * x..r.baseline).contains(&((o.y0 + o.y1) as f32 / 2.0));
-            let gap = (o.x0 as f32 - p.x1 as f32).max(p.x0 as f32 - o.x1 as f32);
-            o.id != p.id && height && gap < GAP * x
-        };
-        !strip.pieces.iter().any(near)
+        let on_line = |o: &&Piece| (r.baseline - 1.6 * x..r.baseline).contains(&((o.y0 + o.y1) as f32 / 2.0));
+        let others = strip.pieces.iter().filter(|o| o.id != p.id).filter(on_line);
+        let gaps = others.map(|o| (p.x0 as f32 - o.x1 as f32, o.x0 as f32 - p.x1 as f32));
+        // Behind the word before it, and in front of the next one
+        let least = |old: f32, gap: f32, other: f32| if gap > other { old.min(gap / x) } else { old };
+        let (a, b) = gaps.fold((f32::MAX, f32::MAX), |g, o| {
+            (least(g.0, o.0, o.1), least(g.1, o.1, o.0))
+        });
+        let (small, large) = (a.min(b), a.max(b));
+        small >= GAP || small >= LEAST && large < EVEN * small && p.height() > LARGE * x
     };
     let words = || r.chunks.iter().filter(|c| c.text.contains(char::is_alphabetic));
     let between = |at: &f32| words().any(|c| c.x1 < *at) && words().any(|c| c.x0 > *at);
@@ -2479,6 +2487,8 @@ mod tests {
         };
         assert_eq!(text([67, 43, 75, 51], false), "Haus • Garten");
         assert_eq!(text([67, 43, 75, 51], true), "Haus • Garten");
+        // Capitals are higher.
+        assert_eq!(text([67, 37, 75, 45], false), "Haus • Garten");
         // A hyphen, a period, a letter, and a dot that touches the word nearly
         assert_eq!(text([65, 47, 77, 51], true), "Haus-Garten");
         assert_eq!(text([67, 52, 75, 60], false), "Haus Garten");
@@ -2487,6 +2497,22 @@ mod tests {
         assert_eq!(text([59, 43, 67, 51], true), "Haus-Garten");
         // Not in front of the first word
         assert_eq!(text([4, 43, 12, 51], false), "Haus Garten");
+        // Closer to both words, and to one of them
+        let is_bullet = |gap: u32, next: u32, bottom: u32| {
+            let dot = [40 + gap, 43, 50 + gap, bottom];
+            let row = Row {
+                strip: 0,
+                baseline: 60.0,
+                own: None,
+                chunks: vec![chunk("Haus", 20.0, 40.0), chunk("Garten", 90.0, 122.0)],
+            };
+            let strip = drawn(&[[20, 40, 40, 60], dot, [50 + gap + next, 40, 122, 60]]);
+            !bullets(&strip, &row, 20.0).is_empty()
+        };
+        assert!(is_bullet(7, 7, 53) && is_bullet(8, 20, 53));
+        assert!(!is_bullet(7, 12, 53) && !is_bullet(5, 5, 53));
+        // What is left of a pale hyphen
+        assert!(!is_bullet(7, 7, 50) && is_bullet(8, 20, 50));
     }
 
     #[test]
