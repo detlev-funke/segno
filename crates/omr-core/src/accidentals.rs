@@ -1461,11 +1461,11 @@ mod tests {
             add_expected(&heads, &views, &[], &mut signs, false);
             signs.iter().map(|a| (a.kind, a.step)).collect::<Vec<_>>()
         };
-        assert_eq!(expected(&[Sharp], 9, 50), [(Sharp, 9)]);
+        assert_eq!(expected(&[Natural], 9, 62), [(Natural, 9)]);
         // In the staff, too pale, could be another kind
-        assert_eq!(expected(&[Sharp], -3, 50), []);
-        assert_eq!(expected(&[Sharp], 9, 60), []);
-        assert_eq!(expected(&[Natural, Sharp], 9, 50), []);
+        assert_eq!(expected(&[Natural], -3, 62), []);
+        assert_eq!(expected(&[Natural], 9, 80), []);
+        assert_eq!(expected(&[Natural, Sharp], 9, 62), []);
     }
 
     #[test]

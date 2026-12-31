@@ -11,6 +11,10 @@
   are read. Marks between two staves belong to the closer note.
 - **Hairpins:** They reach to the end of their point.
 - **Slurs and ties:** Two slurs in a row no longer meet at one note when the first ends at the note before.
+- **Poor photos and worn copies:** Very pale stems are found by their whole length, ragged heads in chords are read, black heads in
+  thirds that run into each other stand at the right height, and a slur along a beam is no second beam. The half note right below
+  a black head is kept, and more blurred sharps are found.
+- **Rests:** Letters of the lyrics and naturals in parentheses are no longer read as quarter rests.
 
 ## 0.8.21
 
