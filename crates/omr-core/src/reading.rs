@@ -1524,7 +1524,7 @@ fn look_alikes(text: &str, part: bool, known: &Known) -> Vec<String> {
         }
         from = to;
     }
-    all.retain(|t| known.contains(t) && (!is_part || is_word(t)));
+    all.retain(|t| known.contains(t) && (!is_part || is_word(t)) || !is_part && is_hummed(&bare(t)));
     all
 }
 
@@ -1549,7 +1549,7 @@ fn possible(text: &str) -> bool {
     let consonant = |c: &char| c.is_alphabetic() && !"aeiouyäöüáàâéèêíìóòúùœæ".contains(*c);
     let start: Vec<char> = text.to_lowercase().chars().take(2).collect();
     let double = start.len() == 2 && start.iter().all(consonant);
-    !double || BEGINNINGS.split(' ').any(|b| b.chars().eq(start.iter().copied()))
+    !double || is_hummed(text) || BEGINNINGS.split(' ').any(|b| b.chars().eq(start.iter().copied()))
 }
 
 /// The text with those letters corrected that differ only in the ink above the small letters: capitals of the same shape
@@ -1591,6 +1591,12 @@ fn by_height(line: &Line, font: &Font, hits: &[Hit]) -> Option<String> {
                     } else {
                         old
                     }
+/// Is it sung with closed lips? Such a syllable has no vowel.
+pub(crate) fn is_hummed(text: &str) -> bool {
+    let start = text.trim_end_matches('m');
+    text.len() > 1 && start.len() < text.len() && ["", "h", "H", "M"].contains(&start)
+}
+
                 }
                 ..0.02 => d.0,
                 // Both dots, and not the end of a letter of the line above
@@ -2975,6 +2981,15 @@ mod tests {
         for dy in [0, -1] {
             assert_eq!(read("Uh", "Un", dy).as_deref(), Some("Uh"), "{dy}");
             assert_eq!(read("Un", "Un", dy), None, "{dy}");
+    #[test]
+    fn hummed_syllables_have_no_vowel() {
+        assert!(["Hm", "hmm", "Mm", "mm"].iter().all(|t| possible(t)));
+        assert!(!["Hn", "Hr", "mh", "m."].iter().any(|t| is_hummed(t)) && !possible("Hn"));
+        let known = Known::new();
+        assert!(look_alikes("Hrn", false, &known).contains(&"Hm".to_string()));
+        assert!(!look_alikes("Hen", false, &known).contains(&"Hm".to_string()));
+    }
+
             // The arm of an f reaches over the next letter.
             assert_eq!(read("fh", "fn", dy), None, "{dy}");
         }

@@ -10,8 +10,8 @@ use crate::dynamics::Dynamic;
 use crate::heads::{Known, NoteHead, StemDirection};
 use crate::letters::{Font, Hit, Line, X_HEIGHT, is_prose_word};
 use crate::reading::{
-    Again, Print, Typeset, is_known, is_word, known_pairs, name_strokes, read_prose_rows, read_rows, split_words,
-    typical, whole_w,
+    Again, Print, Typeset, is_hummed, is_known, is_word, known_pairs, name_strokes, read_prose_rows, read_rows,
+    split_words, typical, whole_w,
 };
 use crate::staff::LINES;
 use crate::symbols::{CleanStaff, coverage};
@@ -2389,7 +2389,8 @@ fn joined(words: Vec<Word>, near: f32) -> Vec<Word> {
     let torn = |w: &Word| {
         let short = w.text.chars().filter(|c| c.is_alphabetic()).count() <= 2;
         let single = w.text.trim_matches(|c: char| !c.is_alphabetic()) == "i";
-        short && !w.text.contains('’') && (single || !w.text.chars().any(is_vowel))
+        let voiced = || w.text.chars().any(is_vowel) || is_hummed(bare(&w.text));
+        short && !w.text.contains('’') && (single || !voiced())
     };
     let mut out: Vec<Word> = Vec::new();
     for w in words {
@@ -4327,6 +4328,8 @@ pub(crate) mod tests {
         };
         let left = |text: &str, hyphen: bool, score: f32| with(text, hyphen, score, "mas");
         assert_eq!(left("X", true, 0.9), 2);
+        // Hummed
+        assert_eq!((left("Hm", false, 0.9), left("Hn", false, 0.9)), (2, 1));
         // A stray sign, a torn letter and one that is hardly read
         assert_eq!(left("X", false, 0.9), 1);
         assert_eq!(left("x", true, 0.9), 1);
