@@ -5756,9 +5756,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn titles_can_be_bold() {
-        let bold = |font: usize| {
-    #[test]
     fn texts_can_be_printed_in_other_fonts_than_lyrics() {
         for font in [4, 8, 9] {
             let page = typeset(&[("Winter Hill", 20, 60, font)]);
@@ -5768,6 +5765,9 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn titles_can_be_bold() {
+        let bold = |font: usize| {
             let page = typeset(&[("Winter Hill", 20, 60, font)]);
             let mut print = None;
             super::read_lines(&[page], &[0], (60.0, 18.0, None), &mut print).unwrap();
@@ -5776,9 +5776,6 @@ pub(crate) mod tests {
         assert!(bold(crate::letters::BOOK_FONTS) && !bold(0) && !bold(4));
     }
 
-    /// The same as an image with large pixels shows it that was made larger
-    fn coarse(mut page: Strip) -> Strip {
-        const PIXEL: usize = 6;
     #[test]
     fn two_pieces_are_two_letters() {
         let read = |printed: &str, text: &str| {
@@ -5801,6 +5798,19 @@ pub(crate) mod tests {
         assert_eq!(read("HUND", "HUND"), None);
     }
 
+    #[test]
+    fn the_font_of_capitals_is_found_with_capitals() {
+        for font in [0, 2, 5] {
+            let page = typeset(&[("GARDEN SONGS", 20, 60, font)]);
+            let (rows, _) = super::read_lines(&[page], &[0], (60.0, 18.0, None), &mut None).unwrap();
+            let words: Vec<&str> = rows[0].chunks.iter().map(|c| c.text.as_str()).collect();
+            assert_eq!(words, ["GARDEN", "SONGS"], "{font}");
+        }
+    }
+
+    /// The same as an image with large pixels shows it that was made larger
+    fn coarse(mut page: Strip) -> Strip {
+        const PIXEL: usize = 6;
         for step in [1, page.width] {
             let ink = page.ink.clone();
             let mean =

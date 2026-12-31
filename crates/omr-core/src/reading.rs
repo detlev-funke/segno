@@ -5,8 +5,8 @@
 use crate::fitted::{Atom, Fitted, Lexicon, Look, Printer, Templates, atoms, read_fitted};
 use crate::letters::{
     BLURRED, BOOK_FONTS, Fits, Font, HALO, Hit, LANGUAGES, Letter, Line, Shapes, Texts, X_HEIGHT, choose_capitals,
-    explained, fonts, has_tail, known_syllables, known_words, mark_behind, printed, prose_fonts, read, read_as,
-    read_far, read_level, rise, similar, stretched, with_narrow_capitals,
+    explained, fonts, has_tail, is_prose, known_syllables, known_words, mark_behind, printed, prose_fonts, read,
+    read_as, read_far, read_level, rise, similar, stretched, with_narrow_capitals,
 };
 use crate::lyrics::{Chunk, Piece, Row, Strip, Sung, is_vowel, take_brackets};
 use crate::prose::is_in_capitals;
@@ -62,7 +62,7 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut Vec<Row>, x: f32, system: &
             let lines: Vec<Line> = r.chunks.iter().map(|c| cut(&strips[r.strip], r, c, x)).collect();
             r.chunks.iter_mut().zip(lines).for_each(|(c, line)| c.line = line);
         }
-        learn(strips, rows, x, system, (shapes, &level), &known, Some(sung));
+        learn(strips, rows, x, system, (shapes, &level, None), &known, Some(sung));
         shares(rows)
     };
     let mut others: Vec<Print> = others.into_iter().flatten().filter(|o| o.0 != now.0).collect();
@@ -157,13 +157,24 @@ pub(crate) fn read_prose_rows(
         let mut read = rows.clone();
         let shapes = Shapes::new(own, f, |l| printed(&stretched(l, width), edge, bold));
         let mut level = printed(&stretched(&all[f], width), edge, bold);
+        let mut capitals = level.clone();
         level.retain(is_small);
         let level = Font::new(level);
+        capitals.retain(is_capital);
+        let capitals = Font::new(capitals);
         for r in &mut read {
             let lines: Vec<Line> = r.chunks.iter().map(|c| cut(&strips[r.strip], r, c, x)).collect();
             r.chunks.iter_mut().zip(lines).for_each(|(c, line)| c.line = line);
         }
-        let font = learn(strips, &mut read, x, &system, (shapes, &level), &known, None);
+        let font = learn(
+            strips,
+            &mut read,
+            x,
+            &system,
+            (shapes, &level, Some(&capitals)),
+            &known,
+            None,
+        );
         let words = || read.iter().flat_map(|r| &r.chunks);
         let letters = |c: &Chunk| c.text.chars().count() as f32;
         let explained = words().map(|c| c.gain).sum::<f32>() / words().map(|c| c.line.energy()).sum::<f32>().max(1.0);
@@ -298,17 +309,6 @@ pub(crate) fn fit_row(strip: &Strip, r: &mut Row, typeset: &Typeset) {
     }
 }
 
-/// The two parts of an unknown long word if they explain clearly more as words of their own, the second one with a capital.
-/// Beside a "v" and the like, the gap between two words is hardly wider than those between letters.
-fn divided(strip: &Strip, r: &Row, c: &Chunk, typeset: &Typeset) -> Option<[Chunk; 2]> {
-    /// Least number of letters, and least width of a part and of the gap in x-heights
-    const LONG: usize = 8;
-    const PART: f32 = 2.0;
-    const GAP: f32 = 0.06;
-    /// So many of the widest gaps are tried.
-    const TRIED: usize = 3;
-    /// How much more the two words have to explain
-    const CLEAR: f32 = 2.0;
 /// The text with two letters for one that they look like, if the print consists of two pieces there. Even in small print, no
 /// letter is torn so often that they explain as much.
 pub(crate) fn in_two_pieces(strip: &Strip, r: &Row, c: &Chunk, typeset: &Typeset) -> Option<String> {
@@ -353,6 +353,17 @@ pub(crate) fn in_two_pieces(strip: &Strip, r: &Row, c: &Chunk, typeset: &Typeset
     (text != c.text).then_some(text)
 }
 
+/// The two parts of an unknown long word if they explain clearly more as words of their own, the second one with a capital.
+/// Beside a "v" and the like, the gap between two words is hardly wider than those between letters.
+fn divided(strip: &Strip, r: &Row, c: &Chunk, typeset: &Typeset) -> Option<[Chunk; 2]> {
+    /// Least number of letters, and least width of a part and of the gap in x-heights
+    const LONG: usize = 8;
+    const PART: f32 = 2.0;
+    const GAP: f32 = 0.06;
+    /// So many of the widest gaps are tried.
+    const TRIED: usize = 3;
+    /// How much more the two words have to explain
+    const CLEAR: f32 = 2.0;
     let known = Known::prose();
     let x = typeset.print.4;
     if c.text.chars().filter(|c| c.is_alphabetic()).count() < LONG || known.contains(&c.text) {
@@ -664,8 +675,32 @@ fn find_print(
     rows: &[Row],
     x: f32,
     all: &[Vec<Letter>],
-    (partial, sharp): (bool, Option<Print>),
+    how: (bool, Option<Print>),
 ) -> (Print, Option<Print>) {
+    /// Less of the ink of capitals is explained by small letters, but so much more of it by the right capitals.
+    const SMALL: f32 = 0.45;
+    const BETTER: f32 = 1.1;
+    let (print, other, share) = find_print_of(strips, rows, x, all, how, is_small);
+    if !is_prose(&all[0]) || how.1.is_some() || share > SMALL {
+        return (print, other);
+    }
+    let (capitals, _, more) = find_print_of(strips, rows, x, all, how, is_capital);
+    if more > BETTER * share {
+        (capitals, Some(print))
+    } else {
+        (print, other)
+    }
+}
+
+/// See [`find_print`]. `kind`: the letters that decide. Also the share of the ink of the samples that they explain
+fn find_print_of(
+    strips: &[Strip],
+    rows: &[Row],
+    x: f32,
+    all: &[Vec<Letter>],
+    (partial, sharp): (bool, Option<Print>),
+    kind: impl Fn(&Letter) -> bool,
+) -> (Print, Option<Print>, f32) {
     /// Chunks that decide on the font.
     const SAMPLES: usize = 14;
     /// Edge and widths of the letters that are tried first, see [`Print`]
@@ -723,18 +758,16 @@ fn find_print(
         };
         lines.1.iter().zip(&mut heights).step_by(step).map(one).sum::<f32>()
     };
-    // The width matters more than the font.
-    let make = |f: usize, width: f32, edge: f32, bold: f32| printed(&stretched(&all[f], width), edge, bold);
     // Small letters decide, which saves time.
-    let small = |mut letters: Vec<Letter>| {
-        letters.retain(is_small);
-        letters
-    };
+    let small = |letters: &Vec<Letter>| letters.iter().filter(|l| kind(l)).cloned().collect();
+    let all: Vec<Vec<Letter>> = all.iter().map(small).collect();
+    // The width matters more than the font.
+    let make = |f: usize, width: f32, edge: f32, bold: f32| Font::new(printed(&stretched(&all[f], width), edge, bold));
     // The edges are soft, so that pieces are a bit higher than the letters.
     let x = 0.95 * x;
     // Every second sample is enough for a first choice.
     let mut better = |a: (f32, Print), p: Print| {
-        let score = explained(&Font::new(small(make(p.0, p.1, p.2, p.3))), x, 2);
+        let score = explained(&make(p.0, p.1, p.2, p.3), x, 2);
         if score > a.0 { (score, p) } else { a }
     };
     let none = (f32::MIN, (0, 1.0, FIRST_EDGE, 1.25, x));
@@ -750,7 +783,7 @@ fn find_print(
             .fold(blurred, &mut better);
         let enough = ENOUGH * sample.len().div_ceil(2) as f32;
         if sample.len() < MIN_WORDS || blurred.0 <= enough.max(SOFTER * own.0) {
-            return (sharp, None);
+            return (sharp, None, 1.0);
         }
         blurred
     } else {
@@ -759,10 +792,10 @@ fn find_print(
     };
     let sharp_print = sharp.is_none();
     let mut now = best.1;
-    best.0 = explained(&Font::new(small(make(now.0, now.1, now.2, now.3))), x, 1);
+    best.0 = explained(&make(now.0, now.1, now.2, now.3), x, 1);
     let mut attempt = |best: &mut (f32, Print), new: Print| {
         let (f, width, edge, bold, x) = new;
-        let score = explained(&Font::new(small(make(f, width, edge, bold))), x, 1);
+        let score = explained(&make(f, width, edge, bold), x, 1);
         if score > best.0 {
             *best = (score, new);
         }
@@ -820,7 +853,7 @@ fn find_print(
         let some: Vec<&(&Row, &Chunk)> = long.iter().step_by(long.len().div_ceil(WORDS).max(1)).collect();
         let mut levels: Vec<Option<i32>> = vec![None; some.len()];
         let mut value = |(f, width, edge, bold, x): Print| {
-            let font = Font::new(small(make(f, width, edge, bold)));
+            let font = make(f, width, edge, bold);
             let (mut gain, mut letters, mut sure) = (0.0, 0, 0);
             for ((r, c), level) in some.iter().zip(&mut levels) {
                 let line = cut(r, c, x);
@@ -839,7 +872,14 @@ fn find_print(
         now = better.map_or(now, |o| o.1);
     }
     let others = sharp.into_iter().filter(|s| s.1.0 != now.0);
-    (now, others.max_by(|a, b| a.0.total_cmp(&b.0)).map(|s| s.1))
+    let other = others.max_by(|a, b| a.0.total_cmp(&b.0)).map(|s| s.1);
+    let share = explained(&make(now.0, now.1, now.2, now.3), now.4, 1) / sample.len().max(1) as f32;
+    (now, other, share)
+}
+
+/// The same for lines of capitals
+fn is_capital(l: &Letter) -> bool {
+    l.char.is_ascii_uppercase() || ".,!".contains(l.char)
 }
 
 /// Small letters and marks, which decide on the font
@@ -907,7 +947,7 @@ fn read_italics(
     {
         let shapes = Shapes::new(all, ITALIC, |l| printed(&stretched(l, width), edge, bold));
         let level = Font::new(printed(&stretched(&all[ITALIC], width), edge, bold));
-        learn(strips, &mut words, x, system, (shapes, &level), known, None);
+        learn(strips, &mut words, x, system, (shapes, &level, None), known, None);
         for (r, words) in rows.iter_mut().zip(words) {
             for (c, new) in r.chunks.iter_mut().filter(|c| poor(c)).zip(words.chunks) {
                 if new.score > c.score {
@@ -953,7 +993,7 @@ fn read_italics(
             // They often repeat words of the others.
             let mut known = known.clone();
             known.echo.clone_from(&echo);
-            learn(strips, &mut own, x, system, (shapes, &level), &known, None);
+            learn(strips, &mut own, x, system, (shapes, &level, None), &known, None);
             let [mut own] = own;
             confirm(&mut own, &lines_before);
             // If most words stay uncertain, they are better left out.
@@ -1035,18 +1075,20 @@ fn italics(sample: Vec<&Line>, all: &[Vec<Letter>], main: (usize, f32), bold: &[
 }
 
 /// Reads all chunks several times and learns the shapes of the letters from the page in between. `level`: letters that
-/// find the baseline. `sung` splits words that run together.
+/// find the baseline; `capitals`: others for words that consist of them. `sung` splits words that run together.
 fn learn(
     strips: &[Strip],
     rows: &mut [Row],
     x: f32,
     system: &[usize],
-    (mut shapes, level): (Shapes, &Font),
+    (mut shapes, level, capitals): (Shapes, &Font, Option<&Font>),
     known: &Known,
     sung: Option<(&[Vec<Sung>], f32)>,
 ) -> Font {
     // Words of other texts are read again by `fit_letters`.
     let rounds = if known.is_prose() { 2 } else { 3 };
+    /// Small letters explain less of the ink of a word in capitals.
+    const HARDLY: f32 = 0.4;
     /// Share of the ink that a word at a wrong height explains at most
     const POOR: f32 = 0.2;
     const POOR_LATER: f32 = 0.3;
@@ -1079,7 +1121,14 @@ fn learn(
         let mut fits: Vec<Fits> = Vec::new();
         for c in rows.iter_mut().flat_map(|r| &mut r.chunks) {
             if round == 0 {
-                c.line.dy = read_level(&c.line, level).1;
+                let (gain, dy, _) = read_level(&c.line, level);
+                c.line.dy = dy;
+                if let Some(capitals) = capitals.filter(|_| gain < HARDLY * c.line.energy()) {
+                    let (other, dy, _) = read_level(&c.line, capitals);
+                    if other > gain {
+                        c.line.dy = dy;
+                    }
+                }
             }
             let mut own = Fits::new(&c.line, &font, c.line.dy);
             let (mut gain, mut hits) = read(&c.line, &font, &own);
@@ -1542,6 +1591,12 @@ pub(crate) fn is_mixed(before: &str, c: char) -> bool {
     c == 'ß' && !before.ends_with(char::is_alphabetic) || c.is_lowercase() && capitals
 }
 
+/// Is it sung with closed lips? Such a syllable has no vowel.
+pub(crate) fn is_hummed(text: &str) -> bool {
+    let start = text.trim_end_matches('m');
+    text.len() > 1 && start.len() < text.len() && ["", "h", "H", "M"].contains(&start)
+}
+
 /// Can a syllable begin like that in German, English or Latin?
 fn possible(text: &str) -> bool {
     const BEGINNINGS: &str = "bl br ch cl cr dr dw fl fr gh gl gn gr kl kn kr pf ph pl pr ps rh sc sh sk sl sm sn sp sq \
@@ -1591,12 +1646,6 @@ fn by_height(line: &Line, font: &Font, hits: &[Hit]) -> Option<String> {
                     } else {
                         old
                     }
-/// Is it sung with closed lips? Such a syllable has no vowel.
-pub(crate) fn is_hummed(text: &str) -> bool {
-    let start = text.trim_end_matches('m');
-    text.len() > 1 && start.len() < text.len() && ["", "h", "H", "M"].contains(&start)
-}
-
                 }
                 ..0.02 => d.0,
                 // Both dots, and not the end of a letter of the line above
@@ -2933,6 +2982,15 @@ mod tests {
     }
 
     #[test]
+    fn hummed_syllables_have_no_vowel() {
+        assert!(["Hm", "hmm", "Mm", "mm"].iter().all(|t| possible(t)));
+        assert!(!["Hn", "Hr", "mh", "m."].iter().any(|t| is_hummed(t)) && !possible("Hn"));
+        let known = Known::new();
+        assert!(look_alikes("Hrn", false, &known).contains(&"Hm".to_string()));
+        assert!(!look_alikes("Hen", false, &known).contains(&"Hm".to_string()));
+    }
+
+    #[test]
     fn two_words_are_compared_with_the_same_letters() {
         let font = Font::without_prices(printed(&prose_fonts()[0], 1.4, 1.2));
         let differ = |shown: &str, texts: [&str; 2]| {
@@ -2981,15 +3039,6 @@ mod tests {
         for dy in [0, -1] {
             assert_eq!(read("Uh", "Un", dy).as_deref(), Some("Uh"), "{dy}");
             assert_eq!(read("Un", "Un", dy), None, "{dy}");
-    #[test]
-    fn hummed_syllables_have_no_vowel() {
-        assert!(["Hm", "hmm", "Mm", "mm"].iter().all(|t| possible(t)));
-        assert!(!["Hn", "Hr", "mh", "m."].iter().any(|t| is_hummed(t)) && !possible("Hn"));
-        let known = Known::new();
-        assert!(look_alikes("Hrn", false, &known).contains(&"Hm".to_string()));
-        assert!(!look_alikes("Hen", false, &known).contains(&"Hm".to_string()));
-    }
-
             // The arm of an f reaches over the next letter.
             assert_eq!(read("fh", "fn", dy), None, "{dy}");
         }
