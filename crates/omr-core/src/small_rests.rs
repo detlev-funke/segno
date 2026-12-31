@@ -103,6 +103,7 @@ fn rests_on(staves: &[CleanStaff], i: usize, sample: &Sample, value: u32, min: f
             step: m.step,
             value,
             dots: 0,
+            dot: None,
             triplet: false,
             x,
             y,

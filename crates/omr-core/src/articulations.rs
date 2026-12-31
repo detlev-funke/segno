@@ -1094,6 +1094,7 @@ mod tests {
                 y,
                 half_width: 0.5 * SPACING,
                 half_height: SPACING,
+                dot: None,
                 view: views[0].geometry.from_page(x, y),
                 view_half_width: 0.5 * views[0].spacing,
                 score: 0.9,

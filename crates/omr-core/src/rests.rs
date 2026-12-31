@@ -24,6 +24,8 @@ pub struct Rest {
     /// 1 = whole, 4 = quarter, ... A whole rest can also stand for a whole measure.
     pub value: u32,
     pub dots: u32,
+    /// Middle of its first dot on the page, see [`crate::dot_places`].
+    pub dot: Option<(f32, f32)>,
     /// Part of a triplet, see [`crate::rhythm`].
     pub triplet: bool,
     /// Center on the page.
@@ -585,6 +587,7 @@ pub(crate) fn rests_in_empty_measures(
                 step: 2,
                 value: 1,
                 dots: 0,
+                dot: None,
                 triplet: false,
                 x: page.0,
                 y: page.1,
@@ -718,6 +721,7 @@ fn written_blocks(staff: &CleanStaff) -> impl Iterator<Item = Rest> {
             step,
             value,
             dots: 0,
+            dot: None,
             triplet: false,
             x: page.0,
             y: page.1,
@@ -819,6 +823,7 @@ fn narrow_blocks(staff: &CleanStaff) -> Vec<Rest> {
             step,
             value: if above { 2 } else { 1 },
             dots: 0,
+            dot: None,
             triplet: false,
             x: page.0,
             y: page.1,
@@ -945,6 +950,7 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
                 step: m.step,
                 value,
                 dots: 0,
+                dot: None,
                 triplet: false,
                 x,
                 y,

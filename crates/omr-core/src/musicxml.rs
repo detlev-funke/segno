@@ -1195,7 +1195,7 @@ impl<'a> Writer<'a> {
                 ("<rest measure=\"yes\"/>", String::new())
             } else {
                 let triplet = if rest.triplet { TRIPLET } else { "" };
-                ("<rest/>", kind(rest.value, rest.dots, rest.cue) + triplet)
+                ("<rest/>", kind(rest.value, rest.cue) + &dots(rest.dots, None) + triplet)
             };
             let marks = page
                 .articulations
@@ -1283,9 +1283,8 @@ impl<'a> Writer<'a> {
                     } else {
                         head.value
                     },
-                    head.dots,
                     event.cue || head.size < 0.9 && head.grace.is_none()
-                ),
+                ) + &dots(head.dots, dot_beside(page, *h)),
                 match (event.triplet, alternating) {
                     (true, _) => TRIPLET,
                     (false, true) => ALTERNATING,
@@ -1659,8 +1658,8 @@ struct Context {
     beamable: bool,
 }
 
-/// Type and dots of a note or rest.
-fn kind(value: u32, dots: u32, cue: bool) -> String {
+/// Type of a note or rest.
+fn kind(value: u32, cue: bool) -> String {
     let name = match value {
         1 => "whole",
         2 => "half",
@@ -1671,7 +1670,27 @@ fn kind(value: u32, dots: u32, cue: bool) -> String {
         _ => "64th",
     };
     let size = if cue { " size=\"cue\"" } else { "" };
-    format!("<type{size}>{name}</type>{}", "<dot/>".repeat(dots as usize))
+    format!("<type{size}>{name}</type>")
+}
+
+/// `side`: the space beside the usual one in which they are printed
+fn dots(count: u32, side: Option<&str>) -> String {
+    let place = side.map_or(String::new(), |s| format!(" placement=\"{s}\""));
+    format!("<dot{place}/>").repeat(count as usize)
+}
+
+/// Is the dot of a note in another space than usual? That is the one above the line of the note, or the one of the note itself.
+fn dot_beside(page: &Page, head: usize) -> Option<&'static str> {
+    const ASIDE: f32 = 0.25;
+    let h = &page.heads[head];
+    let off = (h.dot?.1 - h.y) / page.staves[h.staff].spacing_at(h.x);
+    if off > ASIDE {
+        Some("below")
+    } else if off < -ASIDE && h.step % 2 != 0 {
+        Some("above")
+    } else {
+        None
+    }
 }
 
 /// Start and name of the element for a chord symbol. A text that is none is written as it is.
@@ -2133,6 +2152,7 @@ mod tests {
             half_height: 0.25 * SPACING,
             view: views[0].geometry.from_page(x, y),
             view_half_width: 0.6 * SPACING,
+            dot: None,
             score: 0.9,
             doubtful: false,
             cue: false,

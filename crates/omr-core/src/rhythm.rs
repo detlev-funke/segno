@@ -2714,6 +2714,7 @@ mod tests {
                     step: 0,
                     value: 4,
                     dots: 0,
+                    dot: None,
                     triplet: false,
                     x: x + WIDTH * (k + 1) as f32 / (count + 1) as f32,
                     y: 20.0,

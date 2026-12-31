@@ -19,6 +19,8 @@ export interface Timed extends Found {
   /** 1 whole, 2 half, 4 quarter, … */
   value: number;
   dots: number;
+  /** Middle of the first dot in pixels, if its place was found */
+  dot: [number, number] | null;
   triplet: boolean;
 }
 

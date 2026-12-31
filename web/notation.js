@@ -312,7 +312,7 @@ export function notation(page, { inPlace = false, tint } = {}) {
     const width = { 1: 1.2, 2: 1.2, 4: 1.0 }[r.value] ?? 1;
     const y = r.step === undefined ? r.y : r.y;
     glyph('rests', `rest${r.value}`, r.x - (width * s) / 2, y, s, `Rest 1/${r.value}`);
-    dots('rests', r.dots, r.x + 0.9 * s, r.y - 0.5 * s, s);
+    dots('rests', r.dots, ...(r.dot ?? [r.x + 0.9 * s, r.y - 0.5 * s]), s);
   }
   for (const a of page.accidentals) {
     own = a;
@@ -451,7 +451,7 @@ export function notation(page, { inPlace = false, tint } = {}) {
         for (const k of [-1, 1]) line('notes', c.x - r, c.y - k * r, c.x + r, c.y + k * r, 0.12 * c.s);
         if (c.value < 4) put('notes', `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${(0.55 * c.s).toFixed(1)}" fill="none" stroke-width="${(0.1 * c.s).toFixed(1)}"/>`);
       } else glyph('notes', head, c.x - (WIDTH[head] * c.s) / 2, c.y, c.s, `${c.name ?? ''} 1/${c.value}${'.'.repeat(c.dots)}`);
-      dots('notes', c.dots, c.x + 1.1 * c.s, c.step % 2 ? c.y : c.y - 0.5 * c.s, c.s);
+      dots('notes', c.dots, ...(c.dot ?? [c.x + 1.1 * c.s, c.step % 2 ? c.y : c.y - 0.5 * c.s]), c.s);
       if (Math.abs(c.step) >= 6) {
         const middle = page.staves[c.staff].lines[2].reduce((a, b) => (Math.abs(b[0] - c.x) < Math.abs(a[0] - c.x) ? b : a))[1];
         const side = Math.sign(c.step);

@@ -17,6 +17,7 @@ use crate::curves::{Curve, CurveKind, OpenCurve, complete, detect_curves, is_ins
 use crate::dewarp::DewarpOptions;
 use crate::directions::{Direction, detect_directions, without_marks, without_terms};
 use crate::durations::{detect_durations, dots_of_rests, join_beams};
+use crate::dot_places::find_dot_places;
 use crate::dynamics::{Dynamic, detect_dynamics, detect_inside, is_flag, marks_at_hairpins, settle_doubtful};
 use crate::endings::Ending;
 use crate::extenders::find_extenders;
@@ -888,6 +889,7 @@ impl Recognizer {
         complete(
             views,
             &page.systems,
+        find_dot_places(views, &mut page);
             &page.heads,
             &mut page.curves,
             &mut page.open_curves,

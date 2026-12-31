@@ -405,6 +405,7 @@ mod tests {
             step: 0,
             value: 4,
             dots: 0,
+            dot: None,
             triplet: false,
             x: mark.x,
             y: mark.y,

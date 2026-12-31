@@ -23,6 +23,7 @@ mod dewarp;
 mod directions;
 mod document;
 #[cfg(test)]
+mod dot_places;
 mod drawing;
 pub mod durations;
 pub mod dynamics;

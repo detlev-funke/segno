@@ -93,6 +93,8 @@ pub struct NoteHead {
     /// see [`crate::durations::detect_durations`].
     pub value: u32,
     pub dots: u32,
+    /// Middle of its first dot on the page, see [`crate::dot_places`].
+    pub dot: Option<(f32, f32)>,
     pub beam: bool,
     /// Other possible values, for measures that do not add up otherwise.
     pub alternatives: Vec<Alternative>,
@@ -7347,6 +7349,7 @@ impl<'a> StaffFinder<'a> {
             accidental: None,
             value: 4,
             dots: 0,
+            dot: None,
             beam: false,
             alternatives: Vec::new(),
             triplet: false,
@@ -10132,6 +10135,7 @@ mod tests {
             step: 2,
             value: 8,
             dots: 0,
+            dot: None,
             triplet: false,
             x: x - 3.0,
             y: page.y(2),
