@@ -5843,6 +5843,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_letter_without_a_dot_between_clear_ones_is_no_i() {
+        let read = |printed: &str, texts: &[&str]| {
+            let page = [typeset(&[(printed, 20, 60, 4)])];
+            let (mut rows, _) = super::read_lines(&page, &[0], (60.0, 18.0, None), &mut None).unwrap();
+            let mut words = rows.remove(0).chunks;
+            assert_eq!(words.len(), texts.len());
+            // Some letters are taken for others.
+            words.iter_mut().zip(texts).for_each(|(w, t)| w.text = t.to_string());
+            crate::reading::dots_as_beside(&mut words);
+            words.into_iter().map(|w| w.text).collect::<Vec<_>>()
+        };
+        assert_eq!(read("Winter Bleak", &["Winter", "Bieak"]), ["Winter", "Bleak"]);
+        // Without a dot to compare with
+        assert_eq!(read("Garden Bleak", &["Garden", "Bieak"]), ["Garden", "Bieak"]);
+    }
+
+    #[test]
     fn two_pieces_are_two_letters() {
         let read = |printed: &str, text: &str| {
             let page = [typeset(&[

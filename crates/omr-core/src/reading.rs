@@ -298,6 +298,7 @@ pub(crate) fn fit_row(strip: &Strip, r: &mut Row, typeset: &Typeset) {
             *c = fitted(own, true);
         }
     }
+    dots_as_beside(&mut read);
     for mut c in read {
         if let Some(text) = in_two_pieces(strip, r, &c, typeset) {
             c.text = text;
@@ -306,6 +307,42 @@ pub(crate) fn fit_row(strip: &Strip, r: &mut Row, typeset: &Typeset) {
             Some(parts) => r.chunks.extend(parts),
             None => r.chunks.push(c),
         }
+    }
+}
+
+/// Between letters like "i" with a clear dot, one whose stem goes up to the dot without a gap is an "l". In heavy print, all dots
+/// can touch their letters.
+pub(crate) fn dots_as_beside(words: &mut [Chunk]) {
+    /// Heights in x-heights of the stem and of the gap below the dot
+    const STEM: Range<f32> = 0.3..0.7;
+    const GAP: Range<f32> = 0.95..1.25;
+    /// Ink in the palest row of the gap, compared with the stem
+    const OPEN: f32 = 0.4;
+    const CLOSED: f32 = 0.8;
+    let mut all: Vec<(usize, usize, f32)> = Vec::new();
+    for (n, c) in words.iter().enumerate() {
+        if c.text.chars().count() != c.hits.len() {
+            continue;
+        }
+        for (k, _) in c.text.chars().enumerate().filter(|l| l.1 == 'i') {
+            let end = c.hits.get(k + 1).map_or(c.line.width, |h| h.x + HALO);
+            let columns = c.hits[k].x + HALO..end.min(c.line.width);
+            let (stem, gap) = (darkest(&c.line, &columns, &STEM), darkest(&c.line, &columns, &GAP));
+            let stem = stem.iter().sum::<f32>() / stem.len().max(1) as f32;
+            let least = gap.iter().copied().fold(f32::MAX, f32::min);
+            if !gap.is_empty() {
+                all.push((n, k, least / stem.max(0.01)));
+            }
+        }
+    }
+    if !all.iter().any(|a| a.2 < OPEN) {
+        return;
+    }
+    let known = Known::prose();
+    all.retain(|a| a.2 > CLOSED && !known.contains(&words[a.0].text));
+    for (n, k, _) in all {
+        let text = words[n].text.chars().enumerate();
+        words[n].text = text.map(|(i, c)| if i == k { 'l' } else { c }).collect();
     }
 }
 
