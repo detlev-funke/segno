@@ -179,6 +179,9 @@ pub(crate) fn add_expected(
             .filter(|&(kind, _)| !old || kind == AccidentalKind::Natural)
             .filter_map(|(kind, min)| best_sign(staff, &touched, kind, h.step, min, columns.clone()));
         let sign = own.chain(touching).max_by(|a, b| a.score.total_cmp(&b.score));
+        if sign.as_ref().is_some_and(|a| is_two_signs(a, staff)) {
+            continue;
+        }
         let sign = sign.or_else(|| (!old).then(|| blurred_outside(&whole, staff, h, columns)).flatten());
         let Some(mut sign) = sign else {
             continue;
@@ -596,6 +599,29 @@ fn step_of_box(sign: &Accidental, view: &CleanStaff) -> Option<i32> {
         && paper.count() as f32 >= MIN_PAPER * s;
     let middle = (right.0 + right.1) as f32 / 2.0;
     fits.then(|| ((view.step_y(0) - middle) / (0.5 * s)).round() as i32)
+}
+
+/// Is this poor sharp or natural two signs above each other, such as the digits for two fingers? The strokes of one go
+/// through its middle.
+fn is_two_signs(sign: &Accidental, view: &CleanStaff) -> bool {
+    /// Height of the gap in staff spacings, and the darkness of its paper
+    const GAP: f32 = 0.25;
+    const PAPER: f32 = 0.03;
+    let [left, top, right, bottom] = sign.view;
+    let (middle, reach) = ((top + bottom) / 2.0, 0.2 * (bottom - top));
+    let columns = left as i32..right as i32 + 1;
+    let inside = |y: &i32| (0..view.cover.height() as i32).contains(y);
+    // Is there paper? At the height of a line, nobody knows.
+    let rows = ((middle - reach) as i32..(middle + reach) as i32).filter(inside);
+    let rows: Vec<Option<bool>> = rows
+        .map(|y| {
+            let known = view.cover.known(y as usize);
+            known.then(|| view.cover.mean_in(columns.clone(), y..y + 1) < PAPER)
+        })
+        .collect();
+    let gap = (GAP * view.spacing).round() as usize;
+    let is_gap = |w: &[Option<bool>]| !w.contains(&Some(false)) && 2 * w.iter().flatten().count() > w.len();
+    sign.kind != AccidentalKind::Flat && sign.score < CERTAIN && rows.windows(gap).any(is_gap)
 }
 
 /// Is this flat the stem of a note with a flag below it? Then a head touches the upper end of the stroke from the right.
@@ -1309,6 +1335,28 @@ mod tests {
         let columns = column(480.0)..column(520.0);
         let m = shapes().best_above(0.0, view, kind as usize, 1, columns);
         Accidental::new(m.unwrap(), view, 0)
+    }
+
+    #[test]
+    fn two_digits_are_no_sharp() {
+        const HEIGHT: f32 = 17.0;
+        let mut page = Drawing::staff();
+        let digits = &crate::letters::fonts()[0];
+        for (char, d) in [('4', -0.65), ('2', 0.65)] {
+            let digit = digits.iter().find(|l| l.char == char).expect("a digit");
+            page.print(digit, (500.0, page.y(1) + d * HEIGHT), HEIGHT);
+        }
+        for kind in [AccidentalKind::Sharp, AccidentalKind::Natural] {
+            let mut own = Drawing::staff();
+            own.pale_symbol(drawing(kind), 500.0, 1, 1.0, 100);
+            let view = &own.views()[0];
+            let sign = Accidental {
+                score: CERTAIN - 0.01,
+                ..fitted(view, kind)
+            };
+            assert!(!is_two_signs(&sign, view));
+            assert!(is_two_signs(&sign, &page.views()[0]));
+        }
     }
 
     #[test]
