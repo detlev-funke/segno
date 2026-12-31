@@ -1,7 +1,7 @@
 //! Reads printed text without ML: a line is explained as a row of letter shapes from free book fonts, so that as little
 //! ink as possible remains unexplained. The shapes adapt to the letters of the page.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -669,9 +669,6 @@ impl Font {
     }
 }
 
-/// Only the letters for texts that are not sung have this one.
-fn is_prose(letters: &[Letter]) -> bool {
-    letters.iter().any(|l| l.char == '©')
 /// A letter as it is printed at one place
 #[derive(Clone)]
 struct Sample {
@@ -703,6 +700,9 @@ fn middle(values: impl Iterator<Item = (f32, f32)>, mean: bool) -> f32 {
     sum / (0.5 * total)
 }
 
+/// Only the letters for texts that are not sung have this one.
+pub(crate) fn is_prose(letters: &[Letter]) -> bool {
+    letters.iter().any(|l| l.char == '©')
 }
 
 /// Can the print of a letter almost as well be another one of the same case and size? `all`: the ink of all letters of the line
@@ -752,21 +752,17 @@ fn taken_for(
         .iter()
         .enumerate()
         .filter(|m| built_in[m.0].char.is_ascii_alphabetic());
+    let mut shapes: HashMap<char, Vec<Letter>> = HashMap::new();
+    for l in built_in.iter().chain(others) {
+        // The widths of the capitals compared with those of the small letters are different in each font.
+        let widths = if l.char.is_uppercase() { &WIDTHS[..] } else { &[1.0] };
+        let all = widths.iter().map(|w| l.stretched(*w));
+        shapes.entry(l.char).or_default().extend(all);
+    }
     let mut out = Vec::new();
     for (a, m) in letters {
         let Some(m) = m else { continue };
-        let apart = |c: char| {
-            let same = built_in.iter().chain(others).filter(|l| l.char == c);
-            // The widths of the capitals compared with those of the small letters are different in each font.
-            let widths = if c.is_uppercase() { &WIDTHS[..] } else { &[1.0] };
-            let of = |l: &Letter| {
-                widths
-                    .iter()
-                    .map(|w| difference(m, &l.stretched(*w)))
-                    .fold(1.0, f32::min)
-            };
-            same.map(of).fold(1.0, f32::min)
-        };
+        let apart = |c: char| shapes[&c].iter().map(|l| difference(m, l)).fold(1.0, f32::min);
         let own = apart(built_in[a].char);
         let count = |c: char| {
             let same = built_in.iter().zip(counts).filter(|l| l.0.char == c);
