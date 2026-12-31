@@ -1,6 +1,7 @@
 //! Reads printed text without ML: a line is explained as a row of letter shapes from free book fonts, so that as little
 //! ink as possible remains unexplained. The shapes adapt to the letters of the page.
 
+use crate::strokes::odd_strokes;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -459,6 +460,8 @@ pub struct Font {
     follows: Vec<f32>,
     first: Vec<f32>,
     last: Vec<f32>,
+    /// For texts that are not sung
+    pub(crate) prose: bool,
 }
 
 impl Font {
@@ -471,6 +474,7 @@ impl Font {
             first: vec![0.0; n],
             last: vec![0.0; n],
             pixels: letters.iter().map(Pixels::new).collect(),
+            prose: is_prose(&letters),
             letters,
         }
     }
@@ -535,6 +539,7 @@ impl Font {
             first: all.clone().map(|l| price(None, Some(l))).collect(),
             last: all.map(|l| price(Some(l), None)).collect(),
             pixels: letters.iter().map(Pixels::new).collect(),
+            prose,
             letters,
         }
     }
@@ -1974,6 +1979,7 @@ pub fn explained(line: &Line, font: &Font, hits: &[Hit]) -> f32 {
         _ => false,
     };
     price += DOT * hits.iter().filter(solid).count() as f32;
+    price += DOT * odd_strokes(line, font, hits) as f32;
     line.energy() - left.iter().map(|v| v * v).sum::<f32>() - price
 }
 

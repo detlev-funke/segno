@@ -63,6 +63,7 @@ mod single_lines;
 mod small_rests;
 mod speed;
 pub mod staff;
+mod strokes;
 pub mod symbols;
 pub mod systems;
 mod trill_lines;
