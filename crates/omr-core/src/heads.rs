@@ -6663,6 +6663,21 @@ impl<'a> StaffFinder<'a> {
         for hit in &mut candidates {
             *hit = hit.filter(|h| !(black(h) && self.is_short_beam(h, stem)));
         }
+        // A clear black head right below a ledger line needs the same lines as the poor one on it, which has less paper to
+        // show between their pieces.
+        if !self.coarse && t.size == 1.0 && !wide {
+            const CLEAR: f32 = 0.95;
+            const BETTER: f32 = 0.15;
+            for hit in &mut candidates {
+                let Some(h) = hit.filter(|h| h.step.abs() >= 6 && h.step % 2 == 0) else {
+                    continue;
+                };
+                let next = h.step + h.step.signum();
+                let better = steps.contains(&next).then(|| at_stem(next));
+                let better = better.filter(|o| o.score >= CLEAR.max(h.score + BETTER) && self.white(o, t) <= 0.02);
+                *hit = better.or(Some(h));
+            }
+        }
         // Two hollow heads a third apart are black in between as well.
         let between = |h: &Hit| {
             let sure = |o: &Hit| o.score >= 0.7 || o.score >= h.score - 0.1;
@@ -9137,6 +9152,18 @@ mod tests {
         assert_eq!(found([0.82; 3]), [true; 3]);
         // Only some heads are printed a little smaller.
         assert_eq!(found([0.82, 1.0, 0.82]), [false; 3]);
+    }
+
+    #[test]
+    fn clear_head_below_a_broken_ledger_line() {
+        let mut page = Drawing::staff();
+        page.blot(700.0, page.y(-9) - 2.0);
+        page.stem(700.0, -9, 1.0, page.y(0));
+        // The gap is just so wide that it counts for one of both steps.
+        for (step, from, to) in [(-6, -14.0, -6.0), (-6, 3.0, 17.0), (-8, -17.0, 17.0)] {
+            page.line((700.0 + from, page.y(step)), (700.0 + to, page.y(step)), 2.0);
+        }
+        assert_eq!(notes(&page, 650.0..750.0), [(-9, 4, StemDirection::Up)]);
     }
 
     #[test]
