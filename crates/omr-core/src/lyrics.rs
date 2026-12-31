@@ -5879,6 +5879,36 @@ pub(crate) mod tests {
         };
         assert_eq!(read("MELING", "MEUNG").as_deref(), Some("MELING"));
         assert_eq!(read("HUND", "HUND"), None);
+        assert_eq!(read("Werhof", "Wemof").as_deref(), Some("Werhof"));
+        // At the end of a word
+        assert_eq!(read("Wern", "Wem").as_deref(), Some("Wern"));
+    }
+
+    #[test]
+    fn an_m_with_a_broken_arch_is_two_letters() {
+        // The letters touch each other at the bottom, so that they are one piece.
+        let read = |printed: &str, text: &str| {
+            let mut page = typeset(&[(printed, 20, 60, 4), ("on the hill in the evening", 200, 60, 4)]);
+            for y in 58..60 {
+                page.ink[y * page.width + 22..][..60].fill(1.0);
+            }
+            page.pieces.clear();
+            page.owner.fill(0);
+            page.find_pieces(20.0, &[], 3.0);
+            let page = [page];
+            let (mut rows, typeset) = super::read_lines(&page, &[0], (60.0, 18.0, None), &mut None).unwrap();
+            let row = rows.remove(0);
+            let mut word = row.chunks[0].clone();
+            if text.len() < printed.len() {
+                word.hits.remove(3);
+            }
+            word.text = text.to_string();
+            crate::reading::in_two_pieces(&page[0], &row, &word, &typeset)
+        };
+        assert_eq!(read("Garnot", "Gamot").as_deref(), Some("Garnot"));
+        assert_eq!(read("Gamot", "Gamot"), None);
+    }
+
     }
 
     #[test]

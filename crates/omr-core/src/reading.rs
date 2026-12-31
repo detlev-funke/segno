@@ -10,6 +10,7 @@ use crate::letters::{
 };
 use crate::lyrics::{Chunk, Piece, Row, Strip, Sung, is_vowel, take_brackets};
 use crate::prose::is_in_capitals;
+use crate::strokes::{arches, is_broken};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
@@ -351,7 +352,11 @@ pub(crate) fn dots_as_beside(words: &mut [Chunk]) {
 pub(crate) fn in_two_pieces(strip: &Strip, r: &Row, c: &Chunk, typeset: &Typeset) -> Option<String> {
     /// The letters, where the second one begins as a share of the width, and the share of the ink that the two may explain
     /// less. A real "U" explains 5 % more.
-    const ALIKE: [(char, &str, Range<f32>, f32); 2] = [('U', "LI", 0.6..1.0, 0.02), ('m', "rn", 0.25..0.55, 0.01)];
+    const ALIKE: [(char, &str, Range<f32>, f32); 3] = [
+        ('U', "LI", 0.6..1.0, 0.02),
+        ('m', "rn", 0.25..0.55, 0.01),
+        ('m', "rh", 0.25..0.55, 0.0),
+    ];
     let x = typeset.print.4;
     let mut all: Vec<char> = c.text.chars().collect();
     if all.len() != c.hits.len() {
@@ -361,28 +366,48 @@ pub(crate) fn in_two_pieces(strip: &Strip, r: &Row, c: &Chunk, typeset: &Typeset
     pieces.retain(|p| (p.y1 - p.y0) as f32 > 0.8 * x);
     pieces.sort_by_key(|p| p.x0);
     let place = |k: usize| c.x0 + (c.hits[k].x as f32 + HALO as f32) * x / X_HEIGHT - MARGIN * x;
-    for k in (0..all.len()).rev() {
-        let Some((_, two, share, less)) = ALIKE.iter().find(|a| a.0 == all[k]) else {
+    let known = Known::prose();
+    let own = all.clone();
+    let places = (0..all.len()).rev();
+    // The last place that was changed, and by how much its letters are better
+    let mut best = (all.len(), 0.0);
+    for (k, (letter, two, share, less)) in places.flat_map(|k| ALIKE.iter().map(move |a| (k, a))) {
+        if own[k] != *letter {
             continue;
-        };
+        }
         // Beside small letters, hardly any word has two capitals.
-        if all[k] == 'U' && !(k > 0 && all[k - 1].is_uppercase()) {
+        if own[k] == 'U' && !(k > 0 && own[k - 1].is_uppercase()) {
             continue;
         }
-        let (from, to) = (place(k), all.get(k + 1).map_or(c.x1, |_| place(k + 1)));
+        let (from, to) = (place(k), own.get(k + 1).map_or(c.x1, |_| place(k + 1)));
         let inside = from + share.start * (to - from)..from + share.end * (to - from);
-        if !pieces
-            .windows(2)
-            .any(|p| p[0].x1 <= p[1].x0 && inside.contains(&(p[1].x0 as f32)))
-        {
+        let mut pairs = pieces.windows(2);
+        let torn = pairs.any(|p| p[0].x1 <= p[1].x0 && inside.contains(&(p[1].x0 as f32)));
+        let end = c
+            .hits
+            .get(k + 1)
+            .map_or(c.line.width, |h| (h.x + HALO).min(c.line.width));
+        let arches = || arches(&c.line, (c.hits[k].x + HALO, end));
+        let broken = || *letter == 'm' && arches().is_some_and(is_broken);
+        // The letters behind have been decided.
+        let behind = if best.0 == k { k + 2 } else { k + 1 };
+        let with = |here: &str| -> String {
+            own[..k]
+                .iter()
+                .copied()
+                .chain(here.chars())
+                .chain(all[behind..].iter().copied())
+                .collect()
+        };
+        let (text, other) = (with(&letter.to_string()), with(two));
+        if !torn && (known.contains(&text) || !broken()) {
             continue;
         }
-        let text: String = all.iter().collect();
-        let mut other = all.clone();
-        other.splice(k..k + 1, two.chars());
-        let [one, two, energy] = gains(strip, r, c, typeset, [&text, &other.iter().collect::<String>()])?;
-        if two > one - less * energy {
-            all = other;
+        let [one, two, energy] = gains(strip, r, c, typeset, [&text, &other])?;
+        let less = if torn { *less } else { 0.0 };
+        let more = two - one + less * energy;
+        if more > 0.0 && (best.0 != k || more > best.1) {
+            (all, best) = (other.chars().collect(), (k, more));
         }
     }
     let text: String = all.into_iter().collect();
