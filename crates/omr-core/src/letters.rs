@@ -142,8 +142,8 @@ pub fn fonts() -> Vec<Vec<Letter>> {
     decode(include_bytes!("letters.bin"))
 }
 
-/// So many of [`prose_fonts`] are those of [`fonts`]. The other one is bold.
-pub(crate) const BOOK_FONTS: usize = 8;
+/// So many of [`prose_fonts`] are not bold: those of [`fonts`], one without serifs that looks more written, and wide italics
+pub(crate) const BOOK_FONTS: usize = 10;
 
 /// The same with characters that only occur in texts that are not sung.
 pub(crate) fn prose_fonts() -> Vec<Vec<Letter>> {
@@ -151,7 +151,10 @@ pub(crate) fn prose_fonts() -> Vec<Vec<Letter>> {
     let marks = decode(include_bytes!("mark_letters.bin"));
     out.iter_mut().zip(marks).for_each(|(own, marks)| own.extend(marks));
     let count = out.len();
-    out.extend(more_fonts().into_iter().skip(count).take(1));
+    // Without the last one, see [`old_italic`]
+    let mut more = more_fonts();
+    more.pop();
+    out.extend(more.into_iter().skip(count));
     out
 }
 

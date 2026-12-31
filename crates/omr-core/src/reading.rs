@@ -212,8 +212,8 @@ pub(crate) struct Typeset {
 impl Typeset {
     /// Have the letters no serifs?
     pub(crate) fn is_sans(&self) -> bool {
-        const SANS: usize = 4;
-        [SANS, BOOK_FONTS].contains(&self.print.0)
+        const SANS: [usize; 3] = [4, 8, BOOK_FONTS];
+        SANS.contains(&self.print.0)
     }
 }
 

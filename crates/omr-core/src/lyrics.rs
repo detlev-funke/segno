@@ -5755,7 +5755,17 @@ pub(crate) mod tests {
     #[test]
     fn titles_can_be_bold() {
         let bold = |font: usize| {
-            let page = typeset(&[("WINTER HILL", 20, 60, font)]);
+    #[test]
+    fn texts_can_be_printed_in_other_fonts_than_lyrics() {
+        for font in [4, 8, 9] {
+            let page = typeset(&[("Winter Hill", 20, 60, font)]);
+            let mut print = None;
+            super::read_lines(&[page], &[0], (60.0, 18.0, None), &mut print).unwrap();
+            assert_eq!(print.unwrap().0, font);
+        }
+    }
+
+            let page = typeset(&[("Winter Hill", 20, 60, font)]);
             let mut print = None;
             super::read_lines(&[page], &[0], (60.0, 18.0, None), &mut print).unwrap();
             print.unwrap().0 >= crate::letters::BOOK_FONTS

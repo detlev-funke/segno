@@ -28,7 +28,10 @@ const FONTS = [
 ];
 /** More for texts that are not sung, where the page has more kinds of type */
 const PROSE_FONTS = [
+  ['lato', '400Regular/Lato_400Regular', 'Lato'],
+  ['libre-baskerville', '400Regular_Italic/LibreBaskerville_400Regular_Italic', 'Libre Baskerville'],
   ['arimo', '700Bold/Arimo_700Bold', 'Arimo'],
+  ['libre-baskerville', '700Bold/LibreBaskerville_700Bold', 'Libre Baskerville'],
   ['old-standard-tt', '400Regular_Italic/OldStandardTT_400Regular_Italic', 'Old Standard TT'],
 ];
 const CHORD_FONTS = [
