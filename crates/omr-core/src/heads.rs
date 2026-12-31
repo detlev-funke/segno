@@ -7382,7 +7382,7 @@ impl<'a> StaffFinder<'a> {
         const CLEAR: f32 = 0.4;
         const DARK: f32 = 0.6;
         const MAX_LENGTH: f32 = 5.0;
-        const MIN_SCORE: f32 = 0.85;
+        const MIN_SCORE: f32 = 0.88;
         /// The same for the other heads of a chord
         const MIN_BESIDE: f32 = 0.8;
         let s = self.s;
@@ -8800,6 +8800,18 @@ mod tests {
         let (steps, length) = found(225);
         assert_eq!(steps, []);
         assert!(length < 3.5, "{length}");
+    }
+
+    #[test]
+    fn letter_below_a_pale_stem_is_no_head() {
+        // A spot between two steps fits a little less well.
+        let count = |shift: f32| {
+            let mut page = Drawing::staff();
+            page.small_blot(700.0, page.y(0) + shift, 1.0);
+            page.pale(185, |page| _ = page.stem(700.0, 0, 1.0, page.y(-8)));
+            detect_heads(&page.views(), &Known::default()).len()
+        };
+        assert_eq!((count(3.0), count(5.0)), (1, 0));
     }
 
     #[test]
