@@ -133,9 +133,11 @@ impl TextLine {
         match self.letters() {
             0..2 => false,
             // A number alone can be one of a page or measure.
-            2..6 => self.score > 0.6 && known_share(&self.text, false, SHORT) > 0.5,
-            // Two letters are easily a word by chance.
-            6..12 => self.score > 0.45 && self.score + 0.25 * known_share(&self.text, true, SHORT + 1) > 0.58,
+            2..6 => {
+                let least = if self.score > 0.8 { SHORT } else { CERTAIN };
+                self.score > 0.6 && known_share(&self.text, false, least) > 0.5
+            }
+            6..12 => self.score > 0.45 && self.score + 0.25 * known_share(&self.text, true, CERTAIN) > 0.58,
             // Pictures and signs seldom look like so many letters side by side.
             _ => self.score > 0.42 && self.worth() > 0.53,
         }
@@ -149,6 +151,8 @@ impl TextLine {
 
 /// Letters of the shortest known words
 const SHORT: usize = 2;
+/// Fewer are easily a word by chance.
+const CERTAIN: usize = 4;
 
 /// Share of the letters in known words of at least so many letters. `numbers`: do numbers count as known?
 fn known_share(text: &str, numbers: bool, least: usize) -> f32 {
@@ -701,18 +705,28 @@ pub fn read_prose(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]]) -> Ve
         }
     }
     let read = reader.with_blurred(blurred);
-    let mut out: Vec<TextLine> = joined(read, &|i| whole.iter().position(|w| w.contains(&found[i].blobs[0])))
-        .into_iter()
-        .map(|mut l| {
-            l.leave_out(known);
-            l
-        })
-        .filter(TextLine::is_text)
-        .collect();
+    let mut out = joined(read, &|i| whole.iter().position(|w| w.contains(&found[i].blobs[0])));
+    out.iter_mut().for_each(|l| l.leave_out(known));
+    keep_texts(&mut out);
     out.iter_mut().for_each(|l| l.score = l.worth().min(1.0));
     out.sort_by(|a, b| a.y.total_cmp(&b.y));
     classify(&mut out, staves);
     out
+}
+
+/// Keeps the lines that are certainly text. On a handwritten page, a few of many look like print by chance.
+fn keep_texts(lines: &mut Vec<TextLine>) {
+    /// Lines of so many letters count, if there are enough of them. In print, most of them can be read.
+    const LONG: usize = 6;
+    const MANY: usize = 8;
+    const FEW: f32 = 0.25;
+    /// Printed texts beside the handwriting are read better.
+    const CLEAR: f32 = 0.6;
+    let long = lines.iter().filter(|l| l.letters() >= LONG);
+    let (texts, others): (Vec<&TextLine>, Vec<&TextLine>) = long.partition(|l| l.is_text());
+    let all = texts.len() + others.len();
+    let written = all >= MANY && (texts.len() as f32) < FEW * all as f32;
+    lines.retain(|l| l.is_text() && (!written || l.score > CLEAR));
 }
 
 /// Joins the parts of the same line if that is certainly text. `whole`: the number of the line that a part belongs to
@@ -2135,12 +2149,40 @@ mod tests {
         assert!(!is_text("zq iiii–ii"));
         assert!(!is_text("zq 1111–11"));
         assert!(!is_text("AB 5237i64"));
-        // Two letters beside a number are known by chance.
-        assert!(!is_text("zqx. to 66"));
-        assert!(is_text("zqx. two 66"));
+        // Short words beside a number are known by chance.
+        assert!(!is_text("zqx. to 66") && !is_text("zqx. two 66"));
+        assert!(is_text("zqx. four 66"));
         // The number of a page
         assert!(!line("l 26", 0.0).is_text());
         assert!(line("Oh, 2", 0.0).is_text());
+    }
+
+    #[test]
+    fn short_words_have_to_be_clear() {
+        let is_text = |text: &str, score: f32| {
+            TextLine {
+                score,
+                ..line(text, 0.0)
+            }
+            .is_text()
+        };
+        assert!(is_text("Bass", 0.7) && is_text("two", 0.9));
+        assert!(!is_text("two", 0.7) && !is_text("is", 0.7));
+    }
+
+    #[test]
+    fn handwriting_is_no_print() {
+        let kept = |others: usize| {
+            let line = |text: &str, score: f32| TextLine {
+                score,
+                ..line(text, 0.0)
+            };
+            let mut lines = vec![line("the hill, then", 0.5), line("Evening Song", 0.7)];
+            lines.extend((0..others).map(|_| line("zqx iiv wq tzr", 0.4)));
+            keep_texts(&mut lines);
+            lines.len()
+        };
+        assert_eq!((kept(2), kept(12)), (2, 1));
     }
 
     #[test]
