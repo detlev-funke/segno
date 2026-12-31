@@ -6746,13 +6746,13 @@ impl<'a> StaffFinder<'a> {
             let first = first.filter(|h| h.score >= MIN_FIRST && self.white(h, t) <= 0.05);
             let outer = first
                 .map(|h| h.step + away)
-                .filter(|k| self.steps.contains(k))
+                .filter(|k| self.steps.contains(k) && main.iter().all(|h| h.step != *k))
                 .map(at_stem);
             main.extend(outer.filter(|h| {
                 let black = self.staff.cover_solid.mean(h.x, h.y, &t.inside) >= MIN_INSIDE && self.white(h, t) <= 0.05;
                 let ends = (h.y - end).abs() <= END_TOLERANCE * s;
                 let paper = self.white(&at_stem(h.step + away.signum()), t) >= PAPER;
-                (BLURRED..min_score).contains(&h.score) && black && ends && paper && self.has_ledgers(h, t)
+                h.score >= BLURRED && black && ends && paper && self.has_ledgers(h, t)
             }));
         }
         // A blurred head on a ledger line looks like two with the line between them, but fits better as a single one.
@@ -9193,13 +9193,15 @@ mod tests {
 
     #[test]
     fn heads_of_a_third_that_run_into_each_other() {
-        // `below`: the ink goes on below the outer head.
-        let steps = |below: bool| {
+        // `below`: the ink goes on below the outer head. `short`: the stem ends this much above its middle.
+        let steps = |below: bool, short: f32| {
             let mut page = Drawing::staff();
             page.head(700.0, 0, 1.0);
             page.head(700.0, -2, 1.0);
             let x = page.stem(700.0, -2, 1.0, page.y(8));
-            page.line((691.0, page.y(-1)), (709.0, page.y(-1)), 10.0);
+            if short == 0.0 {
+                page.line((691.0, page.y(-1)), (709.0, page.y(-1)), 10.0);
+            }
             if below {
                 page.line((700.0, page.y(-2)), (700.0, page.y(-5)), 9.0);
             }
@@ -9209,14 +9211,16 @@ mod tests {
             let stem = Stem {
                 x: finder.staff.geometry.from_page(x, 300.0).0,
                 top: finder.staff.step_y(8),
-                bottom: finder.staff.step_y(-2),
+                bottom: finder.staff.step_y(-2) - short * finder.staff.spacing,
             };
             let mut heads = finder.chord(&stem, StemDirection::Up, &finder.normal);
             heads.sort_by_key(|h| h.step);
             heads.iter().map(|h| h.step).collect::<Vec<_>>()
         };
-        assert_eq!(steps(false), [-2, 0]);
-        assert_eq!(steps(true), [0]);
+        assert_eq!(steps(false, 0.0), [-2, 0]);
+        assert_eq!(steps(true, 0.0), [0]);
+        assert_eq!(steps(false, 0.8), [-2, 0]);
+        assert_eq!(steps(false, 1.0), [0]);
     }
 
     #[test]
