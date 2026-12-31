@@ -5009,8 +5009,10 @@ impl<'a> StaffFinder<'a> {
                 heads.len() >= 2 && within && (o.top - stem.top).max(stem.bottom - o.bottom) >= MIN_BEYOND * s
             };
             let is_double = |h: &NoteHead| strokes.iter().any(|o| beside(h, o) && !is_voice(o) && !is_edge(o));
+            // Between a stem with clear black heads and its flag there is only paper.
+            const MIN_BLACK: f32 = 0.8;
             if heads.iter().any(|h| hollow(h) && is_double(h)) {
-                heads.clear();
+                heads.retain(|h| !hollow(h) && h.score >= MIN_BLACK);
             }
         }
     }
@@ -10223,6 +10225,42 @@ mod tests {
         assert_eq!(left(y(-8), &[4, 2, 0]), 0);
         // Nothing beside the stroke
         assert_eq!(left(y(-3), &[4]), 0);
+    }
+
+    /// Head for tests, at this column
+    fn head_at(finder: &StaffFinder, step: i32, x: f32, score: f32, stem: StemDirection, tip: f32) -> NoteHead {
+        let y = finder.staff.step_y(step);
+        NoteHead {
+            tip: Some((x, tip)),
+            ..finder.note(&Hit { step, x, y, score }, &finder.normal, Some(stem))
+        }
+    }
+
+    #[test]
+    fn paper_inside_a_flag_is_no_double_barline() {
+        let page = Drawing::staff();
+        let (views, known) = (page.views(), Known::default());
+        let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+        let (s, y) = (finder.s, |step: i32| views[0].step_y(step));
+        let left = |kinds: &[(i32, HeadKind)], score: f32| {
+            let stroke = |side: f32| Stem {
+                x: 300.0 + side * 0.55 * s,
+                top: y(5),
+                bottom: y(-5),
+            };
+            let note = |&(step, value): &(i32, HeadKind)| NoteHead {
+                kind: vec![Candidate { value, p: 1.0 }],
+                ..head_at(&finder, step, 300.0, score, StemDirection::Down, y(-5))
+            };
+            let mut chords = vec![(stroke(-1.0), kinds.iter().map(note).collect())];
+            finder.without_double_bars(&mut chords, &[stroke(-1.0), stroke(1.0)]);
+            chords[0].1.iter().map(|h| h.step).collect::<Vec<_>>()
+        };
+        let (black, white) = (HeadKind::Filled, HeadKind::Hollow);
+        assert_eq!(left(&[(4, black), (2, black), (-2, white)], 0.85), [4, 2]);
+        assert!(left(&[(4, white), (-2, white)], 0.85).is_empty());
+        // The curve of a flag looks a little like a black head.
+        assert!(left(&[(2, black), (-2, white)], 0.7).is_empty());
     }
 
     #[test]
