@@ -778,16 +778,32 @@ pub(crate) fn without_signs(rests: &mut Vec<Rest>, signs: &[Accidental]) {
     rests.retain(|r| r.manual || r.value <= 2 || r.score >= CLEAR || !signs.iter().any(|a| is_sign(r, a)));
 }
 
-/// Drops the dashes right above or below noteheads: the note is to be held for its full length.
+/// Drops the dashes right above or below noteheads: the note is to be held for its full length. A staccato dot can stand between.
 pub(crate) fn without_dashes(rests: &mut Vec<Rest>, heads: &[NoteHead], staves: &[CleanStaff]) {
     /// Vertical distance of the centers in staff spacings.
     const MAX_DISTANCE: f32 = 1.7;
+    const MAX_ABOVE_DOT: f32 = 2.6;
+    const DOT: Range<f32> = 0.15..0.55;
     rests.retain(|r| {
-        let s = staves[r.staff].staff.spacing_at(r.x);
+        let staff = &staves[r.staff];
+        let s = staff.staff.spacing_at(r.x);
         let near = |h: &NoteHead| (h.x - r.x).abs() < 0.5 * s && (h.y - r.y).abs() < MAX_DISTANCE * s;
         // Inside of the staff, rests of one voice can be close to the notes of the other one.
         let dash = r.value <= 2 && r.step.abs() >= 4 && !r.manual;
-        !dash || !heads.iter().any(|h| h.staff == r.staff && near(h))
+        let over_dot = |h: &NoteHead| {
+            let (s, x) = (staff.spacing, r.view.0);
+            let distance = (h.view.1 - r.view.1).abs();
+            if (h.view.0 - x).abs() >= 0.5 * s || distance >= MAX_ABOVE_DOT * s {
+                return false;
+            }
+            let is_dot = |c: &Component| {
+                let shaped = DOT.contains(&(c.width() / s)) && DOT.contains(&(c.height() / s));
+                let (from, to) = (h.view.1.min(r.view.1), h.view.1.max(r.view.1));
+                shaped && (c.center().0 - x).abs() < 0.4 * s && c.top > from && c.bottom < to
+            };
+            all_components(staff).iter().any(is_dot)
+        };
+        !dash || !heads.iter().any(|h| h.staff == r.staff && (near(h) || over_dot(h)))
     });
 }
 
@@ -1329,6 +1345,35 @@ mod tests {
         assert!(free(None, 1.6));
         assert!(!free(None, 1.0));
         assert!(!free(Some(StemDirection::Up), 1.6));
+    }
+
+    #[test]
+    fn dash_above_a_staccato_dot() {
+        let mut page = Drawing::staff();
+        let (origin, rows) = glyphs::REST_QUARTER;
+        page.symbol((origin, &rows), 700.0, 8, 1.0);
+        let rest = detect_rests(&page.views(), &[], false).remove(0);
+        let left = |dot: bool, step: i32| {
+            let mut page = Drawing::staff();
+            page.head(700.0, 4, 1.0);
+            page.stem(700.0, 4, 1.0, page.y(-3));
+            if dot {
+                page.small_blot(700.0, page.y(6), 0.3);
+            }
+            let views = page.views();
+            let heads = detect_heads(&views, &Known::default());
+            let y = page.y(step);
+            let mut rests = vec![Rest {
+                value: 1,
+                step,
+                y,
+                view: (views[0].geometry.from_page(700.0, y).0, views[0].step_y(step)),
+                ..rest
+            }];
+            without_dashes(&mut rests, &heads, &views);
+            rests.len()
+        };
+        assert_eq!([left(true, 8), left(false, 8), left(true, 10)], [0, 1, 1]);
     }
 
     #[test]
