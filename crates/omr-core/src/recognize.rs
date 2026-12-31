@@ -891,6 +891,7 @@ impl Recognizer {
             &page.systems,
         find_dot_places(views, &mut page);
             &page.heads,
+            &page.accidentals,
             &mut page.curves,
             &mut page.open_curves,
         );

@@ -5,7 +5,7 @@
 //! from them, so the pieces on both sides are joined if one smooth curve fits both. Hairpins and ledger lines
 //! are straight, beams are thick, and of everything else that is bent only ties and slurs begin and end at notes.
 
-use crate::accidentals::AccidentalKind;
+use crate::accidentals::{Accidental, AccidentalKind};
 use crate::barlines::{Barline, BarlineKind};
 use crate::components::{Component, all_components, components, pale_components};
 use crate::directions::Direction;
@@ -2493,18 +2493,22 @@ pub(crate) fn complete(
     views: &[CleanStaff],
     systems: &[System],
     heads: &[NoteHead],
+    signs: &[Accidental],
     curves: &mut Vec<Curve>,
     open: &mut [OpenCurve],
 ) {
     if views.iter().any(|v| v.written) {
         return;
     }
-    let complete = |staff: usize, points: &mut Vec<(f32, f32)>| {
+    let complete = |staff: usize, points: &mut Vec<(f32, f32)>, dashed: bool| {
         let view = &views[staff];
         let part = in_view(view, points);
         let near = heads_near(view, staff, heads, [part[0].0, part[part.len() - 1].0]);
         let dots = dots_near(view, staff, heads, [part[0], part[part.len() - 1]]);
-        if let Some(whole) = grown(view, &part, &near, &dots) {
+        let grown = grown(view, &part, &near, &dots);
+        let mut whole = grown.clone().unwrap_or(part);
+        let signs: Vec<[f32; 4]> = signs.iter().filter(|a| a.staff == staff).map(|a| a.view).collect();
+        if !dashed && tips_behind_lines(view, &near, &signs, &mut whole) || grown.is_some() {
             *points = whole.iter().map(|p| view.geometry.to_page(p.0, p.1)).collect();
         }
     };
@@ -2514,9 +2518,9 @@ pub(crate) fn complete(
         staves
             .into_iter()
             .zip(&mut c.parts)
-            .for_each(|(staff, part)| complete(staff, part));
+            .for_each(|(staff, part)| complete(staff, part, c.dashed));
     }
-    open.iter_mut().for_each(|c| complete(c.staff, &mut c.points));
+    open.iter_mut().for_each(|c| complete(c.staff, &mut c.points, false));
     join_halves(views, heads, curves);
 }
 
@@ -4638,6 +4642,8 @@ fn grown(
     const LEDGER: (f32, f32, f32) = (0.12, 0.5, 0.2);
     /// Most of its width that an end can add
     const GROWTH: f32 = 0.4;
+    /// Length that is certain if all of it is ink
+    const SHORT: f32 = 0.5;
     /// An end so close to a head lies along its edge.
     const CLOSE: f32 = 1.2;
     /// The end of a curve is this close to its note.
@@ -4760,7 +4766,9 @@ fn grown(
         // Ink as thick as the curve along a staff line is its own.
         let own = |p: &&(i32, i32)| on_line.is_some_and(|ink| ink.is_on_line(**p));
         let added = way.len() - way.iter().filter(own).count();
-        if seen(&way) && (added as f32 <= GROWTH * width || whole_way()) {
+        // A short tie can be cut off at both sides of its belly.
+        let short_way = || added as f32 <= SHORT * s && way.iter().all(|p| !is_clear(view, p.1) || ink.dark(p.0, p.1));
+        if seen(&way) && (added as f32 <= GROWTH * width || short_way() || whole_way()) {
             points.truncate(k + 1);
             points.extend(way.iter().map(|&(x, y)| {
                 let (above, below) = ink.rows(x, y);
@@ -4790,6 +4798,137 @@ fn grown(
         }
     }
     changed.then(|| some(&points, part[part.len() / 2].0, s))
+}
+
+/// Adds the faint tips of a curve that ends at a staff line but was printed up to the other side of it. Is there any?
+fn tips_behind_lines(
+    view: &CleanStaff,
+    heads: &[(f32, f32, f32)],
+    signs: &[[f32; 4]],
+    points: &mut Vec<(f32, f32)>,
+) -> bool {
+    /// Distance of the end from the line, and of the tip
+    const NEAR: f32 = 0.45;
+    const TIP: Range<f32> = 0.15..0.65;
+    /// How far away the tip is to the side, and how much farther it can be from one row to the next
+    const ASIDE: Range<f32> = 0.0..1.2;
+    const STEP: f32 = 0.2;
+    /// How much darker it is than the paper at both sides, right behind the line and farther away, and how far away that is
+    const CONTRAST: (f32, f32) = (0.12, 0.07);
+    const PAPER: f32 = 0.45;
+    const MIN_ROWS: f32 = 0.1;
+    /// Slope of the tip, compared with the one of so much of the curve before it
+    const STEEPER: f32 = 0.6;
+    const BEFORE: f32 = 0.5;
+    /// Height above the tip in which a stem goes on
+    const BEYOND: f32 = 0.4;
+    const DARK: f32 = 0.45;
+    let s = view.spacing;
+    if points.len() < 3 {
+        return false;
+    }
+    let at = |x: f32, y: i32| {
+        let inside = (0..view.cover.width() as i32).contains(&(x as i32)) && is_clear(view, y);
+        if inside {
+            view.cover.at(x as usize, y as usize)
+        } else {
+            0.0
+        }
+    };
+    let ink = Around {
+        view,
+        heads,
+        dots: &[],
+        thick: 0.2 * s,
+        along: false,
+    };
+    let bow = Stroke { points: points.clone() };
+    let sign = if bow.arch() < 0.0 { 1.0 } else { -1.0 };
+    let mut any = false;
+    for _ in 0..2 {
+        points.reverse();
+        let end = points[points.len() - 1];
+        let out = (end.0 - points[0].0).signum();
+        // Its distance from the line towards the tip: the end is before it, on it or right behind it.
+        let far = |l: &f32| sign * (end.1 - l) / s;
+        let Some(line) = (0..LINES)
+            .map(|l| view.geometry.line_y(l))
+            .find(|l| (-NEAR..TIP.start).contains(&far(l)))
+        else {
+            continue;
+        };
+        let rows = (TIP.start * s) as i32..(TIP.end * s) as i32;
+        let mut tip: Vec<(f32, f32)> = Vec::new();
+        for y in rows
+            .map(|d| (line + sign * d as f32) as i32)
+            .filter(|&y| is_clear(view, y))
+        {
+            let contrast = |x: f32| at(x, y) - at(x - PAPER * s, y).max(at(x + PAPER * s, y));
+            let from = tip.last().map_or(ASIDE.start * s, |t| out * (t.0 - end.0) - 1.0);
+            let to = tip.last().map_or(ASIDE.end * s, |_| from + STEP * s + 1.0);
+            let place = |d: i32| end.0 + out * d as f32;
+            let best = (from as i32..=to as i32).max_by(|&a, &b| contrast(place(a)).total_cmp(&contrast(place(b))));
+            // It fades. A head behind it does not.
+            let fits = |x: &f32| {
+                let least = if tip.is_empty() { CONTRAST.0 } else { CONTRAST.1 };
+                let fades = tip.last().is_none_or(|t| at(*x, y) <= at(t.0, t.1 as i32));
+                contrast(*x) >= least && fades && !ink.in_head(*x, y as f32, 1.0)
+            };
+            let Some(x) = best.map(place).filter(fits) else {
+                break;
+            };
+            tip.push((x, y as f32 + 0.5));
+        }
+        // Free paper between the curve and the tip
+        let apart = tip.first().is_some_and(|t| {
+            let n = (t.0 - end.0).abs().max((t.1 - end.1).abs()) as i32;
+            let on_way = |i: i32| {
+                (
+                    end.0 + (t.0 - end.0) * i as f32 / n as f32,
+                    end.1 + (t.1 - end.1) * i as f32 / n as f32,
+                )
+            };
+            let free = |(x, y): (f32, f32)| {
+                let around = (-1..=1).flat_map(|a| (-1..=1).map(move |b| (a, b)));
+                is_clear(view, y as i32)
+                    && around
+                        .into_iter()
+                        .all(|(a, b)| at(x + a as f32, y as i32 + b) < CONTRAST.0)
+            };
+            (1..n).filter(|&i| free(on_way(i))).count() > 1
+        });
+        // Towards its ends, a curve only gets steeper.
+        let steep = |a: (f32, f32), b: (f32, f32)| sign * (b.1 - a.1) / (out * (b.0 - a.0)).max(1.0);
+        let before = points.iter().rev().find(|p| out * (end.0 - p.0) >= BEFORE * s);
+        let bends = |last: (f32, f32)| before.is_none_or(|p| steep(end, last) >= STEEPER * steep(*p, end));
+        let in_sign = tip.iter().any(|p| {
+            let inside = |b: &[f32; 4]| (b[0] - 1.0..=b[2] + 1.0).contains(&p.0) && (b[1]..=b[3]).contains(&p.1);
+            signs.iter().any(inside)
+        });
+        // A stem goes straight on beyond the tip, up to its head at the least.
+        let stem = tip.first().zip(tip.last()).is_some_and(|(a, b)| {
+            let rows = (TIP.end * s) as i32..((TIP.end + BEYOND) * s) as i32;
+            let mut rows = rows
+                .map(|d| (line + sign * d as f32) as i32)
+                .filter(|&y| is_clear(view, y));
+            let dark = |y: i32| !ink.in_head(a.0, y as f32, 1.0) && (-1..=1).any(|d| at(a.0 + d as f32, y) >= DARK);
+            (a.0 - b.0).abs() <= 1.0 && rows.clone().count() > 1 && rows.all(dark)
+        });
+        let upright = stem || tip.iter().any(|p| ink.is_upright(p.0 as i32, p.1 as i32));
+        if let [first, .., last] = tip[..]
+            && tip.len() as f32 >= MIN_ROWS * s
+            && !upright
+            && !in_sign
+            && !apart
+            && bends(last)
+            && out * (last.0 - end.0) >= 0.1 * s
+            && out * (last.0 - first.0) >= 0.0
+        {
+            points.extend([first, last]);
+            any = true;
+        }
+    }
+    any
 }
 
 /// Some of the points of a curve, more of them close to its ends, which are bent. The one closest to `middle` is in the middle,
@@ -7983,6 +8122,94 @@ mod tests {
     }
 
     #[test]
+    fn faint_tips_behind_a_line_belong_to_the_curve() {
+        // The belly of a tie below the lowest line, and what is above it: gray, how far it goes up and out, how wide it is and how
+        // far beside the belly. `low`: how far the belly is from the line
+        let tips = |gray: Option<u8>,
+                    (up, slope): (f32, f32),
+                    low: f32,
+                    (wide, aside): (f32, f32),
+                    (signs, heads): (&[[f32; 4]], &[(f32, f32)])| {
+            let mut page = Drawing::staff();
+            let line = page.y(-4);
+            let belly = [
+                (402.0, line + low),
+                (414.0, line + low + 14.0),
+                (466.0, line + low + 14.0),
+                (478.0, line + low),
+            ];
+            path(&mut page, &belly, 3.0);
+            if let Some(gray) = gray {
+                page.pale(gray, |p| {
+                    let (l, r) = (402.0 - aside, 478.0 + aside);
+                    p.line((l, line), (l - slope, line - up), wide);
+                    p.line((r, line), (r + slope, line - up), wide);
+                });
+            }
+            let views = page.views();
+            let mut points: Vec<(f32, f32)> = belly.map(|p| views[0].geometry.from_page(p.0, p.1)).to_vec();
+            let head = |p: &(f32, f32)| {
+                let (x, y) = views[0].geometry.from_page(p.0, line + p.1);
+                (x, y, 1.0)
+            };
+            let heads: Vec<(f32, f32, f32)> = heads.iter().map(head).collect();
+            let any = tips_behind_lines(&views[0], &heads, signs, &mut points);
+            let ends = [points[0], points[points.len() - 1]].map(|p| views[0].geometry.to_page(p.0, p.1));
+            (any, ends[0].0, ends[1].0, ends[0].1 - line, ends[1].1 - line)
+        };
+        let (any, left, right, a, b) = tips(Some(195), (9.0, 10.0), 3.0, (3.0, 0.0), (&[], &[]));
+        assert!(
+            any && (left - 393.0).abs() < 4.0 && (right - 487.0).abs() < 4.0,
+            "{left} {right}"
+        );
+        assert!(a < -4.0 && b < -4.0, "{a} {b}");
+        // Paper, and stems
+        assert!(!tips(None, (9.0, 10.0), 3.0, (3.0, 0.0), (&[], &[])).0);
+        assert!(!tips(Some(0), (18.0, 1.5), 3.0, (3.0, 4.0), (&[], &[])).0);
+        assert!(!tips(Some(0), (23.0, 0.0), 3.0, (7.0, 4.0), (&[], &[])).0);
+        // Stems with their heads
+        let heads = [(386.0, -22.0), (494.0, -22.0)];
+        assert!(!tips(Some(0), (60.0, 1.5), 3.0, (3.0, 4.0), (&[], &heads)).0);
+        // Paper before the line
+        assert!(!tips(Some(195), (9.0, 10.0), 8.0, (3.0, 0.0), (&[], &[])).0);
+        // Something that is flatter than the curve, and a sign
+        assert!(!tips(Some(195), (9.0, 20.0), 3.0, (3.0, 0.0), (&[], &[])).0);
+        assert!(
+            !tips(
+                Some(195),
+                (9.0, 10.0),
+                3.0,
+                (3.0, 0.0),
+                (&[[0.0, 0.0, 2000.0, 1000.0]], &[])
+            )
+            .0
+        );
+    }
+
+    #[test]
+    fn short_tie_is_followed_from_its_belly() {
+        // Columns of the ends if only the middle was found; `wide`: half of its whole width
+        let ends = |wide: f32| {
+            let mut page = Drawing::staff();
+            let y = page.y(-8);
+            let real: Vec<(f32, f32)> = (-8..=8)
+                .map(|i| i as f32 / 8.0)
+                .map(|t| (500.0 + t * wide, y - 5.0 * t * t))
+                .collect();
+            path(&mut page, &real, 3.0);
+            let found: Vec<(f32, f32)> = (-9..=9)
+                .map(|d| (500.0 + d as f32, height_at(&real, 500.0 + d as f32)))
+                .collect();
+            ends_of(&page, &found, &[]).map_or([491.0, 509.0], |e| e.map(|p| p.0))
+        };
+        let [a, b] = ends(17.0);
+        assert!((a - 483.0).abs() < 3.0 && (b - 517.0).abs() < 3.0, "{a} {b}");
+        // So much more can be another curve.
+        let [a, b] = ends(32.0);
+        assert!((a - 491.0).abs() < 3.0 && (b - 509.0).abs() < 3.0, "{a} {b}");
+    }
+
+    #[test]
     fn bent_end_of_a_curve_is_followed() {
         // The upper line hides the bends.
         let mut page = Drawing::staff();
@@ -8170,7 +8397,7 @@ mod tests {
                 manual,
                 dashed: false,
             }];
-            complete(&views, &[], &heads, &mut curves, &mut []);
+            complete(&views, &[], &heads, &[], &mut curves, &mut []);
             curves[0].parts != parts
         };
         assert!(!changes(&by_hand, true));
