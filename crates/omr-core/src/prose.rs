@@ -1213,11 +1213,19 @@ struct Words<'a> {
 
 impl<'a> Words<'a> {
     fn new(chunks: &'a [Chunk], shown: &[Chunk]) -> Self {
+        const FITS: f32 = 0.25;
         let text: Vec<&str> = shown.iter().map(|c| c.text.as_str()).collect();
         let text = corrected(&tidy(&text.join("-")));
         // One or two letters are easily known by chance, as in "Go." for "Co."
         let long = text.chars().filter(|c| c.is_alphanumeric()).count() > 2 || is_number(&text);
-        let known = if long { known_share(&text, true, SHORT) } else { 0.0 };
+        // A known word that hardly explains the ink is one by chance.
+        let sum = |of: fn(&Chunk) -> f32| chunks.iter().map(of).sum::<f32>();
+        let fits = sum(|c| c.gain) > FITS * sum(|c| c.line.energy());
+        let known = if long && fits {
+            known_share(&text, true, SHORT)
+        } else {
+            0.0
+        };
         Words { chunks, text, known }
     }
 
@@ -2449,6 +2457,12 @@ mod tests {
         assert!(!replaced("GARDEN", "GARDEN.", "HILL"));
         assert!(!replaced("garden", "gardeu", "hill"));
         assert!(!replaced("SOO", "500", "HILL"));
+        // A known word that explains hardly any ink
+        let by_chance = |share: f32| {
+            let (own, other) = (words(&[("tibi", share, false)]), words(&[("Haczel", 0.6, false)]));
+            better_words(&own, &other, 20.0).is_some()
+        };
+        assert!(by_chance(0.1) && !by_chance(0.4));
         // An exclamation mark
         assert!(!replaced("i", "1", "HILL") && replaced("i", "1", "hill"));
         assert!(replaced("S", "5", "HILL"));
