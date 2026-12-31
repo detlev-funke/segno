@@ -238,7 +238,7 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
                     let hollow = (count == 0).then(|| (2, cost(p(HeadKind::Hollow))));
                     // A head without any hole stays black.
                     let white = 1.0 - staff.cover.mean(heads[h].view.0, heads[h].view.1, &middle);
-                    let solid = !old && !marks.coarse && !staff.written && white < 0.08 && heads[h].score >= 0.88;
+                    let solid = !old && !staff.written && has_no_hole(heads[h].score, white, marks.coarse);
                     let hollow = hollow.filter(|_| !solid);
                     // Something else next to the stem can look like a flag.
                     let flags_only = beams[k].count == 0 && count > 0;
@@ -592,6 +592,11 @@ fn shared_flags(heads: &[NoteHead], staff: usize, s: f32) -> Vec<(usize, u32)> {
     };
     let quarters = heads.iter().enumerate().filter(|(_, h)| own(h) && h.value == 4);
     quarters.filter_map(|(k, h)| Some((k, flagged(h)?))).collect()
+}
+
+/// Is a black head certainly no blurred hollow one? `white`: share in its middle, which is gray in some scans.
+fn has_no_hole(score: f32, white: f32, coarse: bool) -> bool {
+    score >= 0.88 && white < 0.08 && !coarse || score >= 0.9 && white < if coarse { 0.05 } else { 0.12 }
 }
 
 /// Other values for a quarter in the middle of a beamed group whose notes have this value, with their cost
@@ -2532,6 +2537,14 @@ mod tests {
     use crate::drawing::{Drawing, SPACING};
     use crate::heads::{CUE_SIZE, detect_heads};
     use crate::{detect_rests, glyphs};
+
+    #[test]
+    fn gray_black_head_is_no_half_note() {
+        assert!(has_no_hole(0.94, 0.11, false) && has_no_hole(0.89, 0.05, false) && has_no_hole(0.94, 0.03, true));
+        // The narrow hole of a blurred half note
+        assert!(!has_no_hole(0.89, 0.16, false) && !has_no_hole(0.89, 0.1, false) && !has_no_hole(0.8, 0.05, false));
+        assert!(!has_no_hole(0.94, 0.11, true) && !has_no_hole(0.89, 0.03, true));
+    }
 
     #[test]
     fn dot_of_a_rest_between_the_usual_heights() {
