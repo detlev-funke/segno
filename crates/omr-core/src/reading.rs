@@ -312,10 +312,9 @@ pub(crate) fn fit_row(strip: &Strip, r: &mut Row, typeset: &Typeset) {
 /// The text with two letters for one that they look like, if the print consists of two pieces there. Even in small print, no
 /// letter is torn so often that they explain as much.
 pub(crate) fn in_two_pieces(strip: &Strip, r: &Row, c: &Chunk, typeset: &Typeset) -> Option<String> {
-    /// The letters, and where the second one begins as a share of the width
-    const ALIKE: [(char, &str, Range<f32>); 2] = [('U', "LI", 0.6..1.0), ('m', "rn", 0.25..0.55)];
-    /// Share of the ink that the two letters may explain less
-    const LESS: f32 = 0.01;
+    /// The letters, where the second one begins as a share of the width, and the share of the ink that the two may explain
+    /// less. A real "U" explains 5 % more.
+    const ALIKE: [(char, &str, Range<f32>, f32); 2] = [('U', "LI", 0.6..1.0, 0.02), ('m', "rn", 0.25..0.55, 0.01)];
     let x = typeset.print.4;
     let mut all: Vec<char> = c.text.chars().collect();
     if all.len() != c.hits.len() {
@@ -326,7 +325,7 @@ pub(crate) fn in_two_pieces(strip: &Strip, r: &Row, c: &Chunk, typeset: &Typeset
     pieces.sort_by_key(|p| p.x0);
     let place = |k: usize| c.x0 + (c.hits[k].x as f32 + HALO as f32) * x / X_HEIGHT - MARGIN * x;
     for k in (0..all.len()).rev() {
-        let Some((_, two, share)) = ALIKE.iter().find(|a| a.0 == all[k]) else {
+        let Some((_, two, share, less)) = ALIKE.iter().find(|a| a.0 == all[k]) else {
             continue;
         };
         // Beside small letters, hardly any word has two capitals.
@@ -345,7 +344,7 @@ pub(crate) fn in_two_pieces(strip: &Strip, r: &Row, c: &Chunk, typeset: &Typeset
         let mut other = all.clone();
         other.splice(k..k + 1, two.chars());
         let [one, two, energy] = gains(strip, r, c, typeset, [&text, &other.iter().collect::<String>()])?;
-        if two > one - LESS * energy {
+        if two > one - less * energy {
             all = other;
         }
     }
