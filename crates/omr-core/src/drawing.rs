@@ -70,6 +70,11 @@ impl Drawing {
         self.tilted((x, y), size, 0.0);
     }
 
+    /// Small hollow head at any height
+    pub fn small_ring(&mut self, x: f32, y: f32, size: f32) {
+        self.tilted((x, y), size, 0.62);
+    }
+
     pub fn hollow_head(&mut self, x: f32, step: i32) {
         self.oval(x, step, 1.0, 0.62);
     }

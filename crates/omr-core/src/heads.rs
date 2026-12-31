@@ -6527,6 +6527,7 @@ impl<'a> StaffFinder<'a> {
         const SURE: f32 = 0.85;
         const SURE_LENGTH: f32 = 2.5;
         const MIN_TOUCHED: f32 = 0.66;
+        const MIN_SMALL_HALF: f32 = 2.2;
         let s = self.s;
         let up = direction == StemDirection::Up;
         // Cue notes have shorter stems, but have to match better in return.
@@ -6831,6 +6832,14 @@ impl<'a> StaffFinder<'a> {
             if at_tip.any(|h| h.score >= SURE && white(&h) > 0.35) {
                 return Vec::new();
             }
+        }
+        // The loops of a "pp" on a staff line look like small half notes with short stems.
+        if t.size < 1.0
+            && !self.coarse
+            && stem.bottom - stem.top < MIN_SMALL_HALF * s
+            && main.iter().all(|h| white(h) > MIN_HOLE)
+        {
+            return Vec::new();
         }
         let min_stem = if self.coarse { 2.0 } else { 2.3 };
         let short = |h: &Hit| stem.bottom - stem.top < min_stem * s || (h.y - free).abs() < 1.6 * s;
@@ -9149,6 +9158,26 @@ mod tests {
         };
         let heads = finder.heads_on(&stem);
         assert!(heads.iter().all(|h| h.stem == Some(StemDirection::Up)), "{heads:?}");
+    }
+
+    #[test]
+    fn loops_of_a_soft_mark_are_no_small_half_notes() {
+        let size = |length: f32| {
+            let mut page = Drawing::staff();
+            page.small_ring(700.0, page.y(5), CUE_SIZE);
+            let x = 700.0 - 0.55 * CUE_SIZE * SPACING;
+            page.line((x, page.y(5)), (x, page.y(5) + length * SPACING), 3.0);
+            let views = page.views();
+            let known = Known::default();
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let stem = Stem {
+                x: finder.staff.geometry.from_page(x, 300.0).0,
+                top: finder.staff.step_y(5),
+                bottom: finder.staff.step_y(5) + length * SPACING,
+            };
+            finder.chord(&stem, StemDirection::Down, &finder.cue).len()
+        };
+        assert_eq!([size(2.0), size(2.6)], [0, 1]);
     }
 
     #[test]
