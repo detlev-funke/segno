@@ -1360,6 +1360,8 @@ impl Known {
     const INSIDE: f32 = 1.5;
     /// Price of a syllable that no word has.
     const IMPOSSIBLE: f32 = 3.0;
+    /// The price of a letter behind a figure, which is no surprise in "2nd"
+    const BEHIND_FIGURE: f32 = 5.0;
     /// Price of each mark behind another one: the line that shows how long a syllable is held looks like several periods.
     const MARKS: f32 = 0.8;
 
@@ -1503,6 +1505,7 @@ impl Known {
                 Ok(1400..=2099) if t.len() == 4 => Known::BONUS,
                 Ok(n) if t == n.to_string() => Known::PART,
                 Ok(_) => 0.0,
+                Err(_) if is_ordinal(t) => Known::BONUS + Known::BEHIND_FIGURE,
                 Err(_) if t.contains(|c: char| c.is_ascii_digit()) => -Known::IMPOSSIBLE,
                 Err(_) => self.bonus(t, (false, false)),
             });
@@ -1644,6 +1647,21 @@ fn look_alikes(text: &str, part: bool, known: &Known) -> Vec<String> {
     }
     all.retain(|t| known.contains(t) && (!is_part || is_word(t)) || !is_part && is_hummed(&bare(t)));
     all
+}
+
+/// Is it an English number like "2nd"?
+pub(crate) fn is_ordinal(text: &str) -> bool {
+    let end = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    let number = &text[..text.len() - end.len()];
+    let usual = match number.as_bytes() {
+        [] | [b'0', ..] => return false,
+        [.., b'1', _] => "th",
+        [.., b'1'] => "st",
+        [.., b'2'] => "nd",
+        [.., b'3'] => "rd",
+        _ => "th",
+    };
+    number.len() <= 3 && end == usual
 }
 
 /// Does it begin with a capital in front of small letters?
@@ -3150,6 +3168,22 @@ mod tests {
                 .iter()
                 .all(|t| bonus(t, true) == bonus(t, false))
         );
+    }
+
+    #[test]
+    fn letters_can_stand_behind_a_figure_that_counts() {
+        assert!(
+            ["1st", "2nd", "3rd", "4th", "11th", "12th", "21st", "113th"]
+                .into_iter()
+                .all(is_ordinal)
+        );
+        assert!(
+            ["1nd", "2rd", "11st", "02nd", "nd", "2", "1234th", "2ND"]
+                .into_iter()
+                .all(|t| !is_ordinal(t))
+        );
+        let bonus = |text: &str| bonus_of(text, 0.0, false);
+        assert!(bonus("2nd") > bonus("end") && bonus("2nb") < 0.0);
     }
 
     #[test]

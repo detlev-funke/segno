@@ -5,7 +5,7 @@ use crate::dewarp::sample;
 use crate::jumps::Jump;
 use crate::letters::is_prose_word;
 use crate::lyrics::{Chunk, Piece, Row, Strip, darken, read_lines, with_signs};
-use crate::reading::{Print, Typeset, fit_row, gains};
+use crate::reading::{Print, Typeset, fit_row, gains, is_ordinal};
 use crate::recognize::Page;
 use crate::staff::Staff;
 use image::{GrayImage, Luma};
@@ -178,6 +178,9 @@ fn known_share(text: &str, numbers: bool, least: usize) -> f32 {
 /// One or two numbers of at most four figures, as in "(74)" or "1975–93"
 fn is_number(word: &str) -> bool {
     let word = word.trim_matches(|c: char| "().,;:!?".contains(c));
+    if is_ordinal(word) {
+        return true;
+    }
     let numbers: Vec<&str> = word.split(['-', '–']).collect();
     // Several strokes look like as many 1, and one figure like many other signs.
     let is_one = |n: &&str| n.len() <= 4 && n.chars().all(|c| c.is_ascii_digit()) && !n.starts_with('0');
