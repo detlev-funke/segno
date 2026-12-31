@@ -4206,12 +4206,22 @@ impl<'a> StaffFinder<'a> {
             && reaches
     }
 
-    /// A black head with a pale spot, unlike the space between flags.
+    /// A black head with a pale spot, unlike the space between flags
     fn is_dull(&self, h: &Hit, white: f32) -> bool {
-        const DULL: (f32, f32) = (0.82, 0.2);
-        const WORN: (f32, f32) = (0.74, 0.25);
-        let (min_score, max_white) = if self.known.worn { WORN } else { DULL };
-        !self.known.old && !self.coarse && h.score >= min_score && white <= max_white
+        const REACH: f32 = 0.25;
+        let hole = || self.hole(h, &self.normal);
+        // Share of white in each row of the middle
+        let rows = || {
+            let (reach, half) = ((REACH * self.s) as i32, (0.4 * self.s) as i32);
+            let cover = &self.staff.cover;
+            let ink = |dx: i32, dy: i32| {
+                let (x, y) = ((h.x + dx as f32) as usize, (h.y + dy as f32) as usize);
+                cover.at(x.min(cover.width() - 1), y.min(cover.height() - 1))
+            };
+            let row = |dy: i32| 1.0 - (-half..=half).map(|dx| ink(dx, dy)).sum::<f32>() / (2 * half + 1) as f32;
+            (-reach..=reach).map(row).collect::<Vec<_>>()
+        };
+        !self.known.old && !self.coarse && is_black_enough(h.score, white, hole, rows, self.known.worn)
     }
 
     /// Has the head an upright stroke on its left side like the bowl of a flat? A pale flat is only found later.
@@ -8192,6 +8202,23 @@ fn share_head_beside_ring(chords: &mut [Chord], wholes: &[NoteHead], s: f32) {
     }
 }
 
+/// Does a head let only a little light through? `white`: share in its middle, `hole`: how much brighter that is than its rim,
+/// `rows`: share in each row of its middle.
+fn is_black_enough(score: f32, white: f32, hole: impl Fn() -> f32, rows: impl Fn() -> Vec<f32>, worn: bool) -> bool {
+    /// Smallest score, most white
+    const DULL: (f32, f32) = (0.82, 0.2);
+    const WORN: (f32, f32) = (0.74, 0.25);
+    /// In photos, one can also be pale all over. The paper between two beams lies in some rows only.
+    const PALE: (f32, f32) = (0.78, 0.25);
+    const EVEN: f32 = 0.1;
+    let fits = |(min, max): (f32, f32)| score >= min && white <= max;
+    let even = || {
+        let ends = rows().iter().fold((1.0f32, 0.0f32), |(a, b), &w| (a.min(w), b.max(w)));
+        hole() <= EVEN && ends.1 - ends.0 <= EVEN
+    };
+    fits(if worn { WORN } else { DULL }) || fits(PALE) && even()
+}
+
 /// Two stems at the same heads can take them for heads of different sizes, but there is only one chord.
 fn agree_on_size(chords: &mut [Chord], s: f32) {
     /// A single head can be that of a grace note.
@@ -8962,6 +8989,15 @@ mod tests {
         };
         assert_eq!(found(true), [(-1, true)]);
         assert_eq!(found(false), []);
+    }
+
+    #[test]
+    fn head_that_is_pale_all_over() {
+        let black = |white: f32, hole: f32, rows: &[f32]| is_black_enough(0.8, white, || hole, || rows.to_vec(), false);
+        let even = [0.2, 0.23, 0.17];
+        assert!(black(0.22, 0.05, &even));
+        // A hole in the middle, the paper between flags, and that between beams
+        assert!(!black(0.22, 0.2, &even) && !black(0.3, 0.05, &even) && !black(0.22, 0.05, &[0.1, 0.3, 0.35]));
     }
 
     #[test]
