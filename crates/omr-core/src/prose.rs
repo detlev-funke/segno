@@ -5,7 +5,7 @@ use crate::dewarp::sample;
 use crate::jumps::Jump;
 use crate::letters::is_prose_word;
 use crate::lyrics::{Chunk, Piece, Row, Strip, darken, read_lines, with_signs};
-use crate::reading::{Print, Typeset, fit_row, gains, is_ordinal};
+use crate::reading::{Print, Typeset, fit_row, gains, gains_of_all, is_ordinal};
 use crate::recognize::Page;
 use crate::staff::Staff;
 use image::{GrayImage, Luma};
@@ -1280,6 +1280,21 @@ fn consists_of_capitals(words: &[Words]) -> bool {
     count(char::is_uppercase) > 2 * count(char::is_lowercase)
 }
 
+/// A lone stroke is an exclamation mark or a figure, see `corrected`.
+fn is_stroke(text: &str) -> bool {
+    matches!(text, "l" | "f" | "i" | "I" | "1")
+}
+
+/// Do two words only differ in a period of the first one between a capital and a figure, as in "C.7250"? No sentence and hardly any
+/// abbreviation ends there.
+fn is_false_period([one, two]: [&str; 2]) -> bool {
+    let chars: Vec<char> = one.chars().collect();
+    let false_one = chars
+        .windows(3)
+        .any(|c| c[0].is_uppercase() && c[1] == '.' && c[2].is_ascii_digit());
+    false_one && one.replacen('.', "", 1) == two
+}
+
 /// The words of a line with those of another reading that are better, if there are any. `shown`: each of them with its signs;
 /// `same_font`: otherwise, that they are known says nothing.
 fn better_words(words: &[Chunk], other: &[Chunk], shown: [&[Chunk]; 2], x: f32, same_font: bool) -> Option<Vec<Chunk>> {
@@ -1291,8 +1306,7 @@ fn better_words(words: &[Chunk], other: &[Chunk], shown: [&[Chunk]; 2], x: f32, 
     let mut all: Vec<Chunk> = Vec::new();
     for own in &words {
         let same = others.iter().find(|o| is_same_place(own.chunks, o.chunks, x));
-        // A lone stroke is an exclamation mark or a figure, see `corrected`.
-        let stroke = matches!(own.text.as_str(), "l" | "f" | "i" | "I" | "1");
+        let stroke = is_stroke(&own.text);
         let digits = |w: &Words| w.count(|c| c.is_ascii_digit());
         let same = same.filter(|o| !(stroke && (capitals || !same_font)) && (same_font || digits(o) >= digits(own)));
         // Smaller differences are by chance, and larger ones between fonts and in short words.
@@ -1405,6 +1419,107 @@ fn sharp_or_blurred(
     own.iter().flat_map(word).collect()
 }
 
+/// The words of a line, or those of other readings that explain more of the same ink if all are printed with the same letters. How
+/// well a reading fits as a whole depends on chance, but this comparison hardly does. `shares`: the share of the ink of a word
+/// that two texts explain, for all the letters that the line was read with
+fn fitting_words(
+    row: &Row,
+    others: &[Row],
+    x: f32,
+    shares: impl Fn(&Chunk, &[[&str; 2]]) -> Vec<Vec<[f32; 2]>>,
+) -> Vec<Chunk> {
+    /// Letters that explain less than the best ones by this factor say nothing.
+    const POOR: f32 = 0.9;
+    /// Nobody can tell what such a word is.
+    const UNREADABLE: f32 = 0.48;
+    /// Of worse words, the difference has to be obvious.
+    const READABLE: f32 = 0.58;
+    const OBVIOUS: f32 = 0.1;
+    /// How much more ink of the word has to be explained, and still more to give up a known word
+    const CLEAR: f32 = 0.015;
+    const KNOWN: f32 = 0.01;
+    // Another sign explains more ink by chance.
+    let is_possible = |texts: [&str; 2]| {
+        let signs = |t: &str| {
+            t.chars()
+                .filter(|c| !c.is_alphanumeric() && !"-–&©/".contains(*c))
+                .count()
+        };
+        signs(texts[1]) <= signs(texts[0])
+    };
+    // How much better is the second text, if clearly? `usual`: if most readings have it, it only must not be worse.
+    let better = |mut all: Vec<[f32; 2]>, texts: [&str; 2], known: f32, usual: bool| {
+        let best = all.iter().map(|s| s[0].max(s[1])).fold(0.0, f32::max);
+        all.retain(|s| s[0].max(s[1]) > POOR * best);
+        // Where the letters disagree, it is by chance.
+        let mut more: Vec<f32> = all.iter().map(|s| s[1] - s[0]).collect();
+        more.sort_by(f32::total_cmp);
+        let more = more.get(more.len().saturating_sub(1) / 2).copied().unwrap_or(0.0);
+        let more = more + KNOWN * known.min(0.0);
+        let least = match best {
+            _ if best < READABLE => OBVIOUS,
+            _ if is_false_period(texts) => -CLEAR,
+            _ if usual => 0.0,
+            _ => CLEAR,
+        };
+        (best > UNREADABLE && more >= least).then_some(more)
+    };
+    let known = |c: &[Chunk]| Words::new(c, c).known;
+    // The words of another reading in the place of these ones
+    let candidates = |own: &[Chunk]| -> Vec<&Chunk> {
+        let all = others.iter().flat_map(|r| &r.chunks);
+        all.filter(|o| is_same_place(own, std::slice::from_ref(o), x)).collect()
+    };
+    let mut out: Vec<Chunk> = Vec::new();
+    let mut rest = &row.chunks[..];
+    while let Some(own) = rest.first() {
+        // Two words that are one with a hyphen between them
+        if let [a, b, ..] = rest {
+            let joined = format!("{}-{}", a.text, b.text);
+            let one = candidates(&rest[..2]).into_iter().find(|o| {
+                let texts = [joined.as_str(), &o.text];
+                let shares = || shares(o, &[texts]).pop().unwrap_or_default();
+                let two = o.text.split(['-', '–']).count() == 2;
+                two && is_possible(texts) && better(shares(), texts, 0.0, false).is_some()
+            });
+            if let Some(o) = one {
+                out.push(Chunk {
+                    hyphen: b.hyphen,
+                    ..o.clone()
+                });
+                rest = &rest[2..];
+                continue;
+            }
+        }
+        let mut best = (0.0, own);
+        let all = candidates(&rest[..1]);
+        let readings = |text: &str| all.iter().filter(|o| o.text == text).count();
+        let mut different: Vec<&Chunk> = Vec::new();
+        for o in all.iter().filter(|_| !is_stroke(&own.text)) {
+            let is_new = o.text != own.text && different.iter().all(|d| d.text != o.text);
+            if is_new && is_possible([&own.text, &o.text]) {
+                different.push(o);
+            }
+        }
+        let pairs: Vec<[&str; 2]> = different.iter().map(|o| [own.text.as_str(), &o.text]).collect();
+        for (o, shares) in different.iter().zip(shares(own, &pairs)) {
+            let more = known(std::slice::from_ref(o)) - known(std::slice::from_ref(own));
+            let usual = 2 * readings(&o.text) > all.len();
+            if let Some(more) = better(shares, [&own.text, &o.text], more, usual)
+                && (best.1.text == own.text || more > best.0)
+            {
+                best = (more, o);
+            }
+        }
+        out.push(Chunk {
+            hyphen: own.hyphen,
+            ..best.1.clone()
+        });
+        rest = &rest[1..];
+    }
+    out
+}
+
 /// Reads the lines several times and keeps the best text of each.
 struct Reader<'a> {
     found: &'a [Found],
@@ -1500,13 +1615,40 @@ impl Reader<'_> {
             ..self
         };
         let typesets = [self.typesets.clone(), blurred.typesets.clone()];
+        let rows_of = |r: &Reader, i: usize| -> Vec<Row> {
+            let best = r.best[i].iter().map(|b| b.row.clone());
+            best.chain(r.others[i].iter().map(|o| o.0.clone())).collect()
+        };
+        let readings: Vec<Vec<Row>> = (0..self.found.len())
+            .map(|i| [rows_of(&self, i), rows_of(&blurred, i)].concat())
+            .collect();
+        // The words of the line that fit best of all that were read there
+        let decided = |i: usize, mut reading: Reading| -> TextLine {
+            let typesets: Vec<Rc<Typeset>> = typesets.iter().flat_map(|t| t[i].iter().cloned()).collect();
+            let row = &reading.row;
+            reading.row.chunks = fitting_words(row, &readings[i], reading.x, |c, pairs| {
+                let mut out = vec![Vec::new(); pairs.len()];
+                for t in typesets.iter().filter(|_| !pairs.is_empty()) {
+                    for (out, gains) in out.iter_mut().zip(gains_of_all(&again.strips[i], row, c, t, pairs)) {
+                        out.extend(gains.map(|[a, b, ink]| [a, b].map(|g| g / ink.max(1.0))));
+                    }
+                }
+                out
+            });
+            // It is as much of a text as before.
+            let line = again.line(&reading.row, reading.x);
+            TextLine {
+                score: line.score.max(reading.line.score),
+                ..line
+            }
+        };
         let mut blurred: Vec<Reading> = blurred.with_better_words();
         let mut out = Vec::new();
         for sharp in self.with_better_words() {
             let i = sharp.row.strip;
             let same = blurred.iter().position(|b| b.row.strip == i);
             let Some(mut other) = same.map(|i| blurred.swap_remove(i)) else {
-                out.push((i, sharp.line));
+                out.push((i, decided(i, sharp)));
                 continue;
             };
             let shown = |r: &Reading| with_signs(&again.strips[r.row.strip], &r.row, r.x).chunks;
@@ -1514,7 +1656,7 @@ impl Reader<'_> {
             // A line that could not be read at all with sharp letters has nothing to keep.
             if !sharp.line.is_text() {
                 let is_text = other.line.is_text() && other.line.letters() >= MIN_LETTERS;
-                out.push((i, if is_text { other.line } else { sharp.line }));
+                out.push((i, if is_text { decided(i, other) } else { sharp.line }));
                 continue;
             }
             // Compares both words at the places of `row`, with the letters that fit best.
@@ -1538,8 +1680,9 @@ impl Reader<'_> {
             };
             let chunks = [&sharp.row.chunks[..], &other.row.chunks];
             other.row.chunks = sharp_or_blurred(chunks, [&shown[0], &shown[1]], sharp.x, differ);
-            let line = again.line(&other.row, sharp.x);
-            out.push((i, if line.is_text() { line } else { sharp.line }));
+            other.line = again.line(&other.row, sharp.x);
+            other.x = sharp.x;
+            out.push((i, decided(i, if other.line.is_text() { other } else { sharp })));
         }
         out
     }
@@ -2394,6 +2537,48 @@ mod tests {
         // An m looks like r and n.
         assert_eq!(read("warrn", "warm", -1.0), "warm");
         assert_eq!(read("worn", "wom", -1.0), "worn");
+    }
+
+    #[test]
+    fn words_that_explain_more_with_the_same_letters_are_kept() {
+        let row = |words: &[&str]| Row {
+            strip: 0,
+            baseline: 0.0,
+            own: None,
+            chunks: {
+                let at = |k: usize| 200.0 * k as f32 / words.len() as f32;
+                let words = words.iter().enumerate();
+                words.map(|(k, w)| chunk(w, at(k), at(k + 1) - 10.0)).collect()
+            },
+        };
+        let read = |own: &[&str], others: &[&[&str]], shares: &[[f32; 2]]| {
+            let others: Vec<Row> = others.iter().map(|o| row(o)).collect();
+            let words = fitting_words(&row(own), &others, 20.0, |_, pairs| vec![shares.to_vec(); pairs.len()]);
+            words.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join(" ")
+        };
+        let one = |own: &str, other: &str, shares: &[[f32; 2]]| read(&[own], &[&[own], &[other]], shares);
+        let clear = [[0.6, 0.63], [0.6, 0.62]];
+        assert_eq!(one("Haozel", "Haczel", &clear), "Haczel");
+        assert_eq!(one("Haozel", "Haczel", &[[0.6, 0.61]]), "Haozel");
+        // Different letters disagree, and one of them does not fit.
+        assert_eq!(one("Haozel", "Haczel", &[[0.6, 0.7], [0.65, 0.6]]), "Haozel");
+        assert_eq!(one("Haozel", "Haczel", &[[0.6, 0.63], [0.5, 0.4]]), "Haczel");
+        // Hardly readable
+        assert_eq!(one("Haozel", "Haczel", &[[0.5, 0.55]]), "Haozel");
+        assert_eq!(one("Haozel", "Haczel", &[[0.4, 0.55]]), "Haczel");
+        assert_eq!(one("Haozel", "Haczel", &[[0.2, 0.4]]), "Haozel");
+        // Another sign, and a period that is none
+        assert_eq!(one("Haozel", "Ha:zel", &clear), "Haozel");
+        assert_eq!(one("C.123", "C123", &[[0.6, 0.59]]), "C123");
+        assert_eq!(one("No.123", "No123", &[[0.6, 0.59]]), "No.123");
+        // Most readings agree.
+        let most: [&[&str]; 3] = [&["Haozel"], &["Haczel"], &["Haczel"]];
+        assert_eq!(read(&["Haozel"], &most, &[[0.6, 0.6]]), "Haczel");
+        assert_eq!(read(&["Haozel"], &most, &[[0.6, 0.59]]), "Haozel");
+        assert_eq!(read(&["Haozel"], &most[..2], &[[0.6, 0.6]]), "Haozel");
+        // Two words that are one with a hyphen
+        assert_eq!(read(&["Nem", "Hill"], &[&["New-Hill"]], &clear), "New-Hill");
+        assert_eq!(read(&["Nem", "Hill"], &[&["NewsHill"]], &clear), "Nem Hill");
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! possible texts of each syllable. The same text usually stands below several staves and returns later, so that equal
 //! prints decide together.
 
-use crate::fitted::{Atom, Fitted, Lexicon, Look, Printer, Templates, atoms, read_fitted};
+use crate::fitted::{Atom, Fitted, Lexicon, Look, Printer, Templates, all_arcs, atoms, read_arcs, read_fitted};
 use crate::letters::{
     BLURRED, BOOK_FONTS, Fits, Font, HALO, Hit, LANGUAGES, Letter, Line, Shapes, Texts, X_HEIGHT, choose_capitals,
     explained, fonts, has_tail, is_prose, known_syllables, known_words, mark_behind, printed, prose_fonts, read,
@@ -11,6 +11,7 @@ use crate::letters::{
 use crate::lyrics::{Chunk, Piece, Row, Strip, Sung, is_vowel, take_brackets};
 use crate::prose::is_in_capitals;
 use crate::strokes::{arches, is_broken};
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
@@ -232,13 +233,30 @@ impl Typeset {
 /// How much ink of the word two texts explain if both are printed with the same letters, and how much there is. All letters that
 /// they share are equally right or wrong then, and only the others count.
 pub(crate) fn gains(strip: &Strip, r: &Row, c: &Chunk, typeset: &Typeset, texts: [&str; 2]) -> Option<[f32; 3]> {
+    gains_of_all(strip, r, c, typeset, &[texts]).pop()?
+}
+
+/// The same for several pairs of texts
+pub(crate) fn gains_of_all(
+    strip: &Strip,
+    r: &Row,
+    c: &Chunk,
+    typeset: &Typeset,
+    pairs: &[[&str; 2]],
+) -> Vec<Option<[f32; 3]>> {
     let mut line = cut(strip, r, c, typeset.print.4);
     line.dy = c.line.dy;
     let atoms = atoms_of(strip, r.baseline, c, (typeset.print.4, line.width));
-    let [first, second] = compared(&line, &typeset.font, texts, |words| {
-        read_fitted(&line, &atoms, &typeset.printer, &typeset.font, words)
-    })?;
-    Some([first, second, line.energy()])
+    let arcs = OnceCell::new();
+    let fitted = |words: &Lexicon| {
+        let arcs = arcs.get_or_init(|| all_arcs(&line, &atoms, &typeset.printer, &typeset.font));
+        read_arcs(line.width, arcs, words)
+    };
+    let gains = |texts: &[&str; 2]| {
+        let [first, second] = compared(&line, &typeset.font, *texts, fitted)?;
+        Some([first, second, line.energy()])
+    };
+    pairs.iter().map(gains).collect()
 }
 
 /// See [`gains`]. `fitted`: the readings with these words and letters that have a size of their own

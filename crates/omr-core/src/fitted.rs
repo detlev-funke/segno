@@ -226,7 +226,7 @@ pub(crate) fn atoms(pieces: Vec<Vec<f32>>, width: usize) -> Vec<Atom> {
 
 /// A letter in its place
 #[derive(Clone)]
-struct Arc {
+pub(crate) struct Arc {
     letter: Letter,
     x: usize,
     gain: f32,
@@ -448,11 +448,21 @@ fn arcs_of_font(line: &Line, font: &Font) -> Vec<Arc> {
 
 /// The most likely texts of a word, and the most likely ones that consist of known `words`. `font`: the letters of the page
 pub(crate) fn read_fitted(line: &Line, atoms: &[Atom], printer: &Printer, font: &Font, words: &Lexicon) -> Vec<Fitted> {
+    read_arcs(line.width, &all_arcs(line, atoms, printer, font), words)
+}
+
+/// All letters that a word can have. They are the same whatever is known, and take most of the time.
+pub(crate) fn all_arcs(line: &Line, atoms: &[Atom], printer: &Printer, font: &Font) -> Vec<Arc> {
     let mut arcs = arcs(line, atoms, printer);
     arcs.extend(arcs_of_font(line, font));
     arcs.sort_by_key(|a| a.x + a.letter.width);
-    let mut out = search(line.width, &arcs, None);
-    for f in search(line.width, &arcs, Some(words)) {
+    arcs
+}
+
+/// See [`read_fitted`]
+pub(crate) fn read_arcs(width: usize, arcs: &[Arc], words: &Lexicon) -> Vec<Fitted> {
+    let mut out = search(width, arcs, None);
+    for f in search(width, arcs, Some(words)) {
         if out.iter().all(|o| o.text != f.text) {
             out.push(f);
         }
