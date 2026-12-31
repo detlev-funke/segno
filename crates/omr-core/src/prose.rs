@@ -1650,6 +1650,23 @@ fn capitals(word: &str) -> String {
             all[k] = if vowel(before) || vowel(next) { 'l' } else { 'i' };
         }
     }
+    // The letters of an order number, as in "AI-B1234", are capitals.
+    let end = all.iter().rposition(|c| !c.is_ascii_digit()).map_or(0, |k| k + 1);
+    if all.len() - end > 2
+        && let Some((last, before)) = all[..end].split_last_mut()
+        && last.is_uppercase()
+        && before.contains(&'-')
+        && before.first().is_some_and(|c| c.is_uppercase())
+    {
+        let small = before.iter_mut().filter(|c| "il".contains(**c));
+        small.for_each(|c| *c = 'I');
+    }
+    // Nor has a word three of the same letter, but the strokes of an "l" are easily doubled.
+    if !is_prose_word(word) {
+        while let Some(k) = all.windows(3).position(|w| w == ['l', 'l', 'l']) {
+            all.remove(k);
+        }
+    }
     // Such letters have the same shape as capitals.
     let large = all.iter().filter(|c| c.is_uppercase()).count();
     let shape = |c: &char| !c.is_lowercase() || "cosvwxzlf".contains(*c);
@@ -2350,6 +2367,8 @@ mod tests {
             corrected("(AAusik: Aaron, J.I.K. AAARIA"),
             "(Musik: Aaron, J.I.K. MARIA"
         );
+        assert_eq!(corrected("Yelllow Hill"), "Yellow Hill");
+        assert_eq!(corrected("Bi-C1234 Hi-Fi Ali-1234"), "BI-C1234 Hi-Fi Ali-1234");
         assert_eq!(corrected("ßay-ßells im Fluß ß"), "Bay-Bells im Fluß ß");
     }
 
