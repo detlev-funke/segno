@@ -4757,6 +4757,8 @@ impl<'a> StaffFinder<'a> {
             Some(NoteHead {
                 tip: Some((m.x, m.top)),
                 size: CUE_SIZE,
+                // Smaller than any cue note
+                grace: (!paired).then_some(Grace::Plain),
                 ..self.note(&hit, &t, Some(StemDirection::Up))
             })
         };

@@ -52,6 +52,11 @@ pub(crate) fn mark_graces(views: &[CleanStaff], heads: &mut [NoteHead], accident
             })
             .map(|&k| heads[k].measure)
             .collect();
+        // The heads of some are too small for a cue note. Below, they are like the others.
+        let is_tiny = |&k: &usize| !heads[k].manual && heads[k].size < 0.9 && heads[k].grace == Some(Grace::Plain);
+        let tiny: Vec<usize> = own.iter().copied().filter(is_tiny).collect();
+        tiny.iter().for_each(|&k| heads[k].grace = None);
+        let x = |k: usize| heads[k].view.0;
         let mut found: Vec<(usize, Grace, Option<u32>, bool)> = Vec::new();
         let mut rest = own.as_slice();
         while let Some(start) = rest.iter().position(|&k| small(&heads[k])) {
@@ -105,6 +110,16 @@ pub(crate) fn mark_graces(views: &[CleanStaff], heads: &mut [NoteHead], accident
                 values.sort_unstable();
                 let usual = (old || view.is_coarse() && count > 2).then(|| values[count / 2]);
                 found.extend(group.iter().map(|&k| (k, grace, usual, k != group[count - 1])));
+            }
+        }
+        // A tiny one can also stand in a measure with cue notes, and even beside one.
+        for k in tiny {
+            let main = own.iter().map(|&o| &heads[o]).find(|m| m.view.0 > x(k) && !small(m));
+            let near = |m: &NoteHead| m.measure == heads[k].measure && m.view.0 - x(k) < MAX_GAP * s;
+            if main.is_some_and(near) && found.iter().all(|f| f.0 != k) {
+                let slash = has_slash(view, &heads[k]);
+                let grace = if slash { Grace::Slash } else { Grace::Plain };
+                found.push((k, grace, Some(heads[k].value.max(8)), false));
             }
         }
         // Those that were set by hand stay what they are.
@@ -406,6 +421,37 @@ mod tests {
         };
         assert_eq!(graces(true), [false; 4]);
         assert_eq!(graces(false), [false, false, true, false]);
+    }
+
+    #[test]
+    fn tiny_grace_note_among_cue_notes() {
+        let graces = |size: f32| {
+            let mut page = Drawing::staff();
+            // Both voices, with a grace note before the second note of the upper one
+            for x in [600.0, 730.0] {
+                page.head(x, 1, 1.0);
+                page.stem(x, 1, 1.0, page.y(8));
+                page.head(x - 5.0, -4, 0.75);
+                page.stem(x - 5.0, -4, 0.75, page.y(-10));
+            }
+            page.head(690.0, 1, size);
+            let top = page.y(1) - 2.3 * SPACING;
+            let x = page.stem(690.0, 1, size, top);
+            let flag = [(0.0, 0.0), (0.5, 0.8), (0.4, 1.6)].map(|(dx, dy)| (x + dx * SPACING, top + dy * SPACING));
+            page.line(flag[0], flag[1], 4.0);
+            page.line(flag[1], flag[2], 3.0);
+            let views = page.views();
+            let mut known = Known::default();
+            let mut heads = detect_heads(&views, &known);
+            detect_durations(&views, &mut known, &mut heads);
+            mark_graces(&views, &mut heads, &[], false);
+            assert_eq!(heads.len(), 5, "{heads:?}");
+            let graces = heads.iter().filter(|h| h.grace.is_some());
+            graces.map(|h| (h.step, h.value)).collect::<Vec<_>>()
+        };
+        assert_eq!(graces(0.55), [(1, 8)]);
+        // As large as the notes of the other voice
+        assert_eq!(graces(0.75), []);
     }
 
     #[test]

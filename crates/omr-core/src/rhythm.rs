@@ -1953,10 +1953,12 @@ fn voices_with_graces(events: &[Event], length: u32, staff: &Staff) -> Vec<Vec<u
     if out.is_empty() {
         out.push(Vec::new());
     }
-    // The main note is the first one to the right in any voice.
+    // The main note is the first one to the right in any voice. Of those at the same time, it is not the cue note.
     for i in (0..events.len()).filter(|&i| events[i].grace) {
         let next = |v: &Vec<usize>| v.iter().copied().filter(|&e| e > i && !events[e].grace).min();
-        let place = (0..out.len()).min_by_key(|&v| next(&out[v]).unwrap_or(usize::MAX));
+        let first = out.iter().filter_map(next).min();
+        let own = |e: usize| !events[e].cue && first.is_some_and(|f| near(staff)(&events[f], &events[e]));
+        let place = (0..out.len()).min_by_key(|&v| next(&out[v]).map_or((true, usize::MAX), |e| (!own(e), e)));
         let voice = &mut out[place.unwrap_or(0)];
         let at = voice.iter().position(|&e| e > i).unwrap_or(voice.len());
         voice.insert(at, i);
@@ -2138,6 +2140,31 @@ mod tests {
             heads: Vec::new(),
             alternatives: Vec::new(),
         }
+    }
+
+    #[test]
+    fn grace_note_belongs_to_the_main_note_and_not_to_a_cue_note() {
+        let (up, down) = (Some(StemDirection::Up), Some(StemDirection::Down));
+        // The cue note stands a little further to the left than the main note.
+        let own = |cue: bool| {
+            let all = [
+                (0.0, down, 4, 0),
+                (0.1, up, 4, 0),
+                (6.0, up, 8, 0),
+                (8.0, down, 4, 0),
+                (8.1, up, 4, 0),
+            ];
+            let (mut events, staff) = placed(&all);
+            events[2].grace = true;
+            for i in [0, 3] {
+                events[i].cue = cue;
+            }
+            let voices = voices(&events, 2 * duration(4, 0), &staff);
+            assert_eq!(voices.len(), 2);
+            voices.into_iter().find(|v| v.contains(&2)).unwrap()
+        };
+        assert_eq!(own(true), [1, 2, 4]);
+        assert_eq!(own(false), [0, 2, 3]);
     }
 
     /// Events at places counted in staff spacings
