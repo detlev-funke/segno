@@ -1071,7 +1071,10 @@ fn verses(lines: &mut [TextLine], last_staff: f32) {
             };
             ((0.5..MAX_DISTANCE).contains(&distance) || twice && same) && beside && alike
         };
-        if let Some(b) = blocks.iter_mut().find(|b| follows(b)) {
+        // Another verse can begin between it and an earlier one.
+        let last = |b: &Vec<usize>| lines[b[b.len() - 1]].y;
+        let near = blocks.iter_mut().filter(|b| follows(b));
+        if let Some(b) = near.max_by(|a, b| last(a).total_cmp(&last(b))) {
             b.push(i);
         }
     }
@@ -1099,6 +1102,26 @@ fn verses(lines: &mut [TextLine], last_staff: f32) {
         signs.zip(first..).map(|(sign, n)| agreement(sign, n)).sum()
     };
     let best = (1..=9).rev().max_by(|a, b| agree(*a).total_cmp(&agree(*b)));
+    // Behind clear numbers, an "O" that cannot be the next one begins a line of the verse above it, as in "O night".
+    let sign_of = |b: &Vec<usize>| numbered(&lines[b[0]].text).map_or("", |n| n.0);
+    let other = best.and_then(|first| {
+        let agrees = |i: usize| agreement(sign_of(&blocks[i]), first + i as u32);
+        let clear = (0..blocks.len()).filter(|&i| agrees(i) == 1.0).count();
+        let word = |i: &usize| ["O", "0"].contains(&sign_of(&blocks[*i])) && agrees(*i) == 0.0;
+        let above = |i: &usize| {
+            let (own, before) = (&lines[blocks[*i][0]], &lines[blocks[*i - 1][blocks[*i - 1].len() - 1]]);
+            let distance = (own.y - before.y) / (2.0 * before.half_height);
+            (0.5..MAX_DISTANCE).contains(&distance) && (own.x - before.x).abs() < own.half_width
+        };
+        (1..blocks.len()).find(|i| clear > 1 && word(i) && above(i))
+    });
+    if let Some(i) = other {
+        let line = &mut lines[blocks[i][0]];
+        if let Some((_, rest)) = numbered(&line.text) {
+            line.write(format!("O {rest}"));
+        }
+        return verses(lines, last_staff);
+    }
     let first = best.filter(|b| agree(*b) >= 0.5 * blocks.len() as f32);
     for (i, b) in blocks.iter().enumerate() {
         let number = first.map(|n| n + i as u32);
@@ -1569,6 +1592,14 @@ fn corrected(text: &str) -> String {
     {
         *last = std::mem::take(before).trim_end_matches('.').to_string() + "!";
         out.retain(|w| !w.is_empty());
+    }
+    // An initial behind another one has a period, too, as in "J. B Hill".
+    for i in 1..out.len().saturating_sub(1) {
+        let initial = |w: &str| w.len() == 1 && w.chars().all(|c| c.is_ascii_uppercase());
+        let name = out[i + 1].starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit());
+        if out[i - 1].strip_suffix('.').is_some_and(initial) && initial(&out[i]) && name {
+            out[i].push('.');
+        }
     }
     if let [first, second, ..] = &mut out[..]
         && matches!(first.as_str(), "0" | "o")
@@ -2368,6 +2399,8 @@ mod tests {
             "(Musik: Aaron, J.I.K. MARIA"
         );
         assert_eq!(corrected("Yelllow Hill"), "Yellow Hill");
+        assert_eq!(corrected("J. B Hill"), "J. B. Hill");
+        assert_eq!(corrected("B. A hill"), "B. A hill");
         assert_eq!(corrected("Bi-C1234 Hi-Fi Ali-1234"), "BI-C1234 Hi-Fi Ali-1234");
         assert_eq!(corrected("ßay-ßells im Fluß ß"), "Bay-Bells im Fluß ß");
     }
@@ -2433,6 +2466,26 @@ mod tests {
         classify(&mut lines, std::slice::from_ref(&staff));
         assert_eq!(creators(&lines, TextKind::Title), "");
         assert_eq!(lines[1].text, "© Garden Music Publishing");
+    }
+
+    #[test]
+    fn a_line_with_an_o_is_no_verse_of_its_own() {
+        let read = |sign: &str| {
+            let lines = [
+                "2. The river",
+                "is still",
+                "3. The hill",
+                &format!("{sign} Night is here"),
+            ];
+            let place = |i: usize| 500.0 + 40.0 * i as f32;
+            let mut lines: Vec<TextLine> = lines.iter().enumerate().map(|(i, t)| line(t, place(i))).collect();
+            verses(&mut lines, 400.0);
+            let last = lines.pop().unwrap();
+            (last.text, last.verse)
+        };
+        assert_eq!(read("O."), ("O Night is here".to_string(), Some(3)));
+        assert_eq!(read("0"), ("O Night is here".to_string(), Some(3)));
+        assert_eq!(read("A."), ("4. Night is here".to_string(), Some(4)));
     }
 
     #[test]
