@@ -872,6 +872,8 @@ const DOTTED: [Span; 3] = [
 /// Copies of small photos are grainy, so beams are only dark on average.
 const GRAINY: [Span; 1] = [Span { dy: 0, x0: -3, x1: 4 }];
 const DARK_DOTTED: f32 = 0.5;
+/// Of a pale outer beam in a small photo, compared to the one that was found
+const MIN_OUTER_INK: f32 = 0.75;
 
 struct Marks<'a> {
     staff: &'a CleanStaff,
@@ -1532,6 +1534,9 @@ impl Marks<'_> {
             let d = BEAM_DISTANCE * size * s * sign;
             let outer = find(ya - d, yb - d, 3, 0);
             let outer = outer.filter(|&o| self.is_light_between(ends, o, (ya, yb)) && self.is_thick(ends, o));
+            // The line below a word is thinner than the beams.
+            let ink = |y: (f32, f32)| self.ink_around((ends.0, y.0), (ends.1, y.1));
+            let outer = outer.filter(|&o| ink(o) >= MIN_OUTER_INK * ink((ya, yb)));
             // Between two close notes, a slur is as straight as a beam, but no stem goes on to it.
             let joined = |&o: &(f32, f32)| self.goes_on(a.0, (o.0, ya)) || self.goes_on(b.0, (o.1, yb));
             let Some(outer) = outer.filter(|o| b.0 - a.0 >= MIN_LENGTH * s || joined(o)) else {
@@ -3038,6 +3043,29 @@ mod tests {
             heads.iter().map(|h| h.value).collect::<Vec<_>>()
         };
         assert_eq!([values(Some(190)), values(None)], [[8, 8], [8, 4]]);
+    }
+
+    #[test]
+    fn thin_line_beyond_a_beam_in_a_small_photo() {
+        // Number of beams between stems that end at the inner one
+        let found = |outer: f32| {
+            let mut page = Drawing::staff();
+            let (s, y) = (SPACING, page.y(7));
+            let above = y - BEAM_DISTANCE * s;
+            page.line((400.0, y), (480.0, y), 0.5 * s);
+            page.line((380.0, above), (500.0, above), outer * s);
+            let views = page.small_views();
+            let marks = Marks {
+                staff: &views[0],
+                bars: &[],
+                old: false,
+                coarse: true,
+            };
+            let zoom = 6.8 / SPACING;
+            let tip = |x: f32| views[0].geometry.from_page(x * zoom, (y - 0.25 * s) * zoom);
+            marks.levels(tip(400.0), tip(480.0), 1.0, 1.0).0
+        };
+        assert_eq!([found(0.5), found(0.2)], [2, 1]);
     }
 
     #[test]
