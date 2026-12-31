@@ -1664,6 +1664,9 @@ impl<'a> StaffFinder<'a> {
         let mut flags = flags.into_iter();
         found.retain(|_| flags.next() != Some(true));
         self.without_single_small(&mut found, &small_voices);
+        if !known.old && !self.coarse {
+            self.small_in_chords(&mut found);
+        }
         for h in found.iter_mut().filter(|h| h.stem.is_some() && !h.cross) {
             h.step = self.step_on_line(h);
         }
@@ -2168,6 +2171,83 @@ impl<'a> StaffFinder<'a> {
                 });
             }
         }
+    }
+
+    /// Small heads on the stem of a usual one, for a voice that not all singers have: either such a head fits the small shape
+    /// clearly better, or all chords of the staff have one that is narrower to the same degree.
+    fn small_in_chords(&self, found: &mut [NoteHead]) {
+        const MIN_SMALL: f32 = 0.88;
+        const BETTER: f32 = 0.1;
+        const MAX_SHARE: f32 = 0.8;
+        /// Widths in staff spacings of heads that are only a little smaller
+        const NARROW: f32 = 1.28;
+        const USUAL: f32 = 1.35;
+        const MIN_CLEAR: f32 = 0.84;
+        const MIN_CHORDS: usize = 3;
+        let usual = |h: &NoteHead| h.size == 1.0 && h.kind[0].value == HeadKind::Filled && h.tip.is_some();
+        let mut chords: Vec<Vec<usize>> = Vec::new();
+        for k in (0..found.len()).filter(|&k| usual(&found[k])) {
+            let same = |c: &&mut Vec<usize>| found[c[0]].tip == found[k].tip && found[c[0]].stem == found[k].stem;
+            match chords.iter_mut().find(same) {
+                Some(c) => c.push(k),
+                None => chords.push(vec![k]),
+            }
+        }
+        chords.retain(|c| c.len() >= 2);
+        let score = |k: usize, t: &Template| {
+            let up = found[k].stem == Some(StemDirection::Up);
+            let all = (-3..=3).map(|d| self.match_step(t, found[k].step, found[k].x + d as f32, up).score);
+            all.fold(-1.0, f32::max)
+        };
+        let widths: Vec<Vec<f32>> = chords
+            .iter()
+            .map(|c| c.iter().map(|&k| self.width_of(&found[k]) / self.s).collect())
+            .collect();
+        let mut small: Vec<usize> = Vec::new();
+        let mut narrow: Vec<usize> = Vec::new();
+        for (chord, widths) in chords.iter().zip(&widths) {
+            let widest = widths.iter().copied().fold(0.0, f32::max);
+            for (&k, &w) in chord.iter().zip(widths) {
+                let cue = score(k, &self.cue);
+                if widest >= USUAL && w <= MAX_SHARE * widest && cue >= MIN_SMALL.max(score(k, &self.normal) + BETTER) {
+                    small.push(k);
+                }
+            }
+            let least = (0..chord.len()).min_by(|&a, &b| widths[a].total_cmp(&widths[b]));
+            let clear = || chord.iter().all(|&k| score(k, &self.normal) >= MIN_CLEAR);
+            narrow.extend(
+                least
+                    .filter(|&i| widths[i] <= NARROW && widest >= USUAL && clear())
+                    .map(|i| chord[i]),
+            );
+        }
+        if narrow.len() >= MIN_CHORDS && narrow.len() == chords.len() {
+            small.extend(narrow);
+        }
+        for k in small {
+            found[k].size = CUE_SIZE;
+        }
+    }
+
+    /// Width of a black head along its tilted axis
+    fn width_of(&self, h: &NoteHead) -> f32 {
+        const TILT: (f32, f32) = (0.93, -0.37);
+        const REACH: f32 = 1.5;
+        let cover = &self.staff.cover;
+        let dark = |x: f32, y: f32| {
+            let inside = x >= 0.0 && y >= 0.0 && (x as usize) < cover.width() && (y as usize) < cover.height();
+            inside && cover.at(x as usize, y as usize) >= 0.5
+        };
+        let ray = |y: f32, side: f32| {
+            let steps = (0..(2.0 * REACH * self.s) as i32).map(|k| 0.5 * k as f32);
+            let mut inside = steps.take_while(|r| dark(h.x + side * r * TILT.0, y + side * r * TILT.1));
+            inside.by_ref().last().map_or(0.0, |r| r + 0.5)
+        };
+        let mut all: Vec<f32> = (-3..=3)
+            .map(|d| ray(h.y + d as f32, -1.0) + ray(h.y + d as f32, 1.0))
+            .collect();
+        all.sort_by(f32::total_cmp);
+        all[all.len() / 2]
     }
 
     /// Heads that could be large as well are only small beside others, or in a small voice with this direction of the stems.
@@ -9018,6 +9098,26 @@ mod tests {
         assert!(black(0.22, 0.05, &even));
         // A hole in the middle, the paper between flags, and that between beams
         assert!(!black(0.22, 0.2, &even) && !black(0.3, 0.05, &even) && !black(0.22, 0.05, &[0.1, 0.3, 0.35]));
+    }
+
+    #[test]
+    fn small_heads_on_the_stems_of_usual_ones() {
+        let found = |small: [f32; 3]| {
+            let mut page = Drawing::staff();
+            for (x, size) in [500.0, 600.0, 700.0].into_iter().zip(small) {
+                page.head(x, -3, 1.0);
+                page.stem(x, -3, 1.0, page.y(8));
+                let stem = x + 0.55 * SPACING;
+                page.head(stem - 0.55 * size * SPACING, 1, size);
+            }
+            let heads = detect_heads(&page.views(), &Known::default());
+            let upper = heads.iter().filter(|h| h.step == 1);
+            assert!(heads.iter().filter(|h| h.step == -3).all(|h| h.size == 1.0));
+            upper.map(|h| h.size < 1.0).collect::<Vec<_>>()
+        };
+        assert_eq!(found([0.82; 3]), [true; 3]);
+        // Only some heads are printed a little smaller.
+        assert_eq!(found([0.82, 1.0, 0.82]), [false; 3]);
     }
 
     #[test]
