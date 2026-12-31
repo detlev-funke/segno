@@ -1617,8 +1617,12 @@ fn is_thin_sign(before: &str, text: &str, width: f32) -> bool {
     matches!(text, "I" | "1") && is_in_capitals(before) && width < THIN
 }
 
-/// The bracket in front of years, as in "(1835–1921)", if another sign was read for it
+/// The bracket in front of years, as in "(1835–1921)", or of a whole line, if another sign was read for it
 fn with_opened(text: &str) -> String {
+    let quoted = text.strip_prefix(['’', '‘', '\'']).and_then(|t| t.strip_suffix(')'));
+    if let Some(inner) = quoted.filter(|t| !t.contains(['(', ')', '’', '‘', '\''])) {
+        return format!("({inner})");
+    }
     let text = text.to_string();
     let digits = |t: &str| t.chars().rev().take_while(char::is_ascii_digit).count();
     let Some(end) = text
@@ -2400,6 +2404,8 @@ mod tests {
         );
         assert_eq!(corrected("Yelllow Hill"), "Yellow Hill");
         assert_eq!(corrected("J. B Hill"), "J. B. Hill");
+        assert_eq!(corrected("’Evening Song)"), "(Evening Song)");
+        assert_eq!(corrected("’Tis evening’ (Song)"), "’Tis evening’ (Song)");
         assert_eq!(corrected("B. A hill"), "B. A hill");
         assert_eq!(corrected("Bi-C1234 Hi-Fi Ali-1234"), "BI-C1234 Hi-Fi Ali-1234");
         assert_eq!(corrected("ßay-ßells im Fluß ß"), "Bay-Bells im Fluß ß");
