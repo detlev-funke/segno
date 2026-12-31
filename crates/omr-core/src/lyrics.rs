@@ -5776,6 +5776,28 @@ pub(crate) mod tests {
     /// The same as an image with large pixels shows it that was made larger
     fn coarse(mut page: Strip) -> Strip {
         const PIXEL: usize = 6;
+    #[test]
+    fn two_pieces_are_two_letters() {
+        let read = |printed: &str, text: &str| {
+            let page = [typeset(&[
+                (printed, 20, 60, 4),
+                ("on the hill in the evening", 200, 60, 4),
+            ])];
+            let (mut rows, typeset) = super::read_lines(&page, &[0], (60.0, 18.0, None), &mut None).unwrap();
+            let row = rows.remove(0);
+            let mut word = row.chunks[0].clone();
+            assert_eq!(word.text, printed);
+            // Taken for one letter
+            if text.len() < printed.len() {
+                word.hits.remove(3);
+            }
+            word.text = text.to_string();
+            crate::reading::in_two_pieces(&page[0], &row, &word, &typeset)
+        };
+        assert_eq!(read("MELING", "MEUNG").as_deref(), Some("MELING"));
+        assert_eq!(read("HUND", "HUND"), None);
+    }
+
         for step in [1, page.width] {
             let ink = page.ink.clone();
             let mean =
