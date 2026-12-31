@@ -7382,6 +7382,10 @@ impl<'a> StaffFinder<'a> {
         const CLEAR: f32 = 0.4;
         const DARK: f32 = 0.6;
         const MAX_LENGTH: f32 = 5.0;
+        const MIN_INK_BEYOND: f32 = 0.05;
+        /// Rows
+        const GAP: usize = 4;
+        const MIN_FREE: f32 = 1.6;
         const MIN_SCORE: f32 = 0.88;
         /// The same for the other heads of a chord
         const MIN_BESIDE: f32 = 0.8;
@@ -7423,6 +7427,15 @@ impl<'a> StaffFinder<'a> {
             contrast.sort_by(f32::total_cmp);
             contrast.get(contrast.len() / 2).is_none_or(|&c| c < CLEAR)
         };
+        // Behind bare paper, something else begins, such as a bracket.
+        let has_gap = |x: f32, from: f32, to: f32| {
+            let mut bare: Vec<bool> = rows(from, to).map(|y| sides(x, y)[1] < MIN_INK_BEYOND).collect();
+            if to < from {
+                bare.reverse();
+            }
+            let last = bare.iter().rposition(|b| !b).unwrap_or(0);
+            bare[..last].windows(GAP).any(|w| w.iter().all(|&b| b))
+        };
         let on_beam =
             |x: f32, y: f32| rows(y - 0.3 * s, y + 0.3 * s).any(|y| sides(x, y)[0].max(sides(x, y)[2]) >= DARK);
         let mut stems = without_accidentals(&pale.strokes(), s, false);
@@ -7442,7 +7455,7 @@ impl<'a> StaffFinder<'a> {
                 let new = length(end) - length(seen);
                 let begin = if up { h.view.1 - 0.7 * s } else { h.view.1 + 0.7 * s };
                 let is_open = is_pale(stem.x, begin, seen) && !on_beam(stem.x, seen);
-                if new >= MIN_NEW * s && length(end) < MAX_LENGTH * s && is_open {
+                if new >= MIN_NEW * s && length(end) < MAX_LENGTH * s && is_open && !has_gap(stem.x, seen, end) {
                     h.tip = Some((stem.x, end));
                 }
             }
@@ -7455,8 +7468,14 @@ impl<'a> StaffFinder<'a> {
                     let near = (h.x - head.x).abs() < 1.5 * s && (h.y - head.y).abs() < 1.2 * s;
                     near && !(on_stem(h) && (h.step - head.step).abs() >= 2)
                 };
-                if sure && head.score >= MIN_BESIDE && !found.iter().any(other) {
-                    let chord = found.iter().find(|h| on_stem(h) && h.stem == head.stem);
+                let chord = found.iter().find(|h| on_stem(h) && h.stem == head.stem);
+                // Right before the free end of the stem, there are flags.
+                let is_flag = chord.and_then(|h| h.tip).is_some_and(|tip| {
+                    let up = head.stem == Some(StemDirection::Up);
+                    let free = if up { head.view.1 - tip.1 } else { tip.1 - head.view.1 };
+                    (0.0..MIN_FREE * s).contains(&free)
+                });
+                if sure && head.score >= MIN_BESIDE && !is_flag && !found.iter().any(other) {
                     head.tip = chord.map_or(head.tip, |h| h.tip);
                     found.push(head);
                 }
@@ -8800,6 +8819,38 @@ mod tests {
         let (steps, length) = found(225);
         assert_eq!(steps, []);
         assert!(length < 3.5, "{length}");
+    }
+
+    #[test]
+    fn pale_stem_ends_at_bare_paper() {
+        let length = |gap: f32| {
+            let mut page = Drawing::staff();
+            page.head(700.0, 0, 1.0);
+            let (x, y) = (700.0 - 0.55 * SPACING, page.y(-5));
+            page.pale(170, |page| page.line((x, page.y(0)), (x, y), 3.0));
+            page.line((x, y + gap), (x, y + gap + 20.0), 3.0);
+            let head = detect_heads(&page.views(), &Known::default()).remove(0);
+            (head.stem_end.unwrap().1 - page.y(0)) / SPACING
+        };
+        assert!(length(0.0) > 3.2, "{}", length(0.0));
+        assert!(length(10.0) < 2.8, "{}", length(10.0));
+    }
+
+    #[test]
+    fn end_of_a_flag_is_no_head_of_the_chord() {
+        let steps = |spot: i32| -> Vec<i32> {
+            let mut page = Drawing::staff();
+            page.head(700.0, 3, 1.0);
+            page.head(700.0, spot, 1.0);
+            let x = 700.0 - 0.55 * SPACING;
+            page.line((x, page.y(3)), (x, page.y(-5)), 3.0);
+            page.pale(185, |page| page.line((x, page.y(-5)), (x, page.y(-8)), 3.0));
+            let heads = detect_heads(&page.views(), &Known::default());
+            let mut steps: Vec<i32> = heads.iter().map(|h| h.step).collect();
+            steps.sort();
+            steps
+        };
+        assert_eq!(steps(-3), [3]);
     }
 
     #[test]
