@@ -307,6 +307,21 @@ fn find_print(strips: &[Strip], rows: &[Row], places: &[&Place], x: f32) -> Opti
     all.map(one).max_by(better).map(|best| best.1)
 }
 
+/// Numbers of two verses right below each other that follow each other prove each other, even if both are blurred.
+/// `found`: the share of the ink that they explain, and the numbers
+fn in_sequence(places: &[Place], found: &[(f32, String)], rows: &[Row], x: f32) -> Vec<usize> {
+    const LEAST: f32 = 0.2;
+    const BOTH: f32 = 0.6;
+    let fits = |&i: &usize| places[i].shaped && found[i].0 >= LEAST;
+    let all: Vec<usize> = (0..places.len()).filter(fits).collect();
+    let follows = |i: usize, j: usize| {
+        let next = next_number(&places[i], &places[j], &found[j].1, rows, x);
+        found[i].0 + found[j].0 >= BOTH && next.as_ref() == Some(&found[i].1)
+    };
+    let proved = |i: &usize| all.iter().any(|&j| *i != j && follows(*i, j));
+    all.iter().copied().filter(proved).collect()
+}
+
 /// The number at `own` if there is the certain one `text` at `other`, right above or below it. All verses have one then.
 fn next_number(own: &Place, other: &Place, text: &str, rows: &[Row], x: f32) -> Option<String> {
     const ALIGNED: f32 = 0.35;
@@ -382,6 +397,9 @@ pub(crate) fn find(strips: &[Strip], views: &[CleanStaff], rows: &mut [Row], x: 
             .for_each(|(i, f)| found[i] = f);
     }
     let mut clear: Vec<bool> = places.iter().zip(&found).map(|(p, f)| clear(p, f)).collect();
+    for i in in_sequence(&places, &found, rows, x) {
+        clear[i] = true;
+    }
     while let Some((i, text)) = (0..places.len()).filter(|&i| !clear[i]).find_map(|i| {
         let beside = |j: usize| next_number(&places[i], &places[j], &found[j].1, rows, x);
         Some((i, (0..places.len()).filter(|&j| clear[j]).find_map(beside)?))
@@ -544,6 +562,36 @@ mod tests {
             strip.ink[y * strip.width + all[1].x0 - 2..][..all[1].x1 - all[1].x0 + 4].fill(0.1);
         }
         assert_eq!(pale_period(&strip, digit, next, 100.0, 18.0), None);
+    }
+
+    #[test]
+    fn blurred_numbers_that_follow_each_other() {
+        // Both numbers with the share of the ink that they explain, and the left end of the second one
+        let proved = |first: (f32, &str), second: (f32, &str), x0: f32, shaped: bool| {
+            let row = |baseline: f32| Row {
+                strip: 0,
+                baseline,
+                own: None,
+                chunks: vec![chunk("God", 200.0, 240.0)],
+            };
+            let place = |row: usize, x0: f32, shaped: bool| Place {
+                row,
+                chunk: 0,
+                ends: (x0, x0 + 25.0),
+                shaped,
+                high: true,
+            };
+            let places = [place(0, 150.0, true), place(1, x0, shaped)];
+            let found = [first, second].map(|(share, text)| (share, text.to_string()));
+            in_sequence(&places, &found, &[row(100.0), row(135.0)], 20.0)
+        };
+        assert_eq!(proved((0.44, "1."), (0.25, "2."), 152.0, true), [0, 1]);
+        // Another number, too blurred, farther to the right, and no digit
+        assert_eq!(proved((0.44, "1."), (0.25, "7."), 152.0, true), []);
+        assert_eq!(proved((0.3, "1."), (0.25, "2."), 152.0, true), []);
+        assert_eq!(proved((0.48, "1."), (0.15, "2."), 152.0, true), []);
+        assert_eq!(proved((0.44, "1."), (0.25, "2."), 165.0, true), []);
+        assert_eq!(proved((0.44, "1."), (0.25, "2."), 152.0, false), []);
     }
 
     #[test]
