@@ -61,6 +61,7 @@ function articulation({ kind, x, y, w, h, above, strokes }) {
       const at = (i) => t + (i + 0.5) * line;
       return `<path d="${Array.from({ length: n }, (_, i) => `M${l} ${(at(i) + line).toFixed(1)}L${r} ${at(i).toFixed(1)}`).join('')}" ${width(0.5 * line)}>`;
     },
+    bracket: () => `<path d="M${r} ${t}H${l}V${b}H${r}" ${width(0.3 * w)}>`,
     trill: () => `<text x="${x}" y="${b}" font-size="${(2.6 * h).toFixed(1)}" text-anchor="middle" font-style="italic" font-weight="700">tr`,
     marcato: () => `<path d="M${l} ${open}L${x} ${tip}L${r} ${open}" ${width(0.36 * w)}>`,
     fermata: () => `<path d="M${l} ${open}C${l} ${2 * tip - open + (open - tip) * 0.66} ${r} ${2 * tip - open + (open - tip) * 0.66} ${r} ${open}M${x - 0.14 * w} ${open - (open - tip) * 0.15}h${(0.28 * w).toFixed(1)}" ${width(0.24 * w)}>`,

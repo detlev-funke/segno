@@ -5,6 +5,7 @@ use crate::arpeggios::arpeggio_numbers;
 use crate::articulations::{Articulation, ArticulationKind};
 use crate::barlines::{Barline, BarlineKind, measure_index};
 use crate::breaths::{BREATH, before_breaths};
+use crate::chord_brackets::bracket_ends;
 use crate::chords::{ChordSymbol, Harmony, harmony, is_german};
 use crate::curves::{Curve, CurveKind};
 use crate::dynamics::Dynamic;
@@ -445,6 +446,8 @@ pub(crate) struct Writer<'a> {
     breaths: Vec<usize>,
     /// Number of the arpeggio in front of a head.
     arpeggios: Vec<Option<usize>>,
+    /// Bracket of which a head is the lowest or highest one
+    brackets: Vec<Option<(usize, &'static str)>>,
     pub endings: Vec<Bracket>,
     /// Number of each slur, so that those that overlap can be told apart.
     pub slurs: Vec<usize>,
@@ -481,6 +484,7 @@ impl<'a> Writer<'a> {
             endings: Vec::new(),
             breaths: before_breaths(&page.dynamics, &page.heads),
             arpeggios: arpeggio_numbers(&page.articulations, &page.heads, &page.systems),
+            brackets: bracket_ends(page),
             slurs: slur_numbers(page),
             trills: long_trills(page),
             hairpins: Default::default(),
@@ -1266,10 +1270,13 @@ impl<'a> Writer<'a> {
             };
             let arpeggio = event.heads.iter().find_map(|&h| self.arpeggios[h]);
             let arpeggio = arpeggio.map_or(String::new(), |n| format!("<arpeggiate number=\"{n}\"/>"));
+            let bracket = self.brackets[*h].map_or(String::new(), |(n, end)| {
+                format!("<non-arpeggiate type=\"{end}\" number=\"{n}\"/>")
+            });
             let (tie, notations) = self.notations(
                 *h,
                 if i == 0 { &event.heads } else { &[] },
-                &format!("{arpeggio}{}", if i == 0 { at.tuplet } else { "" }),
+                &format!("{arpeggio}{bracket}{}", if i == 0 { at.tuplet } else { "" }),
             );
             let _ = writeln!(
                 self.out,
@@ -1453,7 +1460,7 @@ fn articulations(marks: &[&Articulation], chord: &[usize], breath: bool, waves: 
                 let _ = write!(inner, "<strong-accent type=\"{turned}\" placement=\"{}\"/>", place(a));
                 continue;
             }
-            ArticulationKind::Arpeggio => continue,
+            ArticulationKind::Arpeggio | ArticulationKind::Bracket => continue,
             ArticulationKind::Trill => {
                 let _ = write!(ornaments, "<trill-mark placement=\"{}\"/>", place(a));
                 continue;
@@ -2145,6 +2152,7 @@ mod tests {
             step: -5,
             value: 1,
             dots: 0,
+            dot: None,
             triplet: false,
             x,
             y,
@@ -2152,7 +2160,6 @@ mod tests {
             half_height: 0.25 * SPACING,
             view: views[0].geometry.from_page(x, y),
             view_half_width: 0.6 * SPACING,
-            dot: None,
             score: 0.9,
             doubtful: false,
             cue: false,

@@ -220,6 +220,7 @@ pub enum ArticulationName {
     Arpeggio,
     Trill,
     Tremolo,
+    Bracket,
 }
 
 /// Crescendo if it opens to the right.
@@ -447,6 +448,7 @@ pub fn corrections(edits: Vec<Edit>) -> Corrections {
                     ArticulationName::Arpeggio => ArticulationKind::Arpeggio,
                     ArticulationName::Trill => ArticulationKind::Trill,
                     ArticulationName::Tremolo => ArticulationKind::Tremolo,
+                    ArticulationName::Bracket => ArticulationKind::Bracket,
                 },
             })),
             Edit::Octaves { at, new } => out.octaves.push(change(at, new, |o| OctaveAt {

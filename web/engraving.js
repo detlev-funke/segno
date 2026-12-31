@@ -311,13 +311,15 @@ function articulationOf(page, g) {
   const start = first ? g.closest('svg').querySelector(first) : g.closest('.note, .chord, .rest');
   const id = (start?.matches('.chord') ? start.querySelector('[id^="note-"]') : start)?.id;
   const [layer, index] = id?.split('-') ?? [];
-  const kind = g.matches('.arpeg') ? 'arpeggio' : g.matches('.trill') ? 'trill' : g.matches('.fermata') ? 'fermata' : ARTICULATIONS[g.dataset.artic];
+  const kind = g.matches('.arpeg') ? (g.querySelector('use') ? 'arpeggio' : 'bracket') : g.matches('.trill') ? 'trill' : g.matches('.fermata') ? 'fermata' : ARTICULATIONS[g.dataset.artic];
   const chord = layer === 'note' && page.notes[index]?.chord;
   const own = page.articulations.flatMap((a, i) => {
     const here = layer === 'rest' ? a.rest === Number(index) : page.notes[a.note]?.chord === chord;
     return here && a.kind === kind ? [i] : [];
   });
   if (own.length < 2) return own[0] ?? -1;
+  // A chord can have several brackets, each of which begins at its lowest note.
+  if (kind === 'bracket') return own.find((i) => page.articulations[i].note === Number(index)) ?? own[0];
   // The same mark above and below, such as two fermatas
   const note = element(g.closest('svg'), layer === 'rest' ? 'rests' : 'notes', index);
   const above = middle(g.getBoundingClientRect())[1] < middle(core(note))[1];

@@ -10,14 +10,15 @@ use crate::barlines::{Barline, detect_barlines};
 use crate::binarize::{Binarization, BinaryImage, fill_pores, keep_hole, level, pores, unevenness, without_dots};
 use crate::brackets::mark_brackets;
 use crate::breaths::{BREATH, detect_breaths};
+use crate::chord_brackets::detect_chord_brackets;
 use crate::chords::{ChordSymbol, detect_chords};
 use crate::corrections::{self, Change, Corrections, StaffFrame, Titles};
 use crate::cross_staff::{cross_staves, first_notes_beside, groups_between};
 use crate::curves::{Curve, CurveKind, OpenCurve, complete, detect_curves, is_inside, without_letters};
 use crate::dewarp::DewarpOptions;
 use crate::directions::{Direction, detect_directions, without_marks, without_terms};
-use crate::durations::{detect_durations, dots_of_rests, join_beams};
 use crate::dot_places::find_dot_places;
+use crate::durations::{detect_durations, dots_of_rests, join_beams};
 use crate::dynamics::{Dynamic, detect_dynamics, detect_inside, is_flag, marks_at_hairpins, settle_doubtful};
 use crate::endings::Ending;
 use crate::extenders::find_extenders;
@@ -586,9 +587,11 @@ impl Recognizer {
         let arpeggios = if old {
             Vec::new()
         } else {
-            detect_arpeggios(views, &heads, &signs, &known.rests)
+            let mut own = detect_arpeggios(views, &heads, &signs, &known.rests);
+            own.extend(detect_chord_brackets(views, &heads));
+            own
         };
-        // Pieces of the wavy lines look like dots, flags and rests.
+        // Pieces of these lines look like dots, flags and rests.
         let erased: Vec<CleanStaff> = if arpeggios.is_empty() {
             Vec::new()
         } else {
@@ -886,10 +889,10 @@ impl Recognizer {
             self.cache.known = Some(places(&page));
         }
         self.add_texts(&mut page, by_hand);
+        find_dot_places(views, &mut page);
         complete(
             views,
             &page.systems,
-        find_dot_places(views, &mut page);
             &page.heads,
             &page.accidentals,
             &mut page.curves,

@@ -202,6 +202,7 @@ fn articulation_name(kind: ArticulationKind) -> &'static str {
         ArticulationKind::Arpeggio => "arpeggio",
         ArticulationKind::Trill => "trill",
         ArticulationKind::Tremolo => "tremolo",
+        ArticulationKind::Bracket => "bracket",
     }
 }
 
@@ -234,7 +235,10 @@ fn articulation_errors(label: &str, page: &Page, result: &omr_core::Page, s: f32
         page.exact
             && !matches!(
                 a.kind,
-                ArticulationKind::Arpeggio | ArticulationKind::Trill | ArticulationKind::Tremolo
+                ArticulationKind::Arpeggio
+                    | ArticulationKind::Trill
+                    | ArticulationKind::Tremolo
+                    | ArticulationKind::Bracket
             )
     });
     if !page.exact {

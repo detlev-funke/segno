@@ -907,10 +907,11 @@ pub(crate) fn articulations(
             ArticulationKind::Marcato => (0.5, 0.55),
             ArticulationKind::Fermata => (1.2, 0.7),
             ArticulationKind::Arpeggio => (0.3, 2.0),
+            ArticulationKind::Bracket => (0.25, 1.0),
             ArticulationKind::Trill => (0.9, 0.7),
             ArticulationKind::Tremolo => (0.9, 0.8),
         };
-        if new.kind == ArticulationKind::Arpeggio {
+        if matches!(new.kind, ArticulationKind::Arpeggio | ArticulationKind::Bracket) {
             // In front of the whole chord, wherever it was put.
             let chord = heads
                 .iter()
@@ -1214,8 +1215,8 @@ pub(crate) fn notes(heads: &mut Vec<NoteHead>, changes: &[Change<NoteAt>], views
             accidental: None,
             value: new.value,
             dots: new.dots,
-            beam: new.beam && new.value > 4,
             dot: None,
+            beam: new.beam && new.value > 4,
             alternatives: Vec::new(),
             triplet: new.triplet,
             grace: new.grace,

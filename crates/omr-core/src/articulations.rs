@@ -29,6 +29,8 @@ pub enum ArticulationKind {
     Trill,
     /// Strokes between two notes that alternate, or at the stem of one that is repeated
     Tremolo,
+    /// Bracket in front of a chord, see [`crate::chord_brackets`]
+    Bracket,
 }
 
 impl ArticulationKind {
@@ -105,7 +107,10 @@ impl Mark {
             ArticulationKind::Staccato => 1.8,
             ArticulationKind::Tenuto => 2.1,
             ArticulationKind::Accent | ArticulationKind::Marcato => 3.4,
-            ArticulationKind::Arpeggio | ArticulationKind::Trill | ArticulationKind::Tremolo => 0.0,
+            ArticulationKind::Arpeggio
+            | ArticulationKind::Trill
+            | ArticulationKind::Tremolo
+            | ArticulationKind::Bracket => 0.0,
             ArticulationKind::Fermata => f32::MAX,
         }
     }
@@ -1089,12 +1094,12 @@ mod tests {
                 step: 7,
                 value,
                 dots: 0,
+                dot: None,
                 triplet: false,
                 x,
                 y,
                 half_width: 0.5 * SPACING,
                 half_height: SPACING,
-                dot: None,
                 view: views[0].geometry.from_page(x, y),
                 view_half_width: 0.5 * views[0].spacing,
                 score: 0.9,

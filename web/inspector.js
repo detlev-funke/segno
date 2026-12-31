@@ -15,7 +15,7 @@ const SIGNS = [
 const BARS = ['single', 'double', 'final', 'repeat start', 'repeat end', 'repeat end and start'];
 const MARKS = ['pppp', 'ppp', 'pp', 'p', 'mp', 'mf', 'f', 'ff', 'fff', 'ffff', 'sf', 'sfz', 'sffz', 'fz', 'fp', BREATH, ...Object.keys(PEDALS)];
 const MARK_NAMES = { [BREATH]: 'Breath mark', 'Ped.': 'Pedal', '*': 'Pedal up' };
-export const ARTICULATIONS = { staccato: 'Staccato', tenuto: 'Tenuto', accent: 'Accent', marcato: 'Marcato', fermata: 'Fermata', arpeggio: 'Arpeggio', trill: 'Trill', tremolo: 'Tremolo' };
+export const ARTICULATIONS = { staccato: 'Staccato', tenuto: 'Tenuto', accent: 'Accent', marcato: 'Marcato', fermata: 'Fermata', arpeggio: 'Arpeggio', trill: 'Trill', tremolo: 'Tremolo', bracket: 'Bracket' };
 const CLEFS = { G2: 'Treble', 'G2-1': 'Octave-lower treble', F4: 'Bass', C3: 'Alto', C4: 'Tenor', C1: 'Soprano', C2: 'Mezzo-soprano', F3: 'Baritone', G1: 'French violin', P3: 'Percussion' };
 const JUMPS = { segno: 'Segno (sign)', coda: 'Coda (sign)', 'To Coda': 'To Coda', Fine: 'Fine', 'D.C.': 'D.C.', 'D.C. al Fine': 'D.C. al Fine', 'D.C. al Coda': 'D.C. al Coda', 'D.S.': 'D.S.', 'D.S. al Fine': 'D.S. al Fine', 'D.S. al Coda': 'D.S. al Coda' };
 const METERS = ['C', 'C|', '2/2', '3/2', '4/2', '2/4', '3/4', '4/4', '5/4', '6/4', '7/4', '3/8', '6/8', '7/8', '9/8', '12/8'];
@@ -221,7 +221,7 @@ export function inspector(page, selection, act) {
     },
     articulations: () => {
       const note = page.notes[item.note];
-      const side = item.kind === 'arpeggio' ? 'in front of' : item.kind === 'tremolo' ? (page.notes[item.to] ? 'from' : 'at') : item.above ? 'above' : 'below';
+      const side = ['arpeggio', 'bracket'].includes(item.kind) ? 'in front of' : item.kind === 'tremolo' ? (page.notes[item.to] ? 'from' : 'at') : item.above ? 'above' : 'below';
       const at = note ? ` ${side} ${note.name}` : ' at a rest';
       return [
         heading(`${ARTICULATIONS[item.kind]}${at}`, `${place(item)}. Drag it to another note to move it.`),

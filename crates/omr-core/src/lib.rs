@@ -11,6 +11,7 @@ pub mod barlines;
 pub mod binarize;
 mod brackets;
 mod breaths;
+mod chord_brackets;
 pub mod chords;
 mod components;
 pub mod confidence;
@@ -22,8 +23,8 @@ pub mod debug;
 mod dewarp;
 mod directions;
 mod document;
-#[cfg(test)]
 mod dot_places;
+#[cfg(test)]
 mod drawing;
 pub mod durations;
 pub mod dynamics;
