@@ -1122,7 +1122,21 @@ impl Marks<'_> {
             let is_beside =
                 |&(a, b): &(usize, usize)| a == i && !is_deep(sides[b][0].2) || b == i && !is_deep(sides[a][1].2);
             let at_slur = is_deep(start) && links.iter().any(is_beside);
-            let start = if self.coarse && !at_slur { first } else { start };
+            // Two stems beside each other can go on into the same slur, which has less ink than a beam.
+            let has_outer = |&(a, b): &(usize, usize)| {
+                let y = |k: usize, start: f32| stems[k].tip + stems[k].sign * start;
+                let (ya, yb) = (y(a, sides[a][1].2), y(b, sides[b][0].2));
+                let away = stem.sign * BEAM_DISTANCE * stem.size * s;
+                let (xa, xb) = (stems[a].x + 0.2 * s, stems[b].x - 0.2 * s);
+                let ink = |d: f32| self.ink_around((xa, ya - d), (xb, yb - d));
+                (a == i || b == i) && ink(away) >= MIN_OUTER_INK * ink(0.0)
+            };
+            let outer = is_deep(start) && !at_slur && links.iter().any(has_outer);
+            let start = if self.coarse && (count == 0 || outer) {
+                first
+            } else {
+                start
+            };
             let mut last = start + count.saturating_sub(1) as f32 * BEAM_DISTANCE * stem.size * s;
             let printed = !self.old && !self.staff.written;
             // The head at the end of a short stem is not a beam.
@@ -3043,6 +3057,12 @@ mod tests {
             heads.iter().map(|h| h.value).collect::<Vec<_>>()
         };
         assert_eq!([values(Some(190)), values(None)], [[8, 8], [8, 4]]);
+    }
+
+    #[test]
+    fn two_stems_that_go_on_into_a_slur_have_no_second_beam() {
+        assert_eq!(small_values(&[0.25, 0.25, 1.2, 0.95], 0.1, 0.55), [8; 4]);
+        assert_eq!(small_values(&[0.25, 0.25, 1.2, 0.7], 0.1, 0.55), [8; 4]);
     }
 
     #[test]
