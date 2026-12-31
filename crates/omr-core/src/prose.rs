@@ -465,6 +465,37 @@ fn correct_heights(found: &mut [Found]) {
     }
 }
 
+/// Figures and capitals do not show how high the small letters are. Beside a long line on the same height whose capitals are
+/// as high, they are in the same print.
+fn share_heights(found: &mut [Found]) {
+    /// So many letters show their size.
+    const LONG: f32 = 30.0;
+    /// Distance of the baselines, in x-heights
+    const LEVEL: f32 = 0.5;
+    const CAPITALS: Range<f32> = 1.35..1.8;
+    let length = |f: &Found| (f.ends().1 - f.ends().0) / f.x;
+    let shared = |f: &Found| {
+        let mut heights: Vec<f32> = f.blobs.iter().map(Blob::height).collect();
+        heights.sort_by(f32::total_cmp);
+        let height = heights[heights.len() / 2];
+        let (from, _) = f.ends();
+        let is_beside = |o: &&Found| {
+            let to = o.ends().1;
+            to < from
+                && (o.y_at(to) - f.y_at(from)).abs() < LEVEL * o.x
+                && length(o) > LONG
+                && CAPITALS.contains(&(height / o.x))
+        };
+        let beside = found.iter().filter(is_beside);
+        beside.max_by(|a, b| a.ends().1.total_cmp(&b.ends().1)).map(|o| o.x)
+    };
+    let short = |f: &Found| length(f) < LONG / 2.0;
+    let all: Vec<Option<f32>> = found.iter().map(|f| shared(f).filter(|_| short(f))).collect();
+    for (f, x) in found.iter_mut().zip(all) {
+        f.x = x.unwrap_or(f.x);
+    }
+}
+
 /// Baseline through the letters that stand on it, with a slight curve if there are many of them
 fn baseline(blobs: &[Blob], x: f32) -> [f32; 3] {
     /// Largest distance of the letters that count, in x-heights
@@ -636,6 +667,7 @@ pub fn read_prose(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]]) -> Ve
     let rows = rows_of(letters, &[]).into_iter();
     let mut found: Vec<Found> = rows.map(|blobs| Found::new(blobs, level)).collect();
     correct_heights(&mut found);
+    share_heights(&mut found);
     found.sort_by(|a, b| a.x.total_cmp(&b.x));
     let strip = |f: &Found| Strip::of_image(&straight(level, f), 0, (0.0, X), &[], 3.0);
     let mut strips: Vec<Strip> = found.iter().map(strip).collect();
@@ -2554,6 +2586,36 @@ mod tests {
         assert_eq!(kinds(580.0), [Some(2); 3]);
         assert_eq!(kinds(620.0), [Some(2); 3]);
         assert_eq!(kinds(680.0), [Some(2), Some(2), None]);
+    }
+
+    #[test]
+    fn figures_beside_a_line_are_as_large_as_its_capitals() {
+        // Letters of these heights from `from` on
+        let found = |heights: &[f32], count: usize, from: f32, y: f32, x: f32| {
+            let blob = |i: usize| Blob {
+                x0: from + 20.0 * i as f32,
+                x1: from + 20.0 * i as f32 + 14.0,
+                y0: y - heights[i % heights.len()],
+                y1: y,
+            };
+            Found {
+                blobs: (0..count).map(blob).collect(),
+                x,
+                line: [y, 0.0, 0.0],
+            }
+        };
+        let text = || found(&[24.0, 17.0, 17.0], 30, 20.0, 100.0, 15.5);
+        let sizes = |other: Found| {
+            let mut all = [text(), other];
+            share_heights(&mut all);
+            all.map(|f| f.x)
+        };
+        assert_eq!(sizes(found(&[24.0], 6, 700.0, 101.0, 13.0)), [15.5, 15.5]);
+        // Small letters, another line, larger figures, and a line that is long itself
+        assert_eq!(sizes(found(&[17.0], 6, 700.0, 101.0, 13.0)), [15.5, 13.0]);
+        assert_eq!(sizes(found(&[24.0], 6, 700.0, 130.0, 13.0)), [15.5, 13.0]);
+        assert_eq!(sizes(found(&[34.0], 6, 700.0, 101.0, 19.0)), [15.5, 19.0]);
+        assert_eq!(sizes(found(&[24.0], 30, 700.0, 101.0, 13.0)), [15.5, 13.0]);
     }
 
     #[test]
