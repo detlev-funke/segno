@@ -7,7 +7,7 @@ use crate::letters::{Fits, Font, Hit, Letter, Texts, fonts, old_italic, printed,
 use crate::lyrics::Syllable;
 use crate::margin::{Blob, INK, Margin, Margins};
 use crate::recognize::Page;
-use crate::rehearsals::{Rehearsal, rehearsals, signs as rehearsal_signs};
+use crate::rehearsals::{Rehearsal, keep_ordered, rehearsals, signs as rehearsal_signs};
 use crate::speed::{Signs, Speed, speeds as speeds_on};
 use crate::staff::Staff;
 use crate::symbols::CleanStaff;
@@ -701,6 +701,8 @@ pub(crate) fn detect_directions(
             });
         }
     }
+    frames.sort_by_key(|(k, f)| (systems.iter().position(|y| y.staves.contains(&margins[*k].0)), f.all.x0));
+    keep_ordered(&mut frames);
     // In a choir, all voices have the same words at the same place.
     let clear: Vec<(usize, usize, String, f32)> = found
         .iter()

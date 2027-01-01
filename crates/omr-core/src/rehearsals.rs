@@ -10,6 +10,8 @@ pub(crate) struct Rehearsal {
     pub text: String,
     pub all: Blob,
     pub score: f32,
+    /// Or is it only the most similar number?
+    pub certain: bool,
 }
 
 /// A line of the frame is somewhere within this distance from the edge, in staff spacings.
@@ -29,6 +31,23 @@ pub(crate) fn signs() -> Signs {
 pub(crate) fn rehearsals<'a>(m: &Margin, blobs: &[Blob], signs: impl Fn() -> &'a Signs) -> Vec<Rehearsal> {
     let frames = blobs.iter().filter(|b| is_frame(m, b) || is_circle(m, b));
     frames.filter_map(|f| rehearsal(m, blobs, f, signs())).collect()
+}
+
+/// Removes the numbers that are not certain, except for those that continue the others. `marks`: in the order of the page,
+/// each one with its place
+pub(crate) fn keep_ordered(marks: &mut Vec<(usize, Rehearsal)>) {
+    let number = |r: &Rehearsal| r.text.parse::<u32>().ok();
+    let certain = marks.iter().enumerate().filter(|(_, m)| m.1.certain);
+    let certain: Vec<(usize, u32)> = certain.filter_map(|(k, m)| Some((k, number(&m.1)?))).collect();
+    let fits = |k: usize, own: u32| {
+        let ordered = |&(o, other): &(usize, u32)| if o < k { other < own } else { own < other };
+        !certain.is_empty() && certain.iter().all(ordered)
+    };
+    let mut places = 0..;
+    marks.retain(|(_, r)| {
+        let k = places.next().expect("endless");
+        r.certain || number(r).is_some_and(|own| fits(k, own))
+    });
 }
 
 /// Four straight lines around white paper
@@ -93,6 +112,8 @@ fn rehearsal(m: &Margin, blobs: &[Blob], frame: &Blob, signs: &Signs) -> Option<
     const SIMILAR: f32 = 0.7;
     /// The same for the digits of a number, which are no letters
     const SIMILAR_DIGIT: f32 = 0.6;
+    /// The same for a number that has to continue others
+    const SIMILAR_NEXT: f32 = 0.55;
     const MAX_DIGITS: usize = 3;
     /// Smaller specks are dirt.
     const DIRT: f32 = 0.15;
@@ -123,8 +144,12 @@ fn rehearsal(m: &Margin, blobs: &[Blob], frame: &Blob, signs: &Signs) -> Option<
     } else {
         (DIGITS, SIMILAR_DIGIT)
     };
-    let read: Option<Vec<(char, f32)>> = inside.iter().map(|b| signs.read(m, b, of, similar)).collect();
-    let mut read = read?;
+    let all = |of: &str, similar: f32| -> Option<Vec<(char, f32)>> {
+        inside.iter().map(|b| signs.read(m, b, of, similar)).collect()
+    };
+    let own = all(of, similar);
+    let certain = own.is_some();
+    let mut read = own.or_else(|| all(DIGITS, SIMILAR_NEXT))?;
     // A bold B without serifs differs from an 8 mainly in its straight left edge.
     if let [(sign @ '8', _)] = &mut read[..] {
         *sign = if has_stem(m, first) { 'B' } else { '8' };
@@ -134,6 +159,7 @@ fn rehearsal(m: &Margin, blobs: &[Blob], frame: &Blob, signs: &Signs) -> Option<
         text,
         all: *frame,
         score: read.iter().map(|r| r.1).fold(1.0, f32::min),
+        certain,
     })
 }
 
@@ -255,6 +281,58 @@ mod tests {
         assert_eq!(circle("A", 1.0), ["A"]);
         assert_eq!(circle("K", 1.0), ["K"]);
         assert!(circle("A", 0.8).is_empty());
+    }
+
+    #[test]
+    fn a_number_that_is_not_certain_continues_the_others() {
+        let marks = |texts: &[(&str, bool)]| {
+            let mark = |&(text, certain): &(&str, bool)| Rehearsal {
+                text: text.to_string(),
+                all: Blob {
+                    x0: 0,
+                    x1: 1,
+                    y0: 0,
+                    y1: 1,
+                },
+                score: 0.6,
+                certain,
+            };
+            let mut all: Vec<(usize, Rehearsal)> = texts.iter().map(|t| (0, mark(t))).collect();
+            keep_ordered(&mut all);
+            all.into_iter().map(|m| m.1.text).collect::<Vec<_>>()
+        };
+        assert_eq!(marks(&[("5", false), ("13", true)]), ["5", "13"]);
+        assert_eq!(marks(&[("40", true), ("52", false), ("56", true)]), ["40", "52", "56"]);
+        assert_eq!(marks(&[("40", true), ("32", false), ("56", true)]), ["40", "56"]);
+        assert_eq!(marks(&[("5", false), ("A", true)]), ["A"]);
+        assert!(marks(&[("5", false)]).is_empty());
+    }
+
+    #[test]
+    fn a_number_can_look_like_a_letter() {
+        // The corners of a 5 are round where the print is soft.
+        let signs = signs();
+        let read = |font: usize, part: f32| {
+            let sign = |c: char| fonts()[font].iter().find(|l| l.char == c).unwrap().clone();
+            let (five, s) = (sign('5'), sign('S'));
+            let s = s.stretched(five.width as f32 / s.width as f32);
+            let mut mixed = five.clone();
+            for y in 0..mixed.height.min(s.height) {
+                for x in 0..mixed.width.min(s.width) {
+                    let (a, b) = (five.ink[y * five.width + x], s.ink[y * s.width + x]);
+                    mixed.ink[y * five.width + x] = a + part * (b - a);
+                }
+            }
+            let m = print_with(&[mixed], "5", [true; 4]);
+            let found = rehearsals(&m, &m.blobs(), || &signs);
+            found.into_iter().map(|r| (r.text, r.certain)).next()
+        };
+        for font in 0..fonts().len() {
+            assert_eq!(read(font, 0.0), Some(("5".to_string(), true)), "{font}");
+        }
+        let soft: Vec<_> = (0..fonts().len()).flat_map(|f| (40..55).map(move |k| (f, k))).collect();
+        let found: Vec<_> = soft.iter().map(|&(f, k)| read(f, 0.01 * k as f32)).collect();
+        assert!(found.contains(&Some(("5".to_string(), false))), "{found:?}");
     }
 
     #[test]
