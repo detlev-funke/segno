@@ -1033,9 +1033,10 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
                     && staff.is_small()
                     && m.score >= MIN_SMALL_HALF
                     && is_block(staff, &m, 0.3);
-                // The rest of a lower voice below the staff, where nothing else has clean corners.
-                let below =
-                    VALUES[m.symbol] == 1 && m.step == -4 && m.score >= MIN_BLOCK_BELOW && is_block(staff, &m, 0.78);
+                // The rest of a lower voice below the staff, where nothing else has clean corners, except for ties in small
+                // photos.
+                let below = VALUES[m.symbol] == 1 && m.step == -4 && m.score >= MIN_BLOCK_BELOW;
+                let below = below && !staff.is_coarse() && is_block(staff, &m, 0.78);
                 // Above the staff on a line of its own, where nothing else touches it, even a badly blurred one is clear.
                 let on_line = m.step >= 6 && !old && m.score >= MIN_BLOCK && !staff.is_coarse();
                 let on_line = on_line && hangs(staff, &m) == Some(true) && is_block(staff, &m, 0.45);
@@ -1559,6 +1560,21 @@ mod tests {
         assert_eq!(found(15.0, 8.5), [(1, 8)]);
         // Pointed like the end of a tie
         assert_eq!(found(16.0, 6.0), []);
+    }
+
+    #[test]
+    fn slur_at_the_last_line_of_a_small_photo_is_no_rest() {
+        let mut page = Drawing::staff();
+        let at = |k: i32| {
+            let u = k as f32 / 20.0;
+            (700.0 + 17.0 * u, 8.0 * (1.0 - u * u) - 6.0 * u.min(0.0).powi(2))
+        };
+        let y = page.y(-4);
+        for (a, b) in (-20..20).map(|k| (at(k), at(k + 1))) {
+            page.line((a.0, y + a.1), (b.0, y + b.1), 4.0);
+        }
+        let rests = detect_rests(&page.small_views(), &[], false);
+        assert!(rests.is_empty(), "{rests:?}");
     }
 
     #[test]
