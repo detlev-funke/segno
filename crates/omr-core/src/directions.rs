@@ -3,7 +3,7 @@
 
 use crate::barlines::{Barline, measure_index};
 use crate::chords::ChordSymbol;
-use crate::letters::{Fits, Font, Hit, Letter, Texts, fonts, old_italic, printed, read, read_as};
+use crate::letters::{Fits, Font, Hit, Letter, Texts, fonts, old_italic, printed, prose_fonts, read, read_as};
 use crate::lyrics::Syllable;
 use crate::margin::{Blob, INK, Margin, Margins};
 use crate::recognize::Page;
@@ -73,7 +73,9 @@ const TERMS: &str = "allegro allegretto andante andantino adagio larghetto largo
 const PLAIN_TERMS: &str = "interlude vorspiel zwischenspiel nachspiel ausklang echo unison melody mel.";
 /// Those that only stand beside another one
 const SMALL: &str = "a poco molto meno mosso piu assai non troppo ma con moto brio senza sotto voce mezza primo e in \
-    gradual un subito zart sehr nicht to nothing tempo and und both";
+    gradual un subito zart sehr nicht to nothing tempo and und both with without reeds &";
+/// This one looks like "and", so that it is only read right in front of "to".
+const ADD: &str = "add";
 /// Words that look like a short term, but are none. The term has to explain the ink clearly better than these.
 const SIMILAR: &str = "oh ah chr.";
 /// Those who sing or play, which are printed in capital letters. They can end with a period.
@@ -85,7 +87,7 @@ const BETWEEN: &str = "and or und oder";
 /// Words that often stand together. Each of them makes the other one more likely.
 const PAIRS: &str = "sotto voce|mezza voce|a tempo|tempo primo|molto rit.|poco rit.|senza rit.|un poco|poco a|a poco|\
     gradual cresc.|sempre cresc.|sempre dim.|poco cresc.|molto cresc.|con moto|con brio|piu mosso|meno mosso|\
-    non troppo|ma non|andante maestoso|to nothing";
+    non troppo|ma non|andante maestoso|to nothing|with reeds|without reeds";
 
 /// The words that tell how to play without their periods. Remarks about the music contain them as well.
 pub(crate) fn terms() -> impl Iterator<Item = &'static str> {
@@ -129,7 +131,8 @@ impl Print {
 
     /// Any letters, not only those of the terms
     fn any(&self) -> &Font {
-        self.any.get_or_init(|| Font::without_prices(self.letters.clone()))
+        let letters = || self.letters.iter().filter(|l| l.char != '&').cloned().collect();
+        self.any.get_or_init(|| Font::without_prices(letters()))
     }
 
     fn text(&self, hits: &[Hit]) -> String {
@@ -243,7 +246,7 @@ impl Reading {
 
     fn is_small(&self) -> bool {
         let text = self.plain();
-        self.is_between() || SMALL.split_whitespace().any(|t| t == text)
+        self.is_between() || text == ADD || SMALL.split_whitespace().any(|t| t == text)
     }
 
     /// The voices if these are only initials, as numbers from the highest one on. They are only right beside others: on
@@ -302,6 +305,8 @@ pub(crate) struct Reader {
     edge: f32,
     /// The same with softer letters, for blurred words
     soft: OnceCell<Box<Reader>>,
+    /// Knows [`ADD`].
+    add: OnceCell<Box<Reader>>,
 }
 
 /// What a [`Reader`] knows, in small letters: words, those that can also be printed in capitals, what stands between these,
@@ -334,7 +339,8 @@ impl Reader {
     }
 
     fn of(edge: f32, terms: Rc<Terms>) -> Reader {
-        let mut fonts = fonts();
+        // With the "&"
+        let mut fonts: Vec<Vec<Letter>> = prose_fonts().into_iter().take(fonts().len()).collect();
         fonts.push(old_italic());
         Reader {
             terms,
@@ -342,7 +348,22 @@ impl Reader {
             fonts,
             edge,
             soft: OnceCell::new(),
+            add: OnceCell::new(),
         }
+    }
+
+    /// [`ADD`], if the word is no "and"
+    fn read_add(&self, m: &Margin, words: &Words) -> Option<Reading> {
+        let new = || {
+            Reader::with(Terms {
+                words: [ADD, "and"].map(str::to_string).to_vec(),
+                capitals: Vec::new(),
+                between: Vec::new(),
+                initials: Vec::new(),
+            })
+        };
+        let own = self.add.get_or_init(|| Box::new(new())).read(m, words);
+        own.filter(|r| r.plain() == ADD && r.is_clear())
     }
 
     fn print(&self, k: usize) -> &Print {
@@ -994,17 +1015,20 @@ fn parts(reader: &Reader, m: &Margin, line: &[Words]) -> Vec<Part> {
     let read_as = |w: &Words, voices: bool| {
         let own = one(w, voices);
         let within = w.without_parentheses().and_then(|(open, inner, close)| {
-            let mut found = one(&inner, voices).filter(Reading::is_clear)?;
+            let mut found = one(&inner, voices).filter(Reading::is_likely)?;
             // The lower end of a parenthesis is no period.
             let dot = inner.letters.last().is_some_and(|b| b.height() < 0.4 * inner.height());
-            if close && !dot {
-                found.text = found.text.trim_end_matches(['.', ',']).to_string();
+            if close {
+                let end = if dot { "." } else { "" };
+                found.text = format!("{}{end}", found.text.trim_end_matches(['.', ',']));
             }
             let sign = |on: bool, sign: &'static str| if on { sign } else { "" };
             found.text = format!("{}{}{}", sign(open, "("), found.text, sign(close, ")"));
             Some(found)
         });
-        let quality = own.as_ref().filter(|r| r.is_clear()).map_or(0.0, Reading::quality);
+        // Nor is a comma all of it.
+        let whole = |r: &&Reading| r.is_clear() && !r.text.ends_with(',');
+        let quality = own.as_ref().filter(whole).map_or(0.0, Reading::quality);
         within.filter(|r| r.quality() > quality).or(own)
     };
     let read = |w: &Words| read_as(w, true);
@@ -1088,6 +1112,19 @@ fn parts(reader: &Reader, m: &Margin, line: &[Words]) -> Vec<Part> {
             let words = out[k - 1].words.clone();
             let reading = read(&words);
             out[k - 1] = new(words, reading);
+        }
+    }
+    for k in 1..out.len() {
+        let to = out[k]
+            .reading
+            .as_ref()
+            .is_some_and(|r| r.is_likely() && r.plain() == "to");
+        let words = &out[k - 1].words;
+        if to
+            && fits(words)
+            && let Some(add) = reader.read_add(m, words).filter(|r| small(words, r))
+        {
+            out[k - 1] = new(words.clone(), Some(add));
         }
     }
     out
@@ -1893,6 +1930,20 @@ mod tests {
             ] {
                 assert_eq!(read_line(font, text), [text], "font {font}");
             }
+        }
+    }
+
+    #[test]
+    fn stops_of_an_organ() {
+        let letters = &prose_fonts()[3];
+        for text in ["add to Ch. & Sw.", "(Gt. without Reeds.)"] {
+            assert_eq!(read_text(&print_with(letters, &[text])), [text]);
+        }
+        let other = read_text(&print_with(letters, &["and to Ch. & Sw."]));
+        assert!(other.len() == 1 && !other[0].contains("add"), "{other:?}");
+        // Alone, these are no instructions.
+        for text in ["&", "add", "with", "Reeds"] {
+            assert!(read_text(&print_with(letters, &[text])).is_empty(), "{text}");
         }
     }
 
