@@ -1151,10 +1151,10 @@ fn read_italics(
         if words.len() < MIN_LINE || 3 * count < 2 * words.len() {
             continue;
         }
-        let lines = words.iter().map(|c| &c.line).collect();
-        let Some((width, edge, bold)) = italics(lines, all, main, &[1.3, 1.7]) else {
+        let print = |words: &[&Chunk]| italics(words.iter().map(|c| &c.line).collect(), all, main, &[1.3, 1.7]);
+        if print(&words).is_none() {
             continue;
-        };
+        }
         let mut own = [Row {
             strip: r.strip,
             baseline: r.baseline,
@@ -1163,9 +1163,9 @@ fn read_italics(
         }];
         r.chunks.clear();
         // What only some of the voices sing stands in brackets, and its syllables have hyphens.
-        if own[0].chunks.iter().any(|c| c.hyphen) && take_brackets(strip, &mut own[0], x) {
-            let lines: Vec<Line> = own[0].chunks.iter().map(|c| cut(strip, &own[0], c, x)).collect();
-            own[0].chunks.iter_mut().zip(lines).for_each(|(c, line)| c.line = line);
+        if own[0].chunks.iter().any(|c| c.hyphen)
+            && let Some((width, edge, bold)) = print_in_brackets(strip, &mut own[0], x, print)
+        {
             let shapes = Shapes::new(all, ITALIC, |l| printed(&stretched(l, width), edge, bold));
             let level = Font::new(printed(&stretched(&all[ITALIC], width), edge, bold));
             // They often repeat words of the others.
@@ -1180,6 +1180,23 @@ fn read_italics(
             }
         }
     }
+}
+
+/// Takes the brackets around a line, and finds out how it is printed: they are no letters, so that the words show it better without
+/// them. `print`: how these words are printed
+pub(crate) fn print_in_brackets<T>(
+    strip: &Strip,
+    r: &mut Row,
+    x: f32,
+    print: impl Fn(&[&Chunk]) -> Option<T>,
+) -> Option<T> {
+    let with_brackets = print(&r.chunks.iter().collect::<Vec<_>>());
+    if !take_brackets(strip, r, x) {
+        return None;
+    }
+    let lines: Vec<Line> = r.chunks.iter().map(|c| cut(strip, r, c, x)).collect();
+    r.chunks.iter_mut().zip(lines).for_each(|(c, line)| c.line = line);
+    print(&r.chunks.iter().collect::<Vec<_>>()).or(with_brackets)
 }
 
 /// Words of a line are certain if another line has the same ones in the same order.

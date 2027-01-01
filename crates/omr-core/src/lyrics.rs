@@ -3543,8 +3543,9 @@ pub(crate) fn take_brackets(strip: &Strip, r: &mut Row, x: f32) -> bool {
     let (Some(first), Some(last)) = (r.chunks.first(), r.chunks.last()) else {
         return false;
     };
-    // The brackets can stand a bit apart from their words.
-    let ends = Some((first.x0 - x, last.x1 + x));
+    // The brackets can stand a bit apart from their words, and behind a mark.
+    let end = last.mark.map_or(last.x1, |m| m.1.max(last.x1));
+    let ends = Some((first.x0 - x, end + x));
     let line = on_line(strip, r.baseline, x, ends);
     let is = |p: &&Piece, sign: char| leaning_bracket(strip, p, r.baseline, x) == Some(sign);
     let open = line.first().filter(|p| is(p, '('));
@@ -5123,6 +5124,38 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn brackets_of_a_line_can_stand_behind_a_mark() {
+        let bracket = |end: usize, middle: usize| {
+            let [end, middle] = [end, middle].map(|x| x..x + 3);
+            [(end.clone(), 20..28), (middle, 26..44), (end, 42..54)]
+        };
+        let (word, mark) = (
+            [(30..45, 30..50), (50..65, 30..50)],
+            [(78..83, 20..42), (78..83, 45..50)],
+        );
+        let strip = drawn(&[&bracket(24, 22)[..], &word, &mark, &bracket(90, 92)].concat());
+        let mut row = Row {
+            strip: 0,
+            baseline: 50.0,
+            own: None,
+            chunks: vec![Chunk {
+                pieces: on_line(&strip, 50.0, 20.0, Some((28.0, 67.0)))
+                    .iter()
+                    .map(|p| p.id)
+                    .collect(),
+                mark: Some(('!', 83.0)),
+                ..chunk("word", 30.0, 65.0)
+            }],
+        };
+        // The print is that of the words without them.
+        let width = |words: &[&Chunk]| Some(words[0].line.width);
+        let before = row.chunks[0].line.width;
+        let after = crate::reading::print_in_brackets(&strip, &mut row, 20.0, width);
+        assert!(after != Some(before) && after == Some(row.chunks[0].line.width));
+        assert_eq!(row.chunks[0].around, (Some(('(', 22.0)), Some((')', 95.0))));
+    }
+
+    #[test]
     fn dots_above_a_letter_are_no_quotation_marks() {
         let strip = drawn(&[(30..45, 30..50), (32..36, 20..27), (39..43, 20..27), (50..65, 30..50)]);
         let found = chunks(&strip, (50.0, None), 20.0, 0.34, &[], 20.0);
@@ -6278,6 +6311,7 @@ pub(crate) mod tests {
         };
         assert_eq!(found("second time to the end"), "");
         assert_eq!(found("(the day for - ever)"), "(the day for ever)");
+        assert_eq!(found("(the day for - ever!)"), "(the day for ever!)");
         assert_eq!(found("(the day for ever)"), "");
     }
 
