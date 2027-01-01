@@ -6336,7 +6336,14 @@ impl<'a> StaffFinder<'a> {
                     && open(h)
                     && heads.iter().all(|o| o.step != h.step)
             };
-            let new: Vec<&Hit> = std::iter::once(first).chain(steep.iter().find(second)).collect();
+            // And those between it and the others
+            let between = |h: &&Hit| {
+                let same = (h.x - stem.x) * (first.x - stem.x) > 0.0;
+                same && (h.step - first.step).abs() >= 2 && h.score >= 0.8 && open(h) && apart(h)
+            };
+            let second = steep.iter().find(second);
+            let new = std::iter::once(first).chain(second).chain(steep.iter().filter(between));
+            let new: Vec<&Hit> = new.collect();
             heads.extend(new.into_iter().map(|h| NoteHead {
                 tip: Some(tip),
                 ..self.note(h, &self.steep, Some(direction))
@@ -10222,6 +10229,37 @@ mod tests {
         }
         // Paper that is open at one side
         assert_eq!(steps(false, 0.85), [-1]);
+    }
+
+    #[test]
+    fn middle_one_of_three_steep_half_notes() {
+        let steps = |middle: bool| {
+            let mut page = Drawing::staff();
+            page.line((700.0, page.y(8)), (700.0, page.y(-5)), 3.0);
+            for step in [-5, -3, 0].into_iter().filter(|&step| middle || step != -3) {
+                rim(&mut page, (688.0, step), (0.66, 0.36), 32.0, false, 1.0);
+            }
+            let (views, known) = (page.views(), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let x = views[0].geometry.from_page(700.0, page.y(0)).0;
+            let stem = Stem {
+                x,
+                top: views[0].step_y(8),
+                bottom: views[0].step_y(-5),
+            };
+            let hit = finder.match_step(&finder.steep, 0, x - 12.0, true);
+            let upper = NoteHead {
+                tip: Some((x, stem.top)),
+                ..finder.note(&hit, &finder.steep, Some(StemDirection::Up))
+            };
+            let mut best = (1.0, vec![upper]);
+            finder.steep_instead(&stem, &mut best);
+            let mut steps: Vec<i32> = best.1.iter().map(|h| h.step).collect();
+            steps.sort();
+            steps
+        };
+        assert_eq!(steps(true), [-5, -3, 0]);
+        assert_eq!(steps(false), [-5, 0]);
     }
 
     #[test]
