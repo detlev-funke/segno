@@ -2529,9 +2529,15 @@ fn better_closed(line: &Line, font: &Font, known: &Known, results: &[(f32, f32, 
     /// White that is closed even by dark ink only, or open even with the palest ink
     const DARK: f32 = 0.2;
     const PALE: f32 = 0.0;
+    /// How far down the white in an "e" can be, as a share of its height. That in a "c" that the print has closed is in the middle.
+    const EYE: f32 = 0.4;
     let (first, others) = results.split_first()?;
     let letter = |h: &Hit| &font.letters[h.letter];
     let closed = |h: &Hit, least: f32| is_closed(line, letter(h), h.x, least);
+    let eye = |h: &Hit| {
+        let all = bowls(line, letter(h), h.x, DARK);
+        matches!(all[..], [place] if place < EYE * letter(h).height as f32)
+    };
     let is_known = known.contains(first.2);
     let better = |(_, gain, text, hits): &&(f32, f32, &str, Vec<Hit>)| {
         if hits.len() != first.3.len() || *gain < first.1 - NEAR || is_known && !known.contains(text) {
@@ -2548,6 +2554,9 @@ fn better_closed(line: &Line, font: &Font, known: &Known, results: &[(f32, f32, 
         let (own, other) = (letter(a).char, letter(b).char);
         let pale = if own == 'B' { DARK } else { PALE };
         let is_near = !is_known || own == 'B' || *gain >= first.1;
+        if (own, other) == ('c', 'e') {
+            return eye(b);
+        }
         is_near
             && (PAIRS.contains(&(other, own)) && closed(b, DARK)
                 || PAIRS.contains(&(own, other)) && !closed(a, pale) && !closed(b, pale))
@@ -3344,6 +3353,11 @@ mod tests {
         // But no "B" is open twice.
         assert_eq!(read("Ein", ["Bin", "Ein"], 9.0), "Ein");
         assert_eq!(read("Bin", ["Bin", "Ein"], 9.0), "Bin");
+        // The white in an "e" is closed above its middle, and a broken one proves nothing.
+        assert_eq!(read("eins", ["cins", "eins"], 9.0), "eins");
+        assert_eq!(read("cins", ["cins", "eins"], 9.0), "cins");
+        assert_eq!(read("oins", ["cins", "eins"], 9.0), "cins");
+        assert_eq!(read("cins", ["eins", "cins"], 9.0), "eins");
     }
 
     #[test]
