@@ -1,12 +1,14 @@
 """One file for reviewing all examples: every page with what is recognized on it at the moment, as the app shows it.
 
     python3 tools/testdata/review-all.py                 recognizes all pages and writes the next review file
+    python3 tools/testdata/review-all.py of <folder>     the same for a collection of its own in that folder of the test data
     python3 tools/testdata/review-all.py accept <text>   takes over the text that was copied from a review file
 
 Pages that were ticked without any mark are left out of the next file as long as their result stays the same. The folder
 `review` of the private test data has the list of the pages, `pages.json`, and what is known about earlier reviews:
 `checked.json`, and for each file `state-<n>.json.gz` with its results and `report-<n>.txt` with the answer.
-The file itself goes to `target/review`. It has everything in it and needs no connection.
+A collection of its own has its folder `review` in its own folder, and its own numbers. The file itself goes to
+`target/review`. It has everything in it and needs no connection.
 """
 import base64, concurrent.futures, datetime, gzip, hashlib, html, io, json, pathlib, re, subprocess, sys
 from PIL import Image
@@ -14,7 +16,6 @@ from PIL import Image
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 DATA = ROOT / "testdata/private"
-OWN = DATA / "review"
 OUT = ROOT / "target/review"
 WIDTH = 1250
 """Pixels, unless the space between two staff lines would be smaller than this:"""
@@ -38,6 +39,11 @@ def result(page):
     short = lambda text: hashlib.sha256(text.encode()).hexdigest()[:12]
     texts = [[t["kind"], t["verse"], t["text"]] for t in page["texts"]]
     return {"music": short(re.sub(f"{TEXTS}|{PLACES}", "", page["musicxml"], flags=re.S)), "texts": short(json.dumps(texts))}
+
+
+def folder(collection):
+    """Where the list of the pages and the earlier reviews are."""
+    return DATA / collection / "review"
 
 
 def recognize(entries):
@@ -92,10 +98,11 @@ def section(entry, page, size, before):
 <div class="page" style="aspect-ratio:{width}/{height}"><img alt="{name}"><svg viewBox="0 0 {width} {height}"><g class="notation"></g><g class="marks"></g></svg></div></section>"""
 
 
-def build():
-    entries = load(OWN / "pages.json", None)
-    checked = load(OWN / "checked.json", {})
-    number = 1 + max((int(p.name.split("-")[1].split(".")[0]) for p in OWN.glob("state-*.json.gz")), default=0)
+def build(collection=""):
+    own = folder(collection)
+    entries = load(own / "pages.json", None)
+    checked = load(own / "checked.json", {})
+    number = 1 + max((int(p.name.split("-")[1].split(".")[0]) for p in own.glob("state-*.json.gz")), default=0)
     pages = recognize(entries)
     left = [e for e in entries if checked.get(e["id"]) != result(pages[e["id"]])]
     files = [OUT / "pages" / f"{e['id']}.json" for e in left]
@@ -108,13 +115,13 @@ def build():
         data.append(f'<script type="text/plain" data-image="{e["id"]}">{image}</script><script type="text/plain" data-svg="{e["id"]}">{packed}</script>')
     sections = [section(e, pages[e["id"]], size, checked.get(e["id"])) for e, (size, _) in zip(left, images)]
     read = lambda name: (HERE / name).read_text()
-    parts = {"NUMBER": str(number), "DAY": datetime.date.today().isoformat(), "CSS": read("review-all.css"), "SCRIPT": read("review-all-page.js"), "SECTIONS": "\n".join(sections), "DATA": "\n".join(data)}
+    parts = {"NUMBER": f"{collection} {number}".strip(), "DAY": datetime.date.today().isoformat(), "CSS": read("review-all.css"), "SCRIPT": read("review-all-page.js"), "SECTIONS": "\n".join(sections), "DATA": "\n".join(data)}
     page = read("review-all.html")
     for key, value in parts.items():
         page = page.replace("{{" + key + "}}", value)
-    out = OUT / f"segno-review-{number}.html"
+    out = OUT / f"segno-review-{collection}{'-' if collection else ''}{number}.html"
     out.write_text(page)
-    with gzip.open(OWN / f"state-{number}.json.gz", "wt") as file:
+    with gzip.open(own / f"state-{number}.json.gz", "wt") as file:
         json.dump({e["id"]: {"result": result(pages[e["id"]]), **pages[e["id"]]} for e in left}, file, ensure_ascii=False)
     print(f"{out}: {len(left)} of {len(entries)} pages, {len(page) / 1e6:.1f} MB")
 
@@ -131,30 +138,33 @@ def nearest(page, x, y):
 
 def accept(path):
     report = pathlib.Path(path).read_text()
-    number = re.search(r"segno review (\d+)", report).group(1)
+    collection, number = re.search(r"segno review (?:(\S+) )?(\d+)$", report, re.M).groups()
+    own = folder(collection or "")
     ticked = re.search(r"^Checked \(.*?\): *(.*)$", report, re.M).group(1)
-    marks, own = {}, None
+    marks, page = {}, None
     for line in report.split("\n"):
         place = re.match(r"\s+\d+\. (\d+),(\d+)", line)
         if place:
-            marks[own].append(tuple(map(int, place.groups())))
+            marks[page].append(tuple(map(int, place.groups())))
         elif line and not line.startswith(("segno review", "Checked (")):
-            own = line.split(" ")[0]
-            marks[own] = []
-    with gzip.open(OWN / f"state-{number}.json.gz", "rt") as file:
+            page = line.split(" ")[0]
+            marks[page] = []
+    with gzip.open(own / f"state-{number}.json.gz", "rt") as file:
         state = json.load(file)
-    checked = load(OWN / "checked.json", {})
+    checked = load(own / "checked.json", {})
     done = [i for i in ticked.split(", ") if i in state and not marks.get(i)]
     checked.update({i: state[i]["result"] for i in done})
-    save(OWN / "checked.json", checked)
-    (OWN / f"report-{number}.txt").write_text(report.strip() + "\n")
+    save(own / "checked.json", checked)
+    (own / f"report-{number}.txt").write_text(report.strip() + "\n")
     print(f"{len(done)} pages are checked now, {len(checked)} in all.")
-    for own, places in marks.items():
+    for page, places in marks.items():
         for x, y in places:
-            print(f"{own} {x},{y}: {nearest(state[own], x, y)}")
+            print(f"{page} {x},{y}: {nearest(state[page], x, y)}")
 
 
 if sys.argv[1:2] == ["accept"]:
     accept(sys.argv[2])
+elif sys.argv[1:2] == ["of"]:
+    build(sys.argv[2])
 else:
     build()

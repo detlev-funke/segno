@@ -36,6 +36,9 @@ page in `cargo test`, and its lines stay fixed even if the detection changes. Un
 `target/review/`, in which all of them can be looked at, ticked and marked. `review-all.py accept <text>` takes over what the
 reviewer has copied from it; ticked pages without marks are then left out as long as their result stays the same.
 
+`review-all.py of <folder>` does the same for a collection of its own, listed in `private/<folder>/review/pages.json`. It has
+its own numbers and ticks; `accept` finds the collection by the first line of the text.
+
 ## Format of `truth.txt`
 
 ```
