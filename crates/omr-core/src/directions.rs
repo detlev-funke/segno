@@ -7,7 +7,7 @@ use crate::letters::{Fits, Font, Hit, Letter, Texts, fonts, old_italic, printed,
 use crate::lyrics::Syllable;
 use crate::margin::{Blob, INK, Margin, Margins};
 use crate::recognize::Page;
-use crate::rehearsals::{Rehearsal, keep_ordered, rehearsals, signs as rehearsal_signs};
+use crate::rehearsals::{Rehearsal, bare_letters, keep_ordered, rehearsals, signs as rehearsal_signs};
 use crate::speed::{Signs, Speed, speeds as speeds_on};
 use crate::staff::Staff;
 use crate::symbols::CleanStaff;
@@ -676,7 +676,30 @@ pub(crate) fn detect_directions(
         let s = m.spacing;
         let all = m.blobs();
         let own = speeds_on(m, &all, || signs.get_or_init(Signs::new));
-        let framed = rehearsals(m, &all, || in_frames.get_or_init(rehearsal_signs));
+        let mut framed = rehearsals(m, &all, || in_frames.get_or_init(rehearsal_signs));
+        let opens_part = systems.iter().flat_map(|y| &y.parts).any(|p| p.start == *lower);
+        // Beside chord symbols, a letter is rather one of them.
+        if opens_part && m.staff == *lower && page.chords.is_empty() {
+            let free: Vec<Blob> = all
+                .iter()
+                .filter(|b| {
+                    let (x, y) = m.to_page(views, (b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0);
+                    !is_known(page, &lyrics, x, y)
+                })
+                .copied()
+                .collect();
+            let is_barline = |b: &Blob| {
+                let end = |x: usize| m.to_page(views, x as f32, m.height as f32).0;
+                let (from, to) = (end(b.x0), end(b.x1));
+                (page.barlines.iter()).any(|l| l.staff == *lower && (from..to).contains(&l.x))
+            };
+            framed.extend(bare_letters(
+                m,
+                &free,
+                || in_frames.get_or_init(rehearsal_signs),
+                is_barline,
+            ));
+        }
         // The number is not a word that makes a sentence of the others.
         let speeds_and_frames = || own.iter().map(|p| &p.all).chain(framed.iter().map(|f| &f.all));
         let in_speed = |b: &Blob| speeds_and_frames().any(|p| p.with(*b) == *p);

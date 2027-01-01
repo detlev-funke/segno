@@ -1,4 +1,5 @@
-//! Rehearsal marks: a number or a single letter in a frame or a circle, above the beginning of a measure.
+//! Rehearsal marks: a number or a single letter above the beginning of a measure, in a frame or a circle or as a large
+//! letter alone.
 
 use crate::letters::{chord_fonts, fonts};
 use crate::margin::{Blob, INK, Margin};
@@ -31,6 +32,52 @@ pub(crate) fn signs() -> Signs {
 pub(crate) fn rehearsals<'a>(m: &Margin, blobs: &[Blob], signs: impl Fn() -> &'a Signs) -> Vec<Rehearsal> {
     let frames = blobs.iter().filter(|b| is_frame(m, b) || is_circle(m, b));
     frames.filter_map(|f| rehearsal(m, blobs, f, signs())).collect()
+}
+
+/// A large capital letter without a frame. Nothing else stands beside it, and it is right above a barline.
+/// `is_barline`: does one stand below these columns?
+pub(crate) fn bare_letters<'a>(
+    m: &Margin,
+    blobs: &[Blob],
+    signs: impl Fn() -> &'a Signs,
+    is_barline: impl Fn(&Blob) -> bool,
+) -> Vec<Rehearsal> {
+    /// Larger than those of the lyrics, in staff spacings
+    const HEIGHT: std::ops::Range<f32> = 1.75..3.5;
+    const MAX_WIDTH: f32 = 3.5;
+    const MIN_RATIO: f32 = 0.55;
+    /// Its largest distance from the staff, and the free paper around it
+    const ABOVE: f32 = 3.0;
+    const FREE: f32 = 1.5;
+    const SIMILAR: f32 = 0.75;
+    let s = m.spacing;
+    let is_large = |b: &&Blob| {
+        let (w, h) = (b.width(), b.height());
+        HEIGHT.contains(&(h / s))
+            && w < MAX_WIDTH * s
+            && w > MIN_RATIO * h
+            && m.height as f32 - b.y1 as f32 <= ABOVE * s
+    };
+    let is_alone = |b: &&Blob| {
+        let beside = |o: &&Blob| {
+            let gap = (o.x0 as f32 - b.x1 as f32).max(b.x0 as f32 - o.x1 as f32);
+            let both = o.y1.min(b.y1) as f32 - o.y0.max(b.y0) as f32;
+            *o != *b && gap < FREE * s && both > 0.5 * o.height().min(b.height())
+        };
+        !blobs.iter().any(|o| beside(&o))
+    };
+    let found = blobs.iter().filter(is_large).filter(|b| is_barline(b)).filter(is_alone);
+    let read = |b: &Blob| {
+        // A single stroke is not one of them.
+        let (sign, score) = signs().read(m, b, &LETTERS.replace('I', ""), SIMILAR)?;
+        Some(Rehearsal {
+            text: sign.to_string(),
+            all: *b,
+            score,
+            certain: true,
+        })
+    };
+    found.filter_map(read).collect()
 }
 
 /// Removes the numbers that are not certain, except for those that continue the others. `marks`: in the order of the page,
@@ -281,6 +328,28 @@ mod tests {
         assert_eq!(circle("A", 1.0), ["A"]);
         assert_eq!(circle("K", 1.0), ["K"]);
         assert!(circle("A", 0.8).is_empty());
+    }
+
+    #[test]
+    fn a_large_letter_can_stand_without_a_frame() {
+        let signs = signs();
+        let read = |text: &str, spacing: f32, barline: bool| {
+            let m = Margin {
+                spacing,
+                ..print(0, text, [false; 4])
+            };
+            let found = bare_letters(&m, &m.blobs(), || &signs, |_| barline);
+            found.into_iter().map(|r| r.text).collect::<Vec<_>>()
+        };
+        for text in ["M", "N", "O"] {
+            assert_eq!(read(text, 9.0, true), [text]);
+            assert!(read(text, 9.0, false).is_empty());
+            // A letter of the lyrics is smaller.
+            assert!(read(text, 14.0, true).is_empty());
+        }
+        // A word, and a single stroke
+        assert!(read("NO", 9.0, true).is_empty());
+        assert!(read("I", 9.0, true).is_empty());
     }
 
     #[test]
