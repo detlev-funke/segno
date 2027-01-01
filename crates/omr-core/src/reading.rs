@@ -2658,6 +2658,13 @@ fn without_dot(line: &Line, font: &Font, known: &Known, results: &[(f32, f32, &s
     others.iter().position(better).map(|k| k + 1)
 }
 
+/// Takes another of the `results` because the print rules the first one out. That one goes, so that it raises no doubt.
+fn replace_first<T>(results: &mut Vec<(f32, f32, T, Vec<Hit>)>, other: usize, by: f32) {
+    let mut best = results.remove(other);
+    best.0 = results[0].0 + by;
+    results[0] = best;
+}
+
 /// The result that differs from the best one in one letter if only that agrees with the print about being closed or open, like
 /// "O" and "G", and explains about as much ink
 fn better_closed(line: &Line, font: &Font, known: &Known, results: &[(f32, f32, &str, Vec<Hit>)]) -> Option<usize> {
@@ -3106,8 +3113,7 @@ fn decide(rows: &mut [Row], font: &Font, fits: &[Fits], known: &Known, equal: &[
             && !known.is_prose()
             && let Some(k) = better_closed(&chunks[i].line, font, known, &results)
         {
-            results[k].0 = results[0].0 + TIE;
-            results.swap(0, k);
+            replace_first(&mut results, k, TIE);
         }
         if last_round
             && let Some(k) = seen.better(&chunks[i].line, font, known, &results, |j| {
@@ -3485,6 +3491,23 @@ mod tests {
             assert_eq!(tails("yes", "ves"), [Some('y'), None, None]);
             assert_eq!(tails("vivo", "vivo"), [None; 4]);
         }
+    }
+
+    #[test]
+    fn a_word_that_is_ruled_out_raises_no_doubt() {
+        let left = |other: usize| {
+            let result = |total: f32, text: &'static str| (total, 1.0, text, Vec::new());
+            let mut results = vec![
+                result(9.0, "yen"),
+                result(8.0, "yea"),
+                result(4.0, "yes"),
+                result(3.0, "you"),
+            ];
+            replace_first(&mut results, other, 0.5);
+            results.iter().map(|r| (r.0, r.2)).collect::<Vec<_>>()
+        };
+        assert_eq!(left(1), [(9.5, "yea"), (4.0, "yes"), (3.0, "you")]);
+        assert_eq!(left(3), [(9.5, "you"), (8.0, "yea"), (4.0, "yes")]);
     }
 
     #[test]
