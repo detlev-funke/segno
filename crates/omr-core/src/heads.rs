@@ -458,6 +458,7 @@ pub(crate) fn heads_on_staff(staves: &[CleanStaff], i: usize, known: &Known) -> 
                 .is_some_and(|tip| known.accidentals.iter().any(|a| straight(a, tip)))
         };
         twin(h)
+            && !known.accidentals.iter().any(|a| is_flag_above(&staves[i], a, h))
             && ([0.0, 0.5]
                 .iter()
                 .any(|d| known.on_sign((end.0, end.1 + d * spacing(h.x))))
@@ -786,6 +787,28 @@ pub(crate) fn unison(a: &NoteHead, b: &NoteHead, spacing: f32) -> bool {
     voices && a.step == b.step && a.size == b.size && (a.x - b.x).abs() < 0.3 * spacing
 }
 
+/// Is the poor flat only the upper end of the stem of a clear head with its flag? The stem goes on below it.
+fn is_flag_above(staff: &CleanStaff, a: &Accidental, h: &NoteHead) -> bool {
+    const MAX_SIGN: f32 = 0.4;
+    const MIN_HEAD: f32 = 0.9;
+    const MIN_BELOW: f32 = 1.0;
+    const MIN_DARK: f32 = 0.9;
+    let (s, cover, v) = (staff.spacing, &staff.cover, a.view);
+    let poor = a.kind == AccidentalKind::Flat && a.score < MAX_SIGN && !a.manual && a.staff == h.staff;
+    let Some((x, top)) = h
+        .tip
+        .filter(|_| poor && h.score >= MIN_HEAD && h.stem == Some(StemDirection::Up))
+    else {
+        return false;
+    };
+    let begins = (v[0] - 0.2 * s..v[2]).contains(&x) && (v[1] - 0.4 * s..v[3]).contains(&top);
+    let rows = v[3].max(0.0) as usize..(h.view.1 - 0.4 * s).max(0.0) as usize;
+    let all = rows.len() as f32;
+    let columns = (x - 2.0).max(0.0) as usize..=((x + 2.0) as usize).min(cover.width() - 1);
+    let dark = rows.filter(|&y| columns.clone().any(|x| cover.at(x, y) >= 0.5));
+    begins && all >= MIN_BELOW * s && dark.count() as f32 >= MIN_DARK * all
+}
+
 /// The stroke of a sign that was not known before can look like the stem of a second voice.
 pub(crate) fn without_sign_stems(heads: &mut Vec<NoteHead>, signs: &[Accidental], staves: &[CleanStaff]) {
     let in_sign = |h: &NoteHead| {
@@ -795,6 +818,7 @@ pub(crate) fn without_sign_stems(heads: &mut Vec<NoteHead>, signs: &[Accidental]
             a.staff == h.staff
                 && (v[0] - 0.2 * k..v[2] + 0.1 * k).contains(&x)
                 && (v[1] - 0.4 * k..v[3] + 0.6 * k).contains(&y)
+                && !is_flag_above(&staves[h.staff], a, h)
         };
         !h.manual && h.tip.is_some_and(|tip| signs.iter().any(|a| within(a, tip)))
     };
@@ -10041,6 +10065,46 @@ mod tests {
         assert_eq!(flags(true, false), [false; 3]);
         // A flag below them
         assert_eq!(flags(true, true), [false, true, true]);
+    }
+
+    #[test]
+    fn poor_flat_at_the_flag_of_a_clear_head() {
+        let left = |score: f32, end: i32| {
+            let mut page = Drawing::staff();
+            page.head(700.0, -2, 1.0);
+            let x = page.stem(700.0, -2, 1.0, page.y(end));
+            page.line((x, page.y(4)), (x + 12.0, page.y(1)), 5.0);
+            let (views, known) = (page.views(), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let y = |step: i32| views[0].step_y(step);
+            let x = views[0].geometry.from_page(700.0, page.y(0)).0;
+            let heads = [
+                head_at(&finder, -2, x, 0.95, StemDirection::Up, y(5)),
+                head_at(&finder, -2, x, 0.9, StemDirection::Down, y(-9)),
+            ];
+            let heads = heads.map(|h| NoteHead {
+                tip: h.tip.map(|t| {
+                    (
+                        if h.stem == Some(StemDirection::Up) {
+                            x + 11.0
+                        } else {
+                            x - 11.0
+                        },
+                        t.1,
+                    )
+                }),
+                ..h
+            });
+            let flat = Accidental {
+                kind: AccidentalKind::Flat,
+                view: [x + 5.0, y(5), x + 20.0, y(1)],
+                ..sharp((x + 12.0, 0.0), score)
+            };
+            let mut heads = heads.to_vec();
+            without_sign_stems(&mut heads, &[flat], &views);
+            heads.len()
+        };
+        assert_eq!([left(0.3, 5), left(0.5, 5), left(0.3, 0)], [2, 1, 1]);
     }
 
     /// Two voices whose rims merge look like a black head between them.
