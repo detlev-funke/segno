@@ -2696,6 +2696,10 @@ fn better_closed(line: &Line, font: &Font, known: &Known, results: &[(f32, f32, 
         if (own, other) == ('c', 'e') {
             return eye(b);
         }
+        // An "a" can be broken as well, but in italics, it has the shape of an "n" that is closed.
+        if (own, other) == ('n', 'a') {
+            return is_near && closed(b, DARK);
+        }
         is_near
             && (PAIRS.contains(&(other, own)) && closed(b, DARK)
                 || PAIRS.contains(&(own, other)) && !closed(a, pale) && !closed(b, pale))
@@ -3498,6 +3502,10 @@ mod tests {
         assert_eq!(read("Oax", ["Gax", "Oax"], 9.0), "Oax");
         assert_eq!(read("Oax", ["Oax", "Gax"], 9.0), "Oax");
         assert_eq!(read("Gax", ["Oax", "Gax"], 5.0), "Oax");
+        // An "n" is never closed, but an "a" can be broken.
+        assert_eq!(read("yax", ["ynx", "yax"], 9.0), "yax");
+        assert_eq!(read("ynx", ["ynx", "yax"], 9.0), "ynx");
+        assert_eq!(read("ynx", ["yax", "ynx"], 9.0), "yax");
         // Between known words, the ink decides, and none becomes an unknown one.
         assert_eq!(read("be", ["he", "be"], 10.5), "be");
         assert_eq!(read("be", ["he", "be"], 9.5), "he");
