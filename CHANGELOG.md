@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.8.23
+
+- **Names of voices and instruments:** What is printed in front of the first system, such as "S" above "A", "Soprano" or "Piano", is
+  read, drawn in place, can be corrected, and names the parts in the MusicXML file. A name that is typed in goes first.
+- **Texts:** Small footers, names and publisher lines are read more reliably, because each word is compared with all other readings of
+  the line. Similar letters such as G and C, L and I, or rn and m are told apart better, and dots between words are found more often.
+- **Lyrics:** The dark foot of a letter is no longer read as a period, a slanted exclamation mark no longer as a question mark, and an
+  "e" whose upper half is closed no longer as a "c".
+- **Numbers of verses:** They are also found on small photos.
+- **Chords:** Brackets in front of chords are read and can be added, moved and deleted. Small heads in a chord with usual ones are read
+  as small.
+- **Dots:** The dots of notes and rests are drawn where they are printed, for example below the line for a lower voice.
+- **Slurs and ties:** Those that end behind a staff line, and dashed ones, are drawn up to their ends.
+- **Rests:** More eighth rests are found in worn copies, and whole rests above the staff in blurred scans. A dash above a staccato dot
+  is no longer read as a rest.
+- **Signs:** Two fingerings above each other are no longer read as a sharp.
+- **Poor photos and worn copies:** More notes of chords, pale heads and tiny grace notes are found. Notes whose pale stem ends just
+  before the beam keep it, and slurs or lines beside a beam no longer halve the values of the notes.
+
 ## 0.8.22
 
 - **Numbers of verses:** "1.", "(2.)" or "1.–3." in front of the lyrics is read, shown at its place, written to the MusicXML file,
