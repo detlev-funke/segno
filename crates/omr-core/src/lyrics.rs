@@ -1140,6 +1140,12 @@ impl Chunk {
         self.around.1 = rest.around.1;
     }
 
+    /// The quotation mark or bracket in front of it. It can have been read as one of its letters.
+    fn opening(&self) -> Option<char> {
+        let read = || self.text.chars().next().filter(|c| "„“\"".contains(*c));
+        self.around.0.map(|a| a.0).or_else(read)
+    }
+
     /// Writes the marks around the word. `first`: the marks in front of words of the page
     fn add_around(&mut self, first: &[char]) {
         if self.text.is_empty() {
@@ -1886,11 +1892,7 @@ pub(crate) fn read_text(
             c.text = with_sharp_s(before.as_deref().unwrap_or(""), &c.text);
         }
     }
-    let first: Vec<char> = rows
-        .iter()
-        .flat_map(|r| &r.chunks)
-        .filter_map(|c| Some(c.around.0?.0))
-        .collect();
+    let first: Vec<char> = rows.iter().flat_map(|r| &r.chunks).filter_map(Chunk::opening).collect();
     for c in rows.iter_mut().flat_map(|r| &mut r.chunks) {
         c.add_mark();
         c.add_around(&first);
@@ -2291,7 +2293,7 @@ pub(crate) fn with_signs(strip: &Strip, row: &Row, x: f32) -> Row {
             is_known(&t.replace('’', "'").to_lowercase())
         });
     }
-    let first: Vec<char> = out.chunks.iter().filter_map(|c| Some(c.around.0?.0)).collect();
+    let first: Vec<char> = out.chunks.iter().filter_map(Chunk::opening).collect();
     for c in &mut out.chunks {
         c.add_mark();
         c.add_around(&first);
@@ -5087,6 +5089,13 @@ pub(crate) mod tests {
             read(&[&straight(15, 44)[..], &straight(73, 22), &stroke(90)].concat()),
             "„word“!"
         );
+        // The one in front of it was read as a letter.
+        let mut word = Chunk {
+            around: (None, Some(('”', 74.0))),
+            ..chunk("„word", 30.0, 65.0)
+        };
+        word.add_around(&word.opening().into_iter().collect::<Vec<_>>());
+        assert_eq!(word.text, "„word“");
         let bracket = |x: [usize; 2]| {
             let [end, middle] = x.map(|x| x..x + 3);
             [(end.clone(), 20..28), (middle, 26..44), (end, 42..54)]
