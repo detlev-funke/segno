@@ -1704,6 +1704,7 @@ impl<'a> StaffFinder<'a> {
         if !known.old && !self.coarse {
             self.small_in_chords(&mut found);
         }
+        self.leave_paper_at_flags(&mut found);
         for h in found.iter_mut().filter(|h| h.stem.is_some() && !h.cross) {
             h.step = self.step_on_line(h);
         }
@@ -8070,6 +8071,43 @@ impl<'a> StaffFinder<'a> {
         inside.map(|(x, y)| cover.at(x as usize, y as usize)).sum::<f32>() > MIN_INK * (r * 6 * r / 5) as f32
     }
 
+    /// A black head with the paper that a flag encloses right beside it fits half a space too far on the way to the flag.
+    fn leave_paper_at_flags(&self, found: &mut [NoteHead]) {
+        const MIN_DARK: f32 = 0.95;
+        const MIN_MORE: f32 = 0.2;
+        let s = self.s;
+        let j = (0.15 * s) as i32;
+        let dark = |step: i32, x: f32| {
+            let y = self.staff.step_y(step);
+            let at = |(dx, dy): (i32, i32)| {
+                let (x, y) = (x + dx as f32, y + dy as f32);
+                (self.staff.cover.mean(x, y, &self.normal.inside), x, y)
+            };
+            let places = (-j..=j).flat_map(|dy| (-j..=j).map(move |dx| (dx, dy)));
+            places.map(at).fold((0.0, x, y), |a, b| if b.0 > a.0 { b } else { a })
+        };
+        let all = found.to_vec();
+        for h in found.iter_mut() {
+            if h.size != 1.0 || h.cross || h.stem.is_none() || h.kind[0].value != HeadKind::Filled {
+                continue;
+            }
+            let near = |o: &NoteHead| (o.view.0 - h.view.0).abs() < 1.5 * s && (o.view.1 - h.view.1).abs() < 1.7 * s;
+            if all.iter().any(|o| o.step != h.step && near(o)) {
+                continue;
+            }
+            let own = dark(h.step, h.view.0).0;
+            let other = [h.step - 1, h.step + 1].map(|k| (k, dark(k, h.view.0)));
+            let (step, (most, x, y)) = if other[0].1.0 > other[1].1.0 {
+                other[0]
+            } else {
+                other[1]
+            };
+            if most >= MIN_DARK && most >= own + MIN_MORE {
+                (h.step, h.x, h.y, h.view) = (step, x, y, (x, y));
+            }
+        }
+    }
+
     /// Is this one of two flags a third apart at the end of a stem that points down, of which one fits badly?
     fn is_flag_in_chord(&self, head: &NoteHead, found: &[NoteHead]) -> bool {
         const BADLY: f32 = 0.85;
@@ -10133,6 +10171,28 @@ mod tests {
         }
         // Paper that is open at one side
         assert_eq!(steps(false, 0.85), [-1]);
+    }
+
+    #[test]
+    fn head_that_was_moved_to_the_paper_at_its_flag() {
+        let mut page = Drawing::staff();
+        page.blot(700.0, page.y(-2));
+        let (views, known) = (page.views(), Known::default());
+        let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+        let x = views[0].geometry.from_page(700.0, page.y(0)).0;
+        for step in [-3, -2] {
+            let black = NoteHead {
+                kind: vec![Candidate {
+                    value: HeadKind::Filled,
+                    p: 1.0,
+                }],
+                ..head_at(&finder, step, x, 0.8, StemDirection::Down, views[0].step_y(-9))
+            };
+            let mut found = [black];
+            finder.leave_paper_at_flags(&mut found);
+            assert_eq!(found[0].step, -2);
+            assert!((found[0].y - views[0].step_y(-2)).abs() < 3.0);
+        }
     }
 
     #[test]
