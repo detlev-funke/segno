@@ -42,6 +42,31 @@ pub(crate) fn add_single_lines(img: &BinaryImage, staves: Vec<Staff>) -> Vec<Sta
     found
 }
 
+/// Leaves out what has six lines: a tablature or a pattern for the strings of a guitar is no staff.
+pub(crate) fn without_tablatures(img: &BinaryImage, mut staves: Vec<Staff>) -> Vec<Staff> {
+    /// Share of the columns with ink of the sixth line, and the same compared with the middle one
+    const MIN_SHARE: f32 = 0.6;
+    const MIN_LIKE: f32 = 0.9;
+    const MAX_AWAY: f32 = 0.15;
+    let runs = ColumnRuns::new(img);
+    staves.retain(|staff| {
+        let most = (1.8 * staff.thickness + 1.0).round() as u32;
+        let columns = staff.x0.max(0.0) as usize..(staff.x1 as usize).min(runs.width());
+        let share = |line: f32| {
+            let is_line = |x: &usize| {
+                let middle = *x as f32 + 0.5;
+                let (y, near) = (staff.y_at(line, middle), MAX_AWAY * staff.spacing_at(middle));
+                let mut thin = runs.column(*x).iter().filter(|r| r.len <= most);
+                thin.any(|r| (r.center() - y).abs() <= near.max(1.0))
+            };
+            columns.clone().filter(is_line).count() as f32 / columns.len().max(1) as f32
+        };
+        let sixth = share(-3.0).max(share(3.0));
+        sixth < MIN_SHARE || sixth < MIN_LIKE * share(0.0)
+    });
+    staves
+}
+
 /// A line below or above a staff
 struct Line {
     staff: Staff,
@@ -340,6 +365,22 @@ mod tests {
         assert_eq!(staves.len(), 2);
         let slope = |staves: &[Staff]| Verticals::estimate(&img, staves).slope_at(700.0, 400.0);
         assert_eq!(slope(&staves), slope(&staves[..1]));
+    }
+
+    #[test]
+    fn six_lines_are_no_staff() {
+        let count = |end: f32| {
+            let mut page = Drawing::staff();
+            let y = page.y(-6);
+            page.line((40.0, y), (end, y), 2.0);
+            let img = BinaryImage::from_level(page.image());
+            let staves = detect_staves(&img);
+            assert_eq!(staves.len(), 1);
+            without_tablatures(&img, staves).len()
+        };
+        assert_eq!(count(1360.0), 0);
+        // Ledger lines
+        assert_eq!(count(500.0), 1);
     }
 
     #[test]

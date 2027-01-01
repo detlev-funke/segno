@@ -53,7 +53,7 @@ use crate::signatures::{
     Clef, Meter, MeterChange, MeterSymbol, WrittenMeter, detect_clef_changes, detect_clefs, detect_keys, detect_meter,
     detect_meter_changes, written_meter,
 };
-use crate::single_lines::add_single_lines;
+use crate::single_lines::{add_single_lines, without_tablatures};
 use crate::small_rests::rests_of_small_voices;
 use crate::staff::Staff;
 use crate::symbols::{CleanStaff, TALLER, clean_staves};
@@ -333,7 +333,8 @@ impl Recognizer {
             leveled = level(&sharp, Binarization::Auto);
             detected = find_staves(&sharp, &leveled);
         }
-        detected = add_single_lines(&BinaryImage::from_level(&leveled), detected);
+        let lines = BinaryImage::from_level(&leveled);
+        detected = add_single_lines(&lines, without_tablatures(&lines, detected));
         Self {
             views: clean_staves(&leveled, &detected),
             staves: detected.clone(),
