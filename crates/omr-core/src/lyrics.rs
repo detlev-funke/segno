@@ -1699,7 +1699,7 @@ fn agree_on_words(strips: &[Strip], rows: &mut [Row], x: f32, place: impl Fn(usi
 }
 
 /// The number of letters that differ, are missing or too many
-fn distance(a: &str, b: &str) -> usize {
+pub(crate) fn distance(a: &str, b: &str) -> usize {
     let b: Vec<char> = b.chars().collect();
     let mut row: Vec<usize> = (0..=b.len()).collect();
     for (i, c) in a.chars().enumerate() {

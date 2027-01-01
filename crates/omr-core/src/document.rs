@@ -9,7 +9,7 @@ use crate::curves::OpenCurve;
 use crate::heads::NoteHead;
 use crate::lyrics::Syllable;
 use crate::musicxml::{Before, Crossing, Writer, escape, join};
-use crate::prose::{TextKind, TextLine};
+use crate::prose::{TextKind, TextLine, repeated};
 use crate::recognize::Page;
 use crate::repeats::brackets;
 use crate::signatures::{Clef, ClefKind, ClefSign};
@@ -82,17 +82,16 @@ pub fn document_to_musicxml(pages: &[&Page]) -> String {
     let composer = text(|p| &p.titles.composer, "<creator type=\"composer\">", "</creator>");
     let lyricist = text(|p| &p.titles.lyricist, "<creator type=\"lyricist\">", "</creator>");
     let arranger = text(|p| &p.titles.arranger, "<creator type=\"arranger\">", "</creator>");
-    let all = pages
-        .iter()
-        .flat_map(|p| &p.texts)
-        .filter(|l| l.kind == TextKind::Rights);
-    let rights: Vec<&str> = all.map(|l| l.text.as_str()).collect();
+    let texts = repeated(&pages.iter().map(|p| p.texts.as_slice()).collect::<Vec<_>>());
+    let all = pages.iter().zip(&texts).flat_map(|(p, own)| p.texts.iter().zip(own));
+    let all = all.filter(|(l, _)| l.kind == TextKind::Rights);
+    let rights: Vec<&str> = all.map(|(_, text)| text.as_str()).collect();
     let rights = if rights.is_empty() {
         String::new()
     } else {
         format!("<rights>{}</rights>\n", escape(&rights.join("\n")))
     };
-    let credits = credits(pages);
+    let credits = credits(pages, &texts);
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<score-partwise version=\"4.0\">\n\
          {title}<identification>{composer}{lyricist}{arranger}{rights}<encoding><software>segno</software></encoding></identification>\n{credits}\
@@ -100,8 +99,8 @@ pub fn document_to_musicxml(pages: &[&Page]) -> String {
     )
 }
 
-/// Text of the pages that has no other place in MusicXML. The lines of a verse are one text.
-fn credits(pages: &[&Page]) -> String {
+/// Text of the pages that has no other place in MusicXML. The lines of a verse are one text. `texts`: see [`repeated`]
+fn credits(pages: &[&Page], texts: &[Vec<String>]) -> String {
     let mut out = String::new();
     for (i, page) in pages.iter().enumerate() {
         let mut add = |kind: &str, text: &str| {
@@ -110,10 +109,10 @@ fn credits(pages: &[&Page]) -> String {
                 "<credit page=\"{page}\"><credit-type>{kind}</credit-type><credit-words>{text}</credit-words></credit>\n"
             );
         };
-        for l in &page.texts {
+        for (l, text) in page.texts.iter().zip(&texts[i]) {
             match l.kind {
-                TextKind::Subtitle => add("subtitle", &l.text),
-                TextKind::Other => add("other", &l.text),
+                TextKind::Subtitle => add("subtitle", text),
+                TextKind::Other => add("other", text),
                 _ => (),
             }
         }

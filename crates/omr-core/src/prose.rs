@@ -4,7 +4,7 @@
 use crate::dewarp::sample;
 use crate::jumps::Jump;
 use crate::letters::is_prose_word;
-use crate::lyrics::{Chunk, Piece, Row, Strip, darken, read_lines, read_part, with_signs};
+use crate::lyrics::{Chunk, Piece, Row, Strip, darken, distance, read_lines, read_part, with_signs};
 use crate::reading::{Print, Typeset, fit_row, gains, gains_of_all, is_ordinal};
 use crate::recognize::Page;
 use crate::staff::Staff;
@@ -817,6 +817,32 @@ fn joined(read: Vec<(usize, TextLine)>, whole: &dyn Fn(usize) -> Option<usize>) 
         line.filter(TextLine::is_text).map_or(parts, |l| vec![l])
     };
     lines.into_iter().flat_map(one).collect()
+}
+
+/// The texts of the lines of each page. A line at the foot of each page is the same everywhere, so that one that differs in a few
+/// letters was misread there. Numbers can really differ.
+pub(crate) fn repeated(pages: &[&[TextLine]]) -> Vec<Vec<String>> {
+    const LONG: usize = 20;
+    /// Share of the letters that differ at most
+    const DIFFERENT: f32 = 0.1;
+    let digits = |t: &str| t.chars().filter(char::is_ascii_digit).collect::<String>();
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for l in pages.iter().flat_map(|p| *p).filter(|l| l.letters() >= LONG) {
+        *counts.entry(&l.text).or_default() += 1;
+    }
+    let text = |l: &TextLine| {
+        let own = counts.get(l.text.as_str()).copied().unwrap_or(usize::MAX);
+        if l.manual || own == usize::MAX {
+            return l.text.clone();
+        }
+        let most = DIFFERENT * l.text.chars().count() as f32;
+        let same = |t: &str| digits(t) == digits(&l.text) && distance(t, &l.text) as f32 <= most;
+        let others = counts.iter().filter(|(t, n)| **n > own.max(1) && same(t));
+        others
+            .max_by_key(|(_, n)| **n)
+            .map_or_else(|| l.text.clone(), |(t, _)| t.to_string())
+    };
+    pages.iter().map(|p| p.iter().map(text).collect()).collect()
 }
 
 /// The title, or who wrote the music or the words, without the word that says so. A name can stand in the next line.
@@ -2782,6 +2808,29 @@ mod tests {
         assert_eq!(poor("Winter light on lhe hlll Oardon nvor", 0.41), "hill Garden river");
         assert_eq!(poor("Winter light on lhe hlll Oardon nvor", 0.38), "hill Oardon nvor");
         assert_eq!(poor("Wimter lughl om lhe hlll Oardon nvor", 0.41), "hill Oardon nvor");
+    }
+
+    #[test]
+    fn lines_that_are_on_several_pages_are_compared() {
+        let texts = |texts: &[&str]| {
+            let pages: Vec<Vec<TextLine>> = texts.iter().map(|t| vec![line(t, 7.0)]).collect();
+            let pages: Vec<&[TextLine]> = pages.iter().map(Vec::as_slice).collect();
+            repeated(&pages).concat()
+        };
+        let foot = "A. Hill, songs for the winter • GARDEN, Harbor";
+        let read = texts(&[foot, "A-Hill, songs for the winter • GARDEN. Harbor", foot]);
+        assert_eq!(read, [foot; 3]);
+        // Another number, another text, a short one, and none that is more frequent
+        for other in [
+            "A. Hill, songs for the winter • GARDEN, Harbor 2",
+            "B. River, songs for summer • GARDEN, Harbor",
+        ] {
+            assert_eq!(texts(&[foot, other, foot])[1], other);
+        }
+        let short = ["Words by A. Hill", "Words by A. Hull", "Words by A. Hill"];
+        assert_eq!(texts(&short), short);
+        let other = "A-Hill, songs for the winter • GARDEN, Harbor";
+        assert_eq!(texts(&[foot, other])[1], other);
     }
 
     #[test]
