@@ -4,7 +4,7 @@
 use crate::dewarp::sample;
 use crate::jumps::Jump;
 use crate::letters::is_prose_word;
-use crate::lyrics::{Chunk, Piece, Row, Strip, darken, read_lines, with_signs};
+use crate::lyrics::{Chunk, Piece, Row, Strip, darken, read_lines, read_part, with_signs};
 use crate::reading::{Print, Typeset, fit_row, gains, gains_of_all, is_ordinal};
 use crate::recognize::Page;
 use crate::staff::Staff;
@@ -741,6 +741,7 @@ pub fn read_prose(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]]) -> Ve
             }
         }
     }
+    (0..found.len()).for_each(|i| reader.read_other_type(i));
     let read = reader.with_blurred(blurred);
     let mut out = joined(read, &|i| whole.iter().position(|w| w.contains(&found[i].blobs[0])));
     out.iter_mut().for_each(|l| l.leave_out(known));
@@ -1734,6 +1735,55 @@ impl Reader<'_> {
         }
     }
 
+    /// Some words of a line can be printed in another type, like a title in italics behind what was made of it. They are hardly
+    /// explained, and are read again on their own.
+    fn read_other_type(&mut self, i: usize) {
+        const POOR: f32 = 0.55;
+        const BETTER: f32 = 0.05;
+        /// The same for each known word that is lost, as a share of the letters
+        const KNOWN: f32 = 0.1;
+        /// Fewer letters do not show their type.
+        const LETTERS: usize = 4;
+        let letters = |c: &Chunk| c.text.chars().filter(|c| c.is_alphanumeric()).count();
+        let mean = |all: &[Chunk]| all.iter().map(share).sum::<f32>() / all.len().max(1) as f32;
+        let Some(best) = self.best[i].as_ref().filter(|b| b.line.score > NOISE) else {
+            return;
+        };
+        let all = &best.row.chunks;
+        let is_poor = |c: &Chunk| share(c) < POOR;
+        let (Some(from), Some(to)) = (all.iter().position(is_poor), all.iter().rposition(is_poor)) else {
+            return;
+        };
+        let part = &all[from..=to];
+        let poor: usize = part.iter().filter(|c| is_poor(c)).map(letters).sum();
+        if poor < LETTERS || 2 * poor < part.iter().map(letters).sum() {
+            return;
+        }
+        // With the signs that belong to no letter
+        let (first, last) = (&part[0], &part[part.len() - 1]);
+        let left = first.around.0.map_or(first.x0, |a| a.1.min(first.x0));
+        let signs = [last.mark, last.around.1].into_iter().flatten().map(|m| m.1);
+        let ends = (left - 1.0, signs.fold(last.x1, f32::max) + 1.0);
+        let Some((mut row, typeset)) = read_part(self.strips, (i, ends), (ABOVE * X, best.x)) else {
+            return;
+        };
+        self.fit(&mut row, &typeset);
+        if let Some(end) = row.chunks.last_mut() {
+            end.hyphen = last.hyphen;
+        }
+        let known = |c: &[Chunk]| Words::new(c, c).known;
+        let lost = (known(part) - known(&row.chunks)).max(0.0);
+        if mean(&row.chunks) < mean(part) + BETTER + KNOWN * lost {
+            return;
+        }
+        let chunks = [&all[..from], &row.chunks, &all[to + 1..]].concat();
+        let (new, x) = (Row { chunks, ..row }, best.x);
+        let line = self.line(&new, x);
+        let old = self.best[i].replace(Reading { line, row: new, x });
+        self.others[i].extend(old.map(|o| (o.row, true)));
+        self.typesets[i].push(Rc::new(typeset));
+    }
+
     /// Reads the words again whose letters have other proportions than those of the font.
     fn fit(&self, row: &mut Row, typeset: &Typeset) {
         fit_row(&self.strips[row.strip], row, typeset);
@@ -2567,6 +2617,52 @@ mod tests {
         // An m looks like r and n.
         assert_eq!(read("warrn", "warm", -1.0), "warm");
         assert_eq!(read("worn", "wom", -1.0), "worn");
+    }
+
+    #[test]
+    fn words_in_another_type_are_read_on_their_own() {
+        const X: f32 = 18.0;
+        // What was read instead of the last two words, and how much of their ink it explains
+        let read = |misread: [&str; 2], share: f32| -> String {
+            let baseline = (ABOVE * super::X) as usize;
+            let all = [
+                ("Winter light on the hill", 20, baseline, 4),
+                ("Garden river", 560, baseline, 9),
+            ];
+            let strips = [crate::lyrics::tests::typeset(&all)];
+            let found = [Found {
+                blobs: vec![Blob {
+                    x0: 20.0,
+                    y0: 20.0,
+                    x1: 900.0,
+                    y1: 50.0,
+                }],
+                x: X,
+                line: [baseline as f32, 0.0, 0.0],
+            }];
+            let mut reader = Reader {
+                best: vec![None],
+                others: vec![Vec::new()],
+                typesets: vec![Vec::new()],
+                found: &found,
+                strips: &strips,
+            };
+            reader.read(&[0], X / super::X, None, &mut Some((4, 1.0, 0.4, 1.25, X)));
+            let best = reader.best[0].as_mut().unwrap();
+            for (c, text) in best.row.chunks[5..].iter_mut().zip(misread) {
+                (c.text, c.gain) = (text.to_string(), share * c.line.energy());
+            }
+            reader.read_other_type(0);
+            reader.best[0].as_ref().unwrap().row.chunks[4..]
+                .iter()
+                .map(|c| c.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert_eq!(read(["Oardon", "nvor"], 0.4), "hill Garden river");
+        assert_eq!(read(["Oardon", "nvor"], 0.6), "hill Oardon nvor");
+        // Too few letters
+        assert_eq!(read(["O", "n"], 0.4), "hill O n");
     }
 
     #[test]

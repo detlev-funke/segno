@@ -2261,6 +2261,25 @@ pub(crate) fn read_lines(
     Some((rows, typeset))
 }
 
+/// The same for the words of one line between two `ends`, which are printed in a type of their own
+pub(crate) fn read_part(
+    strips: &[Strip],
+    (strip, ends): (usize, (f32, f32)),
+    (baseline, x): (f32, f32),
+) -> Option<(Row, Typeset)> {
+    let (s, ends) = (&strips[strip], Some(ends));
+    let gap = prose_gap(&on_line(s, baseline, x, ends), x);
+    let mut rows = vec![Row {
+        strip,
+        baseline,
+        own: None,
+        chunks: chunks(s, (baseline, ends), x, gap, &[], x),
+    }];
+    rows.retain(|r| !r.chunks.is_empty());
+    let typeset = read_prose_rows(strips, &mut rows, (x, None), &mut None)?;
+    Some((rows.pop()?, typeset))
+}
+
 /// The text of a line with the signs that belong to no letter, see [`read_lines`]
 pub(crate) fn with_signs(strip: &Strip, row: &Row, x: f32) -> Row {
     let mut out = row.clone();
