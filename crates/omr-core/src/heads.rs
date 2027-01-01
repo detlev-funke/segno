@@ -8078,9 +8078,15 @@ impl<'a> StaffFinder<'a> {
         let own = |o: &&NoteHead| o.stem == Some(StemDirection::Down) && o.stem == head.stem && o.tip == head.tip;
         let mut chord: Vec<&NoteHead> = found.iter().filter(own).collect();
         chord.sort_by_key(|h| h.step);
-        let [low, high, .., top] = chord[..] else { return false };
+        // The lower flag can be torn.
+        let (low, high, top) = match chord[..] {
+            [low, high, .., top] => (low, high, top),
+            [low, top] => (low, low, top),
+            _ => return false,
+        };
         let black = chord.iter().all(|h| h.kind[0].value == HeadKind::Filled);
-        let flags = high.step - low.step == 2 && low.score.min(high.score) < BADLY && top.score > BADLY;
+        let badly = || high.step - low.step == 2 && low.score.min(high.score) < BADLY;
+        let flags = top.score > BADLY && (badly() || chord.len() == 2 && top.step <= low.step + 4);
         let ends = head.tip.is_some_and(|t| t.1 > self.staff.step_y(-5) + self.s);
         // Below a chord, there is only the stem, which goes on. Flags curl beside it or end it.
         let goes_on = |tip: (f32, f32)| {
@@ -10167,6 +10173,25 @@ mod tests {
             heads.len()
         };
         assert_eq!([left(0.3, 5), left(0.5, 5), left(0.3, 0)], [2, 1, 1]);
+    }
+
+    #[test]
+    fn end_of_a_lower_flag_is_no_second_head() {
+        let is_flag = |step: i32| {
+            let mut page = Drawing::staff();
+            for step in [0, step] {
+                page.small_blot(700.0, page.y(step), 1.0);
+            }
+            let (views, known) = (page.views(), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let x = views[0].geometry.from_page(700.0, page.y(0)).0;
+            let head = |step, score| head_at(&finder, step, x, score, StemDirection::Down, views[0].step_y(-9));
+            let heads = [head(0, 0.95), head(step, 0.84)];
+            [0, 1].map(|k| finder.is_flag_in_chord(&heads[k], &heads))
+        };
+        assert_eq!(is_flag(-3), [false, true]);
+        // Too far from the head
+        assert_eq!(is_flag(-5), [false; 2]);
     }
 
     /// Two voices whose rims merge look like a black head between them.
