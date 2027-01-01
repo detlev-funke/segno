@@ -565,6 +565,18 @@ pub(crate) fn has_crosses<'a>(heads: impl IntoIterator<Item = &'a NoteHead>) -> 
     clear.len() >= MIN_CROSSES || clear.iter().any(|h| sure(h))
 }
 
+/// Where all chords of a staff have a small head, the narrower heads in the few chords of the other staves are small as well.
+fn small_as_elsewhere(heads: &mut [NoteHead], staves: &[CleanStaff]) {
+    let narrow = |h: &&mut NoteHead| h.small && !staves[h.staff].is_coarse();
+    let clear = heads.iter_mut().filter(narrow).any(|h| h.size < 1.0);
+    for h in heads.iter_mut().filter(narrow) {
+        h.small = false;
+        if clear {
+            h.size = CUE_SIZE;
+        }
+    }
+}
+
 pub(crate) fn merge_heads(
     found: Vec<Vec<NoteHead>>,
     staves: &[CleanStaff],
@@ -573,6 +585,7 @@ pub(crate) fn merge_heads(
 ) -> Vec<NoteHead> {
     let all = found.into_iter().flatten().collect();
     let mut heads = resolve_neighbours(all, staves);
+    small_as_elsewhere(&mut heads, staves);
     if !old {
         without_whites_at_beams(&mut heads, staves);
     }
@@ -2221,8 +2234,12 @@ impl<'a> StaffFinder<'a> {
                     .map(|i| chord[i]),
             );
         }
-        if narrow.len() >= MIN_CHORDS && narrow.len() == chords.len() {
-            small.extend(narrow);
+        if narrow.len() == chords.len() {
+            // A few chords need those of other staves, see `small_as_elsewhere`.
+            narrow.iter().for_each(|&k| found[k].small = true);
+            if narrow.len() >= MIN_CHORDS {
+                small.extend(narrow);
+            }
         }
         for k in small {
             found[k].size = CUE_SIZE;
@@ -9196,6 +9213,29 @@ mod tests {
         assert_eq!(found([0.82; 3]), [true; 3]);
         // Only some heads are printed a little smaller.
         assert_eq!(found([0.82, 1.0, 0.82]), [false; 3]);
+    }
+
+    #[test]
+    fn a_single_chord_with_a_small_head_as_in_another_staff() {
+        let found = |small: f32, other: usize| {
+            let staff = |places: &[f32], size: f32| {
+                let mut page = Drawing::staff();
+                for &x in places {
+                    page.head(x, -3, 1.0);
+                    let stem = page.stem(x, -3, 1.0, page.y(8));
+                    page.head(stem - 0.55 * size * SPACING, 1, size);
+                }
+                page.views().remove(0)
+            };
+            let views = [staff(&[500.0, 600.0, 700.0][..other], 0.82), staff(&[900.0], small)];
+            let heads = detect_heads(&views, &Known::default());
+            let own: Vec<&NoteHead> = heads.iter().filter(|h| h.staff == 1 && h.step == 1).collect();
+            assert!(own.len() == 1 && heads.iter().all(|h| !h.small));
+            own[0].size < 1.0
+        };
+        assert!(found(0.82, 3));
+        assert!(!found(1.0, 3));
+        assert!(!found(0.82, 2));
     }
 
     #[test]
