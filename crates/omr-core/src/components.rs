@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 
 const DARK: f32 = 0.5;
 const PALE: f32 = 0.3;
+const BLACK: f32 = 0.85;
 
 /// A connected area without the parts that lie on staff lines.
 #[derive(Clone)]
@@ -130,11 +131,13 @@ enum Kind {
     All,
     /// The same with pale ink
     Pale,
+    /// The same with black ink only
+    Black,
 }
 
 /// The areas of a view, which several steps look at. Each kind is found when it is needed first.
 #[derive(Clone, Default)]
-pub(crate) struct Components([OnceLock<Vec<Component>>; 4]);
+pub(crate) struct Components([OnceLock<Vec<Component>>; 5]);
 
 impl Components {
     fn get(staff: &CleanStaff, kind: Kind) -> &[Component] {
@@ -162,6 +165,11 @@ pub(crate) fn pale_components(staff: &CleanStaff) -> Vec<Component> {
     Components::get(staff, Kind::Pale).to_vec()
 }
 
+/// The same with black ink only. A dot is darker than a thin stroke that touches it.
+pub(crate) fn black_components(staff: &CleanStaff) -> Vec<Component> {
+    Components::get(staff, Kind::Black).to_vec()
+}
+
 fn inside(all: &[Component], between: Range<f32>) -> Vec<Component> {
     let inside = |c: &&Component| c.top >= between.start && c.bottom <= between.end;
     all.iter().filter(inside).cloned().collect()
@@ -169,9 +177,13 @@ fn inside(all: &[Component], between: Range<f32>) -> Vec<Component> {
 
 fn find(staff: &CleanStaff, kind: Kind) -> Vec<Component> {
     let cover = &staff.cover;
-    let limit = if let Kind::Pale = kind { PALE } else { DARK };
+    let limit = match kind {
+        Kind::Pale => PALE,
+        Kind::Black => BLACK,
+        _ => DARK,
+    };
     let separate = matches!(kind, Kind::Separate);
-    let outside = matches!(kind, Kind::All | Kind::Pale);
+    let outside = matches!(kind, Kind::All | Kind::Pale | Kind::Black);
     let known: Vec<usize> = (0..cover.height())
         .filter(|&y| {
             let lines = staff.step_y(5)..staff.step_y(-5);

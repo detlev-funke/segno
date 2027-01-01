@@ -1,7 +1,7 @@
 //! Articulations and fermatas: small marks of their own above or below a note.
 
 use crate::accidentals::Accidental;
-use crate::components::{Component, all_components};
+use crate::components::{Component, all_components, black_components};
 use crate::curves::Curve;
 use crate::dynamics::Dynamic;
 use crate::fingerings::Fingering;
@@ -250,7 +250,8 @@ fn marks_of_staff(view: &CleanStaff, i: usize, heads: &[NoteHead], known: &Known
     let s = view.spacing;
     let all = all_components(view);
     let own: Vec<&NoteHead> = heads.iter().filter(|h| h.staff == i).collect();
-    let all = with_torn_accents(with_accents_on_edge(all, view, known.old), s, known.old);
+    let mut all = with_torn_accents(with_accents_on_edge(all, view, known.old), s, known.old);
+    all.extend(dots_on_strokes(view, &all, &own));
     let places = places(view, i, heads, &known.rests);
     let mut marks = marks(view, &all, i, &own, known);
     for m in touching_accents(view, &all, &places, known.old) {
@@ -899,6 +900,39 @@ fn is_dot(c: &Component, s: f32) -> bool {
     (0.24..0.62).contains(&w) && (0.24..0.62).contains(&h) && (0.65..1.55).contains(&(w / h)) && c.filled() >= 0.62
 }
 
+/// Dots at the end of a long stroke that touches them, as of a circle drawn with a pencil. They are darker than it.
+fn dots_on_strokes(view: &CleanStaff, all: &[Component], heads: &[&NoteHead]) -> Vec<Component> {
+    /// Size of the stroke in staff spacings
+    const LONG: f32 = 2.6;
+    /// Largest distance of the dot from its end
+    const AT_END: f32 = 0.3;
+    let s = view.spacing;
+    if view.is_coarse() {
+        return Vec::new();
+    }
+    let on_stroke = |dot: &Component| {
+        let (x, y) = dot.center();
+        if (heads.iter()).any(|h| (h.view.0 - x).abs() < 0.9 * s && (h.view.1 - y).abs() < 0.7 * s) {
+            return false;
+        }
+        let has = |r: &(usize, usize, usize)| r.0 == y as usize && (r.1..r.2).contains(&(x as usize));
+        let own = |c: &&Component| (c.left..c.right).contains(&x) && c.rows.iter().any(has);
+        all.iter().find(own).is_some_and(|c| {
+            let long = c.width().max(c.height()) >= LONG * s && c.filled() < 0.5;
+            // A beam is as thick as a dark spot in it.
+            let thin = [dot.left - 0.25 * s, dot.right + 0.25 * s].into_iter().all(|x| {
+                let beside = |r: &&(usize, usize, usize)| {
+                    (dot.top..dot.bottom).contains(&(r.0 as f32)) && (r.1 as f32..r.2 as f32).contains(&x)
+                };
+                (c.rows.iter().filter(beside).count() as f32) < 0.7 * dot.height()
+            });
+            long && thin && (dot.left - c.left).min(c.right - dot.right) <= AT_END * s
+        })
+    };
+    let black = black_components(view).into_iter().filter(|c| is_dot(c, s));
+    black.filter(on_stroke).collect()
+}
+
 /// What a scan or a worn print can leave of a dot
 fn is_faint_dot(c: &Component, s: f32) -> bool {
     let (w, h) = (c.width() / s, c.height() / s);
@@ -1495,6 +1529,47 @@ mod tests {
     fn dots_right_behind_a_beam() {
         let dot = Some((0.4, 0.4));
         assert_eq!(dots_above(true, &[dot, dot, dot], 6), 3);
+    }
+
+    #[test]
+    fn dot_at_the_end_of_a_line_drawn_with_a_pencil() {
+        use crate::{detect_durations, detect_heads, drawing::Drawing};
+        let count = |gray: u8, dot: f32| {
+            let mut page = Drawing::staff();
+            page.head(500.0, 3, 1.0);
+            page.stem(500.0, 3, 1.0, page.y(-4));
+            let (x, y) = (500.0, page.y(6));
+            page.pale(gray, |page| page.line((x - 3.0, y - 4.0), (x - 60.0, y + 50.0), 4.0));
+            page.small_blot(x, y, dot);
+            let (views, mut known) = (page.views(), Known::default());
+            let mut heads = detect_heads(&views, &known);
+            detect_durations(&views, &mut known, &mut heads);
+            detect_articulations(&views, &page.level(), &heads, &known).len()
+        };
+        assert_eq!(count(110, 0.42), 1);
+        // Only the end of the line
+        assert_eq!(count(110, 0.05), 0);
+    }
+
+    #[test]
+    fn dark_spot_in_a_pale_beam() {
+        use crate::{detect_durations, detect_heads, drawing::Drawing};
+        let count = |width: f32| {
+            let mut page = Drawing::staff();
+            page.head(500.0, 3, 1.0);
+            page.stem(500.0, 3, 1.0, page.y(-4));
+            let (x, y) = (500.0, page.y(6));
+            page.pale(110, |page| {
+                page.line((x, y), (x - 60.0, y), width);
+                page.line((x - 60.0, y), (x - 60.0, y - 60.0), 3.0);
+            });
+            page.small_blot(x, y, 0.42);
+            let (views, mut known) = (page.views(), Known::default());
+            let mut heads = detect_heads(&views, &known);
+            detect_durations(&views, &mut known, &mut heads);
+            detect_articulations(&views, &page.level(), &heads, &known).len()
+        };
+        assert_eq!([3.0, 9.0].map(count), [1, 0]);
     }
 
     #[test]
