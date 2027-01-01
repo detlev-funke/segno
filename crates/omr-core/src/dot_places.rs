@@ -4,7 +4,7 @@
 use crate::components::{Component, all_components, black_components};
 use crate::recognize::Page;
 use crate::symbols::CleanStaff;
-use crate::{Articulation, BarlineKind, NoteHead, Rest};
+use crate::{Articulation, BarlineKind, NoteHead, Rest, StemDirection};
 
 /// Width and height of a dot in staff spacings
 const SIZE: std::ops::Range<f32> = 0.15..0.8;
@@ -75,6 +75,9 @@ pub(crate) fn find_dot_places(views: &[CleanStaff], page: &mut Page) {
                     dots.extend(free(&touched));
                     own = assigned(&places, &rows(&dots, behind(start.min(CLOSE)), s), s, aside);
                 }
+                let up = |k: usize| page.heads[k].stem == Some(StemDirection::Up);
+                let notes: Vec<((f32, f32), bool)> = column.iter().map(|h| (h.1, up(h.0))).collect();
+                one_for_each_voice(&notes, &rows(&dots, behind(start), s), s, aside, &mut own);
                 found.extend(column.iter().zip(own).filter_map(|(h, d)| Some((h.0, d?))));
             }
             from = to;
@@ -225,11 +228,37 @@ fn assigned(notes: &[(f32, f32)], dots: &[(f32, f32)], s: f32, aside: f32) -> Ve
     notes.iter().map(|n| Some(dots[own[of(n.1)?]?])).collect()
 }
 
+/// If two voices share a head and there is a dot above and below it, the upper one belongs to the stem that goes up. `notes`:
+/// places and whether their stem goes up
+fn one_for_each_voice(
+    notes: &[((f32, f32), bool)],
+    dots: &[(f32, f32)],
+    s: f32,
+    aside: f32,
+    own: &mut [Option<(f32, f32)>],
+) {
+    for (a, b) in (0..notes.len()).flat_map(|a| (0..notes.len()).map(move |b| (a, b))) {
+        let ((first, up), (second, other_up)) = (notes[a], notes[b]);
+        if !up || other_up || (first.1 - second.1).abs() >= LEVEL * s || own[a].is_none() || own[a] != own[b] {
+            continue;
+        }
+        let height = |d: &(f32, f32)| (first.1 - d.1) / s;
+        let other = |d: &&(f32, f32)| !own.contains(&Some(**d)) && height(d).abs() < aside;
+        let both = own[a].into_iter().chain(dots.iter().filter(other).copied());
+        let both: Vec<(f32, f32)> = both.collect();
+        let above = both.iter().find(|d| height(d) > LEVEL);
+        let below = both.iter().find(|d| height(d) < -LEVEL);
+        if let (Some(&above), Some(&below)) = (above, below) {
+            (own[a], own[b]) = (Some(above), Some(below));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::drawing::{Drawing, SPACING};
-    use crate::{StemDirection, recognize, to_musicxml};
+    use crate::{recognize, to_musicxml};
 
     const X: f32 = 500.0;
 
@@ -379,6 +408,22 @@ mod tests {
         assert_eq!(own(&[4, 0], &[5]), [Some(5), None]);
         assert_eq!(own(&[4], &[1]), [None]);
         assert_eq!(own(&[2, 0], &[]), [None, None]);
+    }
+
+    #[test]
+    fn each_voice_has_its_own_dot_beside_a_shared_head() {
+        let own = |dots: &[f32]| {
+            let dots: Vec<(f32, f32)> = dots.iter().map(|&y| (26.0, y)).collect();
+            let notes = [((0.0, 0.0), false), ((0.0, 0.0), true)];
+            let mut own = assigned(&notes.map(|n| n.0), &dots, 20.0, ASIDE);
+            one_for_each_voice(&notes, &dots, 20.0, ASIDE, &mut own);
+            own.iter().map(|d| d.map(|d| d.1)).collect::<Vec<_>>()
+        };
+        assert_eq!(own(&[-10.0, 10.0]), [Some(10.0), Some(-10.0)]);
+        // A single dot is for both.
+        assert_eq!(own(&[-10.0]), [Some(-10.0), Some(-10.0)]);
+        // The dot of a note below them
+        assert_eq!(own(&[-10.0, 30.0]), [Some(-10.0), Some(-10.0)]);
     }
 
     #[test]
