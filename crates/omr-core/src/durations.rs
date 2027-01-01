@@ -748,6 +748,8 @@ struct Stem {
     size: f32,
     /// See [`NoteHead::small`].
     small: bool,
+    /// Does the head belong to another voice as well? It can be one of small notes then, although the head has the usual size.
+    shared: bool,
     heads: Vec<usize>,
 }
 
@@ -820,6 +822,9 @@ fn stems(staff: &CleanStaff, index: usize, heads: &[NoteHead]) -> Vec<Stem> {
                 sign,
                 size: h.size,
                 small: h.small,
+                shared: heads
+                    .iter()
+                    .any(|o| o.stem != h.stem && o.stem.is_some() && unison(o, h, staff.spacing)),
                 heads: vec![i],
             }),
         }
@@ -1774,13 +1779,14 @@ impl Marks<'_> {
                 return more;
             }
         }
-        if stem.small && count == 0 {
+        let length = (stem.head - stem.tip).abs();
+        let short = !self.old && !self.coarse && !self.staff.written && length < SHORT * self.staff.spacing;
+        if count == 0 && (stem.small || stem.shared && short) {
             let mut small = stem.clone();
             small.size *= SMALL;
             return self.flags_up_to_tip(&small);
         }
         let s = self.staff.spacing * stem.size;
-        let length = (stem.head - stem.tip).abs();
         if !self.old || count == 0 || length > SHORT * s {
             return (count, other);
         }
@@ -2778,6 +2784,7 @@ mod tests {
                 sign: -1.0,
                 size: 1.0,
                 small: false,
+                shared: false,
                 heads: vec![0],
             };
             marks
@@ -2888,6 +2895,7 @@ mod tests {
                 sign: 1.0,
                 size: 1.0,
                 small: false,
+                shared: false,
                 heads: vec![0],
             };
             marks.leave_text(&mut stem);
@@ -3003,6 +3011,7 @@ mod tests {
                     sign: 1.0,
                     size: 1.0,
                     small: false,
+                    shared: false,
                     heads: vec![0],
                 }
             });
@@ -3127,6 +3136,7 @@ mod tests {
                 sign: 1.0,
                 size: sizes[k],
                 small: false,
+                shared: false,
                 heads: vec![k],
             };
             let stems: Vec<Stem> = (0..sizes.len()).map(stem).collect();
@@ -3157,6 +3167,7 @@ mod tests {
                 sign: 1.0,
                 size: 1.0,
                 small: false,
+                shared: false,
                 heads: vec![k],
             };
             let stems: Vec<Stem> = (0..counts.len()).map(stem).collect();
@@ -3479,6 +3490,37 @@ mod tests {
         };
         assert_eq!(dots(false), [2]);
         assert_eq!(dots(true), [0]);
+    }
+
+    #[test]
+    fn small_flag_at_a_head_of_two_voices() {
+        let s = SPACING;
+        let values = |lower: bool, flag: bool| {
+            let mut page = Drawing::staff();
+            page.head(400.0, 4, 1.0);
+            let y = page.y(4) - 2.4 * s;
+            let x = page.stem(400.0, 4, 1.0, y);
+            if lower {
+                page.stem(400.0, 4, 1.0, page.y(-3));
+            }
+            if flag {
+                let (low, right) = (y + 0.4 * s, x + 0.7 * s);
+                page.line((x, low), (right, low + 0.5 * s), 2.5);
+                page.line((right, low + 0.5 * s), (right - 0.05 * s, low + 1.2 * s), 2.0);
+            }
+            let (views, mut known) = (page.views(), Known::default());
+            let mut heads = detect_heads(&views, &known);
+            detect_durations(&views, &mut known, &mut heads);
+            let value = |up: bool| {
+                heads
+                    .iter()
+                    .find(|h| (h.stem == Some(StemDirection::Up)) == up)
+                    .map(|h| h.value)
+            };
+            [value(true), value(false)]
+        };
+        assert_eq!(values(true, true), [Some(8), Some(4)]);
+        assert_eq!(values(true, false), [Some(4), Some(4)]);
     }
 
     #[test]
