@@ -1180,6 +1180,8 @@ fn repeated(
     const MIN_WIDTH: f32 = 2.2;
     /// Only a part of the words is on this paper, so that part has to be more similar.
     const CUT: f32 = 0.82;
+    /// A line that runs across the words changes their picture by about so much.
+    const CROSSED: f32 = 0.06;
     let mut best: Vec<&(usize, Phrase)> = read.iter().collect();
     best.sort_by(|a, b| b.1.2.total_cmp(&a.1.2));
     let mut prints: Vec<(&Phrase, Look)> = Vec::new();
@@ -1200,10 +1202,19 @@ fn repeated(
                 let Some((like, place)) = found.max_by(|a, b| a.0.total_cmp(&b.0)) else {
                     continue;
                 };
+                let all = print.at(place);
+                let crosses = |o: &Blob| {
+                    let out = (all.y0 as f32 - o.y0 as f32).max(o.y1 as f32 - all.y1 as f32);
+                    o.x0 < all.x1 && o.x1 > all.x0 && o.y0 < all.y1 && o.y1 > all.y0 && out > 0.6 * s
+                };
+                let least = if blobs.iter().any(crosses) {
+                    least - CROSSED
+                } else {
+                    least
+                };
                 if like < least || print.hidden(m, place.1) > 0.0 && like < CUT.max(least) {
                     continue;
                 }
-                let all = print.at(place);
                 let taken = |p: &&(usize, Phrase)| p.0 == k && beside(&p.1.1, &all) < 0.0;
                 if read.iter().chain(&out).any(|p| taken(&p)) {
                     continue;
@@ -1724,6 +1735,24 @@ mod tests {
         }
         let found = found_again(&m);
         assert!(found.len() == 1 && found[0].x0.abs_diff(6) < 3, "{found:?}");
+    }
+
+    #[test]
+    fn a_line_can_run_across_a_word() {
+        let plain = print(3, &["cresc.", "cresc."]);
+        let word = found_again(&plain)[0];
+        // So wide that hardly enough is left of the word, and only within the word or beyond it
+        let found = |width: usize, beyond: usize| {
+            let mut m = plain.clone();
+            let x = (word.x0 + word.x1) / 2;
+            for y in word.y0 - beyond..word.y1 + beyond {
+                (x..x + width).for_each(|x| m.ink[y * m.width + x] = 1.0);
+            }
+            found_again(&m).len()
+        };
+        let widths: Vec<usize> = (1..12).filter(|&w| found(w, 9) > found(w, 0)).collect();
+        assert!(!widths.is_empty());
+        assert_eq!(found(20, 9), 0);
     }
 
     #[test]
