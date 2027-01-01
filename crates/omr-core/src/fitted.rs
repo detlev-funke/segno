@@ -416,12 +416,11 @@ impl Shape<'_> {
 }
 
 /// The letters of a font where they fit best
-fn arcs_of_font(line: &Line, font: &Font) -> Vec<Arc> {
+fn arcs_of_font(line: &Line, font: &Font, fits: &Fits) -> Vec<Arc> {
     /// So many begin at each column at most.
     const KEPT: usize = 6;
     /// Share of its ink that a letter has to explain
     const LEAST: f32 = 0.15;
-    let fits = Fits::new(line, font, line.dy);
     let mut at: Vec<Vec<(f32, usize)>> = vec![Vec::new(); line.width + 1];
     for (i, l) in font.letters.iter().enumerate() {
         let gains = fits.of(i);
@@ -448,13 +447,15 @@ fn arcs_of_font(line: &Line, font: &Font) -> Vec<Arc> {
 
 /// The most likely texts of a word, and the most likely ones that consist of known `words`. `font`: the letters of the page
 pub(crate) fn read_fitted(line: &Line, atoms: &[Atom], printer: &Printer, font: &Font, words: &Lexicon) -> Vec<Fitted> {
-    read_arcs(line.width, &all_arcs(line, atoms, printer, font), words)
+    let fits = Fits::new(line, font, line.dy);
+    read_arcs(line.width, &all_arcs(line, atoms, printer, (font, &fits)), words)
 }
 
-/// All letters that a word can have. They are the same whatever is known, and take most of the time.
-pub(crate) fn all_arcs(line: &Line, atoms: &[Atom], printer: &Printer, font: &Font) -> Vec<Arc> {
+/// All letters that a word can have. They are the same whatever is known, and take most of the time. `font`: the letters of
+/// the page and the places where they fit
+pub(crate) fn all_arcs(line: &Line, atoms: &[Atom], printer: &Printer, (font, fits): (&Font, &Fits)) -> Vec<Arc> {
     let mut arcs = arcs(line, atoms, printer);
-    arcs.extend(arcs_of_font(line, font));
+    arcs.extend(arcs_of_font(line, font, fits));
     arcs.sort_by_key(|a| a.x + a.letter.width);
     arcs
 }
@@ -548,7 +549,8 @@ fn search(width: usize, arcs: &[Arc], words: Option<&Lexicon>) -> Vec<Fitted> {
     const MIXED: f32 = 3.0;
     struct Node {
         total: f32,
-        text: String,
+        /// Number of its text
+        text: usize,
         arc: usize,
         before: Option<usize>,
         state: State,
@@ -558,6 +560,9 @@ fn search(width: usize, arcs: &[Arc], words: Option<&Lexicon>) -> Vec<Fitted> {
     let per_column = if words.is_some() { KNOWN_PER_COLUMN } else { PER_COLUMN };
     let price = pair_price;
     let mut nodes: Vec<Node> = Vec::new();
+    // Each text once, so that numbers are compared instead of letters, and where a text goes on with a letter
+    let mut texts: Vec<String> = vec![String::new()];
+    let mut longer: HashMap<(usize, char), usize> = HashMap::new();
     // The nodes that end exactly at a column, and the best ones that end there or before
     let mut ending: Vec<Vec<usize>> = vec![Vec::new(); width + 1];
     let mut open: Vec<Vec<usize>> = vec![Vec::new(); width + 1];
@@ -577,22 +582,36 @@ fn search(width: usize, arcs: &[Arc], words: Option<&Lexicon>) -> Vec<Fitted> {
             let own = arc.gain - if arc.stretched { STRETCHED } else { 0.0 };
             let c = arc.letter.char;
             let mut new: Vec<(f32, Option<usize>, State)> = Vec::new();
+            // Many nodes end with the same letter: the ink that it shares with this one if they overlap, and the price
+            let mut twice: Vec<(usize, usize, f32)> = Vec::new();
+            let mut prices: Vec<(usize, f32)> = Vec::new();
             new.extend(after(start, c).map(|state| (own - price(None, Some(c)), None, state)));
             if !arc.letter.initial {
-                let far = open[arc.x].iter().map(|&k| (k, 0.0));
+                let far = open[arc.x].iter().map(|&k| (k, 0));
                 let near = (1..=OVERLAP.min(arc.letter.width - 1)).flat_map(|o| {
                     let all = ending.get(arc.x + o).into_iter().flatten();
                     all.map(move |&k| (k, o))
                 });
-                let near = near.map(|(k, o)| (k, shared(&arcs[nodes[k].arc].letter, &arc.letter, o)));
-                for (k, twice) in far.chain(near) {
+                for (k, o) in far.chain(near) {
                     let before = &nodes[k];
                     let Some(state) = after(before.state, c) else {
                         continue;
                     };
-                    let last = arcs[before.arc].letter.char;
-                    let mixed = if is_mixed(&before.text, c) { MIXED } else { 0.0 };
-                    let total = before.total + own - twice - mixed - price(Some(last), Some(c));
+                    let last = &arcs[before.arc].letter;
+                    let known = twice.iter().find(|t| (t.0, t.1) == (before.arc, o));
+                    let twice = known.map(|t| t.2).unwrap_or_else(|| {
+                        let sum = if o == 0 { 0.0 } else { shared(last, &arc.letter, o) };
+                        twice.push((before.arc, o, sum));
+                        sum
+                    });
+                    let known = prices.iter().find(|p| p.0 == before.arc);
+                    let price = known.map(|p| p.1).unwrap_or_else(|| {
+                        let price = price(Some(last.char), Some(c));
+                        prices.push((before.arc, price));
+                        price
+                    });
+                    let mixed = if is_mixed(&texts[before.text], c) { MIXED } else { 0.0 };
+                    let total = before.total + own - twice - mixed - price;
                     new.push((total, Some(k), state));
                 }
             }
@@ -600,8 +619,11 @@ fn search(width: usize, arcs: &[Arc], words: Option<&Lexicon>) -> Vec<Fitted> {
             new.sort_by(|a, b| b.0.total_cmp(&a.0));
             new.truncate(if words.is_some() { per_column } else { PER_LETTER });
             for (total, before, state) in new {
-                let text = before.map_or("", |k| &nodes[k].text);
-                let text = format!("{text}{c}");
+                let start = before.map_or(0, |k| nodes[k].text);
+                let text = *longer.entry((start, c)).or_insert_with(|| {
+                    texts.push(format!("{}{c}", texts[start]));
+                    texts.len() - 1
+                });
                 ending[end].push(nodes.len());
                 nodes.push(Node {
                     total,
@@ -635,7 +657,7 @@ fn search(width: usize, arcs: &[Arc], words: Option<&Lexicon>) -> Vec<Fitted> {
             gain: a.gain,
         };
         Fitted {
-            text: nodes[k].text.clone(),
+            text: texts[nodes[k].text].clone(),
             hits: path.iter().enumerate().map(hit).collect(),
             stretched: path.iter().filter(|a| a.stretched).count(),
             letters: path.into_iter().map(|a| a.letter.clone()).collect(),

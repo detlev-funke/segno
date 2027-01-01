@@ -215,24 +215,29 @@ pub struct Line {
 
 /// Compares ink with its surroundings, so that white gaps count as much as strokes and bold print does not matter.
 pub(crate) fn sharpened(ink: &[f32], width: usize) -> Vec<f32> {
-    const RADIUS: i32 = HALO as i32;
+    const SIZE: usize = 2 * HALO + 1;
     const SHARE: f32 = 0.8;
-    let (w, h) = (width as i32, (ink.len() / width) as i32);
-    let across: Vec<f32> = (0..w * h)
-        .map(|i| {
-            let (x, y) = (i % w, i / w);
-            let row = &ink[(y * w) as usize..((y + 1) * w) as usize];
-            row[(x - RADIUS).max(0) as usize..(x + RADIUS + 1).min(w) as usize]
-                .iter()
-                .sum()
-        })
-        .collect();
-    let mean = |i: i32| {
-        let (x, y) = (i % w, i / w);
-        let rows = (y - RADIUS).max(0)..(y + RADIUS + 1).min(h);
-        rows.map(|y| across[(y * w + x) as usize]).sum::<f32>() / ((2 * RADIUS + 1) * (2 * RADIUS + 1)) as f32
-    };
-    (0..w * h).map(|i| ink[i as usize] - SHARE * mean(i)).collect()
+    // Whole rows are added, which a processor does for several pixels together.
+    let add = |sums: &mut [f32], row: &[f32]| sums.iter_mut().zip(row).for_each(|(sum, v)| *sum += v);
+    let mut across = vec![0.0f32; ink.len()];
+    for (sums, row) in across.chunks_mut(width).zip(ink.chunks(width)) {
+        for k in 0..SIZE {
+            let (to, from) = (HALO.saturating_sub(k), k.saturating_sub(HALO));
+            add(&mut sums[to.min(width)..], &row[from.min(width)..]);
+        }
+    }
+    let height = ink.len() / width;
+    let mut out = Vec::with_capacity(ink.len());
+    let mut sums = vec![0.0f32; width];
+    for (y, row) in ink.chunks(width).enumerate() {
+        sums.fill(0.0);
+        for near in y.saturating_sub(HALO)..(y + HALO + 1).min(height) {
+            add(&mut sums, &across[near * width..][..width]);
+        }
+        let mean = sums.iter().map(|sum| sum / (SIZE * SIZE) as f32);
+        out.extend(row.iter().zip(mean).map(|(v, mean)| v - SHARE * mean));
+    }
+    out
 }
 
 /// Ink influences its surroundings so far, see [`sharpened`].
@@ -1202,27 +1207,27 @@ pub fn printed(letters: &[Letter], edge: f32, bold: f32) -> Vec<Letter> {
 
 /// See [`printed`]
 pub(crate) fn print_one(l: &Letter, edge: f32, bold: f32) -> Letter {
-    let (w, h) = (l.width as i32, l.height as i32);
-    let at = |x: i32, y: i32| {
-        if (0..w).contains(&x) && (0..h).contains(&y) {
-            l.ink[(y * w + x) as usize]
-        } else {
-            0.0
-        }
-    };
     if edge >= BLURRED {
         return blurred(l, edge, bold);
     }
-    let row = |x: i32, y: i32| (at(x, y) + edge * (at(x - 1, y) + at(x + 1, y))) / (1.0 + 2.0 * edge);
-    let pixel = |i: i32| {
-        let (x, y) = (i % w, i / w);
-        (row(x, y) + edge * (row(x, y - 1) + row(x, y + 1))) / (1.0 + 2.0 * edge)
-    };
     let (width, height) = (l.width + 2 * HALO, l.height + 2 * HALO);
+    let mix = |v: f32, a: f32, b: f32| (v + edge * (a + b)) / (1.0 + 2.0 * edge);
+    // Each row with its neighbors on both sides, and white ones above and below
+    let mut across = vec![0.0f32; l.width * (l.height + 2)];
+    for (out, row) in across[l.width..].chunks_mut(l.width).zip(l.ink.chunks(l.width)) {
+        let at = |x: Option<usize>| x.and_then(|x| row.get(x)).copied().unwrap_or(0.0);
+        for (x, v) in out.iter_mut().enumerate() {
+            *v = mix(row[x], at(x.checked_sub(1)), at(Some(x + 1)));
+        }
+    }
     let mut ink = vec![0.0; width * height];
-    for i in 0..w * h {
-        let (x, y) = ((i % w) as usize + HALO, (i / w) as usize + HALO);
-        ink[y * width + x] = (bold * pixel(i)).min(1.0);
+    for y in 0..l.height {
+        let row = |y: usize| &across[y * l.width..][..l.width];
+        let near = row(y + 1).iter().zip(row(y).iter().zip(row(y + 2)));
+        let out = &mut ink[(y + HALO) * width + HALO..][..l.width];
+        for (out, (v, (above, below))) in out.iter_mut().zip(near) {
+            *out = (bold * mix(*v, *above, *below)).min(1.0);
+        }
     }
     Letter {
         ink: sharpened(&ink, width),
@@ -1243,18 +1248,30 @@ fn blurred(l: &Letter, sigma: f32, bold: f32) -> Letter {
         .map(|k| (-0.5 * ((k as f32 - reach as f32) / sigma).powi(2)).exp())
         .collect();
     let all: f32 = weights.iter().sum();
-    // The sum around the place `k` of a row that begins at the edge of the box
-    let spread = |ink: &dyn Fn(usize) -> f32, n: usize, k: usize| {
-        let near = (0..n).filter(|&i| (i + HALO).abs_diff(k) <= reach);
-        near.map(|i| weights[i + HALO + reach - k] * ink(i)).sum::<f32>() / all
-    };
     let (width, height) = (l.width + 2 * HALO, l.height + 2 * HALO);
-    let across: Vec<f32> = (0..width * l.height)
-        .map(|i| spread(&|x| l.ink[i / width * l.width + x], l.width, i % width))
-        .collect();
-    let ink: Vec<f32> = (0..width * height)
-        .map(|i| (bold * spread(&|y| across[y * width + i % width], l.height, i / width)).min(1.0))
-        .collect();
+    // The places in a row of `n` that the value `i` of the box reaches, and the first weight there
+    let near = |i: usize, n: usize| {
+        let from = (i + HALO).saturating_sub(reach);
+        (from..(i + HALO + reach + 1).min(n), from + reach - i - HALO)
+    };
+    let mut across = vec![0.0f32; width * l.height];
+    for (sums, row) in across.chunks_mut(width).zip(l.ink.chunks(l.width)) {
+        for (i, v) in row.iter().enumerate() {
+            let (places, first) = near(i, width);
+            let sums = sums[places].iter_mut().zip(&weights[first..]);
+            sums.for_each(|(sum, weight)| *sum += weight * v);
+        }
+        sums.iter_mut().for_each(|sum| *sum /= all);
+    }
+    let mut ink = vec![0.0f32; width * height];
+    for (i, row) in across.chunks(width).enumerate() {
+        let (places, first) = near(i, height);
+        for (y, weight) in places.zip(&weights[first..]) {
+            let sums = ink[y * width..][..width].iter_mut().zip(row);
+            sums.for_each(|(sum, v)| *sum += weight * v);
+        }
+    }
+    ink.iter_mut().for_each(|v| *v = (bold * (*v / all)).min(1.0));
     Letter {
         ink: sharpened(&ink, width),
         width,
@@ -2115,6 +2132,43 @@ mod tests {
             dy: 0,
             faint: ink.clone(),
             ink,
+        }
+    }
+
+    #[test]
+    fn ink_spreads_to_its_neighbors() {
+        let l = Letter::new('x', 4, 3, (0..12).map(|i| (i * 7 % 12) as f32 / 12.0).collect());
+        let (width, height) = (3 + 2 * HALO as i32, 4 + 2 * HALO as i32);
+        // The sum of the ink around a pixel, with a weight for each distance in columns and rows
+        let around = |ink: &[f32], (w, h): (i32, i32), (x, y): (i32, i32), weight: &dyn Fn(i32) -> f32| -> f32 {
+            let all = (0..w * h).map(|i| ink[i as usize] * weight(i % w - x) * weight(i / w - y));
+            all.sum()
+        };
+        for edge in [0.4f32, 1.4] {
+            let reach = if edge < BLURRED { 1 } else { (2.5 * edge).ceil() as i32 };
+            let weight = |d: i32| match d.abs() {
+                d if d > reach => 0.0,
+                d if edge >= BLURRED => (-0.5 * (d as f32 / edge).powi(2)).exp(),
+                0 => 1.0,
+                _ => edge,
+            };
+            let all: f32 = (-reach..=reach).map(weight).sum();
+            let ink: Vec<f32> = (0..width * height)
+                .map(|i| (i % width - HALO as i32, i / width - HALO as i32))
+                .map(|(x, y)| {
+                    let inside = edge >= BLURRED || (0..3).contains(&x) && (0..4).contains(&y);
+                    let sum = around(&l.ink, (3, 4), (x, y), &weight) / (all * all);
+                    if inside { (1.2 * sum).min(1.0) } else { 0.0 }
+                })
+                .collect();
+            let near = |d: i32| f32::from(d.abs() <= HALO as i32);
+            let printed = print_one(&l, edge, 1.2);
+            assert_eq!((printed.width, printed.height, printed.top), (7, 8, 6));
+            for (i, v) in printed.ink.iter().enumerate() {
+                let place = (i as i32 % width, i as i32 / width);
+                let right = ink[i] - 0.8 * around(&ink, (width, height), place, &near) / 25.0;
+                assert!((v - right).abs() < 1e-5, "{edge} {place:?}: {v} {right}");
+            }
         }
     }
 

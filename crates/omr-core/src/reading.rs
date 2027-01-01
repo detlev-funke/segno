@@ -247,20 +247,26 @@ pub(crate) fn gains_of_all(
     let mut line = cut(strip, r, c, typeset.print.4);
     line.dy = c.line.dy;
     let atoms = atoms_of(strip, r.baseline, c, (typeset.print.4, line.width));
+    let fits = Fits::new(&line, &typeset.font, line.dy);
     let arcs = OnceCell::new();
     let fitted = |words: &Lexicon| {
-        let arcs = arcs.get_or_init(|| all_arcs(&line, &atoms, &typeset.printer, &typeset.font));
+        let arcs = arcs.get_or_init(|| all_arcs(&line, &atoms, &typeset.printer, (&typeset.font, &fits)));
         read_arcs(line.width, arcs, words)
     };
     let gains = |texts: &[&str; 2]| {
-        let [first, second] = compared(&line, &typeset.font, *texts, fitted)?;
+        let [first, second] = compared(&line, (&typeset.font, &fits), *texts, fitted)?;
         Some([first, second, line.energy()])
     };
     pairs.iter().map(gains).collect()
 }
 
 /// See [`gains`]. `fitted`: the readings with these words and letters that have a size of their own
-fn compared(line: &Line, font: &Font, texts: [&str; 2], fitted: impl Fn(&Lexicon) -> Vec<Fitted>) -> Option<[f32; 2]> {
+fn compared(
+    line: &Line,
+    (font, fits): (&Font, &Fits),
+    texts: [&str; 2],
+    fitted: impl Fn(&Lexicon) -> Vec<Fitted>,
+) -> Option<[f32; 2]> {
     let index: HashMap<char, usize> = font
         .letters
         .iter()
@@ -269,9 +275,8 @@ fn compared(line: &Line, font: &Font, texts: [&str; 2], fitted: impl Fn(&Lexicon
         .map(|(i, l)| (l.char, i))
         .collect();
     let letters = [spelled(texts[0], &index)?, spelled(texts[1], &index)?];
-    let fits = Fits::new(line, font, line.dy);
     let [first, second] = letters.map(|t| {
-        let (_, hits) = read_as(line, font, &fits, &Texts::one(t), None, 1, 0.0).pop()?;
+        let (_, hits) = read_as(line, font, fits, &Texts::one(t), None, 1, 0.0).pop()?;
         Some(explained(line, font, &hits))
     });
     let (first, second) = (first?, second?);
@@ -3093,6 +3098,15 @@ mod tests {
         let known = Known::new();
         assert!(look_alikes("Hrn", false, &known).contains(&"Hm".to_string()));
         assert!(!look_alikes("Hen", false, &known).contains(&"Hm".to_string()));
+    }
+
+    fn compared(
+        line: &Line,
+        font: &Font,
+        texts: [&str; 2],
+        fitted: impl Fn(&Lexicon) -> Vec<Fitted>,
+    ) -> Option<[f32; 2]> {
+        super::compared(line, (font, &Fits::new(line, font, line.dy)), texts, fitted)
     }
 
     #[test]
