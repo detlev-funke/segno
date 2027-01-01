@@ -502,9 +502,9 @@ impl Recognizer {
         let input = (systems.clone(), clefs.clone(), key_signs.clone(), barlines.clone());
         let (meter, meter_changes) = cache.meter.get(input, |(systems, clefs, keys, bars)| {
             let main = detect_meter(views, systems, clefs, keys, bars);
-            let changes = match &main {
-                Some(main) if !old => detect_meter_changes(views, systems, clefs, keys, bars, main),
-                _ => Vec::new(),
+            let changes = match old {
+                false => detect_meter_changes(views, systems, clefs, keys, bars, main.as_ref()),
+                true => Vec::new(),
             };
             (main, changes)
         });

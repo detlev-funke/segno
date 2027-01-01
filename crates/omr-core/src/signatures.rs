@@ -1044,14 +1044,15 @@ pub struct MeterChange {
     pub meter: Meter,
 }
 
-/// Time signatures after barlines, and other ones at the beginning of a line. All staves have to agree on them.
+/// Time signatures after barlines, and other ones at the beginning of a line. All staves have to agree on them. `main`: that
+/// of the page, which is not repeated on the later pages of a piece.
 pub(crate) fn detect_meter_changes(
     staves: &[CleanStaff],
     systems: &[System],
     clefs: &[Clef],
     keys: &[Accidental],
     barlines: &[Barline],
-    main: &Meter,
+    main: Option<&Meter>,
 ) -> Vec<MeterChange> {
     /// Notes can look a little like digits, but not in all staves.
     const MIN_CHANGE: f32 = 0.35;
@@ -1106,7 +1107,7 @@ pub(crate) fn detect_meter_changes(
             };
             let score = mean(k);
             let (beats, beat_type, symbol) = meter(k);
-            let same = (beats, beat_type, symbol) == (main.beats, main.beat_type, main.symbol);
+            let same = main.is_none_or(|m| (beats, beat_type, symbol) == (m.beats, m.beat_type, m.symbol));
             let min = match readings.len() {
                 1 => MIN_SINGLE,
                 2 => MIN_CHANGE,
@@ -1312,7 +1313,7 @@ mod tests {
             places: Vec::new(),
             score: 1.0,
         };
-        let found = |blur: f32, staves: usize| {
+        let found = |blur: f32, staves: usize, main: Option<&Meter>| {
             // Only the digits, or the staff gets lost first.
             let (mut image, blurred) = (page.image().clone(), image::imageops::blur(page.image(), blur));
             for (x, y, pixel) in image.enumerate_pixels_mut().filter(|p| (616..676).contains(&p.0)) {
@@ -1326,16 +1327,18 @@ mod tests {
             let views: Vec<CleanStaff> = (0..staves).flat_map(|_| clean_staves(&level, &lines)).collect();
             let systems = System::from_joints(&vec![crate::corrections::Joint::System; staves - 1]);
             let (clefs, bars) = (detect_clefs(&views, &systems), crate::barlines::detect_barlines(&views));
-            let mut all = detect_meter_changes(&views, &systems, &clefs, &[], &bars, &main);
+            let mut all = detect_meter_changes(&views, &systems, &clefs, &[], &bars, main);
             all.pop()
                 .map(|m| ((m.measure, m.meter.beats, m.meter.beat_type), m.meter.score))
         };
         // So blurred that the score alone says too little
         let blurs = (10..60).map(|k| 0.1 * k as f32);
-        let vague = |blur: &f32| found(*blur, 3).is_some_and(|(_, score)| score < 0.35);
+        let vague = |blur: &f32| found(*blur, 3, Some(&main)).is_some_and(|(_, score)| score < 0.35);
         let blur = blurs.into_iter().find(vague).unwrap();
-        assert_eq!(found(blur, 3).map(|m| m.0), Some((1, 2, 2)));
-        assert_eq!(found(blur, 2), None);
+        assert_eq!(found(blur, 3, Some(&main)).map(|m| m.0), Some((1, 2, 2)));
+        assert_eq!(found(blur, 2, Some(&main)), None);
+        // On a later page, which does not repeat the one of the piece
+        assert_eq!(found(blur, 3, None).map(|m| m.0), Some((1, 2, 2)));
     }
 
     #[test]
