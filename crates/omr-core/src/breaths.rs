@@ -21,6 +21,7 @@ pub(crate) fn detect_breaths(staves: &[CleanStaff], rests: &[Rest], signs: &[Acc
         let distance = if staff.written { 0.55 } else { 0.2 };
         let marks = all.iter().enumerate().filter_map(|(k, c)| match comma(staff, c) {
             Some(c) => Some((k, c, 0)),
+            None if old && is_slash(staff, c) => Some((k, c.clone(), 0)),
             None if old || in_row(&all, k, s) => None,
             None if staff.is_coarse() => coarse_comma(staff, c).then(|| (k, c.clone(), 0)),
             None => pale_comma(staff, c).map(|p| (k, c.clone(), p)),
@@ -74,6 +75,20 @@ pub(crate) fn detect_breaths(staves: &[CleanStaff], rests: &[Rest], signs: &[Acc
     out.extend(pale.into_iter().map(|p| p.0));
     out.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
     out
+}
+
+/// In old prints, a mark can be a slanted stroke in the upper space of the staff. The lines hide its ends.
+fn is_slash(staff: &CleanStaff, c: &Component) -> bool {
+    let s = staff.spacing;
+    let (w, h) = (c.width() / s, c.height() / s);
+    let after_clef = c.left > staff.geometry.from_page(staff.staff.x0, 0.0).0 + 3.0 * s;
+    let upper = c.top > staff.step_y(4) && c.bottom < staff.step_y(2);
+    let sized = (0.6..1.2).contains(&w) && h >= 0.6 && c.filled() < 0.45;
+    let middle = |row: usize| c.extent(row).map(|e| (e.0 + e.1) as f32 / 2.0);
+    let rows: Vec<f32> = (c.top as usize..c.bottom as usize).filter_map(middle).collect();
+    let rises = rows.windows(2).all(|r| r[1] <= r[0] + 0.05 * s);
+    let far = rows.first().zip(rows.last()).is_some_and(|(a, b)| a - b >= 0.5 * s);
+    after_clef && upper && sized && rises && far
 }
 
 /// Dots of a dotted line, as after "cresc."
@@ -313,4 +328,29 @@ pub(crate) fn before_breaths(marks: &[Dynamic], heads: &[NoteHead]) -> Vec<usize
         own.max_by(|(_, a), (_, b)| a.x.total_cmp(&b.x)).map(|(i, _)| i)
     };
     marks.iter().filter(|m| m.mark == BREATH).filter_map(before).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drawing::{Drawing, SPACING};
+
+    #[test]
+    fn slash_between_the_upper_lines_of_an_old_print() {
+        let count = |old: bool, (from, to): (f32, f32), ends: (i32, i32)| {
+            let mut page = Drawing::staff();
+            page.line((500.0, page.y(ends.0)), (500.0 + from * SPACING, page.y(ends.1)), 4.0);
+            page.line(
+                (500.0 + from * SPACING, page.y(ends.1)),
+                (500.0 + to * SPACING, page.y(4)),
+                4.0,
+            );
+            detect_breaths(&page.views(), &[], &[], old).len()
+        };
+        assert_eq!(count(true, (0.8, 0.8), (2, 4)), 1);
+        assert_eq!(count(false, (0.8, 0.8), (2, 4)), 0);
+        // Falling, and as long as a slur
+        assert_eq!(count(true, (-0.8, -0.8), (2, 4)), 0);
+        assert_eq!(count(true, (3.0, 3.0), (2, 4)), 0);
+    }
 }
