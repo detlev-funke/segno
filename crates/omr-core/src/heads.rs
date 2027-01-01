@@ -3718,8 +3718,20 @@ impl<'a> StaffFinder<'a> {
     /// Where two voices sing together, the stem of the upper voice also touches the head of the lower one and the
     /// other way round. The upper heads belong to the stem that goes up.
     fn divide_voices(&self, chords: &mut [Chord]) {
+        const CLEAR: f32 = 0.9;
         let s = self.s;
         let goes = |c: &Chord, d: StemDirection| c.1.first().is_some_and(|h| h.stem == Some(d));
+        // A lower stem that goes on beyond its highest head, up to one of the upper stem, belongs to that one as well. But the
+        // edge of a half note above a black head looks like such a stem, too.
+        let is_half = |h: &NoteHead| h.kind[0].value == HeadKind::Hollow && h.score >= CLEAR;
+        let goes_on = |(down, own): &Chord, others: &[NoteHead]| {
+            let beside = |h: &NoteHead| (h.x - down.x - 0.55 * s * self.staff.head_size).abs() < 0.3 * s;
+            let at_end = |h: &NoteHead| (h.y - down.top).abs() < 0.45 * s && h.size == own[0].size && beside(h);
+            let alike = |h: &NoteHead| !is_half(h) || own.iter().all(is_half);
+            !self.known.old
+                && own.iter().all(|h| h.y - down.top > 1.2 * s)
+                && others.iter().any(|h| at_end(h) && alike(h))
+        };
         agree_on_size(chords, s);
         self.single_heads_agree_on_size(chords);
         for i in 0..chords.len() {
@@ -3729,9 +3741,10 @@ impl<'a> StaffFinder<'a> {
             let shared =
                 |a: &NoteHead, b: &NoteHead| a.step == b.step && a.size == b.size && (a.x - b.x).abs() < 0.5 * s;
             let other = (0..chords.len()).find(|&k| {
-                goes(&chords[k], StemDirection::Down)
-                    && (chords[k].0.x - chords[i].0.x).abs() < 1.8 * s
-                    && chords[i].1.iter().any(|a| chords[k].1.iter().any(|b| shared(a, b)))
+                let (up, down) = (&chords[i], &chords[k]);
+                goes(down, StemDirection::Down)
+                    && (down.0.x - up.0.x).abs() < 1.8 * s
+                    && (up.1.iter().any(|a| down.1.iter().any(|b| shared(a, b))) || goes_on(down, &up.1))
             });
             let Some(k) = other else { continue };
             let twice = |a: usize, b: usize| {
@@ -9545,6 +9558,59 @@ mod tests {
         assert_eq!(read([(2, 0.85), (1, 0.95)]), [3, 1]);
         // There is no head at step 0.
         assert_eq!(read([(2, 0.95), (1, 0.85)]), [2, 1]);
+    }
+
+    #[test]
+    fn stem_of_the_lower_voice_begins_at_its_highest_head() {
+        // The stems of both voices begin at these steps. Before, the upper one had two heads, and the lower one the last.
+        // The edge of the second head prolongs the upper stem.
+        let divided = |ends: [i32; 2], halves: bool| {
+            let mut page = Drawing::staff();
+            for step in [-1, -3] {
+                match halves {
+                    true => page.hollow_head(700.0, step),
+                    false => page.head(700.0, step, 1.0),
+                }
+            }
+            page.head(700.0, -6, 1.0);
+            let sides = [(711.0, ends[0], 7), (689.0, ends[1], -13)];
+            for (x, near, far) in sides {
+                page.line((x, page.y(near)), (x, page.y(far)), 3.0);
+            }
+            let (views, known) = (page.views(), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let x = |x: f32| finder.staff.geometry.from_page(x, page.y(0)).0;
+            let y = |step: i32| views[0].step_y(step);
+            let head = |step: i32, direction: StemDirection| {
+                let hit = Hit {
+                    step,
+                    x: x(700.0),
+                    y: y(step),
+                    score: 0.9,
+                };
+                finder.note(&hit, &finder.normal, Some(direction))
+            };
+            let up = Stem {
+                x: x(711.0),
+                top: y(7),
+                bottom: y(-3),
+            };
+            let down = Stem {
+                x: x(689.0),
+                top: y(ends[1]),
+                bottom: y(-13),
+            };
+            let mut chords = [
+                (down, vec![head(-6, StemDirection::Down)]),
+                (up, [-1, -3].map(|step| head(step, StemDirection::Up)).to_vec()),
+            ];
+            finder.divide_voices(&mut chords);
+            chords.map(|c| c.1.iter().map(|h| h.step).collect::<Vec<_>>())
+        };
+        assert_eq!(divided([-1, -3], false), [vec![-3, -6], vec![-1]]);
+        assert_eq!(divided([-3, -6], false), [vec![-6], vec![-1, -3]]);
+        // The edge of the lower one of two half notes
+        assert_eq!(divided([-1, -3], true), [vec![-6], vec![-1, -3]]);
     }
 
     #[test]
