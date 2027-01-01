@@ -19,7 +19,9 @@ OUT = ROOT / "target/review"
 WIDTH = 1250
 """Pixels, unless the space between two staff lines would be smaller than this:"""
 MIN_SPACING = 8.5
-TEXTS = r"<work>.*?</work>|<creator .*?</creator>|<rights>.*?</rights>|<credit .*?</credit>"
+TEXTS = r"(?:<work>.*?</work>|<creator .*?</creator>|<rights>.*?</rights>|<credit .*?</credit>|<part-name>.*?</part-name>)\n?"
+"""The side of its line on which a dot is written is a place as well:"""
+PLACES = r'(?<=<dot) placement="\w+"'
 KINDS = {"title": "Title", "subtitle": "Subtitle", "composer": "Music", "lyricist": "Words", "arranger": "Arranger", "rights": "Rights"}
 
 
@@ -35,7 +37,7 @@ def result(page):
     """What a person approves, without places, which can shift by a pixel."""
     short = lambda text: hashlib.sha256(text.encode()).hexdigest()[:12]
     texts = [[t["kind"], t["verse"], t["text"]] for t in page["texts"]]
-    return {"music": short(re.sub(TEXTS, "", page["musicxml"], flags=re.S)), "texts": short(json.dumps(texts))}
+    return {"music": short(re.sub(f"{TEXTS}|{PLACES}", "", page["musicxml"], flags=re.S)), "texts": short(json.dumps(texts))}
 
 
 def recognize(entries):
