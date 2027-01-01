@@ -269,7 +269,9 @@ fn find_alike(
                     _ => usual,
                 };
                 let lowest = if small && step == 0 { MIN_DOUBTFUL_LIKENESS } else { min };
-                for m in sample.find(staff, step, from, lowest, &bars(i)) {
+                let likely = sample.find(staff, step, from, lowest, &bars(i)).into_iter();
+                // In small photos, a head with its stem looks like a hook with its stroke, but it is thicker.
+                for m in likely.filter(|m| symbol == 2 || !staff.is_coarse() || !has_head(staff, m)) {
                     let clash = |o: &Match| {
                         let apart = (o.x - m.x).abs() >= 0.8 * (o.half_width + m.half_width);
                         !apart && o.y - o.above < m.y + m.below && o.y + o.below > m.y - m.above
@@ -1670,6 +1672,19 @@ mod tests {
         let mut page = Drawing::staff();
         page.symbol(quarter(), 300.0, 0, 1.0);
         assert!(!has_head(&page.views()[0], &at(300.0, 8.0)));
+    }
+
+    #[test]
+    fn head_with_a_tilted_stem_is_no_eighth_rest_in_a_small_photo() {
+        let mut page = Drawing::staff();
+        let (origin, rows) = glyphs::REST_EIGHTH;
+        for x in [300.0, 1000.0] {
+            page.symbol((origin, &rows), x, 0, 1.0);
+        }
+        page.small_blot(600.0, page.y(1), 0.9);
+        page.line((606.0, page.y(1)), (600.0, page.y(-3)), 3.0);
+        let rests = detect_rests(&page.small_views(), &[], false);
+        assert_eq!(rests.iter().map(|r| r.value).collect::<Vec<_>>(), [8, 8]);
     }
 
     #[test]
