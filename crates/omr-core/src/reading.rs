@@ -5,15 +5,15 @@
 use crate::fitted::{Atom, Fitted, Lexicon, Look, Printer, Templates, all_arcs, atoms, read_arcs, read_fitted};
 use crate::letters::{
     BLURRED, BOOK_FONTS, Fits, Font, HALO, Hit, LANGUAGES, Letter, Line, Shapes, Texts, X_HEIGHT, accents,
-    choose_capitals, explained, fonts, has_tail, is_prose, is_prose_word, known_syllables, known_words, mark_behind,
-    plain, printed, prose_fonts, read, read_as, read_far, read_level, rise, similar, stretched, title_font,
-    with_narrow_capitals,
+    choose_capitals, explained, fonts, has_slanted_tail, has_tail, is_prose, is_prose_word, known_syllables,
+    known_words, mark_behind, plain, printed, prose_fonts, read, read_as, read_far, read_level, rise, similar,
+    stretched, title_font, with_narrow_capitals,
 };
 use crate::lyrics::{Chunk, Piece, Row, Strip, Sung, is_vowel, take_brackets};
 use crate::prose::is_in_capitals;
 use crate::strokes::{arches, is_broken};
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 
@@ -2294,9 +2294,13 @@ struct Reading {
     bonus: f32,
 }
 
-/// Is it a letter like "e" with a tail below the baseline, so that it must be a "g"?
-fn goes_below(line: &Line, font: &Font, hit: &Hit) -> bool {
-    "aceos".contains(font.letters[hit.letter].char) && has_tail(line, font, hit)
+/// What a letter must be that goes on below the baseline: an "e" and the like a "g", and a "v" a "y"
+fn with_tail(line: &Line, font: &Font, hit: &Hit) -> Option<char> {
+    match font.letters[hit.letter].char {
+        'a' | 'c' | 'e' | 'o' | 's' => has_tail(line, font, hit).then_some('g'),
+        'v' => has_slanted_tail(line, font, hit).then_some('y'),
+        _ => None,
+    }
 }
 
 /// The possible texts of one chunk, the best one first.
@@ -2362,27 +2366,20 @@ fn readings(
             *hits = other;
         }
     }
-    if last_round {
-        let text = |hits: &Vec<Hit>| -> String {
-            let one = |h: &Hit| if goes_below(&c.line, font, h) { 'g' } else { letter(h) };
-            hits.iter().map(one).collect()
-        };
-        let below = found
-            .iter()
-            .find(|hits| hits.iter().any(|h| goes_below(&c.line, font, h)));
-        if let Some(t) = below.and_then(|hits| spelled(&text(hits), index)) {
-            found.extend(
-                read_as(&c.line, font, fits, &Texts::one(t), None, 1, 0.0)
-                    .into_iter()
-                    .map(|r| r.1),
-            );
-        }
+    // The "v" would be learned from each "y".
+    let tail = |h: &Hit| with_tail(&c.line, font, h).filter(|t| last_round || *t == 'y');
+    let tailed = found.iter().filter(|hits| hits.iter().any(|h| tail(h).is_some()));
+    let tailed = tailed.map(|hits| hits.iter().map(|h| tail(h).unwrap_or(letter(h))).collect::<String>());
+    let tailed: BTreeSet<String> = tailed.collect();
+    for t in tailed.iter().filter_map(|t| spelled(t, index)) {
+        let read = read_as(&c.line, font, fits, &Texts::one(t), None, 1, 0.0);
+        found.extend(read.into_iter().map(|r| r.1));
     }
     let mut out: Vec<Reading> = Vec::new();
     for hits in found.into_iter().filter(|h| !h.is_empty()) {
         let text: String = hits.iter().map(letter).collect();
         if out.iter().all(|r| r.text != text) {
-            let below = last_round && hits.iter().any(|h| goes_below(&c.line, font, h));
+            let below = hits.iter().any(|h| tail(h).is_some());
             let gain = explained(&c.line, font, &hits) - if below { TAIL } else { 0.0 };
             let bonus = known.bonus(&text, c.place());
             out.push(Reading {
@@ -3471,6 +3468,19 @@ mod tests {
             with_stem(&results).map(|k| results[k].2)
         };
         assert_eq!((read("nei"), read("ne:")), (Some("nei"), None));
+    }
+
+    #[test]
+    fn a_v_has_no_tail() {
+        for font in [0, 3] {
+            let font = Font::without_prices(printed(&crate::letters::fonts()[font], 0.35, 1.0));
+            let tails = |print: &str, read: &str| -> Vec<Option<char>> {
+                let (line, hits) = drawn(&font, print, read);
+                hits.iter().map(|h| with_tail(&line, &font, h)).collect()
+            };
+            assert_eq!(tails("yes", "ves"), [Some('y'), None, None]);
+            assert_eq!(tails("vivo", "vivo"), [None; 4]);
+        }
     }
 
     #[test]

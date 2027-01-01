@@ -1750,6 +1750,28 @@ pub fn has_tail(line: &Line, font: &Font, hit: &Hit) -> bool {
     below.iter().all(|s| *s > MIN_INK)
 }
 
+/// Does the foot of a "v" go on to the lower left, as in the "y" of italics?
+pub fn has_slanted_tail(line: &Line, font: &Font, hit: &Hit) -> bool {
+    /// Rows from the foot down, and the least ink there compared with the darkest place of the letter. Tails are thin.
+    const ROWS: i32 = 4;
+    const MIN_INK: f32 = 0.35;
+    let base = line.baseline + line.dy;
+    let ink = |up: i32, x: usize| {
+        let y = usize::try_from(base - up).ok().filter(|y| *y < line.height);
+        y.map_or(0.0, |y| line.ink[y * line.width + x])
+    };
+    let columns = hit.x + HALO..(hit.x + font.letters[hit.letter].width - HALO).min(line.width);
+    let all = (2..X_HEIGHT as i32 - 1).flat_map(|up| columns.clone().map(move |x| (up, x)));
+    let dark = MIN_INK * all.map(|(up, x)| ink(up, x)).fold(0.0, f32::max);
+    // The dark columns of each row that belong to those above
+    let mut foot: Vec<usize> = columns.filter(|&x| ink(2, x) > dark).collect();
+    for up in (2 - ROWS..2).rev() {
+        let near = |x: &usize| foot.iter().any(|f| (f.saturating_sub(2)..f + 2).contains(x));
+        foot = (0..line.width).filter(near).filter(|&x| ink(up, x) > dark).collect();
+    }
+    !foot.is_empty()
+}
+
 /// Unexplained ink where the dots of a letter are, compared with the mean of its columns, or nothing if it goes on farther
 /// up, as in the line above. `left`: the ink that the letters do not explain.
 fn dots(line: &Line, left: &[f32], font: &Font, hit: &Hit) -> f32 {
