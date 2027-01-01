@@ -4282,7 +4282,15 @@ impl<'a> StaffFinder<'a> {
         const MIN_FREE: f32 = 1.5;
         /// The second on the other side does not always touch the stem.
         const GAPS: [f32; 4] = [0.0, 0.25, 0.45, 0.65];
+        /// Some old prints have mirrored heads on the other side of the stem. They fit much better then.
+        const MIN_MIRRORED: f32 = 0.78;
+        /// The same with a large hole
+        const MIN_OPEN_MIRRORED: f32 = 0.7;
+        const BETTER: f32 = 0.1;
+        const MIN_CLOSED: f32 = 0.85;
         let s = self.s;
+        let mirrored = |shape, tilt: f32| Template::new(shape, 1.0, -tilt, s * self.staff.head_size);
+        let mirrored = [mirrored(WIDE_HALF, 14.0), mirrored(HEAD, 22.0)];
         let mut candidates: Vec<(NoteHead, bool)> = Vec::new();
         for h in found.iter().filter(|h| h.size >= 1.0) {
             let (Some((x, tip)), Some(direction)) = (h.tip, h.stem) else {
@@ -4292,9 +4300,11 @@ impl<'a> StaffFinder<'a> {
             let hollow = h.kind[0].value == HeadKind::Hollow;
 
             for (t, step, gap) in self.steps.clone().flat_map(|step| {
-                let gaps: &[f32] = if (step - h.step).abs() == 1 { &GAPS } else { &[0.0] };
+                let second = (step - h.step).abs() == 1;
+                let gaps: &[f32] = if second { &GAPS } else { &[0.0] };
                 // Wholes and heads on the other side of their stem can lean to the left.
                 let shapes = [&self.wide, &self.normal, &self.whole].into_iter();
+                let shapes = shapes.chain(mirrored.iter().filter(move |_| second));
                 shapes.flat_map(move |t| gaps.iter().map(move |&gap| (t, step, gap * s)))
             }) {
                 let second = (step - h.step).abs() == 1;
@@ -4306,9 +4316,17 @@ impl<'a> StaffFinder<'a> {
                 // Heads are left of a stem up, except for the upper one of a second.
                 let left = up != second;
                 let offset = gap + 0.55 * t.width * s * self.staff.head_size;
-                let hit = self.match_step(t, step, if left { x - offset } else { x + offset }, left);
+                let at = if left { x - offset } else { x + offset };
+                let hit = self.match_step(t, step, at, left);
                 let white = self.white(&hit, t);
+                let other = mirrored.iter().any(|m| std::ptr::eq(m, t));
+                let closed = || self.staff.cover_solid.mean(hit.x, hit.y, &t.inside);
+                let min_mirrored = if white >= 0.8 { MIN_OPEN_MIRRORED } else { MIN_MIRRORED };
+                let usual = || self.match_step(if t.width > 1.0 { &self.wide } else { &self.normal }, step, at, left);
                 let fits = match (second, hollow) {
+                    _ if other && (hit.score < min_mirrored || hit.score < usual().score + BETTER) => false,
+                    // Paper between other symbols is open at one side.
+                    (true, true) if other => white >= MIN_WHITE && closed() >= MIN_CLOSED,
                     // Paper between other symbols is whiter than the narrow hole of such a head.
                     (true, true) => {
                         (0.8..0.9).contains(&hit.score) && (MIN_WHITE..0.9).contains(&white)
@@ -10065,6 +10083,50 @@ mod tests {
         assert_eq!(flags(true, false), [false; 3]);
         // A flag below them
         assert_eq!(flags(true, true), [false, true, true]);
+    }
+
+    /// Part of an oval that rises with this tilt, hollow or black
+    fn rim(page: &mut Drawing, (x, step): (f32, i32), (a, b): (f32, f32), tilt: f32, black: bool, part: f32) {
+        let y = page.y(step);
+        for k in 0..(120.0 * part) as i32 {
+            let (sin, cos) = (3.0 * k as f32).to_radians().sin_cos();
+            let (u, v) = (a * SPACING * cos, b * SPACING * sin);
+            let (sin, cos) = tilt.to_radians().sin_cos();
+            let at = (x + u * cos + v * sin, y - u * sin + v * cos);
+            page.line(if black { (x, y) } else { at }, at, 3.0);
+        }
+    }
+
+    #[test]
+    fn mirrored_second_at_the_other_side_of_the_stem() {
+        let steps = |black: bool, part: f32| {
+            let mut page = Drawing::staff();
+            page.line((700.0, page.y(8)), (700.0, page.y(-1)), 3.0);
+            let (shape, dx) = if black {
+                ((0.55, 0.39), 11.0)
+            } else {
+                ((0.8, 0.4), 16.0)
+            };
+            rim(&mut page, (700.0 - dx, -1), shape, 16.0, black, 1.0);
+            rim(&mut page, (700.0 + dx, 0), shape, -22.0, black, part);
+            let (views, known) = (page.views(), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let x = views[0].geometry.from_page(700.0, page.y(0)).0;
+            let t = if black { &finder.normal } else { &finder.wide };
+            let hit = finder.match_step(t, -1, x - dx, true);
+            let first = NoteHead {
+                tip: Some((x, views[0].step_y(8))),
+                ..finder.note(&hit, t, Some(StemDirection::Up))
+            };
+            let mut found = vec![first];
+            finder.complete_chords(&mut found);
+            found.iter().map(|h| h.step).collect::<Vec<_>>()
+        };
+        for black in [true, false] {
+            assert_eq!(steps(black, 1.0), [-1, 0], "{black}");
+        }
+        // Paper that is open at one side
+        assert_eq!(steps(false, 0.85), [-1]);
     }
 
     #[test]
