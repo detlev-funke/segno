@@ -176,6 +176,12 @@ impl Drawing {
         }
     }
 
+    /// Without so many rows at the top
+    pub fn cut_off(&mut self, rows: u32) {
+        let (w, h) = self.0.dimensions();
+        self.0 = image::imageops::crop_imm(&self.0, 0, rows, w, h - rows).to_image();
+    }
+
     pub fn image(&self) -> &GrayImage {
         &self.0
     }

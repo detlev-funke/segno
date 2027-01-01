@@ -348,6 +348,101 @@ pub(crate) fn marks_at_hairpins(hairpins: &[Hairpin], known: &[Dynamic], views: 
     out
 }
 
+/// Marks above the first staff whose upper part is beyond the edge of the picture. What is left of one is compared with the
+/// lower part of the mark that another staff of the system has at the same place.
+pub(crate) fn cut_off_marks(known: &[Dynamic], systems: &[System], views: &[CleanStaff]) -> Vec<Dynamic> {
+    /// Largest distance of both marks from each other, beside their own width
+    const REACH: f32 = 2.0;
+    /// Height of what is left, and the part of the whole mark that it is at most
+    const LEFT: f32 = 0.5;
+    const MOST: f32 = 0.75;
+    const LIKE: f32 = 0.8;
+    let (Some(view), Some(system)) = (views.first().filter(|v| !v.written), systems.first()) else {
+        return Vec::new();
+    };
+    let s = view.spacing;
+    // Without small differences of the shape
+    let soft = |ink: &BinaryImage, x: i32, y: i32| {
+        let on = |x: i32, y: i32| {
+            x >= 0 && y >= 0 && x < ink.width() as i32 && y < ink.height() as i32 && ink.get(x as usize, y as usize)
+        };
+        let count = (-1..=1)
+            .flat_map(|v| (-1..=1).map(move |u| (u, v)))
+            .filter(|(u, v)| on(x + u, y + v))
+            .count();
+        count as f32 / 9.0
+    };
+    let mut out: Vec<Dynamic> = Vec::new();
+    for other in known
+        .iter()
+        .filter(|d| d.staff != 0 && system.staves.contains(&d.staff))
+    {
+        let near = |d: &Dynamic| d.staff == 0 && (d.x - other.x).abs() < d.half_width + other.half_width;
+        if known.iter().chain(&out).any(near) {
+            continue;
+        }
+        let from = &views[other.staff];
+        let zoom = s / from.staff.spacing_at(other.x);
+        let (half, high) = (
+            (other.half_width * zoom) as i32,
+            (2.0 * other.half_height * zoom) as i32,
+        );
+        let corner = from
+            .geometry
+            .from_page(other.x - other.half_width, other.y - other.half_height);
+        let middle = view.geometry.from_page(other.x, view.staff.y_at(-2.0, other.x)).0 as i32;
+        // The pieces that are left begin in the same row.
+        let columns = middle - half - (REACH * s) as i32..middle + half + (REACH * s) as i32;
+        let on = |x: i32, y: usize| x >= 0 && x < view.ink.width() as i32 && view.ink.get(x as usize, y);
+        let end = (view.geometry.line_y(0) - s).max(0.0) as usize;
+        let Some(edge) = (0..end).find(|&y| columns.clone().any(|x| on(x, y))) else {
+            continue;
+        };
+        let pieces = columns
+            .clone()
+            .filter(|&x| on(x, edge + 1) && !on(x - 1, edge + 1))
+            .count();
+        if pieces < 2 {
+            continue;
+        }
+        let mut best: Option<(f32, i32, i32)> = None;
+        for cut in ((1.0 - MOST) * high as f32) as i32..=high - (LEFT * s) as i32 {
+            let rows = high - cut + (0.2 * s) as i32;
+            let shape = |u: i32, v: i32| soft(&from.ink, corner.0 as i32 + u, corner.1 as i32 + cut + v);
+            let own: Vec<f32> = (0..rows)
+                .flat_map(|v| (0..2 * half).map(move |u| (u, v)))
+                .map(|(u, v)| shape(u, v))
+                .collect();
+            for left in columns.start..columns.end - 2 * half {
+                let (mut both, mut a, mut b) = (0.0, 0.0, 0.0);
+                for (k, p) in own.iter().enumerate() {
+                    let (u, v) = (k as i32 % (2 * half), k as i32 / (2 * half));
+                    let q = soft(&view.ink, left + u, edge as i32 + v);
+                    (both, a, b) = (both + p * q, a + p * p, b + q * q);
+                }
+                let like = both / (a * b).sqrt().max(0.001);
+                if best.is_none_or(|b| like > b.0) {
+                    best = Some((like, left, cut));
+                }
+            }
+        }
+        let Some((score, left, cut)) = best.filter(|b| b.0 >= LIKE) else {
+            continue;
+        };
+        let (x, y) = view
+            .geometry
+            .to_page((left + half) as f32, (edge as i32 - cut + high / 2) as f32);
+        out.push(Dynamic {
+            staff: 0,
+            x,
+            y: y.max(0.0),
+            score,
+            ..other.clone()
+        });
+    }
+    out
+}
+
 /// Left edge of the remains of a letter right before an f, if there is nothing else
 fn torn_letter(f: &Dynamic, view: &CleanStaff) -> Option<f32> {
     const MIN_HEIGHT: f32 = 0.6;
@@ -1893,6 +1988,43 @@ mod tests {
         // With ink around it, the f stays only as a part of the "sf". Otherwise only the other mark is left.
         assert_eq!(read(true, "sf", TORN_F), "sf");
         assert_eq!([read(false, "sf", TORN_F), read(true, "f", TORN_F)], ["sf", "f"]);
+    }
+
+    #[test]
+    fn another_staff_tells_a_mark_at_the_edge_of_the_picture() {
+        const ABOVE: f32 = 160.0;
+        // A mark in both staves, so many rows cut off above the first one
+        let read = |marks: [[&[&str]; 2]; 2], rows: u32| {
+            let draw = |letters: [&[&str]; 2], x: f32| {
+                let mut page = Drawing::staff();
+                page.letter(letters[0], (x - 16.0, ABOVE));
+                page.letter(letters[1], (x + 12.0, ABOVE));
+                page
+            };
+            let (mut first, second) = (draw(marks[0], 480.0), draw(marks[1], 500.0));
+            first.cut_off(rows);
+            let views: Vec<CleanStaff> = [first.views(), second.views()].concat();
+            let other = Dynamic {
+                mark: "mf".into(),
+                staff: 1,
+                x: 500.0,
+                y: ABOVE,
+                half_width: 1.6 * SPACING,
+                half_height: 1.2 * SPACING,
+                score: 0.9,
+            };
+            cut_off_marks(&[other], &System::from_joints(&[Joint::System]), &views)
+        };
+        let (mf, pp): ([&[&str]; 2], [&[&str]; 2]) = ([&glyphs::M, &glyphs::F], [&glyphs::P, &glyphs::P]);
+        let found = read([mf, mf], ABOVE as u32 + 2);
+        assert!(
+            found.len() == 1 && found[0].mark == "mf" && found[0].staff == 0,
+            "{found:?}"
+        );
+        assert!((found[0].x - 480.0).abs() < 4.0, "{found:?}");
+        // Another mark, and a whole one
+        assert!(read([pp, mf], ABOVE as u32 + 2).is_empty());
+        assert!(read([mf, mf], 0).is_empty());
     }
 
     #[test]

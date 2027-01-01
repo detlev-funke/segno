@@ -20,7 +20,9 @@ use crate::directions::{Direction, detect_directions, without_marks, without_ter
 use crate::document::printed_names;
 use crate::dot_places::find_dot_places;
 use crate::durations::{detect_durations, dots_of_rests, join_beams};
-use crate::dynamics::{Dynamic, detect_dynamics, detect_inside, is_flag, marks_at_hairpins, settle_doubtful};
+use crate::dynamics::{
+    Dynamic, cut_off_marks, detect_dynamics, detect_inside, is_flag, marks_at_hairpins, settle_doubtful,
+};
 use crate::endings::Ending;
 use crate::extenders::find_extenders;
 use crate::faint::find_staves;
@@ -500,6 +502,7 @@ impl Recognizer {
         let hairpins = cache.hairpins.get(old, |&old| detect_hairpins(all_views(), old));
         settle_doubtful(&mut dynamics, &systems, views);
         dynamics.extend(marks_at_hairpins(&hairpins, &dynamics, views));
+        dynamics.extend(cut_off_marks(&dynamics, &systems, views));
 
         let input = (barlines.clone(), old);
         let mut rests = cache.rests.get(input, |(bars, old)| detect_rests(views, bars, *old));
