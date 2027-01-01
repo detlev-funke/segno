@@ -3175,32 +3175,53 @@ impl<'a> StaffFinder<'a> {
     /// A black head at the left with its stem up, and half notes at the right with their stem down, on one long stroke.
     fn black_and_hollow(&self, stem: &Stem) -> Vec<NoteHead> {
         const MIN_FREE: f32 = 2.2;
+        /// Below the last head
+        const MIN_BELOW: f32 = 1.5;
         const MIN_BLACK: f32 = 0.88;
         const MIN_HALF: f32 = 0.68;
         const MIN_WHITE: f32 = 0.6;
+        /// A clear half note shows that there are two voices. Then the others can be more blurred.
+        const CLEAR: (f32, f32) = (0.94, 0.7);
+        const MIN_BLURRED: (f32, f32) = (0.8, 0.65);
+        /// Further down at the end of the stem
+        const MIN_LAST: (f32, f32) = (0.86, 0.7);
         let s = self.s;
         let offset = |t: &Template| 0.55 * t.width * s * self.staff.head_size;
         if stem.x - offset(&self.normal) < self.first_x {
             return Vec::new();
         }
-        let left = self.steps.clone().filter_map(|step| {
+        let t = &self.wide;
+        let right = |step: i32| self.match_step(t, step, stem.x + offset(t), false);
+        let is_free = |step: i32, below: f32| {
             let y = self.staff.step_y(step);
-            let free = y - stem.top >= MIN_FREE * s && stem.bottom - y >= MIN_FREE * s;
-            let h = free.then(|| self.match_step(&self.normal, step, stem.x - offset(&self.normal), true))?;
-            (h.score >= MIN_BLACK && self.white(&h, &self.normal) <= MIN_HOLE && self.has_ledgers(&h, &self.normal))
+            y - stem.top >= MIN_FREE * s && stem.bottom - y >= below * s
+        };
+        let is_clear = |step: i32| {
+            let h = is_free(step, MIN_BELOW).then(|| right(step));
+            h.is_some_and(|h| h.score >= CLEAR.0 && self.white(&h, t) >= CLEAR.1 && self.has_ledgers(&h, t))
+        };
+        let (min_black, min_half) = match self.steps.clone().any(is_clear) {
+            true => MIN_BLURRED,
+            false => (MIN_BLACK, MIN_HALF),
+        };
+        let left = self.steps.clone().filter_map(|step| {
+            let h = is_free(step, MIN_FREE)
+                .then(|| self.match_step(&self.normal, step, stem.x - offset(&self.normal), true))?;
+            (h.score >= min_black && self.white(&h, &self.normal) <= MIN_HOLE && self.has_ledgers(&h, &self.normal))
                 .then_some(h)
         });
         let Some(black) = left.max_by(|a, b| a.score.total_cmp(&b.score)) else {
             return Vec::new();
         };
-        let t = &self.wide;
         let halves = self.steps.clone().filter_map(|step| {
             let near = (black.step - 3..=black.step).contains(&step);
-            let h = near.then(|| self.match_step(t, step, stem.x + offset(t), false))?;
-            (h.score >= MIN_HALF && self.white(&h, t) >= MIN_WHITE && self.has_ledgers(&h, t)).then_some(h)
+            let last = step < black.step - 3 && is_free(step, MIN_BELOW);
+            let (min, white) = if near { (min_half, MIN_WHITE) } else { MIN_LAST };
+            let h = (near || last).then(|| right(step))?;
+            (h.score >= min && self.white(&h, t) >= white && self.has_ledgers(&h, t)).then_some(h)
         });
         let halves: Vec<Hit> = halves.collect();
-        if halves.is_empty() {
+        if halves.iter().all(|h| h.step < black.step - 3) {
             return Vec::new();
         }
         let note = |h: &Hit, t: &Template, direction: StemDirection, tip: f32| NoteHead {
@@ -9889,6 +9910,35 @@ mod tests {
         assert_eq!(divided(true), [up, down]);
         // The side of a chord further down is no stem.
         assert_eq!(divided(false), [up, up]);
+    }
+
+    #[test]
+    fn blurred_black_head_beside_a_clear_half_note() {
+        let steps = |clear: bool| {
+            let mut page = Drawing::staff();
+            page.line((700.0, page.y(8)), (700.0, page.y(-9)), 3.0);
+            page.small_blot(689.0, page.y(0), 0.8);
+            // Rims of wide heads, of which the upper one is worn
+            let halves = [(-1, 90), (-5, if clear { 120 } else { 0 })];
+            for (step, k) in halves.iter().flat_map(|&(step, n)| (0..n).map(move |k| (step, k))) {
+                let (sin, cos) = (3.0 * k as f32).to_radians().sin_cos();
+                let (u, v) = (0.79 * SPACING * cos, 0.4 * SPACING * sin);
+                let (sin, cos) = 14f32.to_radians().sin_cos();
+                let at = (715.5 + u * cos + v * sin, page.y(step) - u * sin + v * cos);
+                page.line(at, at, 3.0);
+            }
+            let (views, known) = (page.views(), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let stem = Stem {
+                x: finder.staff.geometry.from_page(700.0, page.y(0)).0,
+                top: views[0].step_y(8),
+                bottom: views[0].step_y(-9),
+            };
+            let heads = finder.black_and_hollow(&stem);
+            heads.iter().map(|h| h.step).collect::<Vec<_>>()
+        };
+        assert_eq!(steps(true), [0, -5, -1]);
+        assert_eq!(steps(false), []);
     }
 
     #[test]
