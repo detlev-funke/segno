@@ -109,6 +109,32 @@ impl TextLine {
         }
     }
 
+    /// Joins the parts of words behind gaps that are a bit too wide, as in photos and old prints. They are seldom words themselves.
+    /// This comes last: it says nothing about how well the line was read.
+    fn join_torn(&mut self) {
+        /// In x-heights
+        const WIDEST: f32 = 0.65;
+        let Some(places) = self.places() else {
+            return;
+        };
+        let x = self.half_height / 0.72;
+        let mut out: Vec<(String, [f32; 3])> = Vec::new();
+        for (word, &place) in self.text.split(' ').zip(places) {
+            if let Some((before, [center, _, half])) = out.last_mut() {
+                let (left, right) = (*center - *half, place[0] + place[2]);
+                let gap = place[0] - place[2] - (*center + *half);
+                if gap < WIDEST * x && are_parts(before, word) {
+                    before.push_str(word);
+                    (*center, *half) = ((left + right) / 2.0, (right - left) / 2.0);
+                    continue;
+                }
+            }
+            out.push((word.to_string(), place));
+        }
+        self.text = out.iter().map(|w| w.0.as_str()).collect::<Vec<_>>().join(" ");
+        self.words = out.into_iter().map(|w| w.1).collect();
+    }
+
     fn known(&self) -> f32 {
         known_share(&self.text, true, SHORT)
     }
@@ -175,6 +201,15 @@ fn known_share(text: &str, numbers: bool, least: usize) -> f32 {
         }
     }
     known as f32 / all.max(1) as f32
+}
+
+/// Are they together a word, and not both of them alone?
+fn are_parts(start: &str, rest: &str) -> bool {
+    let start = start.trim_start_matches(['(', '„', '“', '"']);
+    let rest = rest.trim_end_matches(|c| ".,;:!?)”“\"".contains(c));
+    let is_whole = |w: &str| !w.is_empty() && w.chars().all(char::is_alphanumeric);
+    let both = is_prose_word(start) && is_prose_word(rest);
+    is_whole(start) && is_whole(rest) && !both && is_prose_word(&format!("{start}{rest}"))
 }
 
 /// One or two numbers of at most four figures, as in "(74)" or "1975–93"
@@ -747,6 +782,7 @@ pub fn read_prose(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]]) -> Ve
     out.iter_mut().for_each(|l| l.leave_out(known));
     keep_texts(&mut out);
     out.iter_mut().for_each(|l| l.score = l.worth().min(1.0));
+    out.iter_mut().for_each(TextLine::join_torn);
     out.sort_by(|a, b| a.y.total_cmp(&b.y));
     classify(&mut out, staves);
     out
@@ -2567,6 +2603,25 @@ mod tests {
         assert!(!is_bullet(7, 12, 53) && !is_bullet(5, 5, 53));
         // What is left of a pale hyphen
         assert!(!is_bullet(7, 7, 50) && is_bullet(8, 20, 50));
+    }
+
+    #[test]
+    fn parts_of_a_torn_word_belong_together() {
+        // The small letters are 14 pixels high. `gap`: between the first two words
+        let joined = |text: &str, gap: f32| {
+            let mut line = line(text, 7.0);
+            line.words = (0..text.split(' ').count())
+                .map(|k| [50.0 * k as f32 + if k == 0 { 0.0 } else { gap }, 0.0, 25.0])
+                .collect();
+            line.join_torn();
+            assert!(line.places().is_some());
+            line.text
+        };
+        assert_eq!(joined("(Win ter, snow", 7.0), "(Winter, snow");
+        // A wide gap, two words, and two parts that are no word together
+        for (text, gap) in [("Win ter", 12.0), ("in to", 7.0), ("Win tex", 7.0), ("Win. ter", 7.0)] {
+            assert_eq!(joined(text, gap), text);
+        }
     }
 
     #[test]
