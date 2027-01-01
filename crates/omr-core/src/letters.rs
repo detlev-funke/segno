@@ -1773,6 +1773,8 @@ pub fn mark_behind(line: &Line, font: &Font, word: &[Hit], mark: Option<&Hit>) -
     const HOOK: usize = 3;
     /// The arm of a letter reaches over at least so many columns.
     const ARM: usize = 2;
+    /// Columns that the foot of a letter can have behind it
+    const FOOT: usize = 2;
     let last = word.last()?;
     let shape = &font.letters[last.letter];
     let end = last.x + shape.width - HALO;
@@ -1872,10 +1874,12 @@ pub fn mark_behind(line: &Line, font: &Font, word: &[Hit], mark: Option<&Hit>) -
         );
         column(x) < GAPS * letter.min(mark)
     });
+    let is_foot = columns.last().is_some_and(|x| *x < FOOT);
     match low {
         ..NONE if below < NONE => Some(None),
-        // Small ones are darkest in their middle, while the end of a letter gets paler from the beginning.
-        MARK.. if mark.is_none() && low < UNREAD && height(edge) >= height(edge + 1) => None,
+        // Small ones are darkest in their middle, while the end of a letter gets paler from the beginning. However dark the foot
+        // of a letter is, it is narrower than a mark.
+        MARK.. if mark.is_none() && (low < UNREAD || is_foot) && height(edge) >= height(edge + 1) => None,
         // Dots can be too pale to belong to the word.
         MARK.. if !own && columns.len() as f32 > 0.5 * X_HEIGHT => None,
         MARK.. if share > COMMA => Some(Some(if two { ';' } else { ',' })),
@@ -2434,6 +2438,8 @@ mod tests {
         // The lower dot of a colon can be pale.
         assert_eq!(mark(&[(11..13, 0..2), (11..14, 8..11)]), Some(Some(':')));
         assert_eq!(mark(&[(8..9, 0..3), (9..10, 0..2)]), None);
+        assert_eq!(mark(&[(8..9, 0..4), (9..10, 0..2)]), None);
+        assert_eq!(mark(&[(8..9, 0..4), (9..11, 0..2)]), Some(Some('.')));
         assert_eq!(mark(&[(10..11, 0..1), (11..12, 0..3), (12..13, 0..1)]), Some(Some('.')));
     }
 
