@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.8.24
+
+- **Slurs and ties:** They are drawn closer to the print: smooth along staff lines, up to their pale ends, and no longer on into the
+  next one.
+- **Dots:** Each of two voices that share a head has its own dot. Dots that touch a slur, large ones, and those above the next note of
+  another voice are drawn where they are printed. Staccato dots that touch a pencil stroke are found.
+- **Notes:** Where two voices touch, each head belongs to the right stem. Small notes that end a trill are read as grace notes, and the
+  small head of a single chord as small. Fewer heads of chords are lost in blurred pictures.
+- **Rests:** Notes in small photos are no longer read as eighth rests.
+- **Signs:** Flats with a torn or short stroke are found in old and worn prints, and a worn comma is read as a breath mark. A dynamic
+  mark that is cut off at the edge of the picture is completed from the other staves. "gliss." along its line is read.
+- **Names of instruments:** Those with numbers, keys and plurals are read, such as "Violin 1" or "Horn 3 in F".
+- **Texts:** Titles in geometric fonts, names with accents such as "č" and "ë", torn words, and words in another type within a line are
+  read better. In scores of several pages, a footer that was misread on one page is corrected from the others.
+- **Lyrics:** Closing quotation marks beside an exclamation mark are kept, and a line in brackets that ends with "!" is no longer lost.
+- **Staves:** Tablatures and strumming patterns with six lines are no longer read as staves.
+
 ## 0.8.23
 
 - **Names of voices and instruments:** What is printed in front of the first system, such as "S" above "A", "Soprano" or "Piano", is
