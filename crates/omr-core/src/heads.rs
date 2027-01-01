@@ -7451,7 +7451,8 @@ impl<'a> StaffFinder<'a> {
                 .collect::<Vec<_>>();
             // The ends of short pale lines fade.
             let clear = !self.known.old && t.size == 1.0 && t.width == 1.0 && h.score >= CLEAR && black();
-            let pale = || clear && covered.iter().all(|&c| c < PALE);
+            // At one side, there can be the stem.
+            let pale = || clear && 3 * covered.iter().filter(|&&c| c < PALE).count() >= 2 * covered.len();
             let min_share = match (on_head, behind) {
                 (true, _) if sure => 0.45,
                 (_, true) => 0.45,
@@ -10362,6 +10363,23 @@ mod tests {
             third.map(|h| (h.step, h.tip == tip))
         };
         assert_eq!((steps(true), steps(false)), (Some((-8, true)), None));
+    }
+
+    #[test]
+    fn stem_beside_the_pale_ledger_line_of_a_head() {
+        let fits = |gray: u8| {
+            let mut page = Drawing::staff();
+            page.line((683.0, page.y(-6)), (717.0, page.y(-6)), 2.0);
+            page.pale(gray, |page| page.line((679.0, page.y(-8)), (721.0, page.y(-8)), 2.0));
+            page.blot(700.0, page.y(-8));
+            page.stem(700.0, -8, 1.0, page.y(-15));
+            let (views, known) = (page.views(), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let x = views[0].geometry.from_page(700.0, page.y(0)).0;
+            let hit = finder.match_step(&finder.normal, -8, x, false);
+            finder.has_ledgers(&hit, &finder.normal)
+        };
+        assert!(fits(155) && !fits(255));
     }
 
     #[test]
