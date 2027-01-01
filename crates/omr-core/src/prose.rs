@@ -2620,6 +2620,22 @@ mod tests {
     }
 
     #[test]
+    fn names_of_other_languages_have_their_accents() {
+        let read = |name: &str| {
+            let strips = [crate::lyrics::tests::typeset(&[
+                ("Winter light on the hill by", 20, 60, 6),
+                (name, 620, 60, 6),
+            ])];
+            let (mut rows, typeset) = read_lines(&strips, &[0], (60.0, 18.0, None), &mut None).unwrap();
+            fit_row(&strips[0], &mut rows[0], &typeset);
+            rows[0].chunks.last().unwrap().text.clone()
+        };
+        for name in ["Saëns", "Janáček", "Smetana", "Hiller", "Köhler"] {
+            assert_eq!(read(name), name);
+        }
+    }
+
+    #[test]
     fn words_in_another_type_are_read_on_their_own() {
         const X: f32 = 18.0;
         // What was read instead of the last two words, and how much of their ink it explains

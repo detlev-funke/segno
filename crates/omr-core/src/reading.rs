@@ -4,9 +4,9 @@
 
 use crate::fitted::{Atom, Fitted, Lexicon, Look, Printer, Templates, all_arcs, atoms, read_arcs, read_fitted};
 use crate::letters::{
-    BLURRED, BOOK_FONTS, Fits, Font, HALO, Hit, LANGUAGES, Letter, Line, Shapes, Texts, X_HEIGHT, choose_capitals,
-    explained, fonts, has_tail, is_prose, known_syllables, known_words, mark_behind, printed, prose_fonts, read,
-    read_as, read_far, read_level, rise, similar, stretched, with_narrow_capitals,
+    BLURRED, BOOK_FONTS, Fits, Font, HALO, Hit, LANGUAGES, Letter, Line, Shapes, Texts, X_HEIGHT, accents,
+    choose_capitals, explained, fonts, has_tail, is_prose, is_prose_word, known_syllables, known_words, mark_behind,
+    plain, printed, prose_fonts, read, read_as, read_far, read_level, rise, similar, stretched, with_narrow_capitals,
 };
 use crate::lyrics::{Chunk, Piece, Row, Strip, Sung, is_vowel, take_brackets};
 use crate::prose::is_in_capitals;
@@ -209,6 +209,7 @@ pub(crate) fn read_prose_rows(
         others,
         print: now,
         font,
+        more: OnceCell::new(),
         printer: Printer::new(templates, Look { edge, bold, width }),
     })
 }
@@ -219,6 +220,8 @@ pub(crate) struct Typeset {
     pub(crate) others: Vec<Row>,
     print: Print,
     font: Font,
+    /// The same letters and those of other languages
+    more: OnceCell<Font>,
     printer: Printer,
 }
 
@@ -228,6 +231,59 @@ impl Typeset {
         const SANS: [usize; 3] = [4, 8, BOOK_FONTS];
         SANS.contains(&self.print.0)
     }
+}
+
+/// An unknown word, if a letter of another language explains its ink better, as in "Dvořák". Only the same letter with another
+/// accent is compared, and only among small letters, because capitals in old prints often have specks beside them.
+fn accented(strip: &Strip, r: &Row, c: &Chunk, typeset: &Typeset) -> Option<String> {
+    /// So much better, as a share of the ink of a letter
+    const BETTER: f32 = 0.07;
+    /// Share of the ink that is explained if the other letters are right
+    const GOOD: f32 = 0.45;
+    /// Two letters of a word can have accents.
+    const MOST: usize = 2;
+    static ACCENTS: LazyLock<Vec<Vec<Letter>>> = LazyLock::new(accents);
+    let word = |text: &str| text.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+    let count = word(&c.text).chars().filter(|c| c.is_alphabetic()).count();
+    if count < 3 || word(&c.text).split('-').all(is_prose_word) {
+        return None;
+    }
+    let (f, width, edge, bold, x) = typeset.print;
+    let own = &ACCENTS[f];
+    let font = typeset.more.get_or_init(|| {
+        let more = printed(&stretched(own, width), edge, bold);
+        Font::with_prices([typeset.font.letters.clone(), more].concat(), true)
+    });
+    let mut line = cut(strip, r, c, x);
+    line.dy = c.line.dy;
+    let fits = Fits::new(&line, font, line.dy);
+    let least = BETTER * line.energy() / count as f32;
+    let mut text = c.text.clone();
+    for _ in 0..MOST {
+        let others = |(k, old): (usize, char)| {
+            let alike = move |new: &char| {
+                let same = plain(*new) == plain(old) || !old.is_ascii() && old != 'ß';
+                old.is_lowercase() && *new != old && same
+            };
+            let with = |new: char| {
+                text.chars()
+                    .enumerate()
+                    .map(|(i, c)| if i == k { new } else { c })
+                    .collect::<String>()
+            };
+            own.iter().map(|l| l.char).filter(alike).map(with).collect::<Vec<_>>()
+        };
+        let gain = |new: String| {
+            let [old, gain] = compared(&line, (font, &fits), [&text, &new], |_| Vec::new())?;
+            (old > GOOD * line.energy()).then_some((gain - old, new))
+        };
+        let all = text.chars().enumerate().flat_map(others).filter_map(gain);
+        let Some((_, best)) = all.filter(|g| g.0 > least).max_by(|a, b| a.0.total_cmp(&b.0)) else {
+            break;
+        };
+        text = best;
+    }
+    (text != c.text).then_some(text)
 }
 
 /// How much ink of the word two texts explain if both are printed with the same letters, and how much there is. All letters that
@@ -325,6 +381,9 @@ pub(crate) fn fit_row(strip: &Strip, r: &mut Row, typeset: &Typeset) {
     dots_as_beside(&mut read);
     for mut c in read {
         if let Some(text) = in_two_pieces(strip, r, &c, typeset) {
+            c.text = text;
+        }
+        if let Some(text) = accented(strip, r, &c, typeset) {
             c.text = text;
         }
         match divided(strip, r, &c, typeset) {

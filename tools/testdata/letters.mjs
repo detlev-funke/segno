@@ -1,12 +1,13 @@
 // Draws the letters of some free book fonts (SIL Open Font License) as small gray images for the recognition of lyrics
 // and chord symbols.
-// Usage: node letters.mjs   (writes letters.bin, mark_letters.bin, prose_letters.bin and chord_letters.bin in crates/omr-core/src)
+// Usage: node letters.mjs   (writes letters.bin, mark_letters.bin, prose_letters.bin, accent_letters.bin and chord_letters.bin in
+// crates/omr-core/src)
 //
 // Format: x-height in pixels and number of fonts, one byte each. Then for each letter: font, height of the top edge
 // above the baseline (signed), width, height, code point (2 bytes, little endian) and the pixels from top left to bottom
 // right with 4 bits each, 0 = paper, 15 = ink, the first one in the lower half of a byte.
 //
-// The licence of the fonts applies to all four files as well, see letters.LICENSE next to them. The fonts are only needed to
+// The licence of the fonts applies to all five files as well, see letters.LICENSE next to them. The fonts are only needed to
 // write them again: npm install --no-save $(node letters.mjs --fonts)
 import { writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -46,6 +47,10 @@ const CHORD_FONTS = [
 const LETTERS = 'abcdefghijklmnopqrstuvwxyzäöüßABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÜéèàçñ0123456789.,;:!?’()„“”';
 /** Only in texts that are not sung */
 const MARKS = '–-&/©+*';
+/** Small letters of other languages, in names and titles */
+const ACCENTS = 'ëêâáåæîïíôóòøœûúùčćšžřěńőłý';
+/** Lato has not all of them. */
+const ACCENTS_OF_OTHERS = { Lato: [FONTS[4], /[čřěő]/] };
 /** Sharps and flats come from the music font, see glyphs.mjs. */
 const CHORD_LETTERS = 'ABCDEFGHabcdefghijmsuM0123456789()/#+°ø';
 
@@ -68,8 +73,8 @@ function draw([dir, file, family], letter, fontSize) {
   return { at, x0, x1: x1 + 1, y0, y1: y1 + 1 };
 }
 
-/** `first`: number of the first font */
-function write(name, fonts, letters, figures = {}, first = 0) {
+/** `others`: for a family, another font and the letters that come from it; `first`: number of the first font */
+function write(name, fonts, letters, others = {}, first = 0) {
   const out = [X_HEIGHT, first + fonts.length];
   fonts.forEach((font, i) => {
     const index = first + i;
@@ -77,9 +82,11 @@ function write(name, fonts, letters, figures = {}, first = 0) {
     const size = (100 * X_HEIGHT * FINE) / (50 * FINE - x.y0);
     const height = (font, letter) => 50 * FINE - draw(font, letter, size).y0;
     for (const letter of letters) {
-      // Figures from another font are as high as the capital letters.
-      const other = /\d/.test(letter) && figures[font[2]];
-      const own = other ? (size * height(font, 'E')) / height(other, '7') : size;
+      const [another, which] = others[font[2]] ?? [];
+      const other = which?.test(letter) && another;
+      // Figures from another font are as high as the capital letters, and its small letters as high as the own ones.
+      const [like, its] = /\d/.test(letter) ? ['E', '7'] : ['x', 'x'];
+      const own = other ? (size * height(font, like)) / height(other, its) : size;
       const { at, x0, x1, y0, y1 } = draw(other || font, letter, own);
       // The left edge of the ink is at a pixel edge, so that the letters line up.
       const [top, bottom] = [Math.floor(y0 / FINE), Math.ceil(y1 / FINE)];
@@ -106,5 +113,6 @@ function write(name, fonts, letters, figures = {}, first = 0) {
 write('letters.bin', FONTS, LETTERS);
 write('mark_letters.bin', FONTS, MARKS);
 write('prose_letters.bin', PROSE_FONTS, LETTERS + MARKS, {}, FONTS.length);
+write('accent_letters.bin', [...FONTS, ...PROSE_FONTS], ACCENTS, ACCENTS_OF_OTHERS);
 // The figures of Gelasio reach above and below the others, which is unusual for chord symbols.
-write('chord_letters.bin', CHORD_FONTS, CHORD_LETTERS, { Gelasio: CHORD_FONTS[0] });
+write('chord_letters.bin', CHORD_FONTS, CHORD_LETTERS, { Gelasio: [CHORD_FONTS[0], /\d/] });

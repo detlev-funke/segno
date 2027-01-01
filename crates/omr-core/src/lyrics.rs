@@ -5653,6 +5653,8 @@ pub(crate) mod tests {
         const SIZE: f32 = 1.5;
         let mut fonts = crate::letters::fonts();
         fonts.extend(crate::letters::prose_fonts().into_iter().skip(fonts.len()));
+        let accents = crate::letters::accents();
+        fonts.iter_mut().zip(accents).for_each(|(f, own)| f.extend(own));
         let mut page = strip(&[]);
         (page.width, page.height) = (1400, 300);
         page.ink = vec![0.0; page.width * page.height];

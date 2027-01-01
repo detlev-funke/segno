@@ -159,6 +159,12 @@ pub(crate) fn prose_fonts() -> Vec<Vec<Letter>> {
     out
 }
 
+/// Small letters of other languages in the same fonts. They are only tried in words that were read already: among all letters, they
+/// would often win against a similar one with a speck above it.
+pub(crate) fn accents() -> Vec<Vec<Letter>> {
+    decode(include_bytes!("accent_letters.bin"))
+}
+
 fn more_fonts() -> Vec<Vec<Letter>> {
     decode(include_bytes!("prose_letters.bin"))
 }
@@ -279,15 +285,28 @@ struct Language {
 const CLASSES: &str = " abcdefghijklmnopqrstuvwxyzäöüß";
 
 fn class(c: char) -> usize {
-    let c = c.to_lowercase().next().unwrap_or(c);
-    let c = match c {
-        'é' | 'è' => 'e',
-        'à' => 'a',
-        'ç' => 'c',
-        'ñ' => 'n',
-        c => c,
-    };
+    let c = plain(c);
     CLASSES.chars().position(|k| k == c).unwrap_or(0)
+}
+
+/// The small letter without its accent, except for those with a class of their own
+pub(crate) fn plain(c: char) -> char {
+    let c = c.to_lowercase().next().unwrap_or(c);
+    match c {
+        'é' | 'è' | 'ë' | 'ê' | 'ě' | 'æ' | 'œ' => 'e',
+        'à' | 'â' | 'á' | 'å' => 'a',
+        'ç' | 'č' | 'ć' => 'c',
+        'ñ' | 'ń' => 'n',
+        'î' | 'ï' | 'í' => 'i',
+        'ô' | 'ó' | 'ò' | 'ø' | 'ő' => 'o',
+        'û' | 'ú' | 'ù' => 'u',
+        'š' => 's',
+        'ž' => 'z',
+        'ř' => 'r',
+        'ł' => 'l',
+        'ý' => 'y',
+        c => c,
+    }
 }
 
 impl Language {
