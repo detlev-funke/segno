@@ -3418,6 +3418,26 @@ fn take_behind(strip: &Strip, pieces: &mut Vec<Piece>, baseline: f32, x: f32) ->
     Some((sign, end as f32))
 }
 
+/// The same with the mark behind them, if its dot stands below them, as in italics: the mark, the sign, and the rest of the word
+#[allow(clippy::type_complexity)]
+fn take_slanted(
+    strip: &Strip,
+    pieces: &[Piece],
+    baseline: f32,
+    x: f32,
+) -> Option<((char, f32), (char, f32), Vec<Piece>)> {
+    let above = |y: usize| (baseline - y as f32) / x;
+    let high = |p: &Piece| above(p.y1) > 0.7 && p.height() < 0.8 * x && p.width() < x;
+    let (quotes, mut rest): (Vec<Piece>, Vec<Piece>) = pieces.iter().partition(|p| high(p));
+    if quotes.is_empty() {
+        return None;
+    }
+    let mark = take_mark(strip, &mut rest, baseline, x)?;
+    rest.extend(quotes);
+    let sign = take_behind(strip, &mut rest, baseline, x)?;
+    Some((mark, sign, rest))
+}
+
 /// Are these two pieces beside one another a quotation mark? `“` is thicker at the bottom, and `”` and `"` are thicker at the top.
 fn quotes(strip: &Strip, a: &Piece, b: &Piece, baseline: f32, x: f32) -> Option<char> {
     let above = |y: usize| (baseline - y as f32) / x;
@@ -3451,7 +3471,16 @@ fn joined_quotes(strip: &Strip, p: &Piece, baseline: f32, x: f32) -> Option<char
     let most = |part: &[f32]| part.iter().copied().fold(0.0, f32::max);
     let between = ink[third..ink.len() - third].iter().copied().fold(f32::MAX, f32::min);
     let sides = most(&ink[..ink.len() / 2]).min(most(&ink[ink.len() / 2..]));
-    (between < 0.6 * sides).then(|| if heavy_below(strip, p) { '“' } else { '”' })
+    // Slanted strokes share their columns, but not their rows.
+    let mut gaps: Vec<f32> = (p.y0..p.y1)
+        .map(|y| {
+            let row = &strip.ink[y * strip.width + p.x0..y * strip.width + p.x1];
+            let gap = |k: usize| row[k] / most(&row[..k]).min(most(&row[k + 1..])).max(0.01);
+            (1..row.len() - 1).map(gap).fold(1.0, f32::min)
+        })
+        .collect();
+    gaps.sort_by(f32::total_cmp);
+    (between < 0.6 * sides || gaps[gaps.len() / 2] < 0.6).then(|| if heavy_below(strip, p) { '“' } else { '”' })
 }
 
 /// Does it stand at the top of the line, like an apostrophe?
@@ -3557,6 +3586,7 @@ fn take_mark(strip: &Strip, pieces: &mut Vec<Piece>, baseline: f32, x: f32) -> O
     /// Largest width and distance of the middles, in x-heights
     const WIDE: f32 = 0.55;
     const ASIDE: f32 = 0.25;
+    const SLANTED: f32 = 0.35;
     /// Space in front of a mark that looks a bit like a letter, in x-heights
     const APART: f32 = 0.4;
     /// Largest distance of the middles without this space
@@ -3604,9 +3634,11 @@ fn take_mark(strip: &Strip, pieces: &mut Vec<Piece>, baseline: f32, x: f32) -> O
     // Heights above the baseline, in x-heights
     let above = |y: usize| (baseline - y as f32) / x;
     let apart = pieces.iter().all(|p| own(p) || p.x1 <= left);
+    let dot = low.height() < 0.5 * x && above(low.y1).abs() < 0.15;
     let pair = low.y0 > up.y1
         && up.width().max(low.width()) < WIDE * x
-        && (middle(up) - middle(low)).abs() < ASIDE * x
+        // The dot of a slanted stroke is at its left.
+        && (-ASIDE..if dot { SLANTED } else { ASIDE }).contains(&((middle(up) - middle(low)) / x))
         && low.height() > 0.1 * x
         && (0.1..0.55).contains(&above(low.y0));
     let row = |up: f32| (baseline - up * x).round().max(0.0) as usize;
@@ -3615,7 +3647,6 @@ fn take_mark(strip: &Strip, pieces: &mut Vec<Piece>, baseline: f32, x: f32) -> O
         let one = |y: usize| &strip.ink[y * strip.width..][columns.start..columns.end.min(strip.width)];
         rows.flat_map(one).map(|v| (v - PAPER).max(0.0)).sum::<f32>()
     };
-    let dot = low.height() < 0.5 * x && above(low.y1).abs() < 0.15;
     // The tail of a comma can be paler than its dot, and it reaches farther to the left.
     let tail = || {
         let columns = low.x0.saturating_sub((0.25 * x) as usize)..low.x1 + (0.1 * x) as usize;
@@ -3668,8 +3699,9 @@ fn take_mark(strip: &Strip, pieces: &mut Vec<Piece>, baseline: f32, x: f32) -> O
 fn joined_mark(strip: &Strip, p: &Piece, baseline: f32, x: f32) -> Option<char> {
     /// Width of the thinnest row compared with the rows above and below it
     const THIN: f32 = 0.5;
-    /// Largest width, in x-heights
+    /// Largest width of a row and of all rows of a slanted stroke, in x-heights
     const WIDE: f32 = 0.5;
+    const SLANTED: f32 = 0.7;
     let above = |y: usize| (baseline - y as f32) / x;
     let tail = (-0.6..=-0.12).contains(&above(p.y1));
     let mark = match above(p.y0) {
@@ -3677,7 +3709,7 @@ fn joined_mark(strip: &Strip, p: &Piece, baseline: f32, x: f32) -> Option<char> 
         1.25..1.9 if above(p.y1).abs() < 0.15 => '!',
         _ => return None,
     };
-    if p.width() > WIDE * x {
+    if p.width() > if mark == '!' { SLANTED } else { WIDE } * x {
         return None;
     }
     let own = |y: usize| {
@@ -3692,7 +3724,8 @@ fn joined_mark(strip: &Strip, p: &Piece, baseline: f32, x: f32) -> Option<char> 
     let rows: Vec<usize> = (p.y0..p.y1).map(own).collect();
     // Between both parts, which is just above the dot below
     let row = |up: f32| ((baseline - up * x).max(0.0) as usize).clamp(p.y0 + 1, p.y1 - 1) - p.y0;
-    let thinnest = (row(0.6)..row(0.2)).min_by_key(|&y| rows[y])?;
+    let lowest = if mark == '!' { 0.1 } else { 0.2 };
+    let thinnest = (row(0.6)..row(lowest)).min_by_key(|&y| rows[y])?;
     let widest = |rows: &[usize]| rows.iter().copied().max().unwrap_or(0) as f32;
     // A stroke gets thinner towards its dot, but the stems of letters are straight.
     let upper = if mark == '!' {
@@ -3701,7 +3734,7 @@ fn joined_mark(strip: &Strip, p: &Piece, baseline: f32, x: f32) -> Option<char> 
         &rows[..thinnest]
     };
     let least = widest(upper).min(widest(&rows[thinnest..]));
-    (rows[thinnest] as f32 <= THIN * least).then_some(mark)
+    (rows[thinnest] as f32 <= THIN * least && widest(&rows) <= WIDE * x).then_some(mark)
 }
 
 /// Does a word end in front of the piece `next` because its last piece is a comma, even if there is hardly any space behind it?
@@ -3883,9 +3916,14 @@ fn chunks(
     let mut groups: Vec<Group> = Vec::new();
     for (mut pieces, hyphen) in split {
         let mut around = take_around(strip, &mut pieces, baseline, x);
-        let mark = take_mark(strip, &mut pieces, baseline, x);
+        let mut mark = take_mark(strip, &mut pieces, baseline, x);
         if mark.is_some() && around.1.is_none() {
             around.1 = take_behind(strip, &mut pieces, baseline, x);
+        } else if mark.is_none()
+            && around.1.is_none()
+            && let Some((found, sign, rest)) = take_slanted(strip, &pieces, baseline, x)
+        {
+            (mark, around.1, pieces) = (Some(found), Some(sign), rest);
         }
         match groups.last_mut() {
             // Old prints have a space in front of it.
@@ -3897,6 +3935,9 @@ fn chunks(
                 });
                 if near && last.mark.is_none() && !last.hyphen {
                     last.mark = mark;
+                    // Without letters, a quotation mark in front of this mark belongs to the word as well.
+                    let behind = around.0.filter(|q| "“”\"".contains(q.0));
+                    last.around.1 = last.around.1.or(behind);
                 }
             }
             _ => groups.push(Group {
@@ -5017,6 +5058,31 @@ pub(crate) mod tests {
         assert_eq!(
             read(&[&straight(15, 44)[..], &stroke(70), &straight(80, 22)].concat()),
             "„word!“"
+        );
+        // In italics, the dot is at the left of its stroke, and both can touch each other. The quotation mark is a single piece.
+        let slanted = |ends: [usize; 2], rows: Range<usize>| -> Vec<(Range<usize>, Range<usize>)> {
+            let (height, all) = (rows.len(), rows.clone());
+            let left = |y: usize| ends[0] + (ends[1] - ends[0]) * (all.end - 1 - y) / height;
+            rows.map(|y| (left(y)..left(y) + 4, y..y + 1)).collect()
+        };
+        let quote = [
+            slanted([69, 73], 21..32),
+            slanted([74, 78], 21..32),
+            vec![(70..76, 28..29)],
+        ]
+        .concat();
+        for neck in [0, 1] {
+            let mark = [
+                slanted([83, 89], 21..46),
+                vec![(80..84, 47..50), (83..84, 46..46 + neck)],
+            ]
+            .concat();
+            assert_eq!(read(&[&straight(15, 44)[..], &quote, &mark].concat()), "„word“!");
+        }
+        // Farther away, so that they are a group of their own
+        assert_eq!(
+            read(&[&straight(15, 44)[..], &straight(73, 22), &stroke(90)].concat()),
+            "„word“!"
         );
         let bracket = |x: [usize; 2]| {
             let [end, middle] = x.map(|x| x..x + 3);
