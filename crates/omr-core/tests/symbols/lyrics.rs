@@ -16,6 +16,15 @@ struct Score {
     misplaced: f32,
     /// Share of the correctly placed syllables whose hyphens are wrong.
     hyphens: f32,
+    /// Invented syllables, and those with other letters or signs besides the shape of apostrophes and the number of a verse.
+    wrong: Vec<String>,
+}
+
+/// The letters and signs of a syllable without the number of its verse, and with apostrophes of one shape.
+fn plain(text: &str) -> String {
+    let word = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    let word = word.strip_prefix('.').filter(|_| word.len() < text.len());
+    word.map_or(text, str::trim_start).replace('\'', "’")
 }
 
 /// Smallest number of changes that turn one list into the other one.
@@ -64,18 +73,22 @@ fn measure(label: &str, page: &Page, result: &omr_core::Page) -> Score {
             None => misplaced += 1,
             Some(f) => {
                 hyphens += usize::from(f.syllabic != l.syllabic);
-                if f.text != l.text {
+                if plain(&f.text) != plain(&l.text) {
                     wrong.push(format!("{}→{}", l.text, f.text));
                 }
             }
         }
     }
+    let places: BTreeSet<_> = truth.iter().map(place).collect();
+    let invented = found.iter().filter(|l| !places.contains(&place(l)));
+    wrong.extend(invented.map(|l| format!("→{}", l.text)));
     let share = |n: usize, all: usize| n as f32 / all.max(1) as f32;
     let score = Score {
         letters: share(letters, all_letters),
         syllables: share(syllables, truth.len()),
         misplaced: share(misplaced, truth.len()),
         hyphens: share(hyphens, truth.len() - misplaced),
+        wrong,
     };
     println!(
         "{label:32} {:3} syllables, found {:3}: errors {:4.1} % letters, {:4.1} % syllables, {:4.1} % notes, {:4.1} % hyphens   {}",
@@ -85,7 +98,7 @@ fn measure(label: &str, page: &Page, result: &omr_core::Page) -> Score {
         100.0 * score.syllables,
         100.0 * score.misplaced,
         100.0 * score.hyphens,
-        wrong.join(" ")
+        score.wrong.join(" ")
     );
     score
 }
@@ -107,7 +120,8 @@ fn printed_lyrics() {
 fn real_lyrics() {
     parallel(real(), |r| {
         let score = measure(&r.name, &r.page, r.result());
-        assert!(score.letters < 0.1 && score.misplaced < 0.1 && score.hyphens < 0.1);
+        let errors = score.misplaced + score.hyphens;
+        assert!(errors == 0.0 && score.wrong.is_empty(), "{}: {:?}", r.name, score.wrong);
     });
 }
 
