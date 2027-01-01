@@ -44,7 +44,8 @@ pub(crate) fn add_single_lines(img: &BinaryImage, staves: Vec<Staff>) -> Vec<Sta
 
 /// Leaves out what has six lines: a tablature or a pattern for the strings of a guitar is no staff.
 pub(crate) fn without_tablatures(img: &BinaryImage, mut staves: Vec<Staff>) -> Vec<Staff> {
-    /// Share of the columns with ink of the sixth line, and the same compared with the middle one
+    /// Share of the columns with ink of the sixth line, and the same compared with the clearest of the five. Ledger
+    /// lines have gaps, and beams can hide some of the five.
     const MIN_SHARE: f32 = 0.6;
     const MIN_LIKE: f32 = 0.9;
     const MAX_AWAY: f32 = 0.15;
@@ -62,7 +63,8 @@ pub(crate) fn without_tablatures(img: &BinaryImage, mut staves: Vec<Staff>) -> V
             columns.clone().filter(is_line).count() as f32 / columns.len().max(1) as f32
         };
         let sixth = share(-3.0).max(share(3.0));
-        sixth < MIN_SHARE || sixth < MIN_LIKE * share(0.0)
+        let clearest = (-2..=2).map(|line| share(line as f32)).fold(0.0, f32::max);
+        sixth < MIN_SHARE || sixth < MIN_LIKE * clearest
     });
     staves
 }
@@ -381,6 +383,20 @@ mod tests {
         assert_eq!(count(1360.0), 0);
         // Ledger lines
         assert_eq!(count(500.0), 1);
+    }
+
+    #[test]
+    fn many_ledger_lines_above_beams_on_the_middle_line() {
+        let mut page = Drawing::staff();
+        for k in 0..32 {
+            let x = 60.0 + 40.0 * k as f32;
+            page.line((x, page.y(6)), (x + 30.0, page.y(6)), 2.0);
+            page.line((x, page.y(0)), (x + 30.0, page.y(0)), 9.0);
+        }
+        let img = BinaryImage::from_level(page.image());
+        let staves = detect_staves(&img);
+        assert_eq!(staves.len(), 1);
+        assert_eq!(without_tablatures(&img, staves).len(), 1);
     }
 
     #[test]
