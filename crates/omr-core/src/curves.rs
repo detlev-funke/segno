@@ -5355,13 +5355,17 @@ fn slurs_on_line(view: &CleanStaff, taken: &Taken, staff: usize, chords: &[Chord
             let follow = |from: usize, step: i32| {
                 let mut points = Vec::new();
                 let (mut x, mut missed) = (from as i32, 0);
+                // The edge of an uneven line stays close to it.
+                let is_deep = |y: f32| side * (y0 - y) >= MIN_DEPTH * s;
+                let mut left_line = false;
                 while (x - from as i32).abs() as f32 <= MAX_END * s && missed <= (0.7 * s) as i32 {
                     x += step;
                     if !(0..cover.width() as i32).contains(&x) {
                         break;
                     }
-                    match center(x as usize, -0.5, -0.15) {
+                    match center(x as usize, -0.5, -0.15).filter(|&y| is_deep(y) || !left_line) {
                         Some(y) => {
+                            left_line |= is_deep(y);
                             points.push((x as f32 + 0.5, y));
                             missed = 0;
                         }
@@ -5378,8 +5382,7 @@ fn slurs_on_line(view: &CleanStaff, taken: &Taken, staff: usize, chords: &[Chord
                 {
                     points.truncate(gap + 1);
                 }
-                // The edge of an uneven line stays close to it.
-                if points.iter().all(|p| side * (y0 - p.1) < MIN_DEPTH * s) {
+                if !left_line {
                     points.clear();
                 }
                 points
@@ -8648,6 +8651,35 @@ mod tests {
             followed(view, &guess.points, [place(392.0, y + 30.0), place(478.0, y + 30.0)]).is_some()
         };
         assert!(found(6.0) && !found(2.0));
+    }
+
+    #[test]
+    fn slur_on_the_line_ends_before_an_uneven_line() {
+        // The edge of the line is thicker from the end of the slur to the barline.
+        let read = |uneven: bool| {
+            let mut page = Drawing::staff();
+            let top = page.y(4);
+            for x in [300.0, 380.0] {
+                page.head(x, 0, 1.0);
+                page.stem(x, 0, 1.0, page.y(-7));
+            }
+            page.line((312.0, top + 9.0), (326.0, top - 8.0), 3.0);
+            page.line((326.0, top - 8.0), (364.0, top - 9.0), 3.0);
+            page.line((364.0, top - 9.0), (378.0, top + 9.0), 3.0);
+            page.line((397.0, top), (397.0, page.y(-4)), 3.0);
+            if uneven {
+                page.line((380.0, top + 3.0), (396.0, top + 3.0), 4.0);
+            }
+            let (views, chords, taken) = chords_of(&page);
+            let found = slurs_on_line(&views[0], &taken, 0, &chords);
+            found.first().map(|f| {
+                assert!(f.0.from == End::Chord(0) && f.0.to == End::Chord(1) && f.1);
+                views[0].geometry.to_page(f.0.arc.last().0, top).0
+            })
+        };
+        for uneven in [false, true] {
+            assert!(read(uneven).is_some_and(|x| (x - 378.0).abs() < 4.0), "{uneven}");
+        }
     }
 
     #[test]
