@@ -1716,6 +1716,7 @@ impl<'a> StaffFinder<'a> {
             }
             if let Some(step) = self.step_on_last_line(&found[k], &found) {
                 found[k].step = step;
+                found.extend(self.third_before_last_line(&found[k], &found));
             }
         }
         // Map back to the page only at the end; up to here the coordinates belong to the staff image.
@@ -7524,6 +7525,26 @@ impl<'a> StaffFinder<'a> {
         PART.contains(&(part as f32 / s)).then_some(h.step + out)
     }
 
+    /// The head on the ledger line before the last one. As long as the last head seemed to be right between the two lines, there
+    /// was no room for it.
+    fn third_before_last_line(&self, last: &NoteHead, all: &[NoteHead]) -> Option<NoteHead> {
+        const MIN_SCORE: f32 = 0.74;
+        const MAX_WHITE: f32 = 0.05;
+        let (s, t, step) = (self.s, &self.normal, last.step - 2 * last.step.signum());
+        let (direction, black) = (last.stem?, |h: &NoteHead| h.kind[0].value == HeadKind::Filled);
+        let near = |o: &NoteHead| (o.view.0 - last.view.0).abs() < 1.6 * s && (o.step - step).abs() < 2;
+        if step.abs() < 6 || !black(last) || all.iter().any(near) {
+            return None;
+        }
+        let hit = self.match_step(t, step, last.view.0, direction == StemDirection::Up);
+        let fits = hit.score >= MIN_SCORE && self.white(&hit, t) <= MAX_WHITE && self.has_ledgers(&hit, t);
+        let head = NoteHead {
+            tip: last.tip,
+            ..self.note(&hit, t, Some(direction))
+        };
+        (fits && self.is_joined(last, &head)).then_some(head)
+    }
+
     /// Half notes on a line lose a part of their rim, and what is left fits the space beside the line, too. But no head in a
     /// space goes on beyond the line.
     fn step_across_line(&self, h: &NoteHead, all: &[NoteHead]) -> Option<i32> {
@@ -10318,6 +10339,29 @@ mod tests {
             assert_eq!(found[0].step, -2);
             assert!((found[0].y - views[0].step_y(-2)).abs() < 3.0);
         }
+    }
+
+    #[test]
+    fn head_before_the_last_ledger_line() {
+        let steps = |second: bool| {
+            let mut page = Drawing::staff();
+            for step in [-10, -8].into_iter().filter(|&step| second || step == -10) {
+                page.head(700.0, step, 1.0);
+            }
+            page.stem(700.0, -10, 1.0, page.y(0));
+            let (views, known) = (page.views(), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let x = views[0].geometry.from_page(700.0, page.y(0)).0;
+            let tip = Some((x + 11.0, views[0].step_y(0)));
+            let hit = finder.match_step(&finder.normal, -10, x, true);
+            let last = NoteHead {
+                tip,
+                ..finder.note(&hit, &finder.normal, Some(StemDirection::Up))
+            };
+            let third = finder.third_before_last_line(&last, std::slice::from_ref(&last));
+            third.map(|h| (h.step, h.tip == tip))
+        };
+        assert_eq!((steps(true), steps(false)), (Some((-8, true)), None));
     }
 
     #[test]
