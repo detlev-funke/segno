@@ -1068,7 +1068,6 @@ impl Accidental {
 }
 
 /// Row of the pitch and shape of a sign.
-#[cfg(test)]
 pub(crate) fn drawing(kind: AccidentalKind) -> (f32, &'static [&'static str]) {
     let symbol = &symbols(true, MIN_SCORE)[kind as usize];
     (symbol.origin, symbol.rows)

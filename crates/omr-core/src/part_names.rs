@@ -1,10 +1,11 @@
 //! Names of the voices and instruments in front of the first system, such as "Soprano", "S" above "A" or "Piano". The paper
 //! there is compared with the usual names. A name that cannot be read as a whole is left out.
 
+use crate::accidentals::{AccidentalKind, drawing};
 use crate::dewarp::sample;
 use crate::directions::{Reader, Reading, Terms, lines};
 use crate::letters::{Fits, Font, HALO, Letter, X_HEIGHT, printed, prose_fonts};
-use crate::margin::{Blob, INK, Margin};
+use crate::margin::{Blob, INK, Margin, Picture};
 use crate::prose::{TextKind, TextLine};
 use crate::staff::Staff;
 use crate::symbols::coverage;
@@ -22,13 +23,22 @@ const NAMES: &str = "soprano sopranos alto altos tenor tenors bass basses barito
     sopran sopranstimme alt tenöre bariton mezzosopran frauen männer kinder kinderchor frauenchor männerchor chor gemeinde \
     singstimme gesang vorsänger kantor oberstimme melodie klavier orgel gitarre harfe cembalo akkordeon violine geige \
     bratsche kontrabass flöte querflöte blockflöte klarinette fagott saxophon trompete posaune pauken schlagzeug streicher \
-    begleitung canto basso tenore baritono coro voce pianoforte organo chitarra arpa violino flauto fagotto tromba corno";
+    begleitung canto basso tenore baritono coro voce pianoforte organo chitarra arpa violino flauto fagotto tromba corno \
+    violins violas cellos flutes recorders oboes clarinets bassoons saxophones trumpets horns trombones guitars \
+    violinen geigen bratschen celli flöten oboen klarinetten fagotte hörner trompeten bässe \
+    violini viole violoncelli contrabbassi flauti oboi clarinetti fagotti corni trombe tromboni";
 /// What else stands beside them, as in "Keyboard (for rehearsal only)"
-const BESIDE: &str = "for rehearsal practice only optional ad lib. ossia zur probe nur";
+const BESIDE: &str = "for rehearsal practice only optional ad lib. ossia zur probe nur in";
+/// What stands before the key of an instrument, as in "Horn in F"
+const IN: &str = "in";
+const KEYS: &str = "ABCDEFGH";
 const BETWEEN: &str = "and or und oder";
 /// The voices from the highest to the lowest one. They are often numbered.
 const INITIALS: &str = "SATB";
 const NUMBERS: &str = "123";
+/// Those of an instrument, and as strokes
+const PARTS: &str = "1234";
+const STROKE: &str = "I";
 
 /// Paper in front of the first system
 struct Paper {
@@ -393,6 +403,81 @@ fn read_initial(shapes: &Shapes, m: &Margin, w: &Words) -> Option<(String, usize
     Some((text, voice))
 }
 
+/// Is a sign as high as the capitals of its line?
+fn is_capital(b: &Blob, high: f32) -> bool {
+    (0.75..1.3).contains(&(b.height() / high))
+}
+
+/// The number of an instrument, as in "Violin 1", "Violin II" or "1. Violine". `high`: height of the capitals
+fn read_number(shapes: &Shapes, m: &Margin, w: &Words, high: f32) -> Option<String> {
+    const DOT: f32 = 0.4;
+    /// More strokes are another sign.
+    const STROKES: usize = 3;
+    let (mut signs, mut dots) = (w.letters.clone(), Vec::new());
+    signs.retain(|b| {
+        let is_sign = b.height() > DOT * high;
+        dots.extend((!is_sign).then_some(*b));
+        is_sign
+    });
+    let last = signs.last()?;
+    let is_period = |d: &Blob| d.x0 >= last.x1 && 2 * d.y0 > last.y0 + last.y1;
+    if signs.len() > STROKES
+        || dots.len() > 1
+        || !dots.iter().all(is_period)
+        || !signs.iter().all(|b| is_capital(b, high))
+    {
+        return None;
+    }
+    let share = |signs: &[Blob], letters: &str| -> Option<(f32, String)> {
+        let read = signs.iter().map(|b| {
+            shapes
+                .read(m, b, letters)
+                .map(|s| (s.share, &letters[s.place..=s.place]))
+        });
+        let read = read.collect::<Option<Vec<_>>>()?;
+        let least = read.iter().map(|r| r.0).fold(f32::MAX, f32::min);
+        Some((least, read.iter().map(|r| r.1).collect()))
+    };
+    let mut all = vec![share(&signs, STROKE)];
+    if let [sign] = signs[..] {
+        all.push(share(&signs, PARTS));
+        // The feet of several strokes touch each other.
+        all.extend((2..=STROKES).map(|n| {
+            let column = |k: usize| sign.x0 + (sign.x1 - sign.x0) * k / n;
+            let part = |k: usize| Blob {
+                x0: column(k),
+                x1: column(k + 1),
+                ..sign
+            };
+            share(&(0..n).map(part).collect::<Vec<_>>(), STROKE)
+        }));
+    }
+    let best = all.into_iter().flatten().max_by(|a, b| a.0.total_cmp(&b.0))?;
+    Some(best.1 + if dots.is_empty() { "" } else { "." })
+}
+
+/// The key of an instrument, as in "Horn in F" or "Clarinet in B♭"
+fn read_key(shapes: &Shapes, m: &Margin, w: &Words, high: f32) -> Option<String> {
+    const LIKE: f32 = 0.4;
+    let (first, rest) = w.letters.split_first()?;
+    if !is_capital(first, high) || rest.len() > 1 {
+        return None;
+    }
+    let key = shapes.read(m, first, KEYS)?;
+    let signs = [(AccidentalKind::Flat, "♭"), (AccidentalKind::Sharp, "♯")];
+    let sign = rest.first().map(|b| {
+        let own = m.picture(b);
+        let like = |k: AccidentalKind| Picture::of_rows(drawing(k).1).likeness(&own);
+        let all = signs.iter().map(|&(k, text)| (like(k), text));
+        all.filter(|a| a.0 >= LIKE).max_by(|a, b| a.0.total_cmp(&b.0))
+    });
+    let sign = match sign {
+        Some(read) => read?.1,
+        None => "",
+    };
+    Some(format!("{}{sign}", &KEYS[key.place..=key.place]))
+}
+
 fn read_line((reader, shapes): &(Reader, Shapes), m: &Margin, words: &[Words]) -> Option<Line> {
     let letters: Vec<Blob> = words.iter().flat_map(|w| &w.letters).copied().collect();
     let all = Words::new(&letters)?;
@@ -406,7 +491,31 @@ fn read_line((reader, shapes): &(Reader, Shapes), m: &Margin, words: &[Words]) -
             score: 1.0,
         });
     }
-    let read: Vec<(String, f32)> = words.iter().map(|w| read_word(reader, m, w)).collect::<Option<_>>()?;
+    let high = rows.1 - rows.0;
+    let mut read: Vec<(String, f32)> = Vec::new();
+    let mut is_name = false;
+    let is_in = |text: &str| text.eq_ignore_ascii_case(IN);
+    for (k, w) in words.iter().enumerate() {
+        let after_in = k > 1 && is_in(&read[k - 1].0);
+        let special = if after_in {
+            read_key(shapes, m, w, high)
+        } else {
+            // In front of the name, it has a period.
+            read_number(shapes, m, w, high).filter(|n| words.len() > 1 && (k > 0 || n.ends_with('.')))
+        };
+        let own = match special {
+            Some(text) => (text, 1.0),
+            None => {
+                let word = read_word(reader, m, w)?;
+                is_name |= !is_in(&word.0);
+                word
+            }
+        };
+        read.push(own);
+    }
+    if !is_name || read.last().is_some_and(|r| is_in(&r.0)) {
+        return None;
+    }
     Some(Line {
         text: read.iter().map(|r| r.0.as_str()).collect::<Vec<_>>().join(" "),
         voice: None,
@@ -531,7 +640,7 @@ mod tests {
         for &(text, right, y) in texts {
             let widths = text.chars().map(|c| match letters.iter().find(|l| l.char == c) {
                 Some(l) => (Some(l), (l.width as i32 + gap) as usize),
-                None => (None, 5),
+                None => (None, 8),
             });
             let all: Vec<_> = widths.collect();
             let mut x = right as usize - all.iter().map(|a| a.1).sum::<usize>();
@@ -643,6 +752,30 @@ mod tests {
     }
 
     #[test]
+    fn narrow_parenthesis_behind_a_y() {
+        /// A font in italics
+        const SLANTED: usize = 6;
+        // The y ends as far down as the parenthesis.
+        let (y, right) = (middle(0) + 13.0, 330.0);
+        let words = [("Piano", right, middle(0) - 13.0), ("(for rehearsal only", right, y)];
+        for bow in [8.0, 12.0, 16.0] {
+            let mut level = print_in(SLANTED, &[1], &words, 1, 1.0);
+            for i in 0..=100 {
+                let t = i as f32 / 100.0;
+                let x = right + 7.0 * (1.0 - t) + bow * t * (1.0 - t);
+                for dx in [1.0, 2.0] {
+                    level.put_pixel((x + dx) as u32, (y - 10.0 + 24.0 * t) as u32, Luma([0]));
+                }
+            }
+            assert_eq!(
+                texts(&find(&[1], &level)).join("|"),
+                "Piano|(for rehearsal only)",
+                "{bow}"
+            );
+        }
+    }
+
+    #[test]
     fn other_words_are_no_names() {
         // Not known, also if only one of the lines is not
         assert!(read(&[1], &[("Garden", 340.0, middle(0))]).is_empty());
@@ -713,6 +846,52 @@ mod tests {
         ];
         let level = print(&parts, &print_out, 1, 1.0);
         assert_eq!(texts(&find_with(&parts, &level, LEAN)), ["Soprano", "Alto"]);
+    }
+
+    #[test]
+    fn key_with_a_flat() {
+        for (kind, name) in [
+            (AccidentalKind::Flat, "Clarinet in B♭"),
+            (AccidentalKind::Sharp, "Clarinet in F♯"),
+        ] {
+            let (_, rows) = drawing(kind);
+            let text = &name[..name.len() - "♭".len()];
+            let mut level = print(&[1], &[(text, 330.0, middle(0))], 1, 1.0);
+            // As high as the capital
+            let zoom = rows.len() as f32 / 20.0;
+            for (x, y) in (0..(rows[0].len() as f32 / zoom) as u32).flat_map(|x| (0..20).map(move |y| (x, y))) {
+                if rows[(y as f32 * zoom) as usize].as_bytes()[(x as f32 * zoom) as usize] == b'#' {
+                    level.put_pixel(332 + x, middle(0) as u32 - 11 + y, Luma([0]));
+                }
+            }
+            assert_eq!(texts(&find(&[1], &level)), [name]);
+        }
+    }
+
+    #[test]
+    fn numbers_and_keys_of_instruments() {
+        let all = [
+            "Violin 1",
+            "Violin 2",
+            "Violine II",
+            "Violin I",
+            "1. Violine",
+            "Horn in F",
+            "Horn 3 in F",
+            "Trumpet in C",
+            "Violins",
+            "Oboen",
+        ];
+        for font in [0, 1] {
+            for name in all {
+                let level = print_in(font, &[1], &[(name, 340.0, middle(0))], 1, 1.0);
+                assert_eq!(texts(&find(&[1], &level)), [name], "{font}");
+            }
+        }
+        // Neither belongs to a name.
+        for other in ["1", "in", "In", "in F", "Violin in", "Violin 7", "Garden 1"] {
+            assert_eq!(texts(&read(&[1], &[(other, 340.0, middle(0))])), [""; 0], "{other}");
+        }
     }
 
     #[test]
