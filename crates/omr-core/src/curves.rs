@@ -2533,6 +2533,7 @@ pub(crate) fn complete(
     }
     open.iter_mut().for_each(|c| complete(c.staff, &mut c.points, false));
     join_halves(views, heads, curves);
+    cut_at_common_note(views, heads, curves);
 }
 
 /// How far a curve comes back between two places that are farther out
@@ -2590,6 +2591,53 @@ fn join_halves(views: &[CleanStaff], heads: &[NoteHead], curves: &mut Vec<Curve>
         a.kind = CurveKind::Slur;
         a.score = a.score.min(b.score);
         curves.remove(j);
+    }
+}
+
+/// The height of a line through these places
+fn height_at(places: &[(f32, f32)], x: f32) -> f32 {
+    let k = places
+        .windows(2)
+        .find(|w| x <= w[1].0)
+        .unwrap_or(&places[places.len() - 2..]);
+    k[0].1 + (x - k[0].0) / (k[1].0 - k[0].0) * (k[1].1 - k[0].1)
+}
+
+/// Ends the drawing of a curve at its note if it was followed from there into the next one, and the other way round.
+fn cut_at_common_note(views: &[CleanStaff], heads: &[NoteHead], curves: &mut [Curve]) {
+    /// Least way beyond the note, and how far both are apart there, in staff spacings
+    const BEYOND: f32 = 0.5;
+    const PLAY: f32 = 0.15;
+    /// Where the next one is reached, compared with the note
+    const NEAR: f32 = 1.0;
+    let on = |line: &[(f32, f32)], p: &(f32, f32), s: f32| {
+        let inside = line[0].0 <= p.0 && p.0 <= line[line.len() - 1].0;
+        inside && (height_at(line, p.0) - p.1).abs() <= PLAY * s
+    };
+    let count = curves.len();
+    for (i, j) in (0..count).flat_map(|i| (0..count).map(move |j| (i, j))) {
+        let (a, b) = (&curves[i], &curves[j]);
+        let (x, next) = (heads[a.to].x, heads[b.from].x);
+        let s = views[heads[a.to].staff].staff.spacing_at(x);
+        let meet = heads[a.to].staff == heads[b.from].staff && (x - next).abs() < s && a.above == b.above;
+        if i == j || !meet || a.manual || b.manual {
+            continue;
+        }
+        let (p, q) = (&a.parts[a.parts.len() - 1], &b.parts[0]);
+        let (first, last) = (q[0].0, p[p.len() - 1].0);
+        // The first place from which on the curve lies on the next one, and the last one up to which that one lies on it
+        let from = p.iter().rposition(|k| !on(q, k, s)).map_or(0, |k| k + 1);
+        let to = q.iter().position(|k| !on(p, k, s)).unwrap_or(q.len());
+        let ends_late = last > x + BEYOND * s && from > 1 && from < p.len() && (p[from].0 - x).abs() < NEAR * s;
+        let begins_early =
+            first < next - BEYOND * s && to > 0 && to + 1 < q.len() && (q[to - 1].0 - next).abs() < NEAR * s;
+        if ends_late {
+            if let Some(part) = curves[i].parts.last_mut() {
+                part.truncate(from + 1);
+            }
+        } else if begins_early {
+            curves[j].parts[0].drain(..to - 1);
+        }
     }
 }
 
@@ -7862,15 +7910,6 @@ mod tests {
         assert!(read(1.0, false, true) < 7.5 && read(0.3, true, false) < 8.5);
     }
 
-    /// The height of a line through these places
-    fn height_at(places: &[(f32, f32)], x: f32) -> f32 {
-        let k = places
-            .windows(2)
-            .find(|w| x <= w[1].0)
-            .unwrap_or(&places[places.len() - 2..]);
-        k[0].1 + (x - k[0].0) / (k[1].0 - k[0].0) * (k[1].1 - k[0].1)
-    }
-
     #[test]
     fn beam_on_the_line_in_a_small_picture_is_no_slur() {
         // Number of slurs on the line between two notes whose stems point up there
@@ -8431,6 +8470,49 @@ mod tests {
         // A printed one of which only the kind was changed
         let printed: Vec<(f32, f32)> = (405..545).map(|x| (x as f32, height_at(&real, x as f32))).collect();
         assert!(changes(&[printed], true));
+    }
+
+    #[test]
+    fn curve_ends_where_the_next_one_begins() {
+        let mut page = Drawing::staff();
+        for x in [200.0, 400.0, 500.0] {
+            page.head(x, -1, 1.0);
+            page.stem(x, -1, 1.0, page.y(6));
+        }
+        let views = page.views();
+        let heads = detect_heads(&views, &Known::default());
+        let bow = |a: f32, b: f32| move |x: f32| 60.0 - 100.0 * (x - a) * (b - x) / (b - a).powi(2);
+        let (left, right) = (bow(200.0, 405.0), bow(395.0, 500.0));
+        let points = |from: i32, to: i32, y: &dyn Fn(f32) -> f32| -> Vec<(f32, f32)> {
+            (from..=to).step_by(4).map(|x| (x as f32, y(x as f32))).collect()
+        };
+        let curve = |from: usize, part: Vec<(f32, f32)>| Curve {
+            staff: 0,
+            kind: CurveKind::Slur,
+            above: true,
+            from,
+            to: from + 1,
+            parts: vec![part],
+            score: 1.0,
+            manual: false,
+            dashed: false,
+        };
+        let (one, two) = (points(200, 400, &left), points(396, 500, &right));
+        let cut = |one: &[(f32, f32)], two: &[(f32, f32)]| {
+            let mut all = [curve(0, one.to_vec()), curve(1, two.to_vec())];
+            cut_at_common_note(&views, &heads, &mut all);
+            all.map(|c| (c.parts[0][0].0, c.parts[0][c.parts[0].len() - 1].0))
+        };
+        // The first one goes on along the second one, and the second one begins on the first one.
+        let far = [points(200, 400, &left), points(404, 480, &right)].concat();
+        let early = [points(320, 400, &left), points(404, 500, &right)].concat();
+        let (a, b) = (cut(&far, &two), cut(&one, &early));
+        assert!((a[0].1 - 400.0).abs() < 8.0 && a[1] == (396.0, 500.0), "{a:?}");
+        assert!((b[1].0 - 400.0).abs() < 8.0 && b[0] == (200.0, 400.0), "{b:?}");
+        // Both end at their note, or the first one has ink of its own behind it.
+        assert_eq!(cut(&one, &two), [(200.0, 400.0), (396.0, 500.0)]);
+        let own = [one.clone(), (404..480).step_by(4).map(|x| (x as f32, 62.0)).collect()].concat();
+        assert_eq!(cut(&own, &two)[0].1, 476.0);
     }
 
     #[test]
