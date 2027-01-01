@@ -104,7 +104,7 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut Vec<Row>, x: f32, system: &
     read_italics(strips, rows, size, system, &all, (f, width), &known);
     // The translation often stands below in italics.
     if let Some(groups) = two_styles(strips, rows, &all, now) {
-        for mut own in groups {
+        for (mut own, better) in groups {
             // Lines like "a tempo" are no translation, and other letters do not help them.
             own.retain(|&i| !rows[i].is_direction(x));
             if own.is_empty() {
@@ -114,8 +114,7 @@ pub(crate) fn read_rows(strips: &[Strip], rows: &mut Vec<Row>, x: f32, system: &
             let mut read = some.clone();
             let (print, _) = find_print(strips, &some, x, &all, (true, None));
             let (found, before) = (learned(&mut read, print), shares(&some));
-            // Those that the letters of the page fit anyway stay as they are.
-            if found.0 > CLEAR * before.0 {
+            if has_own_style(better, found.0, before.0) {
                 own.iter().zip(read).for_each(|(&i, r)| rows[i] = r);
             }
         }
@@ -744,8 +743,14 @@ fn lines_apart(rows: &[Row], x: f32) -> Vec<usize> {
 }
 
 /// The upright lines and those in italics if there are clearly several of both. They have to learn their letters for
-/// themselves. `print`: how the letters of the page are printed, about.
-pub(crate) fn two_styles(strips: &[Strip], rows: &[Row], all: &[Vec<Letter>], print: Print) -> Option<[Vec<usize>; 2]> {
+/// themselves. `print`: how the letters of the page are printed, about. Returned with how much better their own style explains them
+/// than the other one.
+pub(crate) fn two_styles(
+    strips: &[Strip],
+    rows: &[Row],
+    all: &[Vec<Letter>],
+    print: Print,
+) -> Option<[(Vec<usize>, f32); 2]> {
     const MIN_LINES: usize = 2;
     const MIN_WORDS: usize = 3;
     /// Words of each line that are compared
@@ -791,8 +796,21 @@ pub(crate) fn two_styles(strips: &[Strip], rows: &[Row], all: &[Vec<Letter>], pr
         0 => main == ITALIC,
         _ => best[*i][1] > best[*i][0],
     };
-    let (italic, upright) = (0..rows.len()).partition(italic);
-    Some([upright, italic])
+    let (italic, upright): (Vec<usize>, Vec<usize>) = (0..rows.len()).partition(italic);
+    let better = |own: &[usize], style: usize| {
+        let sum = |style: usize| own.iter().map(|&i| best[i][style]).sum::<f32>();
+        sum(style) / sum(1 - style).max(0.01)
+    };
+    let all = [better(&upright, 0), better(&italic, 1)];
+    Some([(upright, all[0]), (italic, all[1])])
+}
+
+/// Should the lines of one of the [`two_styles`] be read with letters of their own? These explain `found` of their ink, and those
+/// of the page `before`, which learned to look like them, even if they are others. `better`: see there
+pub(crate) fn has_own_style(better: f32, found: f32, before: f32) -> bool {
+    /// It is certain without what was learned.
+    const CERTAIN: f32 = 1.25;
+    found > if better > CERTAIN { before } else { CLEAR * before }
 }
 
 /// Does another font explain the page certainly better? Both after its letters were learned: the shares of the ink that is

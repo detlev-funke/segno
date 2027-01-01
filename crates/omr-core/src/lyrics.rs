@@ -6199,7 +6199,14 @@ pub(crate) mod tests {
             let print = (0, 0.95, 0.4, 1.25, 18.0);
             crate::reading::two_styles(&[page], &rows, &crate::letters::fonts(), print)
         };
-        assert_eq!(groups([0, 3, 0, 3]), Some([vec![0, 2], vec![1, 3]]));
+        let [upright, italic] = groups([0, 3, 0, 3]).unwrap();
+        assert_eq!([upright.0, italic.0], [vec![0, 2], vec![1, 3]]);
+        // Letters that were learned from the wrong style explain nearly as much.
+        for better in [upright.1, italic.1] {
+            assert!(crate::reading::has_own_style(better, 0.68, 0.67), "{better}");
+            assert!(!crate::reading::has_own_style(better, 0.66, 0.67));
+        }
+        assert!(!crate::reading::has_own_style(1.1, 0.68, 0.67));
         // One line can be an instruction, and other fonts are no other style.
         assert_eq!(groups([0, 0, 0, 3]), None);
         assert_eq!(groups([0, 1, 0, 1]), None);
