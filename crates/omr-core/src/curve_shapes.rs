@@ -140,6 +140,14 @@ impl<'a> Ink<'a> {
         on(1.0) && on(-1.0)
     }
 
+    /// How dark the staff line in this row is, or one so close to it that it can be thicker here. 0 without one
+    fn line(&self, y: f32) -> f32 {
+        const NEAR: f32 = 0.1;
+        let (y, near) = (y.max(0.0) as usize, (NEAR * self.view.spacing) as usize);
+        let rows = (y.saturating_sub(near)..=y + near).filter_map(|y| self.usual.get(y)?.as_ref());
+        rows.flatten().copied().fold(0.0, f32::max)
+    }
+
     /// How well a line follows ink that is darker than both sides. A longer one is only better if there is ink.
     fn score(&self, line: &[Point]) -> f32 {
         const COST: f32 = 0.13;
@@ -224,6 +232,134 @@ pub(crate) fn dense(points: &[Point]) -> Vec<Point> {
         .flat_map(between)
         .chain(points.last().copied())
         .collect()
+}
+
+/// Follows both ends of a curve along its bend as long as there is ink, which can be pale or hidden behind a staff line for a
+/// moment. Not into a stem, head, dot or sign. `dots`: middle and radius, `signs`: left, top, right and bottom edge
+pub(crate) fn lengthened(
+    view: &CleanStaff,
+    points: &[Point],
+    heads: &[(f32, f32, f32)],
+    dots: &[(f32, f32, f32)],
+    signs: &[[f32; 4]],
+) -> Option<Vec<Point>> {
+    /// Part of the curve that tells its bend
+    const BEND: f32 = 1.6;
+    const STEP: f32 = 0.05;
+    /// Shortest and longest tip
+    const TIP: (f32, f32) = (0.25, 1.2);
+    /// How much darker than both sides it is, also compared with the curve, and how far away they are
+    const LEAST: (f32, f32) = (0.1, 0.2);
+    const BESIDE: f32 = 0.35;
+    /// How far the ink can be beside the bend from one step to the next
+    const PLAY: f32 = 0.02;
+    /// Without any ink
+    const GAP: usize = 5;
+    /// Lines are not as dark everywhere, so that more ink is needed on one of this darkness. A tip on a darker one is only
+    /// certain if it goes on behind it.
+    const LINE: f32 = 0.25;
+    const ON_LINE: f32 = 0.25;
+    const DARK_LINE: f32 = 0.7;
+    let s = view.spacing;
+    let (first, last) = (*points.first()?, *points.last()?);
+    if points.len() < 4 || last.0 - first.0 < s {
+        return None;
+    }
+    let ink = Ink::new(view, heads, signs, [first.0, last.0]);
+    let contrast = |p: Point, side: Point| {
+        let value = |k: f32| ink.between((p.0 + k * s * side.0, p.1 + k * s * side.1));
+        value(0.0) - value(BESIDE).max(value(-BESIDE))
+    };
+    let mut own: Vec<f32> = points
+        .windows(2)
+        .map(|w| {
+            let long = far(w[0], w[1]).max(0.001);
+            let side = ((w[0].1 - w[1].1) / long, (w[1].0 - w[0].0) / long);
+            contrast(((w[0].0 + w[1].0) / 2.0, (w[0].1 + w[1].1) / 2.0), side)
+        })
+        .collect();
+    own.sort_by(f32::total_cmp);
+    let least = LEAST.0.max(LEAST.1 * own[own.len() / 2]);
+    let other = |p: Point| {
+        let dot = dots.iter().any(|d| far((d.0, d.1), p) < d.2 + 0.15 * s);
+        dot || ink.in_sign(p) || ink.in_head(p) || is_upright(view, p.0 as i32, p.1 as i32) || ink.on_stem(p)
+    };
+    let mut out = points.to_vec();
+    let mut changed = false;
+    for _ in 0..2 {
+        out.reverse();
+        let end = out[out.len() - 1];
+        let near: Vec<Point> = out
+            .iter()
+            .rev()
+            .take_while(|p| far(**p, end) < BEND * s)
+            .copied()
+            .collect();
+        let near = if near.len() < 4 {
+            out.iter().rev().take(4).copied().collect()
+        } else {
+            near
+        };
+        // Least squares: end + a l + b l² for the distance l from the end
+        let (mut m, mut right) = ([0.0f32; 3], [(0.0f32, 0.0f32); 2]);
+        for p in &near {
+            let l = -far(*p, end) / s;
+            m = [m[0] + l * l, m[1] + l * l * l, m[2] + l * l * l * l];
+            let d = (p.0 - end.0, p.1 - end.1);
+            right[0] = (right[0].0 + l * d.0, right[0].1 + l * d.1);
+            right[1] = (right[1].0 + l * l * d.0, right[1].1 + l * l * d.1);
+        }
+        let det = m[0] * m[2] - m[1] * m[1];
+        if det < 1e-6 {
+            continue;
+        }
+        let a = (
+            (right[0].0 * m[2] - right[1].0 * m[1]) / det,
+            (right[0].1 * m[2] - right[1].1 * m[1]) / det,
+        );
+        let b = (
+            (right[1].0 * m[0] - right[0].0 * m[1]) / det,
+            (right[1].1 * m[0] - right[0].1 * m[1]) / det,
+        );
+        let (mut tip, mut off, mut missed) = (Vec::new(), 0.0, 0);
+        let mut whole = 0;
+        for i in 1..=(TIP.1 / STEP) as usize {
+            let l = i as f32 * STEP;
+            let d = (a.0 + 2.0 * b.0 * l, a.1 + 2.0 * b.1 * l);
+            let long = d.0.hypot(d.1).max(0.001);
+            let side = (-d.1 / long, d.0 / long);
+            let place = |off: f32| {
+                let (x, y) = (end.0 + a.0 * l + b.0 * l * l, end.1 + a.1 * l + b.1 * l * l);
+                (x + off * s * side.0, y + off * s * side.1)
+            };
+            let best = [0.0, -PLAY, PLAY].map(|k| (contrast(place(off + k), side), off + k));
+            let best = best.into_iter().fold(best[0], |a, b| if b.0 > a.0 { b } else { a });
+            let p = place(best.1);
+            if other(p) {
+                break;
+            }
+            let line = ink.line(p.1);
+            if best.0 >= if line >= LINE { least.max(ON_LINE) } else { least } {
+                (off, missed) = (best.1, 0);
+                tip.push(p);
+                if line < DARK_LINE {
+                    whole = tip.len();
+                }
+            } else {
+                missed += 1;
+                tip.push(p);
+                if missed > GAP || is_clear(view, p.1 as i32) {
+                    break;
+                }
+            }
+        }
+        tip.truncate(whole);
+        if tip.last().is_some_and(|t| far(*t, end) >= TIP.0 * s) {
+            out.extend(tip);
+            changed = true;
+        }
+    }
+    changed.then_some(out)
 }
 
 /// A curve on a staff line whose drawing is uneven, as a bow that follows its ink. The line around it is subtracted, so that the
@@ -333,6 +469,10 @@ mod tests {
         own.map(|p| view.geometry.from_page(p.0, p.1)).collect()
     }
 
+    fn page_ends(view: &CleanStaff, points: &[Point]) -> [Point; 2] {
+        [points[0], points[points.len() - 1]].map(|p| view.geometry.to_page(p.0, p.1))
+    }
+
     /// Largest distance from the bow
     fn off(view: &CleanStaff, points: &[Point]) -> f32 {
         let bow = part(view, 0.0..1000.0);
@@ -367,5 +507,41 @@ mod tests {
         assert!(smoothed(&view, &points, &[], &[]).is_some());
         points.extend(dense(&end.map(|p| view.geometry.from_page(p.0, p.1))));
         assert!(smoothed(&view, &points, &[], &[]).is_none());
+    }
+
+    #[test]
+    fn pale_ends_go_on_along_the_bend() {
+        let view = drawn(150, |_| {});
+        let short = part(&view, 412.0..548.0);
+        let long = lengthened(&view, &short, &[], &[], &[]).expect("both ends go on");
+        let [a, b] = page_ends(&view, &long);
+        assert!((a.0 - 400.0).abs() < 4.0 && (b.0 - 560.0).abs() < 4.0, "{a:?} {b:?}");
+        assert!(off(&view, &long) < 0.2 * SPACING);
+        // A whole one, and a head, a dot or a sign at both ends
+        assert!(lengthened(&view, &part(&view, 400.0..561.0), &[], &[], &[]).is_none());
+        let ends = page_ends(&view, &short).map(|p| view.geometry.from_page(p.0, p.1));
+        let heads = ends.map(|p| (p.0, p.1, 1.0));
+        let dots = ends.map(|p| (p.0, p.1, 3.0));
+        let signs = ends.map(|p| [p.0 - 8.0, p.1 - 8.0, p.0 + 8.0, p.1 + 8.0]);
+        assert!(lengthened(&view, &short, &heads, &[], &[]).is_none());
+        assert!(lengthened(&view, &short, &[], &dots, &[]).is_none());
+        assert!(lengthened(&view, &short, &[], &[], &signs).is_none());
+    }
+
+    #[test]
+    fn end_on_a_dark_line_is_not_followed() {
+        // Its flat end meets a line that is thicker there.
+        let bow = [(400.0, 281.0), (440.0, 270.0), (520.0, 270.0), (560.0, 281.0)];
+        let mut page = Drawing::staff();
+        places(&bow, 300).windows(2).for_each(|w| page.line(w[0], w[1], 3.0));
+        page.line((350.0, 281.0), (400.0, 281.0), 5.0);
+        let view = &page.views()[0];
+        let points: Vec<Point> = places(&bow, 161)
+            .iter()
+            .map(|p| view.geometry.from_page(p.0, p.1))
+            .collect();
+        let long = lengthened(view, &points, &[], &[], &[]);
+        let start = long.map_or(points[0], |l| l[0]);
+        assert!(points[0].0 - start.0 < 0.2 * SPACING, "{start:?}");
     }
 }

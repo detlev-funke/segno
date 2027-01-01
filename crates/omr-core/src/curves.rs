@@ -8,7 +8,7 @@
 use crate::accidentals::{Accidental, AccidentalKind};
 use crate::barlines::{Barline, BarlineKind};
 use crate::components::{Component, all_components, components, pale_components};
-use crate::curve_shapes::{dense, smoothed};
+use crate::curve_shapes::{dense, lengthened, smoothed};
 use crate::directions::Direction;
 use crate::document::lines;
 use crate::hairpins::Hairpin;
@@ -2510,7 +2510,11 @@ pub(crate) fn complete(
         let mut whole = grown.clone().unwrap_or(part);
         let signs: Vec<[f32; 4]> = signs.iter().filter(|a| a.staff == staff).map(|a| a.view).collect();
         let tips = !dashed && tips_behind_lines(view, &near, &signs, &mut whole);
-        let smooth = (!dashed).then(|| smoothed(view, &whole, &near, &signs)).flatten();
+        let mut smooth = (!dashed).then(|| smoothed(view, &whole, &near, &signs)).flatten();
+        if !dashed {
+            let found = lengthened(view, smooth.as_ref().unwrap_or(&whole), &near, &dots, &signs);
+            smooth = found.or(smooth);
+        }
         let changed = tips || grown.is_some() || smooth.is_some();
         if let Some(smooth) = smooth {
             whole = some(&dense(&smooth), whole[whole.len() / 2].0, view.spacing);
