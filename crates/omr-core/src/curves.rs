@@ -5308,6 +5308,8 @@ fn slurs_on_line(view: &CleanStaff, taken: &Taken, staff: usize, chords: &[Chord
     const MAX_END: f32 = 1.6;
     /// So far does an end go into the staff at least.
     const MIN_DEPTH: f32 = 0.27;
+    /// How much higher its edge is in the middle than at its ends
+    const MIN_FALL: f32 = 0.2;
     /// Largest part of the distance of two notes before and behind it
     const MAX_ROOM: f32 = 0.33;
     let s = view.spacing;
@@ -5402,7 +5404,17 @@ fn slurs_on_line(view: &CleanStaff, taken: &Taken, staff: usize, chords: &[Chord
             };
             // With a slur outside of the staff, the beam itself is inside.
             let beam = (start..=end).filter(|&x| center(x, -0.8, -0.3).is_some()).count();
-            let beside = round && beam as f32 > 0.7 * (end - start) as f32;
+            // The edge of a slur comes down to the line at both ends, even if they are too steep to be seen in the staff. A
+            // beam is as high there as in its middle.
+            let height = |x: usize| {
+                let rows = ((0.2 * s) as i32..=(0.95 * s) as i32).rev();
+                rows.map(|d| d as f32).find(|d| ink(x, y0 + side * d)).unwrap_or(0.0)
+            };
+            let mut heights: Vec<f32> = (start..=end).map(height).collect();
+            let lowest = height(start).max(height(end));
+            heights.sort_by(f32::total_cmp);
+            let falls = heights[heights.len() / 2] - lowest >= MIN_FALL * s;
+            let beside = (round || bent && falls) && beam as f32 > 0.7 * (end - start) as f32;
             if !beside && taken.beams.iter().any(on_beam) {
                 continue;
             }
@@ -8680,6 +8692,39 @@ mod tests {
         for uneven in [false, true] {
             assert!(read(uneven).is_some_and(|x| (x - 378.0).abs() < 4.0), "{uneven}");
         }
+    }
+
+    #[test]
+    fn slur_on_the_line_above_a_beam() {
+        // The beam lies right below the top line. What is on the line begins low or as high as it is in the middle.
+        let read = |falls: bool| {
+            let mut page = Drawing::staff();
+            let top = page.y(4);
+            page.line((306.0, top + 17.0), (428.0, top + 17.0), 8.0);
+            if falls {
+                page.line((311.0, top + 1.0), (330.0, top - 8.0), 4.0);
+                page.line((330.0, top - 8.0), (404.0, top - 8.0), 4.0);
+                page.line((404.0, top - 8.0), (423.0, top - 2.0), 4.0);
+            } else {
+                page.line((309.0, top - 8.0), (425.0, top - 8.0), 4.0);
+            }
+            // One end goes on to the beam.
+            page.line((306.0, top + 10.0), (313.0, top), 4.0);
+            let view = &page.views()[0];
+            let place = |x: f32| view.geometry.from_page(x, top + 14.0);
+            let notes = [300.0, 340.0, 380.0, 420.0].map(|x| (place(x).0, -1));
+            let mut chords = bare_chords(view, &notes);
+            for c in &mut chords {
+                (c.stem, c.tip, c.beam) = (Some(StemDirection::Up), Some((c.x + 7.0, place(0.0).1)), true);
+            }
+            let mut taken = Taken::new(&page.views(), 0, &[], &Known::default(), &[]);
+            // The beam was read together with what is on the line.
+            taken.beams = vec![[308.0, 426.0].map(|x| view.geometry.from_page(x, top))];
+            let found = slurs_on_line(view, &taken, 0, &chords);
+            found.first().map(|f| (f.0.from, f.0.to, f.1))
+        };
+        assert_eq!(read(true), Some((End::Chord(0), End::Chord(3), false)));
+        assert_eq!(read(false), None);
     }
 
     #[test]
