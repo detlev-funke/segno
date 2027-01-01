@@ -17,6 +17,7 @@ mod components;
 pub mod confidence;
 pub mod corrections;
 mod cross_staff;
+mod curve_shapes;
 pub mod curves;
 pub mod da_capo;
 pub mod debug;

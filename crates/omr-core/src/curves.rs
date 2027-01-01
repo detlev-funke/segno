@@ -8,6 +8,7 @@
 use crate::accidentals::{Accidental, AccidentalKind};
 use crate::barlines::{Barline, BarlineKind};
 use crate::components::{Component, all_components, components, pale_components};
+use crate::curve_shapes::{dense, smoothed};
 use crate::directions::Direction;
 use crate::document::lines;
 use crate::hairpins::Hairpin;
@@ -2508,7 +2509,13 @@ pub(crate) fn complete(
         let grown = grown(view, &part, &near, &dots);
         let mut whole = grown.clone().unwrap_or(part);
         let signs: Vec<[f32; 4]> = signs.iter().filter(|a| a.staff == staff).map(|a| a.view).collect();
-        if !dashed && tips_behind_lines(view, &near, &signs, &mut whole) || grown.is_some() {
+        let tips = !dashed && tips_behind_lines(view, &near, &signs, &mut whole);
+        let smooth = (!dashed).then(|| smoothed(view, &whole, &near, &signs)).flatten();
+        let changed = tips || grown.is_some() || smooth.is_some();
+        if let Some(smooth) = smooth {
+            whole = some(&dense(&smooth), whole[whole.len() / 2].0, view.spacing);
+        }
+        if changed {
             *points = whole.iter().map(|p| view.geometry.to_page(p.0, p.1)).collect();
         }
     };
@@ -3896,7 +3903,7 @@ fn filled(view: &CleanStaff, arc: &Stroke) -> Vec<(f32, f32)> {
 }
 
 /// Can ink be seen in this row? Rows of ledger lines outside of the staff are only known to hide something beside heads.
-fn is_clear(view: &CleanStaff, y: i32) -> bool {
+pub(crate) fn is_clear(view: &CleanStaff, y: i32) -> bool {
     let (top, bottom) = (view.geometry.line_y(0), view.geometry.line_y(LINES - 1));
     let half = 0.5 * view.spacing;
     (0..view.cover.height() as i32).contains(&y)
@@ -3904,7 +3911,7 @@ fn is_clear(view: &CleanStaff, y: i32) -> bool {
 }
 
 /// Stems, barlines and heads go on so far above and below a place; at them, a curve cannot be told from the rest.
-fn is_upright(view: &CleanStaff, x: i32, y: i32) -> bool {
+pub(crate) fn is_upright(view: &CleanStaff, x: i32, y: i32) -> bool {
     const LEAST: f32 = 0.6;
     let (width, height) = (view.cover.width() as i32, view.cover.height() as i32);
     let dark = |y: i32| !is_clear(view, y) || view.cover.at(x as usize, y as usize) >= 0.5;
