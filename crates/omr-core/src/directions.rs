@@ -79,6 +79,14 @@ const PAIRS: &str = "sotto voce|mezza voce|a tempo|tempo primo|molto rit.|poco r
     gradual cresc.|sempre cresc.|sempre dim.|poco cresc.|molto cresc.|con moto|con brio|piu mosso|meno mosso|\
     non troppo|ma non|andante maestoso|to nothing";
 
+/// The words that tell how to play without their periods. Remarks about the music contain them as well.
+pub(crate) fn terms() -> impl Iterator<Item = &'static str> {
+    const LETTERS: usize = 3;
+    let all = [TERMS, SMALL, VOICES].into_iter().flat_map(str::split_whitespace);
+    all.map(|w| w.trim_end_matches('.'))
+        .filter(|w| w.chars().count() >= LETTERS)
+}
+
 /// Letters of one font, and the terms as a tree
 struct Print {
     /// The letters that the terms need

@@ -1445,7 +1445,8 @@ impl Known {
             kind.common |= common;
             (kind.word, kind.last) = (true, true);
         };
-        for (word, common, languages) in known_words() {
+        let terms = crate::directions::terms().map(|t| (t.to_string(), false, 0));
+        for (word, common, languages) in known_words().chain(terms) {
             let word = word.replace('\'', "’");
             let mut chars = word.chars();
             let first = chars.next().filter(|c| c.is_lowercase());

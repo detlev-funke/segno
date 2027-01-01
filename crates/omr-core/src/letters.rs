@@ -2057,7 +2057,10 @@ pub fn known_words() -> impl Iterator<Item = (String, bool, u8)> {
 
 /// Is it a word or a year of a text that is not sung? With or without a capital.
 pub fn is_prose_word(text: &str) -> bool {
-    static WORDS: LazyLock<HashSet<String>> = LazyLock::new(|| known_words().map(|w| w.0.to_lowercase()).collect());
+    static WORDS: LazyLock<HashSet<String>> = LazyLock::new(|| {
+        let terms = crate::directions::terms().map(str::to_string);
+        known_words().map(|w| w.0.to_lowercase()).chain(terms).collect()
+    });
     let year = text.len() == 4 && text.parse().is_ok_and(|n: u32| (1400..2100).contains(&n));
     year || WORDS.contains(&text.replace('’', "'").to_lowercase())
 }

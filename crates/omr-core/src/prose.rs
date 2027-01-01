@@ -2386,6 +2386,8 @@ mod tests {
         assert_eq!(known_share("Haus-Gritner", true, SHORT), 0.0);
         assert_eq!(known_share("Haus-Garten", true, SHORT), 1.0);
         assert_eq!(known_share("Haus Gritner", true, SHORT), 4.0 / 11.0);
+        // The words that tell how to play are known as well.
+        assert_eq!(known_share("espr. cresc.", true, SHORT), 1.0);
     }
 
     fn chunk(text: &str, x0: f32, x1: f32) -> Chunk {
