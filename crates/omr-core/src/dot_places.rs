@@ -1,7 +1,7 @@
 //! Where the dots of dotted notes and rests are printed. A dot beside a note on a line is in the space above it, or below it
 //! if it belongs to a lower voice or if the space above is taken by another note of the chord.
 
-use crate::components::{Component, all_components};
+use crate::components::{Component, all_components, black_components};
 use crate::recognize::Page;
 use crate::symbols::CleanStaff;
 use crate::{Articulation, BarlineKind, NoteHead, Rest};
@@ -10,8 +10,12 @@ use crate::{Articulation, BarlineKind, NoteHead, Rest};
 const SIZE: std::ops::Range<f32> = 0.15..0.7;
 /// Least dark share of the box around it
 const MIN_FILLED: f32 = 0.55;
+/// The same for black ink, which ends in the middle of its edge
+const MIN_BLACK: f32 = 0.5;
 /// How far it is behind the last head of the chord, and above or below its own one, in staff spacings
 const BEHIND: std::ops::Range<f32> = 0.8..2.4;
+/// The same if no dot is there
+const CLOSE: f32 = 0.7;
 const ASIDE: f32 = 1.0;
 /// By hand, it is right beside its note, also if other notes of the chord are farther right.
 const WRITTEN_ASIDE: f32 = 0.6;
@@ -47,7 +51,7 @@ pub(crate) fn find_dot_places(views: &[CleanStaff], page: &mut Page) {
         if !heads.iter().any(|h| dotted(h.0)) && !rests.iter().any(|r| page.rests[r.0].dots > 0) {
             continue;
         }
-        let dots = free_dots(view, staff, page, &heads, &rests);
+        let [dots, touched] = free_dots(view, staff, page, &heads, &rests);
         let mut found: Vec<(usize, (f32, f32))> = Vec::new();
         let mut from = 0;
         while from < heads.len() {
@@ -57,11 +61,18 @@ pub(crate) fn find_dot_places(views: &[CleanStaff], page: &mut Page) {
             let column: Vec<(usize, (f32, f32))> = heads[from..to].iter().filter(|h| dotted(h.0)).copied().collect();
             if let Some(last) = column.iter().map(|h| h.1.0).reduce(f32::max) {
                 let start = if view.written { WRITTEN_BEHIND } else { BEHIND.start };
-                let behind = last + start * s..last + BEHIND.end * s;
-                let dots: Vec<(f32, f32)> = (dots.iter().filter(|d| !of_next(**d, &heads[to..], s)).copied()).collect();
+                let behind = |start: f32| last + start * s..last + BEHIND.end * s;
+                let free = |all: &[(f32, f32)]| -> Vec<(f32, f32)> {
+                    all.iter().filter(|d| !of_next(**d, &heads[to..], s)).copied().collect()
+                };
+                let mut dots = free(&dots);
                 let places: Vec<(f32, f32)> = column.iter().map(|h| h.1).collect();
                 let aside = if view.written { WRITTEN_ASIDE } else { ASIDE };
-                let own = assigned(&places, &rows(&dots, behind, s), s, aside);
+                let mut own = assigned(&places, &rows(&dots, behind(start), s), s, aside);
+                if own.contains(&None) {
+                    dots.extend(free(&touched));
+                    own = assigned(&places, &rows(&dots, behind(start.min(CLOSE)), s), s, aside);
+                }
                 found.extend(column.iter().zip(own).filter_map(|(h, d)| Some((h.0, d?))));
             }
             from = to;
@@ -89,14 +100,15 @@ pub(crate) fn find_dot_places(views: &[CleanStaff], page: &mut Page) {
     }
 }
 
-/// Small, round and dark, and no part of a known symbol
+/// Small, round and dark, and no part of a known symbol. The second ones touch something that is paler, as the beginning of a
+/// slur or another dot.
 fn free_dots(
     view: &CleanStaff,
     staff: usize,
     page: &Page,
     heads: &[(usize, (f32, f32))],
     rests: &[(usize, (f32, f32))],
-) -> Vec<(f32, f32)> {
+) -> [Vec<(f32, f32)>; 2] {
     let s = view.spacing;
     let zoom = |x: f32| s / view.staff.spacing_at(x);
     let place = |x: f32, y: f32| view.geometry.from_page(x, y);
@@ -134,9 +146,9 @@ fn free_dots(
         !taken.iter().any(inside) && !repeats.iter().any(repeat)
     };
     let small = |w: f32, h: f32| SIZE.contains(&(w / s)) && h / s < SIZE.end && (0.4..2.5).contains(&(w / h));
-    let round = |c: &&Component| small(c.width(), c.height()) && c.filled() >= MIN_FILLED;
+    let round = |c: &Component, min: f32| small(c.width(), c.height()) && c.filled() >= min;
     let mut found: Vec<((f32, f32), f32)> = (all_components(view).iter())
-        .filter(round)
+        .filter(|c| round(c, MIN_FILLED))
         .map(|c| (c.center(), c.area))
         .filter(|d| is_free(&d.0))
         .collect();
@@ -147,7 +159,13 @@ fn free_dots(
             |d: &((f32, f32), f32)| (0.0..BEFORE * s).contains(&(d.0.0 - x)) && (d.0.1 - y).abs() < 2.0 * LEVEL * s;
         !all.iter().any(|d| beside(d) && d.1 > SMALLER * area)
     });
-    found.into_iter().map(|d| d.0).collect()
+    let known = |d: &(f32, f32)| {
+        all.iter()
+            .any(|o| (o.0.0 - d.0).abs().max((o.0.1 - d.1).abs()) < 0.5 * s)
+    };
+    let black = black_components(view).into_iter().filter(|c| round(c, MIN_BLACK));
+    let touched = black.map(|c| c.center()).filter(|d| is_free(d) && !known(d)).collect();
+    [found.into_iter().map(|d| d.0).collect(), touched]
 }
 
 /// Is a dot at one of the next notes? If it is far above or below them, it belongs to another voice.
@@ -266,6 +284,59 @@ mod tests {
             read(&[(4, Up), (0, Down)], &[(5, 1.3), (-1, 1.3)]).1,
             [Some(1.0), Some(-1.0)]
         );
+    }
+
+    /// Place of the dot of a single note after something was drawn
+    fn place_with(end: i32, draw: impl Fn(&mut Drawing)) -> Option<(f32, f32)> {
+        let mut page = Drawing::staff();
+        page.head(X, 0, 1.0);
+        page.stem(X, 0, 1.0, page.y(end));
+        draw(&mut page);
+        let mut found = recognize(page.image());
+        let own = found.heads.iter().position(|h| (h.x - X).abs() < 5.0).unwrap();
+        found.heads.iter_mut().for_each(|h| (h.dots, h.dot) = (0, None));
+        found.heads[own].dots = 1;
+        find_dot_places(&page.views(), &mut found);
+        found.heads[own].dot
+    }
+
+    fn place(draw: impl Fn(&mut Drawing)) -> Option<(f32, f32)> {
+        place_with(7, draw)
+    }
+
+    #[test]
+    fn dot_that_touches_the_beginning_of_a_slur() {
+        let (x, y) = (X + 1.3 * SPACING, Drawing::staff().y(1));
+        let with = |size: f32| {
+            place(|page| {
+                page.pale(90, |page| page.line((x + 4.0, y - 3.0), (x + 90.0, y - 30.0), 2.0));
+                page.small_blot(x, y, size);
+            })
+        };
+        let dot = with(0.42).unwrap();
+        assert!((dot.0 - x).abs() < 2.0 && (dot.1 - y).abs() < 2.0, "{dot:?}");
+        // Only the slur
+        assert_eq!(with(0.05), None);
+    }
+
+    #[test]
+    fn worn_dot_that_touches_a_slur() {
+        let (x, y) = (X + 1.3 * SPACING, Drawing::staff().y(1) - 5.0);
+        let with = |rows: i32, less: f32| {
+            place(|page| {
+                page.pale(90, |page| page.line((x + 4.0, y + 3.0), (x + 90.0, y - 30.0), 2.0));
+                for k in 0..rows {
+                    page.line((x, y + k as f32), (x + (k as f32 - less).max(0.0), y + k as f32), 1.0);
+                }
+            })
+        };
+        assert!(with(13, 4.0).is_some() && with(0, 0.0).is_none());
+    }
+
+    #[test]
+    fn dot_close_to_its_note() {
+        let (x, y) = (X + 0.68 * SPACING, Drawing::staff().y(1) - 2.0);
+        assert!(place_with(-7, |page| page.small_blot(x, y, 0.3)).is_some());
     }
 
     #[test]
