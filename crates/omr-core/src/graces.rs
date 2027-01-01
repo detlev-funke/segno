@@ -103,7 +103,15 @@ pub(crate) fn mark_graces(views: &[CleanStaff], heads: &mut [NoteHead], accident
                     && (slash || within || !under_beam(last, m, s))
                     && m.view.0 - last.view.0 < gap * s
             });
-            if main.is_some() {
+            // The notes that end a trill stand alone behind it, before the barline.
+            let in_measure = |&&k: &&usize| heads[k].measure == first.measure;
+            let closing = count > 1
+                && first.beam
+                && group.iter().all(|&k| heads[k].value >= 16)
+                && before.is_some_and(|b| b.measure == first.measure && b.value <= 2)
+                && after.iter().all(|k| !in_measure(&k))
+                && own.iter().filter(in_measure).filter(|&&k| small(&heads[k])).count() == count;
+            if main.is_some() || closing {
                 let grace = if slash { Grace::Slash } else { Grace::Plain };
                 // Blots in the beams of old prints look like other beams.
                 let mut values: Vec<u32> = group.iter().map(|&k| heads[k].value).collect();
@@ -452,6 +460,46 @@ mod tests {
         assert_eq!(graces(0.55), [(1, 8)]);
         // As large as the notes of the other voice
         assert_eq!(graces(0.75), []);
+    }
+
+    #[test]
+    fn small_notes_after_a_trill() {
+        let graces = |value: u32, sizes: [f32; 2], next: bool| {
+            let mut page = Drawing::staff();
+            page.head(400.0, 1, 1.0);
+            page.stem(400.0, 1, 1.0, page.y(8));
+            let end = page.y(8);
+            let small = [(800.0, 1, sizes[0]), (800.0 + 60.0 * sizes[1], 2, sizes[1])];
+            let stems = small.map(|(x, step, size)| {
+                page.head(x, step, size);
+                page.stem(x, step, size, end)
+            });
+            for y in [end, end + 0.85 * sizes[0] * SPACING] {
+                page.line((stems[0], y), (stems[1], y), 9.0 * sizes[0]);
+            }
+            if next {
+                page.head(1000.0, 1, 1.0);
+                page.stem(1000.0, 1, 1.0, page.y(8));
+            }
+            let views = page.views();
+            let mut known = Known::default();
+            let mut heads = detect_heads(&views, &known);
+            detect_durations(&views, &mut known, &mut heads);
+            heads.sort_by(|a, b| a.x.total_cmp(&b.x));
+            assert_eq!(
+                heads[1..3].iter().map(|h| h.value).collect::<Vec<_>>(),
+                [16; 2],
+                "{sizes:?} {next} {heads:?}"
+            );
+            heads[0].value = value;
+            mark_graces(&views, &mut heads, &[], false);
+            heads.iter().filter(|h| h.grace.is_some()).count()
+        };
+        assert_eq!(graces(1, [0.7; 2], false), 2);
+        // Cue notes after a short note, notes of usual size, and cue notes before others
+        assert_eq!(graces(4, [0.7; 2], false), 0);
+        assert_eq!(graces(1, [1.0; 2], false), 0);
+        assert_eq!(graces(1, [0.7; 2], true), 0);
     }
 
     #[test]

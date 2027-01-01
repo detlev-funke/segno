@@ -1956,9 +1956,12 @@ fn voices_with_graces(events: &[Event], length: u32, staff: &Staff) -> Vec<Vec<u
     // The main note is the first one to the right in any voice. Of those at the same time, it is not the cue note.
     for i in (0..events.len()).filter(|&i| events[i].grace) {
         let next = |v: &Vec<usize>| v.iter().copied().filter(|&e| e > i && !events[e].grace).min();
+        // Those that end a trill belong to the note before them.
+        let last = |v: &Vec<usize>| v.iter().copied().filter(|&e| e < i).max().unwrap_or(0);
         let first = out.iter().filter_map(next).min();
         let own = |e: usize| !events[e].cue && first.is_some_and(|f| near(staff)(&events[f], &events[e]));
-        let place = (0..out.len()).min_by_key(|&v| next(&out[v]).map_or((true, usize::MAX), |e| (!own(e), e)));
+        let place =
+            (0..out.len()).min_by_key(|&v| next(&out[v]).map_or((true, usize::MAX - last(&out[v])), |e| (!own(e), e)));
         let voice = &mut out[place.unwrap_or(0)];
         let at = voice.iter().position(|&e| e > i).unwrap_or(voice.len());
         voice.insert(at, i);
@@ -2165,6 +2168,21 @@ mod tests {
         };
         assert_eq!(own(true), [1, 2, 4]);
         assert_eq!(own(false), [0, 2, 3]);
+    }
+
+    #[test]
+    fn grace_notes_after_a_trill_belong_to_the_note_before_them() {
+        let (up, down) = (Some(StemDirection::Up), Some(StemDirection::Down));
+        let all = [(0.0, down, 2, 0), (0.1, up, 4, 0), (4.0, up, 4, 0), (6.5, up, 16, 0)];
+        let own = |all: &[(f32, Option<StemDirection>, u32, u32)], grace: usize| {
+            let (mut events, staff) = placed(all);
+            events[grace].grace = true;
+            let voices = voices(&events, 2 * duration(4, 0), &staff);
+            voices.into_iter().find(|v| v.contains(&grace)).unwrap()
+        };
+        assert_eq!(own(&all, 3), [1, 2, 3]);
+        let other = all.map(|(x, stem, value, dots)| (x, if stem == up { down } else { up }, value, dots));
+        assert_eq!(own(&other, 3), [1, 2, 3]);
     }
 
     /// Events at places counted in staff spacings
