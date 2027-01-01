@@ -1148,7 +1148,7 @@ impl Chunk {
         if let Some((sign, _)) = self.around.0 {
             self.text.insert(0, sign);
         }
-        if let Some((sign, _)) = self.around.1 {
+        if let Some((sign, end)) = self.around.1 {
             // Those behind words are hard to tell from one another.
             let same = match sign {
                 ')' => ')',
@@ -1156,7 +1156,10 @@ impl Chunk {
                 _ if first.contains(&'"') && !first.contains(&'“') => '"',
                 _ => '”',
             };
-            self.text.push(same);
+            // The mark can stand behind it, as in “word”! in German.
+            let word = self.text.trim_end_matches(|c| ",.!;:?".contains(c)).len();
+            self.text
+                .insert(if end < self.x1 { word } else { self.text.len() }, same);
         }
     }
 
@@ -3360,6 +3363,12 @@ fn take_around(strip: &Strip, pieces: &mut Vec<Piece>, baseline: f32, x: f32) ->
             pieces.drain(..count);
         }
     }
+    around.1 = take_behind(strip, pieces, baseline, x);
+    around
+}
+
+/// The same for those behind a word
+fn take_behind(strip: &Strip, pieces: &mut Vec<Piece>, baseline: f32, x: f32) -> Option<(char, f32)> {
     // A period can stand below the marks behind it.
     let mut order = pieces.clone();
     order.sort_by_key(|p| std::cmp::Reverse(p.x1));
@@ -3375,20 +3384,19 @@ fn take_around(strip: &Strip, pieces: &mut Vec<Piece>, baseline: f32, x: f32) ->
         [a, ..] if order[0].id == a.id && bracket(strip, &a, baseline, x) == Some(')') => Some((')', vec![a])),
         _ => None,
     };
-    if let Some((sign, taken)) = sign {
-        let begin = taken.iter().map(|p| p.x0).min().unwrap_or(0);
-        let rest: Vec<Piece> = pieces
-            .iter()
-            .filter(|p| taken.iter().all(|t| t.id != p.id))
-            .copied()
-            .collect();
-        if rest.iter().any(|p| !low(p)) && rest.iter().all(|p| low(p) || p.x1 <= begin + 1) {
-            let end = taken.iter().map(|p| p.x1).max().unwrap_or(begin);
-            around.1 = Some((sign, end as f32));
-            *pieces = rest;
-        }
+    let (sign, taken) = sign?;
+    let begin = taken.iter().map(|p| p.x0).min().unwrap_or(0);
+    let rest: Vec<Piece> = pieces
+        .iter()
+        .filter(|p| taken.iter().all(|t| t.id != p.id))
+        .copied()
+        .collect();
+    if !rest.iter().any(|p| !low(p)) || !rest.iter().all(|p| low(p) || p.x1 <= begin + 1) {
+        return None;
     }
-    around
+    *pieces = rest;
+    let end = taken.iter().map(|p| p.x1).max().unwrap_or(begin);
+    Some((sign, end as f32))
 }
 
 /// Are these two pieces beside one another a quotation mark? `“` is thicker at the bottom, and `”` and `"` are thicker at the top.
@@ -3855,8 +3863,11 @@ fn chunks(
     }
     let mut groups: Vec<Group> = Vec::new();
     for (mut pieces, hyphen) in split {
-        let around = take_around(strip, &mut pieces, baseline, x);
+        let mut around = take_around(strip, &mut pieces, baseline, x);
         let mark = take_mark(strip, &mut pieces, baseline, x);
+        if mark.is_some() && around.1.is_none() {
+            around.1 = take_behind(strip, &mut pieces, baseline, x);
+        }
         match groups.last_mut() {
             // Old prints have a space in front of it.
             Some(last) if pieces.is_empty() => {
@@ -4962,6 +4973,7 @@ pub(crate) mod tests {
             let mut found = chunks(&strip, (50.0, None), 20.0, 0.34, &[], 20.0);
             assert_eq!((found.len(), found[0].x0, found[0].x1), (1, 30.0, 65.0));
             found[0].text = "word".to_string();
+            found[0].add_mark();
             let first: Vec<char> = found[0].around.0.map(|a| a.0).into_iter().collect();
             found[0].add_around(&first);
             found[0].text.clone()
@@ -4977,6 +4989,16 @@ pub(crate) mod tests {
             "“word”"
         );
         assert_eq!(read(&[straight(15, 44), straight(70, 22)].concat()), "„word“");
+        // An exclamation mark behind them, and one in front of them
+        let stroke = |x: usize| [(x..x + 5, 20..42), (x..x + 5, 45..50)];
+        assert_eq!(
+            read(&[&straight(15, 44)[..], &straight(70, 22), &stroke(88)].concat()),
+            "„word“!"
+        );
+        assert_eq!(
+            read(&[&straight(15, 44)[..], &stroke(70), &straight(80, 22)].concat()),
+            "„word!“"
+        );
         let bracket = |x: [usize; 2]| {
             let [end, middle] = x.map(|x| x..x + 3);
             [(end.clone(), 20..28), (middle, 26..44), (end, 42..54)]
