@@ -1371,6 +1371,28 @@ mod tests {
     }
 
     #[test]
+    fn expected_sharp_is_no_pair_of_signs() {
+        // A pale sharp in front of a note, whole or with a gap in its middle
+        let found = |gap: f32| {
+            let mut page = Drawing::staff();
+            page.head(500.0, 1, 1.0);
+            page.stem(500.0, 1, 1.0, page.y(1) - 65.0);
+            page.pale_symbol(drawing(AccidentalKind::Sharp), 471.0, 1, 1.0, 100);
+            if gap > 0.0 {
+                let y = page.y(1);
+                page.pale(255, |page| page.line((460.0, y), (482.0, y), gap));
+            }
+            let views = page.views();
+            let heads = crate::heads::detect_heads(&views, &crate::Known::default());
+            let mut signs = Vec::new();
+            add_expected(&heads, &views, &[], &mut signs, false);
+            signs.iter().map(|a| a.kind).collect::<Vec<_>>()
+        };
+        assert_eq!(found(0.0), [AccidentalKind::Sharp]);
+        assert_eq!(found(8.0), []);
+    }
+
+    #[test]
     fn two_digits_are_no_sharp() {
         const HEIGHT: f32 = 17.0;
         let mut page = Drawing::staff();
