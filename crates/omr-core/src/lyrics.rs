@@ -1389,9 +1389,21 @@ fn drop_unknown(rows: &mut Vec<Row>, played: impl Fn(usize) -> bool) {
         // One of them alone can be there by chance.
         let familiar =
             |r: &Row| 2 * r.words().filter(|c| is_known(c) || sung.contains(&text(c))).count() > r.words().count();
-        let clear = |r: &Row| 2 * r.words().filter(|c| c.sure >= 0.9).count() > r.words().count();
+        let clear = |r: &Row, sure: f32| 2 * r.words().filter(|c| c.sure >= sure).count() > r.words().count();
+        // As in "fum, fum, fum!", unlike the names of voices and signs
+        let repeated = |r: &Row| {
+            let long = || r.words().filter(|c| bare(&c.text).chars().count() > 1);
+            let again = |c: &&Chunk| long().filter(|o| text(o) == text(c)).count() > 1;
+            long().any(|c| c.text.ends_with([',', '!', '?', ';']) && again(&c))
+        };
         let kept: Vec<bool> = (rows.iter())
-            .map(|r| r.words().count() < 3 || known(r) >= least(r) || clear(r) || familiar(r))
+            .map(|r| {
+                r.words().count() < 3
+                    || known(r) >= least(r)
+                    || clear(r, 0.9)
+                    || familiar(r)
+                    || repeated(r) && clear(r, 0.6)
+            })
             .collect();
         let mut kept = kept.into_iter();
         rows.retain(|_| kept.next().unwrap_or(false));
@@ -4731,7 +4743,11 @@ pub(crate) mod tests {
         let left = |texts: &[&str]| left_if(texts, 0.5);
         let lyrics = "When the night is dark, and all the world";
         assert_eq!(left(&[lyrics, "Onuxus. Sopxano. sotro"]), 1);
-        assert_eq!(left_if(&[lyrics, "Fum, fum, fum"], 0.95), 2);
+        assert_eq!(left_if(&[lyrics, "Fum fum fum"], 0.95), 2);
+        // The same word several times, with a mark
+        assert_eq!(left_if(&[lyrics, "Fum, fum, fum"], 0.7), 2);
+        assert_eq!(left_if(&[lyrics, "Fum fum fum"], 0.7), 1);
+        assert_eq!(left_if(&[lyrics, "Fum, fum, fum"], 0.5), 1);
         assert_eq!(left(&[lyrics, "Onuxus. the sotro"]), 2);
         // Below a choir, between the staves of a piano
         assert_eq!(left_below(&[lyrics, "Onuxus. the sotro"], 0.5, true), 1);
