@@ -11,6 +11,7 @@ use crate::shapes::{self, Match, Shapes, Symbol};
 use crate::symbols::{CleanStaff, spans};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
+use std::sync::LazyLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AccidentalKind {
@@ -150,9 +151,12 @@ pub(crate) fn add_expected(
     const MIN_SHARP: (AccidentalKind, f32, f32) = (AccidentalKind::Sharp, 0.25, 0.33);
     /// The same without a look at the ends of the strokes, for signs that touch something above or below.
     const MIN_TOUCHED: [(AccidentalKind, f32); 2] = [(AccidentalKind::Sharp, 0.4), (AccidentalKind::Natural, 0.55)];
+    /// For flats without a part of the stroke
+    const MIN_TORN: f32 = 0.5;
     let mut whole = shapes();
     whole.slurs = true;
     let touched = with_ends(false, MIN_SCORE);
+    let torn = torn_flats();
     for h in heads.iter().filter(|h| !h.manual) {
         let (staff, s) = (&staves[h.staff], staves[h.staff].spacing);
         let near =
@@ -182,7 +186,11 @@ pub(crate) fn add_expected(
         if sign.as_ref().is_some_and(|a| is_two_signs(a, staff)) {
             continue;
         }
-        let sign = sign.or_else(|| (!old).then(|| blurred_outside(&whole, staff, h, columns)).flatten());
+        let sign = sign.or_else(|| {
+            let torn = || best_sign(staff, &torn, AccidentalKind::Flat, h.step, MIN_TORN, columns.clone());
+            let blurred = || blurred_outside(&whole, staff, h, columns.clone());
+            (!old).then(|| torn().or_else(blurred)).flatten()
+        });
         let Some(mut sign) = sign else {
             continue;
         };
@@ -747,6 +755,20 @@ fn symbols(ends: bool, min: f32) -> [Symbol; 3] {
             floats: false,
         }
     })
+}
+
+/// Flats without the part of their stroke beside the bowl and the left side of the bowl
+fn torn_flats() -> Shapes {
+    /// First row without the left half
+    const FROM: usize = 23;
+    const HALF: usize = 8;
+    static ROWS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+        let torn = |r: &str| &*format!("{}{}", ".".repeat(HALF), &r[HALF..]).leak();
+        let rows = glyphs::FLAT.1.iter().enumerate();
+        rows.map(|(i, r)| if i < FROM { *r } else { torn(r) }).collect()
+    });
+    let [flat, ..] = symbols(true, MIN_SCORE);
+    Shapes::new(&[Symbol { rows: &ROWS, ..flat }])
 }
 
 fn on_staff(staff: &CleanStaff, shapes: &Shapes, index: usize, bars: &[Barline]) -> Vec<Accidental> {
@@ -1463,6 +1485,34 @@ mod tests {
         // The sign fits better.
         assert_eq!(kind(Sharp, 0.6, [1.4, 0.5], [1.0, 1.4]), Sharp);
         assert_eq!(kind(Flat, 0.6, [1.4, 0.5], [0.5, 1.1]), Flat);
+    }
+
+    #[test]
+    fn flat_without_a_part_of_its_stroke() {
+        use crate::Known;
+        let expected = |missing: std::ops::Range<usize>, step: i32| {
+            let mut page = Drawing::staff();
+            let (origin, rows) = drawing(AccidentalKind::Flat);
+            let torn: Vec<String> = (rows.iter().enumerate())
+                .map(|(i, r)| {
+                    let half = if missing.contains(&i) { 8 } else { 0 };
+                    format!("{}{}", ".".repeat(half), &r[half..])
+                })
+                .collect();
+            let torn: Vec<&str> = torn.iter().map(String::as_str).collect();
+            page.symbol((origin, &torn), 505.0, step, 1.0);
+            page.head(540.0, 1, 1.0);
+            page.stem(540.0, 1, 1.0, page.y(-6));
+            let views = page.views();
+            let heads = crate::heads::detect_heads(&views, &Known::default());
+            assert_eq!(heads.len(), 1);
+            let mut signs = Vec::new();
+            add_expected(&heads, &views, &[], &mut signs, false);
+            signs.iter().map(|a| (a.kind, a.step)).collect::<Vec<_>>()
+        };
+        assert_eq!(expected(24..51, 1), [(AccidentalKind::Flat, 1)]);
+        assert_eq!(expected(0..51, 1), []);
+        assert_eq!(expected(24..51, 4), []);
     }
 
     #[test]
