@@ -3597,9 +3597,20 @@ fn take_mark(strip: &Strip, pieces: &mut Vec<Piece>, baseline: f32, x: f32) -> O
     };
     let long = low.height() < 0.9 * x && (-0.6..=-0.12).contains(&above(low.y1));
     let mark = if (0.8..1.6).contains(&(up.height() / x)) && (1.25..1.9).contains(&above(up.y0)) && dot {
-        // The hook of a question mark leaves more paper in its box than a stroke.
+        // The hook of a question mark leaves more paper in its box than a stroke, and is wide itself: the box of a slanted
+        // stroke is, but none of its rows.
         let share = ink(up.y0..up.y1, up.x0..up.x1) / (up.width() * up.height());
-        if up.width() > 0.35 * x && share < 0.55 {
+        let widest = (up.y0..up.y1).map(|y| {
+            let row = strip
+                .ink
+                .get(y * strip.width + up.x0..y * strip.width + up.x1)
+                .unwrap_or(&[]);
+            let dark = |v: &f32| *v >= INK;
+            let ends = row.iter().position(dark).zip(row.iter().rposition(dark));
+            ends.map_or(0, |(from, to)| to + 1 - from)
+        });
+        let widest = widest.max().unwrap_or(0) as f32;
+        if widest > 0.35 * x && share < 0.55 {
             '?'
         } else if part.is_none() {
             '!'
@@ -4913,6 +4924,9 @@ pub(crate) mod tests {
         // Its hook is broken.
         let broken = [(53..62, 20..23), (59..62, 23..26), (58..61, 27..34), (56..59, 33..42)];
         assert_eq!(read(&[&broken[..], std::slice::from_ref(&dot)].concat()), "word?");
+        // A slanted stroke
+        let slanted = [(58..62, 20..28), (56..60, 27..35), (54..58, 34..42)];
+        assert_eq!(read(&[&slanted[..], std::slice::from_ref(&dot)].concat()), "word!");
         // Close to the word, but one part is straight above the other
         assert_eq!(read(&[(48..53, 32..37), (48..53, 45..50)]), "word:");
         // The end of the arm of a "y" above a period
