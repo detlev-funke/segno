@@ -260,6 +260,11 @@ pub(crate) fn lengthened(
     const LINE: f32 = 0.25;
     const ON_LINE: f32 = 0.25;
     const DARK_LINE: f32 = 0.7;
+    /// Where it crosses a staff line, its drawing can be beside the ink. This tip has to be longer, and the drawing comes to
+    /// it over this length.
+    const ASIDE: [f32; 4] = [0.1, -0.1, 0.2, -0.2];
+    const ASIDE_TIP: f32 = 0.5;
+    const BACK: f32 = 1.2;
     let s = view.spacing;
     let (first, last) = (*points.first()?, *points.last()?);
     if points.len() < 4 || last.0 - first.0 < s {
@@ -321,43 +326,70 @@ pub(crate) fn lengthened(
             (right[1].0 * m[0] - right[0].0 * m[1]) / det,
             (right[1].1 * m[0] - right[0].1 * m[1]) / det,
         );
-        let (mut tip, mut off, mut missed) = (Vec::new(), 0.0, 0);
-        let mut whole = 0;
-        for i in 1..=(TIP.1 / STEP) as usize {
-            let l = i as f32 * STEP;
+        let side_at = |l: f32| {
             let d = (a.0 + 2.0 * b.0 * l, a.1 + 2.0 * b.1 * l);
             let long = d.0.hypot(d.1).max(0.001);
-            let side = (-d.1 / long, d.0 / long);
-            let place = |off: f32| {
-                let (x, y) = (end.0 + a.0 * l + b.0 * l * l, end.1 + a.1 * l + b.1 * l * l);
-                (x + off * s * side.0, y + off * s * side.1)
-            };
-            let best = [0.0, -PLAY, PLAY].map(|k| (contrast(place(off + k), side), off + k));
-            let best = best.into_iter().fold(best[0], |a, b| if b.0 > a.0 { b } else { a });
-            let p = place(best.1);
-            if other(p) {
-                break;
-            }
-            let line = ink.line(p.1);
-            if best.0 >= if line >= LINE { least.max(ON_LINE) } else { least } {
-                (off, missed) = (best.1, 0);
-                tip.push(p);
-                if line < DARK_LINE {
-                    whole = tip.len();
-                }
-            } else {
-                missed += 1;
-                tip.push(p);
-                if missed > GAP || is_clear(view, p.1 as i32) {
+            (-d.1 / long, d.0 / long)
+        };
+        let follow = |from: f32| {
+            let (mut tip, mut off, mut missed) = (Vec::new(), from, 0);
+            let mut whole = 0;
+            for i in 1..=(TIP.1 / STEP) as usize {
+                let l = i as f32 * STEP;
+                let side = side_at(l);
+                let place = |off: f32| {
+                    let (x, y) = (end.0 + a.0 * l + b.0 * l * l, end.1 + a.1 * l + b.1 * l * l);
+                    (x + off * s * side.0, y + off * s * side.1)
+                };
+                let best = [0.0, -PLAY, PLAY].map(|k| (contrast(place(off + k), side), off + k));
+                let best = best.into_iter().fold(best[0], |a, b| if b.0 > a.0 { b } else { a });
+                let p = place(best.1);
+                if other(p) {
                     break;
                 }
+                let line = ink.line(p.1);
+                if best.0 >= if line >= LINE { least.max(ON_LINE) } else { least } {
+                    (off, missed) = (best.1, 0);
+                    tip.push(p);
+                    if line < DARK_LINE {
+                        whole = tip.len();
+                    }
+                } else {
+                    missed += 1;
+                    tip.push(p);
+                    if missed > GAP || is_clear(view, p.1 as i32) {
+                        break;
+                    }
+                }
             }
-        }
-        tip.truncate(whole);
-        if tip.last().is_some_and(|t| far(*t, end) >= TIP.0 * s) {
+            tip.truncate(whole);
+            tip
+        };
+        let length = |tip: &[Point]| tip.last().map_or(0.0, |t| far(*t, end) / s);
+        let tip = follow(0.0);
+        if length(&tip) >= TIP.0 {
             out.extend(tip);
             changed = true;
+            continue;
         }
+        let tips = ASIDE.map(|off| (off, follow(off)));
+        let longest = tips.into_iter().max_by(|a, b| length(&a.1).total_cmp(&length(&b.1)));
+        let Some((off, tip)) = longest.filter(|(_, tip)| length(tip) >= ASIDE_TIP) else {
+            continue;
+        };
+        let side = side_at(0.0);
+        let moved = |p: Point| {
+            let part = off * s * (1.0 - far(p, end) / (BACK * s)).max(0.0);
+            (p.0 + part * side.0, p.1 + part * side.1)
+        };
+        // The way to it is not paler than the drawing before.
+        let way = || near.iter().filter(|p| far(**p, end) < 0.5 * BACK * s);
+        if way().map(|p| ink.between(moved(*p))).sum::<f32>() < 0.8 * way().map(|p| ink.between(*p)).sum::<f32>() {
+            continue;
+        }
+        out.iter_mut().for_each(|p| *p = moved(*p));
+        out.extend(tip);
+        changed = true;
     }
     changed.then_some(out)
 }
@@ -526,6 +558,28 @@ mod tests {
         assert!(lengthened(&view, &short, &heads, &[], &[]).is_none());
         assert!(lengthened(&view, &short, &[], &dots, &[]).is_none());
         assert!(lengthened(&view, &short, &[], &[], &signs).is_none());
+    }
+
+    #[test]
+    fn drawing_beside_the_ink_comes_back_to_it() {
+        let view = drawn(0, |_| {});
+        let s = view.spacing;
+        let drawn = |aside: f32| {
+            let mut short = part(&view, 400.0..544.0);
+            let end = short[short.len() - 1].0;
+            for p in &mut short {
+                p.1 += aside * s * (1.0 - (end - p.0) / (1.5 * s)).max(0.0);
+            }
+            lengthened(&view, &short, &[], &[], &[])
+        };
+        for aside in [-0.18, 0.18] {
+            let long = drawn(aside).expect("it goes on");
+            let [_, b] = page_ends(&view, &long);
+            assert!((b.0 - 560.0).abs() < 4.0, "{b:?}");
+            assert!(off(&view, &long) < 0.16 * SPACING, "{}", off(&view, &long));
+        }
+        // Too far away
+        assert!(drawn(0.6).is_none());
     }
 
     #[test]
