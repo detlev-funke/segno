@@ -265,8 +265,11 @@ impl Typeset {
 fn accented(strip: &Strip, r: &Row, c: &Chunk, typeset: &Typeset) -> Option<String> {
     /// So much better, as a share of the ink of a letter
     const BETTER: f32 = 0.07;
+    /// Price of a letter whose ink is not missing in the old text, and which would only fit bold or blurred print better: one
+    /// that differs in more than a mark, or whose mark replaces dots
+    const SIMILAR: f32 = 3.0;
     /// Share of the ink that is explained if the other letters are right
-    const GOOD: f32 = 0.45;
+    const GOOD: f32 = 0.5;
     /// Two letters of a word can have accents.
     const MOST: usize = 2;
     static ACCENTS: LazyLock<Vec<Vec<Letter>>> = LazyLock::new(accents);
@@ -277,9 +280,10 @@ fn accented(strip: &Strip, r: &Row, c: &Chunk, typeset: &Typeset) -> Option<Stri
     }
     let (f, width, edge, bold, x) = typeset.print;
     let own = ACCENTS.get(f)?;
+    // The prices are for reading. All accents are rare, and would have to explain more than their little ink.
     let font = typeset.more.get_or_init(|| {
         let more = printed(&stretched(own, width), edge, bold);
-        Font::with_prices([typeset.font.letters.clone(), more].concat(), true)
+        Font::without_prices([typeset.font.letters.clone(), more].concat())
     });
     let mut line = cut(strip, r, c, x);
     line.dy = c.line.dy;
@@ -298,11 +302,17 @@ fn accented(strip: &Strip, r: &Row, c: &Chunk, typeset: &Typeset) -> Option<Stri
                     .map(|(i, c)| if i == k { new } else { c })
                     .collect::<String>()
             };
-            own.iter().map(|l| l.char).filter(alike).map(with).collect::<Vec<_>>()
+            let price = |new: char| {
+                let dots = [('i', 'i'), ('ä', 'a'), ('ö', 'o'), ('ü', 'u')].contains(&(old, plain(new)));
+                let similar = "łøæœ".contains(new) || dots;
+                if similar { SIMILAR } else { 0.0 }
+            };
+            let all = own.iter().map(|l| l.char).filter(alike);
+            all.map(|new| (with(new), price(new))).collect::<Vec<_>>()
         };
-        let gain = |new: String| {
+        let gain = |(new, price): (String, f32)| {
             let [old, gain] = compared(&line, (font, &fits), [&text, &new], |_| Vec::new())?;
-            (old > GOOD * line.energy()).then_some((gain - old, new))
+            (old > GOOD * line.energy()).then_some((gain - old - price, new))
         };
         let all = text.chars().enumerate().flat_map(others).filter_map(gain);
         let Some((_, best)) = all.filter(|g| g.0 > least).max_by(|a, b| a.0.total_cmp(&b.0)) else {

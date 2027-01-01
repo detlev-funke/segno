@@ -2783,7 +2783,16 @@ mod tests {
             fit_row(&strips[0], &mut rows[0], &typeset);
             rows[0].chunks.last().unwrap().text.clone()
         };
-        for name in ["Saëns", "Janáček", "Smetana", "Hiller", "Köhler"] {
+        for name in [
+            "Saëns",
+            "Janáček",
+            "Krček",
+            "Kočka",
+            "Smetana",
+            "Hiller",
+            "Köhler",
+            "Lišková",
+        ] {
             assert_eq!(read(name), name);
         }
     }
