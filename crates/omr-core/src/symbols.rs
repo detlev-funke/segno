@@ -191,9 +191,9 @@ impl Cover {
         self.height
     }
 
-    /// `false` at the height of staff and ledger lines.
+    /// `false` at the height of staff and ledger lines, and outside the image, where nothing can be seen.
     pub fn known(&self, y: usize) -> bool {
-        self.known[y]
+        self.known.get(y).is_some_and(|&known| known)
     }
 
     pub fn at(&self, x: usize, y: usize) -> f32 {
@@ -807,6 +807,12 @@ fn fill_holes(img: &BinaryImage, spacing: f32) -> BinaryImage {
 mod tests {
     use super::*;
     use crate::drawing::{Drawing, SPACING};
+
+    #[test]
+    fn nothing_is_known_outside_the_image() {
+        let cover = Cover::new(2, 2, vec![true, false], |_, _| 1.0);
+        assert_eq!([0, 1, 2, 3].map(|y| cover.known(y)), [true, false, false, false]);
+    }
 
     #[test]
     fn other_ink_shows_on_the_edge_of_a_staff_line() {
