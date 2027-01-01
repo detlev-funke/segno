@@ -1486,10 +1486,14 @@ fn fitting_words(
         };
         signs(texts[1]) <= signs(texts[0])
     };
-    // How much better is the second text, if clearly? `usual`: if most readings have it, it only must not be worse.
-    let better = |mut all: Vec<[f32; 2]>, texts: [&str; 2], known: f32, usual: bool| {
+    // How much better is the second text, if clearly? `usual`: if most readings have it, it only must not be worse. `own`: what
+    // the word explained when it was read. If both explain much less, their letters are in the wrong places.
+    let better = |mut all: Vec<[f32; 2]>, texts: [&str; 2], known: f32, usual: bool, own: f32| {
         let best = all.iter().map(|s| s[0].max(s[1])).fold(0.0, f32::max);
-        all.retain(|s| s[0].max(s[1]) > POOR * best);
+        all.retain(|s| s[0].max(s[1]) > POOR * best.max(own));
+        if all.is_empty() {
+            return None;
+        }
         // Where the letters disagree, it is by chance.
         let mut more: Vec<f32> = all.iter().map(|s| s[1] - s[0]).collect();
         more.sort_by(f32::total_cmp);
@@ -1519,7 +1523,7 @@ fn fitting_words(
                 let texts = [joined.as_str(), &o.text];
                 let shares = || shares(o, &[texts]).pop().unwrap_or_default();
                 let two = o.text.split(['-', '–']).count() == 2;
-                two && is_possible(texts) && better(shares(), texts, 0.0, false).is_some()
+                two && is_possible(texts) && better(shares(), texts, 0.0, false, 0.0).is_some()
             });
             if let Some(o) = one {
                 out.push(Chunk {
@@ -1544,7 +1548,7 @@ fn fitting_words(
         for (o, shares) in different.iter().zip(shares(own, &pairs)) {
             let more = known(std::slice::from_ref(o)) - known(std::slice::from_ref(own));
             let usual = 2 * readings(&o.text) > all.len();
-            if let Some(more) = better(shares, [&own.text, &o.text], more, usual)
+            if let Some(more) = better(shares, [&own.text, &o.text], more, usual, share(own))
                 && (best.1.text == own.text || more > best.0)
             {
                 best = (more, o);
@@ -2768,6 +2772,15 @@ mod tests {
         assert_eq!(one("Haozel", "Ha:zel", &clear), "Haozel");
         assert_eq!(one("C.123", "C123", &[[0.6, 0.59]]), "C123");
         assert_eq!(one("No.123", "No123", &[[0.6, 0.59]]), "No.123");
+        // It explained much more when it was read.
+        let strong = |gain: f32| {
+            let mut own = row(&["Haozel"]);
+            own.chunks[0].gain = gain * own.chunks[0].line.energy();
+            fitting_words(&own, &[row(&["Haczel"])], 20.0, |_, _| vec![clear.to_vec()])[0]
+                .text
+                .clone()
+        };
+        assert_eq!((strong(0.65).as_str(), strong(0.75).as_str()), ("Haczel", "Haozel"));
         // Most readings agree.
         let most: [&[&str]; 3] = [&["Haozel"], &["Haczel"], &["Haczel"]];
         assert_eq!(read(&["Haozel"], &most, &[[0.6, 0.6]]), "Haczel");
