@@ -78,6 +78,9 @@ pub(crate) fn find_dot_places(views: &[CleanStaff], page: &mut Page) {
                 let up = |k: usize| page.heads[k].stem == Some(StemDirection::Up);
                 let notes: Vec<((f32, f32), bool)> = column.iter().map(|h| (h.1, up(h.0))).collect();
                 one_for_each_voice(&notes, &rows(&dots, behind(start), s), s, aside, &mut own);
+                if let ([h], [None]) = (column.as_slice(), own.as_slice()) {
+                    own[0] = merged_dot(view, h.1, page.heads[h.0].step % 2 == 0);
+                }
                 found.extend(column.iter().zip(own).filter_map(|(h, d)| Some((h.0, d?))));
             }
             from = to;
@@ -171,6 +174,27 @@ fn free_dots(
     let black = black_components(view).into_iter().filter(|c| round(c, MIN_BLACK));
     let touched = black.map(|c| c.center()).filter(|d| is_free(d) && !known(d)).collect();
     [found.into_iter().map(|d| d.0).collect(), touched]
+}
+
+/// A dot so close to a slur or a line that they are one shape in the view. Left and right of it, there is paper.
+fn merged_dot(view: &CleanStaff, (x, y): (f32, f32), on_line: bool) -> Option<(f32, f32)> {
+    const DARK: f32 = 0.85;
+    const MAX_BESIDE: f32 = 0.25;
+    let (s, cover) = (view.spacing, &view.cover);
+    let px = |f: f32| (f * s).round() as i32;
+    let middle = (y - if on_line { 0.5 * s } else { 0.0 }).round() as i32;
+    let mean = |x: std::ops::Range<i32>, y: i32| cover.mean_in(x, y - px(0.15)..y + px(0.15) + 1);
+    let score = |x: i32, y: i32| {
+        let inside = mean(x - px(0.15)..x + px(0.15) + 1, y);
+        let left = mean(x - px(0.55)..x - px(0.35), y);
+        let right = mean(x + px(0.35) + 1..x + px(0.55) + 1, y);
+        (inside >= DARK && left.max(right) <= MAX_BESIDE).then_some(inside - left - right)
+    };
+    let columns = (x + BEHIND.start * s) as i32..(x + BEHIND.end * s) as i32;
+    let places = columns.flat_map(|x| (-px(0.15)..=px(0.15)).map(move |d| (x, middle + d)));
+    let found = places.filter_map(|(x, y)| Some((score(x, y)?, x, y)));
+    let best = found.max_by(|a, b| a.0.total_cmp(&b.0))?;
+    Some((best.1 as f32, best.2 as f32))
 }
 
 /// Is a dot at one of the next notes? If it is far above or below them, it belongs to another voice.
@@ -368,6 +392,23 @@ mod tests {
     fn large_dot_of_an_old_print() {
         let (x, y) = (X + 1.5 * SPACING, Drawing::staff().y(1));
         assert!(place(|page| page.small_blot(x, y, 0.59)).is_some());
+    }
+
+    #[test]
+    fn dot_between_a_slur_and_a_line() {
+        let (x, page) = (X + 1.5 * SPACING, Drawing::staff());
+        let y = page.y(1);
+        let with = |dot: bool| {
+            place(|page| {
+                page.line((x - 9.0, page.y(2) + 4.0), (x + 60.0, page.y(2) + 6.0), 4.0);
+                if dot {
+                    page.line((x, page.y(2)), (x, page.y(0)), 8.0);
+                }
+            })
+        };
+        let dot = with(true).unwrap();
+        assert!((dot.0 - x).abs() < 3.0 && (dot.1 - y).abs() < 5.0, "{dot:?}");
+        assert_eq!(with(false), None);
     }
 
     #[test]
