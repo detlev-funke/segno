@@ -793,6 +793,7 @@ pub fn read_prose(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]]) -> Ve
     let mut out = joined(read, &|i| whole.iter().position(|w| w.contains(&found[i].blobs[0])));
     out.iter_mut().for_each(|l| l.leave_out(known));
     keep_texts(&mut out);
+    drop_shared(&mut out);
     out.iter_mut().for_each(|l| l.score = l.worth().min(1.0));
     out.iter_mut().for_each(TextLine::join_torn);
     out.sort_by(|a, b| a.y.total_cmp(&b.y));
@@ -813,6 +814,25 @@ fn keep_texts(lines: &mut Vec<TextLine>) {
     let all = texts.len() + others.len();
     let written = all >= MANY && (texts.len() as f32) < FEW * all as f32;
     lines.retain(|l| l.is_text() && (!written || l.score > CLEAR));
+}
+
+/// The strip of a line also shows what stands beside it. Words there that belong to another line are left out.
+fn drop_shared(lines: &mut [TextLine]) {
+    let places: Vec<TextLine> = lines.to_vec();
+    for (i, l) in lines.iter_mut().enumerate() {
+        let Some(words) = l.places() else {
+            continue;
+        };
+        let others = || places.iter().enumerate().filter(|o| o.0 != i).map(|o| o.1);
+        let shared = |w: &[f32; 3]| (w[0] - l.x).abs() > l.half_width && others().any(|o| o.has(w[0], w[1]));
+        let kept: Vec<(&str, [f32; 3])> = l.text.split(' ').zip(words.iter().copied()).collect();
+        let kept: Vec<(&str, [f32; 3])> = kept.into_iter().filter(|w| !shared(&w.1)).collect();
+        if !kept.is_empty() && kept.len() < words.len() {
+            let text = kept.iter().map(|w| w.0).collect::<Vec<_>>().join(" ");
+            let words = kept.iter().map(|w| w.1).collect();
+            (l.text, l.words) = (text, words);
+        }
+    }
 }
 
 /// Joins the parts of the same line if that is certainly text. `whole`: the number of the line that a part belongs to
@@ -2419,6 +2439,33 @@ mod tests {
         assert_eq!(rows(&[blob(21.0, 24.0, 21.0, 24.0), blob(21.0, 24.0, 27.0, 30.0)]), 1);
         // Specks above the line and in the middle of the gap
         assert_eq!(rows(&[blob(21.0, 24.0, 13.0, 16.0), blob(27.0, 30.0, 27.0, 30.0)]), 2);
+    }
+
+    #[test]
+    fn a_word_belongs_to_one_line() {
+        // `x`: middle of the second line; the last word of the first one is at 130.
+        let read = |x: f32, y: f32| {
+            let first = TextLine {
+                x: 60.0,
+                half_width: 60.0,
+                words: vec![[30.0, 50.0, 20.0], [90.0, 50.0, 25.0], [130.0, 50.0, 8.0]],
+                ..line("bells ring if", 50.0)
+            };
+            let second = TextLine {
+                x,
+                half_width: 60.0,
+                words: vec![[x - 50.0, 50.0, 8.0], [x + 10.0, 50.0, 30.0]],
+                ..line("it snows", y)
+            };
+            let mut lines = [first, second];
+            drop_shared(&mut lines);
+            (lines[0].text.clone(), lines[0].words.len(), lines[1].text.clone())
+        };
+        assert_eq!(read(182.0, 50.0), ("bells ring".into(), 2, "it snows".into()));
+        // Elsewhere, and in the next line
+        for (x, y) in [(202.0, 50.0), (182.0, 70.0)] {
+            assert_eq!(read(x, y), ("bells ring if".into(), 3, "it snows".into()));
+        }
     }
 
     #[test]
