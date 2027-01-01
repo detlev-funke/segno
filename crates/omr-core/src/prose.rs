@@ -1784,9 +1784,14 @@ impl Reader<'_> {
         const KNOWN: f32 = 0.1;
         /// Fewer letters do not show their type.
         const LETTERS: usize = 4;
+        /// So many letters with so many known words among them are hardly a picture.
+        const LONG: usize = 12;
+        const KNOWN: f32 = 0.25;
+        const FAINT: f32 = 0.4;
+        let can_be_text = |l: &TextLine| l.is_text() || l.letters() >= LONG && l.score > FAINT && l.known() > KNOWN;
         let letters = |c: &Chunk| c.text.chars().filter(|c| c.is_alphanumeric()).count();
         let mean = |all: &[Chunk]| all.iter().map(share).sum::<f32>() / all.len().max(1) as f32;
-        let Some(best) = self.best[i].as_ref().filter(|b| b.line.score > NOISE) else {
+        let Some(best) = self.best[i].as_ref().filter(|b| can_be_text(&b.line)) else {
             return;
         };
         let all = &best.row.chunks;
@@ -2694,50 +2699,61 @@ mod tests {
         }
     }
 
+    /// A line of texts `(text, left end, font)`, read with the letters of the first font
+    fn with_reader<T>(texts: &[(&str, usize, usize)], then: impl Fn(Reader) -> T) -> T {
+        const X: f32 = 18.0;
+        let baseline = (ABOVE * super::X) as usize;
+        let all: Vec<_> = texts.iter().map(|t| (t.0, t.1, baseline, t.2)).collect();
+        let strips = [crate::lyrics::tests::typeset(&all)];
+        let found = [Found {
+            blobs: vec![Blob {
+                x0: 20.0,
+                y0: 20.0,
+                x1: 900.0,
+                y1: 50.0,
+            }],
+            x: X,
+            line: [baseline as f32, 0.0, 0.0],
+        }];
+        let mut reader = Reader {
+            best: vec![None],
+            others: vec![Vec::new()],
+            typesets: vec![Vec::new()],
+            found: &found,
+            strips: &strips,
+        };
+        reader.read(&[0], X / super::X, None, &mut Some((4, 1.0, 0.4, 1.25, X)));
+        then(reader)
+    }
+
     #[test]
     fn words_in_another_type_are_read_on_their_own() {
-        const X: f32 = 18.0;
         // What was read instead of the last two words, and how much of their ink it explains
-        let read = |misread: [&str; 2], share: f32| -> String {
-            let baseline = (ABOVE * super::X) as usize;
-            let all = [
-                ("Winter light on the hill", 20, baseline, 4),
-                ("Garden river", 560, baseline, 9),
-            ];
-            let strips = [crate::lyrics::tests::typeset(&all)];
-            let found = [Found {
-                blobs: vec![Blob {
-                    x0: 20.0,
-                    y0: 20.0,
-                    x1: 900.0,
-                    y1: 50.0,
-                }],
-                x: X,
-                line: [baseline as f32, 0.0, 0.0],
-            }];
-            let mut reader = Reader {
-                best: vec![None],
-                others: vec![Vec::new()],
-                typesets: vec![Vec::new()],
-                found: &found,
-                strips: &strips,
-            };
-            reader.read(&[0], X / super::X, None, &mut Some((4, 1.0, 0.4, 1.25, X)));
-            let best = reader.best[0].as_mut().unwrap();
-            for (c, text) in best.row.chunks[5..].iter_mut().zip(misread) {
-                (c.text, c.gain) = (text.to_string(), share * c.line.energy());
-            }
-            reader.read_other_type(0);
-            reader.best[0].as_ref().unwrap().row.chunks[4..]
-                .iter()
-                .map(|c| c.text.as_str())
-                .collect::<Vec<_>>()
-                .join(" ")
+        let read_as = |misread: [&str; 2], share: f32, line: Option<(&str, f32)>| -> String {
+            let all = [("Winter light on the hill", 20, 4), ("Garden river", 560, 9)];
+            with_reader(&all, |mut reader| {
+                let best = reader.best[0].as_mut().unwrap();
+                if let Some((text, score)) = line {
+                    (best.line.text, best.line.score) = (text.to_string(), score);
+                }
+                for (c, text) in best.row.chunks[5..].iter_mut().zip(misread) {
+                    (c.text, c.gain) = (text.to_string(), share * c.line.energy());
+                }
+                reader.read_other_type(0);
+                let words = &reader.best[0].as_ref().unwrap().row.chunks[4..];
+                words.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join(" ")
+            })
         };
+        let read = |misread, share| read_as(misread, share, None);
         assert_eq!(read(["Oardon", "nvor"], 0.4), "hill Garden river");
         assert_eq!(read(["Oardon", "nvor"], 0.6), "hill Oardon nvor");
         // Too few letters
         assert_eq!(read(["O", "n"], 0.4), "hill O n");
+        // A poor line with some known words, and one that can be a part of a picture
+        let poor = |line: &str, score: f32| read_as(["Oardon", "nvor"], 0.4, Some((line, score)));
+        assert_eq!(poor("Winter light on lhe hlll Oardon nvor", 0.41), "hill Garden river");
+        assert_eq!(poor("Winter light on lhe hlll Oardon nvor", 0.38), "hill Oardon nvor");
+        assert_eq!(poor("Wimter lughl om lhe hlll Oardon nvor", 0.41), "hill Oardon nvor");
     }
 
     #[test]
