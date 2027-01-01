@@ -757,6 +757,18 @@ fn symbols(ends: bool, min: f32) -> [Symbol; 3] {
     })
 }
 
+/// Flats with a shorter stroke, as in some old prints
+pub(crate) fn short_flats() -> Shapes {
+    /// Rows of the shape that are missing at the upper end
+    const MISSING: usize = 11;
+    let [flat, ..] = symbols(true, MIN_SCORE);
+    Shapes::new(&[Symbol {
+        origin: flat.origin - MISSING as f32,
+        rows: &flat.rows[MISSING..],
+        ..flat
+    }])
+}
+
 /// Flats without the part of their stroke beside the bowl and the left side of the bowl
 fn torn_flats() -> Shapes {
     /// First row without the left half

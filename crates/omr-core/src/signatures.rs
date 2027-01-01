@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use crate::accidentals::{Accidental, AccidentalKind, best_sign, shapes};
+use crate::accidentals::{Accidental, AccidentalKind, best_sign, shapes, short_flats};
 use crate::barlines::Barline;
 use crate::components::{Component, components};
 use crate::glyphs;
@@ -534,7 +534,7 @@ pub fn detect_keys(
     };
     // Signs of the first note must not count, but once the key is known, a missing sign may leave a gap.
     let (close, all) = (chains(0.8), chains(1.6));
-    let shapes = shapes();
+    let (shapes, short) = (shapes(), short_flats());
     let places: Vec<[KeyPlaces; 2]> = (0..staves.len())
         .map(|i| [true, false].map(|flat| KeyPlaces::new(&staves[i], &shapes, &clefs[i], i, flat)))
         .collect();
@@ -580,6 +580,7 @@ pub fn detect_keys(
         const MIN_LINES: usize = 2;
         const HAND_SIZES: [f32; 4] = [0.8, 0.9, 1.0, 1.1];
         const MIN_HAND: f32 = 0.6;
+        const MIN_SHORT: f32 = 0.45;
         let (flat, s) = (key < 0, staves[i].spacing);
         let kind = kind_of(key);
         let sign = |n: usize| {
@@ -625,7 +626,11 @@ pub fn detect_keys(
                     ..Accidental::new(found, &staves[i], i)
                 })
             };
-            let hit = hit.or_else(|| staves[i].written.then(by_hand).flatten())?;
+            let short = || best_sign(&staves[i], &short, kind, step, MIN_SHORT, columns(-0.5)..columns(0.5));
+            let hit = hit.or_else(|| match staves[i].written {
+                true => by_hand(),
+                false => flat.then(short).flatten(),
+            })?;
             Some(Accidental { staff: i, ..hit })
         };
         (0..key.unsigned_abs() as usize).filter_map(sign).collect()
@@ -1569,6 +1574,34 @@ mod tests {
             detect_keys(&staves, &systems, &clefs, &mut signs, &vec![None; systems.len()]).0
         };
         assert_eq!(keys(&[true, false]), [-3, -3, -3, 0, 0]);
+    }
+
+    #[test]
+    fn flat_of_a_key_with_a_short_stroke() {
+        use crate::drawing::Drawing;
+        let flat = |page: &mut Drawing, x: f32, step: i32, rows: usize| {
+            let shape = (glyphs::FLAT.0 - rows as f32, &glyphs::FLAT.1[rows..]);
+            // Bold
+            for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                page.symbol((shape.0 - dy, shape.1), x + dx, step, 1.0);
+            }
+        };
+        let staff = |rows: usize| {
+            let mut page = Drawing::staff();
+            page.symbol((glyphs::CLEF_G.0, &glyphs::CLEF_G.1), 80.0, -2, 1.0);
+            flat(&mut page, 130.0, 0, 0);
+            flat(&mut page, 158.0, 3, 0);
+            flat(&mut page, 186.0, -1, rows);
+            page.views().remove(0)
+        };
+        let staves = [staff(0), staff(0), staff(17)];
+        let systems = System::from_joints(&[crate::corrections::Joint::Separate; 2]);
+        let clefs = detect_clefs(&staves, &systems);
+        let mut signs = crate::accidentals::detect_accidentals(&staves, &[], false);
+        let (keys, own) = detect_keys(&staves, &systems, &clefs, &mut signs, &[None; 3]);
+        assert_eq!(keys, [-3; 3]);
+        let last: Vec<&Accidental> = own.iter().filter(|a| a.staff == 2).collect();
+        assert_eq!(last.len(), 3);
     }
 
     #[test]
