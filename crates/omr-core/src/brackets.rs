@@ -25,8 +25,13 @@ pub(crate) fn mark_brackets(staves: &[CleanStaff], heads: &mut [NoteHead]) {
                     None => chords.push(vec![h]),
                 }
             }
-            for direction in [StemDirection::Up, StemDirection::Down] {
-                let voice: Vec<&Vec<usize>> = chords.iter().filter(|c| heads[c[0]].stem == Some(direction)).collect();
+            // At last, notes around the middle line, whose stems can change their direction
+            for direction in [Some(StemDirection::Up), Some(StemDirection::Down), None] {
+                let own = |c: &&Vec<usize>| match direction {
+                    Some(_) => heads[c[0]].stem == direction,
+                    None => heads[c[0]].bracket == 0,
+                };
+                let voice: Vec<&Vec<usize>> = chords.iter().filter(own).collect();
                 let mut k = 0;
                 while k + 3 <= voice.len() {
                     let group: Vec<usize> = voice[k..k + 3].iter().flat_map(|c| c.iter().copied()).collect();
@@ -178,4 +183,38 @@ fn has_bracket_inside(staff: &CleanStaff, notes: &[&NoteHead], (x0, x1): (f32, f
         (-3..=3).any(|d| digit(middle + 0.12 * d as f32 * s, y))
             && (-4..=4).any(|k| line(y, k as f32 / 4.0 * MAX_SLOPE * s))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drawing::Drawing;
+    use crate::heads::{Known, detect_heads};
+    use crate::letters::fonts;
+
+    /// Triplet of quarter notes at these steps with a bracket above them
+    fn groups(steps: [i32; 3]) -> Vec<u32> {
+        let fonts = fonts();
+        let digit = fonts[0].iter().find(|l| l.char == '3').unwrap();
+        let mut page = Drawing::staff();
+        for (k, step) in steps.into_iter().enumerate() {
+            let x = 400.0 + 60.0 * k as f32;
+            page.head(x, step, 1.0);
+            page.stem(x, step, 1.0, page.y(step + if step < 0 { 7 } else { -7 }));
+        }
+        let y = page.y(4) - 40.0;
+        page.line((400.0, y), (445.0, y), 2.0);
+        page.line((475.0, y), (525.0, y), 2.0);
+        page.print(digit, (460.0, y), 20.0);
+        let views = page.views();
+        let mut heads = detect_heads(&views, &Known::default());
+        mark_brackets(&views, &mut heads);
+        heads.iter().map(|h| h.bracket).collect()
+    }
+
+    #[test]
+    fn triplet_around_the_middle_line() {
+        assert_eq!(groups([-3, -2, -1]), [1; 3]);
+        assert_eq!(groups([1, -1, -2]), [1; 3]);
+    }
 }
