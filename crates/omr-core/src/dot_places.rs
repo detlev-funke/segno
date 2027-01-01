@@ -62,8 +62,10 @@ pub(crate) fn find_dot_places(views: &[CleanStaff], page: &mut Page) {
             if let Some(last) = column.iter().map(|h| h.1.0).reduce(f32::max) {
                 let start = if view.written { WRITTEN_BEHIND } else { BEHIND.start };
                 let behind = |start: f32| last + start * s..last + BEHIND.end * s;
+                // The dot of a voice can be above the next note of another one.
+                let next: Vec<(usize, (f32, f32))> = heads[to..].iter().filter(|h| dotted(h.0)).copied().collect();
                 let free = |all: &[(f32, f32)]| -> Vec<(f32, f32)> {
-                    all.iter().filter(|d| !of_next(**d, &heads[to..], s)).copied().collect()
+                    all.iter().filter(|d| !of_next(**d, &next, s)).copied().collect()
                 };
                 let mut dots = free(&dots);
                 let places: Vec<(f32, f32)> = column.iter().map(|h| h.1).collect();
@@ -343,6 +345,17 @@ mod tests {
     fn dot_close_to_its_note() {
         let (x, y) = (X + 0.68 * SPACING, Drawing::staff().y(1) - 2.0);
         assert!(place_with(-7, |page| page.small_blot(x, y, 0.3)).is_some());
+    }
+
+    #[test]
+    fn dot_above_the_next_note_without_a_dot() {
+        let (next, x, y) = (X + 1.6 * SPACING, X + 1.8 * SPACING, Drawing::staff().y(1));
+        let dot = place(|page| {
+            page.head(next, -1, 1.0);
+            page.stem(next, -1, 1.0, page.y(-8));
+            page.small_blot(x, y, 0.42);
+        });
+        assert!(dot.is_some_and(|d| (d.0 - x).abs() < 2.0), "{dot:?}");
     }
 
     #[test]
