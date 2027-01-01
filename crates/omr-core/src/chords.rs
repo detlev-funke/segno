@@ -1,4 +1,4 @@
-//! Chord symbols above the staves, such as `Am7`, `F♯m`, `C/E` or `G(sus4)`.
+//! Chord symbols above the systems and the staves of a piano, such as `Am7`, `F♯m`, `C/E` or `G(sus4)`.
 //!
 //! Connected ink with small gaps is a candidate. It is read with the shapes of some free fonts, but only as something
 //! that a chord symbol can be: a root, an accidental, one of the usual endings and a bass note. What contains any other
@@ -960,7 +960,7 @@ fn read_group(strips: &[Strip], g: &Group, alphabet: &mut Alphabet, height: f32)
     best
 }
 
-/// Finds the chord symbols above the systems.
+/// Finds the chord symbols above the systems, and between the voices and the instrument that accompanies them.
 pub fn detect_chords(level: &GrayImage, views: &[CleanStaff], systems: &[System]) -> Vec<ChordSymbol> {
     // Handwriting has no fixed shapes.
     if views.is_empty() || views.iter().any(|v| v.written) {
@@ -971,7 +971,12 @@ pub fn detect_chords(level: &GrayImage, views: &[CleanStaff], systems: &[System]
     const MIN_LEARNED: f32 = 0.38;
     let mut strips: Vec<Strip> = systems
         .iter()
-        .filter_map(|s| strip(level, views, s.staves.start))
+        .flat_map(|s| {
+            // Between single voices there are only their lyrics.
+            let own = s.parts.iter().filter(|p| p.start == s.staves.start || p.len() > 1);
+            own.map(|p| (p.start, p.start > s.staves.start))
+        })
+        .filter_map(|(staff, within)| strip(level, views, staff, within))
         .collect();
     darken(&mut strips);
     let fonts = chord_fonts();
@@ -1451,7 +1456,8 @@ fn without_text(groups: &[Group], read: &mut [Option<Reading>], min_score: f32, 
 const MIN_SCORE: f32 = 0.5;
 
 /// The paper above a system.
-fn strip(level: &GrayImage, views: &[CleanStaff], staff: usize) -> Option<Strip> {
+/// `within`: between the staves of a system
+fn strip(level: &GrayImage, views: &[CleanStaff], staff: usize, within: bool) -> Option<Strip> {
     /// The symbols are at most so far above the staff, and their letters so high, in staff spacings.
     const REACH: f32 = 10.0;
     const HIGHEST: f32 = 3.4;
@@ -1468,7 +1474,13 @@ fn strip(level: &GrayImage, views: &[CleanStaff], staff: usize) -> Option<Strip>
             + 0.3 * s
     });
     let top = above.unwrap_or(f32::MIN).max(end - REACH * s);
-    Strip::between(level, view, staff, (top, end), &[], HIGHEST)
+    let mut out = Strip::between(level, view, staff, (top, end), &[], HIGHEST)?;
+    if within {
+        // The line and the brackets that join the staves look like an H.
+        let start = g.from_page(view.staff.x0, view.staff.center_y(view.staff.x0)).0 + 0.5 * s;
+        out.pieces.retain(|p| p.x0 as f32 > start);
+    }
+    Some(out)
 }
 
 /// Can it be a chord symbol, judging by its size?
@@ -1572,7 +1584,11 @@ fn find_print(strips: &[Strip], fonts: &[Vec<Letter>], s: f32) -> Option<Print> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::corrections::Joint;
+    use crate::drawing::Drawing;
     use crate::letters::fonts;
+    use crate::symbols::clean_staves;
+    use crate::{BinaryImage, detect_staves};
 
     fn meaning(text: &str, german: bool) -> ((char, i32), &'static str, Option<(char, i32)>) {
         let h = harmony(text, german).expect("known chord symbol");
@@ -1682,6 +1698,33 @@ mod tests {
         for text in ["", "J7", "Cx", "C/", "C/m", "♯", "Am7/"] {
             assert_eq!(harmony(text, false), None, "{text}");
         }
+    }
+
+    #[test]
+    fn symbols_between_a_voice_and_the_piano() {
+        let letters = &chord_fonts()[0];
+        let letter = |c: char| letters.iter().find(|l| l.char == c).unwrap();
+        // Three staves with symbols above the second one and the lines at their left end
+        let mut page = Drawing::staff();
+        for step in [14, 16, 18, 20, 22, -28, -26, -24, -22, -20] {
+            page.line((40.0, page.y(step)), (1360.0, page.y(step)), 2.0);
+        }
+        page.print(letter('H'), (38.0, page.y(9)), 30.0);
+        page.print(letter('H'), (38.0, page.y(-12)), 30.0);
+        for (k, c) in "CFGA".chars().enumerate() {
+            page.print(letter(c), (400.0 + 200.0 * k as f32, page.y(8)), 30.0);
+        }
+        let level = page.level();
+        let views = clean_staves(&level, &detect_staves(&BinaryImage::from_level(&level)));
+        let found = |joints: [Joint; 2]| {
+            let all = detect_chords(&level, &views, &System::from_joints(&joints));
+            all.into_iter().map(|c| (c.staff, c.text)).collect::<Vec<_>>()
+        };
+        let expected = ["C", "F", "G", "A"].map(|t| (1, t.to_string()));
+        assert_eq!(found([Joint::System, Joint::Part]), expected);
+        // Single voices, and the staves of one instrument
+        assert!(found([Joint::System; 2]).is_empty());
+        assert!(found([Joint::Part; 2]).is_empty());
     }
 
     /// A line with a stroke at each of the columns, read as a text with one letter per stroke.
