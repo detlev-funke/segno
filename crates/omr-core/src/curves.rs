@@ -815,10 +815,12 @@ fn crossing_dash(
 
 /// Instead of the number of other dashed curves, see [`dashed_arcs`]
 const CONTINUED: usize = usize::MAX;
+/// The same for dashes that stand far apart: the curve needs a note at each end.
+const SPARSE: usize = usize::MAX - 1;
 
 /// Dashed curves: short strokes of their own, one after the other on an arc. Each with the number of certain ones that the
 /// page needs: a few dashes can be parts of letters or what a staff line leaves of a whole curve. [`CONTINUED`]: it needs its
-/// other half in the next line.
+/// other half in the next line; or [`SPARSE`].
 fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, usize)> {
     /// Length of a dash, and the gap between two of them
     const DASH: Range<f32> = 0.2..1.3;
@@ -829,6 +831,11 @@ fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, usize)> {
     /// Size of a speck; noise is smaller.
     const SPECK: RangeInclusive<f32> = 0.12..=0.33;
     const SPACE: Range<f32> = 0.12..0.9;
+    /// Those drawn by hand can be farther apart and less even. Many of them in the free space are still a curve.
+    const WIDE_SPACE: f32 = 1.6;
+    const WIDE_NEAR: f32 = 0.65;
+    const WIDE_ROUGH: f32 = 0.15;
+    const MANY_DASHES: usize = 5;
     /// Part of the dash can be hidden by a staff line.
     const HIDDEN: f32 = 2.6;
     const MIN_DASHES: usize = 3;
@@ -946,8 +953,17 @@ fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, usize)> {
     let mut out = Vec::new();
     let staff = &view.staff;
     let right = view.geometry.from_page(staff.x1, staff.center_y(staff.x1)).0;
-    for i in 0..dashes.len() {
+    // In a small picture, a staff line also cuts whole curves into dashes.
+    let even = (0..dashes.len()).filter(|_| !view.is_coarse()).map(|i| (i, false));
+    for (i, wide) in even.chain((0..dashes.len()).map(|i| (i, true))) {
         if used[i] {
+            continue;
+        }
+        let is_free = |d: &Stroke| {
+            let (_, y) = d.middle();
+            y < view.geometry.line_y(0) - 0.5 * s || y > view.geometry.line_y(LINES - 1) + 0.5 * s
+        };
+        if wide && !is_free(&dashes[i]) {
             continue;
         }
         let mut chain = vec![i];
@@ -961,7 +977,9 @@ fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, usize)> {
                 let next = &dashes[j];
                 let (a, m) = (next.first(), next.middle());
                 let gap = (a.0 - end.0) / s;
-                let max = if on_line(a) || on_line(end) || crossed(end, a) {
+                let max = if wide {
+                    WIDE_SPACE
+                } else if on_line(a) || on_line(end) || crossed(end, a) {
                     HIDDEN
                 } else {
                     SPACE.end
@@ -980,7 +998,9 @@ fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, usize)> {
                 } else {
                     (m.1 - expected).abs()
                 };
-                !used[j] && !chain.contains(&j) && (SPACE.start..max).contains(&gap) && off < NEAR * s * (1.0 + gap)
+                let near = if wide { WIDE_NEAR } else { NEAR };
+                let free = !used[j] && !chain.contains(&j) && (!wide || is_free(next));
+                free && (SPACE.start..max).contains(&gap) && off < near * s * (1.0 + gap)
             };
             let next = (i + 1..dashes.len()).filter(fits);
             let Some(next) = next.min_by(|&a, &b| dashes[a].first().0.total_cmp(&dashes[b].first().0)) else {
@@ -988,7 +1008,9 @@ fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, usize)> {
             };
             chain.push(next);
         }
-        if let [a, b] = chain[..] {
+        if let [a, b] = chain[..]
+            && !wide
+        {
             // The beginning of a curve that goes on in the next line
             let points = dashes[a].points.iter().chain(&dashes[b].points).copied().collect();
             let arc = Stroke { points };
@@ -999,20 +1021,25 @@ fn dashed_arcs(view: &CleanStaff, taken: &Taken) -> Vec<(Stroke, usize)> {
                 out.push((arc, CONTINUED));
             }
         }
-        while chain.len() >= MIN_DASHES {
+        while chain.len() >= if wide { MANY_DASHES } else { MIN_DASHES } {
             let points = chain.iter().flat_map(|&k| dashes[k].points.iter().copied()).collect();
             let arc = Stroke { points };
             // Many dashes in a row are no accident.
             let flat = if chain.len() > 5 { FLAT_BOW } else { MIN_BOW.1 };
             let bow = MIN_BOW.0.max(flat * length(&arc) / s);
             // High arcs are bent more at their ends than a parabola.
-            let rough = (ROUGH * s).max(HIGH_ROUGH * arc.arch().abs());
+            let rough = if wide {
+                WIDE_ROUGH * arc.arch().abs()
+            } else {
+                (ROUGH * s).max(HIGH_ROUGH * arc.arch().abs())
+            };
             if smooth(&arc) < rough && arc.arch().abs() > bow * s && arc.one_sided() > MIN_ONE_SIDED {
                 chain.iter().for_each(|&k| used[k] = true);
                 // Staff lines cut curves in pieces, too.
                 let clear = |w: &&[usize]| !on_line(dashes[w[0]].last()) && !on_line(dashes[w[1]].first());
                 let clear = chain.windows(2).filter(clear).count();
                 let needed = match clear {
+                    _ if wide => SPARSE,
                     _ if chain.len() > MIN_DASHES && clear > 1 => 0,
                     0 if chain.len() <= MIN_DASHES + 1 => 5,
                     _ => 2,
@@ -2909,8 +2936,12 @@ fn curves_in(
             own.retain(|f| !has_corner(&f.arc, view.spacing) && !across_letters(&f.arc, view.spacing));
             own.retain(|f| !is_crossbar(view, &f.arc) && !is_part_of_a_circle(view, &all[staff], &f.arc));
         }
-        if !view.written && !known.old && !view.is_coarse() {
+        if !view.written && !known.old {
             for (arc, needed) in dashed_arcs(view, &taken) {
+                if needed == SPARSE {
+                    dashed.extend(around(staff, &all[staff], arc, view.spacing).map(|f| (f, 0)));
+                    continue;
+                }
                 let found = connect(view, staff, &all[staff], arc, false, true);
                 dashed.extend(found.map(|f| (Found { dashed: true, ..f }, needed)));
             }
@@ -3468,6 +3499,30 @@ fn hidden_ends(view: &CleanStaff, arc: &Stroke, side: f32) -> Vec<(f32, f32)> {
         out.push((x, y));
     }
     out
+}
+
+/// Dashes drawn by hand begin and end somewhere between the two notes.
+fn around(staff: usize, chords: &[Chord], arc: Stroke, s: f32) -> Option<Found> {
+    const INSIDE: f32 = 0.6;
+    const AWAY: f32 = 2.6;
+    const HIGH: f32 = 6.0;
+    let above = arc.arch() < 0.0;
+    let (a, b) = (arc.first(), arc.last());
+    let from = chords.iter().rposition(|c| c.x < a.0 + INSIDE * s)?;
+    let to = chords.iter().position(|c| c.x > b.0 - INSIDE * s)?;
+    let over = |c: &Chord, p: (f32, f32)| {
+        let high = if above { c.top - p.1 } else { p.1 - c.bottom };
+        (p.0 - c.x).abs() < AWAY * s && (0.0..HIGH * s).contains(&high)
+    };
+    (from < to && over(&chords[from], a) && over(&chords[to], b)).then_some(Found {
+        staff,
+        arc,
+        from: End::Chord(from),
+        to: End::Chord(to),
+        cost: MAX_COST,
+        above,
+        dashed: true,
+    })
 }
 
 /// Notes at both ends of an arc.
@@ -6656,6 +6711,50 @@ mod tests {
         let begin = |x: f32| [(x, -14.0, x + 9.0, -33.0), (x + 26.0, -42.0, x + 38.0, -36.0)];
         assert_eq!(found_of(&begin(300.0), 5.0), []);
         assert_eq!(found_of(&begin(1315.0), 5.0), [CONTINUED]);
+    }
+
+    #[test]
+    fn dashes_drawn_by_hand_connect_two_notes() {
+        let dashes = [
+            (300.0, -40.0, 309.0, -44.0),
+            (329.0, -48.0, 349.0, -54.0),
+            (369.0, -54.0, 388.0, -54.0),
+            (418.0, -52.0, 435.0, -47.0),
+            (445.0, -38.0, 456.0, -30.0),
+        ];
+        let arcs = |count: usize| {
+            let mut page = Drawing::staff();
+            let top = page.y(4);
+            for &(x0, y0, x1, y1) in &dashes[..count] {
+                page.line((x0, top + y0), (x1, top + y1), 4.0);
+            }
+            let views = page.views();
+            let taken = Taken::new(&views, 0, &[], &Known::default(), &[]);
+            dashed_arcs(&views[0], &taken)
+        };
+        assert!(arcs(4).is_empty());
+        let mut found = arcs(5);
+        assert_eq!(found.iter().map(|f| f.1).collect::<Vec<_>>(), [SPARSE]);
+        let arc = found.remove(0).0;
+        let (a, b) = (arc.first(), arc.last());
+        let chord = |x: f32| Chord {
+            heads: vec![0],
+            x,
+            top: a.1 + 50.0,
+            bottom: a.1 + 50.0,
+            tip: None,
+            stem: None,
+            voice: 0,
+            time: 192,
+            beam: false,
+            grace: false,
+        };
+        let ends = |left: f32, right: f32| {
+            let chords = [chord(a.0 - 200.0), chord(a.0 - left), chord(b.0 + right)];
+            around(0, &chords, arc.clone(), 20.0).map(|f| (f.from, f.to, f.dashed))
+        };
+        assert!(ends(40.0, 20.0) == Some((End::Chord(1), End::Chord(2), true)));
+        assert!(ends(70.0, 20.0).is_none() && ends(40.0, 70.0).is_none());
     }
 
     #[test]
