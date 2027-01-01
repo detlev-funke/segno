@@ -1558,6 +1558,8 @@ impl<'a> StaffFinder<'a> {
                 let small = self.small_with_broken_stem(&found, min_score);
                 found.extend(small);
             }
+            let between = self.small_between_others(&found);
+            found.extend(between);
         }
         if !known.old && !self.staff.written && (self.coarse || self.staff.is_small()) {
             let near =
@@ -2448,6 +2450,55 @@ impl<'a> StaffFinder<'a> {
                     ..self.note(&h, t, Some(StemDirection::Up))
                 };
                 self.merge(&mut out, head);
+            }
+        }
+        out
+    }
+
+    /// A small black head in the middle between two others under one beam. Its own stem can be missing in old prints.
+    fn small_between_others(&self, found: &[NoteHead]) -> Vec<NoteHead> {
+        const SMALLEST: f32 = 0.64;
+        const APART: std::ops::Range<f32> = 2.2..4.0;
+        const MIN_BEAM: f32 = 0.9;
+        const MIN_SCORE: f32 = 0.55;
+        let (s, cover) = (self.s, &self.staff.cover);
+        let t = &Template::new(HEAD, SMALLEST, 22.0, s * self.staff.head_size);
+        let small = |h: &&NoteHead| h.size < 1.0 && h.stem == Some(StemDirection::Up);
+        let has_beam = |a: (f32, f32), b: (f32, f32)| {
+            let columns = (a.0 + 0.2 * s) as i32..(b.0 - 0.2 * s) as i32;
+            let dark = |x: &i32| {
+                let y = a.1 + (b.1 - a.1) * (*x as f32 - a.0) / (b.0 - a.0);
+                let rows = (y - 0.2 * s).max(0.0) as usize..((y + 0.4 * s).max(0.0) as usize).min(cover.height());
+                rows.into_iter().any(|y| cover.at(*x as usize, y) >= 0.5)
+            };
+            columns.clone().filter(dark).count() as f32 >= MIN_BEAM * columns.len().max(1) as f32
+        };
+        let mut out = Vec::new();
+        for a in found.iter().filter(small) {
+            for b in found.iter().filter(small) {
+                let (Some(p), Some(q)) = (a.tip, b.tip) else { continue };
+                let (x, y) = ((a.view.0 + b.view.0) / 2.0, (a.view.1 + b.view.1) / 2.0);
+                let inside = |h: &NoteHead| {
+                    let (d, e) = (h.view.0 - a.view.0, b.view.0 - h.view.0);
+                    d.min(e) > 0.3 * s && (h.view.1 - y).abs() < 3.0 * s
+                };
+                if !APART.contains(&((q.0 - p.0) / s)) || found.iter().any(inside) || !has_beam(p, q) {
+                    continue;
+                }
+                let steps = self
+                    .steps
+                    .clone()
+                    .filter(|&k| (self.staff.step_y(k) - y).abs() <= 0.6 * s);
+                let hits = steps.map(|k| self.match_step(t, k, x, true));
+                let best = hits.max_by(|a, b| a.score.total_cmp(&b.score));
+                let black = |h: &Hit| h.score >= MIN_SCORE && self.white(h, t) <= MIN_HOLE && self.has_ledgers(h, t);
+                if let Some(hit) = best.filter(black) {
+                    let x = hit.x + 0.55 * t.width * t.size * s * self.staff.head_size;
+                    out.push(NoteHead {
+                        tip: Some((x, p.1 + (q.1 - p.1) * (x - p.0) / (q.0 - p.0))),
+                        ..self.note(&hit, t, Some(StemDirection::Up))
+                    });
+                }
             }
         }
         out
@@ -10171,6 +10222,42 @@ mod tests {
         }
         // Paper that is open at one side
         assert_eq!(steps(false, 0.85), [-1]);
+    }
+
+    #[test]
+    fn small_head_between_two_others_without_its_stem() {
+        let found = |middle: bool, beam: bool| {
+            let mut page = Drawing::staff();
+            for (x, step) in [(600.0, 1), (660.0, 3)] {
+                page.small_blot(x, page.y(step), 0.64);
+                page.stem(x, step, 0.64, page.y(8));
+            }
+            if beam {
+                page.line((606.0, page.y(8)), (668.0, page.y(8)), 6.0);
+            }
+            if middle {
+                page.small_blot(630.0, page.y(2), 0.64);
+            }
+            let known = Known {
+                old: true,
+                ..Known::default()
+            };
+            let views = page.views();
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let t = Template::new(HEAD, 0.64, 22.0, finder.s * views[0].head_size);
+            let small = [(600.0, 1), (660.0, 3)].map(|(x, step)| {
+                let x = views[0].geometry.from_page(x, page.y(0)).0;
+                let hit = finder.match_step(&t, step, x, true);
+                NoteHead {
+                    tip: Some((x + 7.0, views[0].step_y(8))),
+                    ..finder.note(&hit, &t, Some(StemDirection::Up))
+                }
+            });
+            let heads = finder.small_between_others(&small);
+            heads.iter().map(|h| h.step).collect::<Vec<_>>()
+        };
+        assert_eq!(found(true, true), [2]);
+        assert!(found(false, true).is_empty() && found(true, false).is_empty());
     }
 
     #[test]
