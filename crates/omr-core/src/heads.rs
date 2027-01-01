@@ -7997,6 +7997,8 @@ impl<'a> StaffFinder<'a> {
     /// Is this one of two flags a third apart at the end of a stem that points down, of which one fits badly?
     fn is_flag_in_chord(&self, head: &NoteHead, found: &[NoteHead]) -> bool {
         const BADLY: f32 = 0.85;
+        const MIN_STEM: f32 = 0.85;
+        const MAX_BESIDE: f32 = 0.25;
         let own = |o: &&NoteHead| o.stem == Some(StemDirection::Down) && o.stem == head.stem && o.tip == head.tip;
         let mut chord: Vec<&NoteHead> = found.iter().filter(own).collect();
         chord.sort_by_key(|h| h.step);
@@ -8004,6 +8006,18 @@ impl<'a> StaffFinder<'a> {
         let black = chord.iter().all(|h| h.kind[0].value == HeadKind::Filled);
         let flags = high.step - low.step == 2 && low.score.min(high.score) < BADLY && top.score > BADLY;
         let ends = head.tip.is_some_and(|t| t.1 > self.staff.step_y(-5) + self.s);
+        // Below a chord, there is only the stem, which goes on. Flags curl beside it or end it.
+        let goes_on = |tip: (f32, f32)| {
+            let cover = &self.staff.cover;
+            let rows = (low.view.1 + 0.9 * self.s) as usize..(tip.1 as usize).min(cover.height());
+            let beside = (tip.0 + 0.3 * self.s) as i32..(tip.0 + 0.9 * self.s) as i32;
+            let free = cover.mean_in(beside, rows.start as i32..rows.end as i32) <= MAX_BESIDE;
+            let rows: Vec<usize> = rows.filter(|&y| cover.known(y)).collect();
+            let columns = (tip.0 as usize).max(1) - 1..=(tip.0 as usize + 1).min(cover.width() - 1);
+            let dark = |y: &&usize| columns.clone().any(|x| cover.at(x, **y) >= 0.5);
+            free && rows.iter().filter(dark).count() as f32 > MIN_STEM * rows.len() as f32
+        };
+        let flags = flags && !head.tip.is_some_and(goes_on);
         black && flags && ends && top.step >= high.step + 2 && head.step <= high.step
     }
 
@@ -9875,6 +9889,42 @@ mod tests {
         assert_eq!(divided(true), [up, down]);
         // The side of a chord further down is no stem.
         assert_eq!(divided(false), [up, up]);
+    }
+
+    #[test]
+    fn lower_heads_of_a_chord_on_a_long_stem_are_no_flags() {
+        let flags = |stem: bool, curl: bool| {
+            let mut page = Drawing::staff();
+            page.line((700.0, page.y(5)), (700.0, page.y(if stem { -9 } else { -3 })), 3.0);
+            if curl {
+                page.line((708.0, page.y(-5)), (712.0, page.y(-5)), 24.0);
+            }
+            for step in [5, 3, 0, -2] {
+                page.small_blot(711.0, page.y(step), 1.0);
+            }
+            let (views, known) = (page.views(), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let x = finder.staff.geometry.from_page(700.0, page.y(0)).0;
+            let head = |(step, score): (i32, f32)| {
+                let y = views[0].step_y(step);
+                let hit = Hit {
+                    step,
+                    x: x + 11.0,
+                    y,
+                    score,
+                };
+                NoteHead {
+                    tip: Some((x, views[0].step_y(-9))),
+                    ..finder.note(&hit, &finder.normal, Some(StemDirection::Down))
+                }
+            };
+            let heads = [(5, 0.97), (3, 0.96), (0, 0.84), (-2, 0.85)].map(head);
+            [0, 2, 3].map(|k| finder.is_flag_in_chord(&heads[k], &heads))
+        };
+        assert_eq!(flags(false, false), [false, true, true]);
+        assert_eq!(flags(true, false), [false; 3]);
+        // A flag below them
+        assert_eq!(flags(true, true), [false, true, true]);
     }
 
     /// Two voices whose rims merge look like a black head between them.
