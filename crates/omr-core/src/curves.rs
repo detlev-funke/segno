@@ -2552,6 +2552,7 @@ pub(crate) fn complete(
     };
     let by_hand = |c: &Curve| c.manual && c.parts == drawn(views, &heads[c.from], &heads[c.to], c.above);
     for c in curves.iter_mut().filter(|c| !by_hand(c)) {
+        cut_behind_notes(c, heads, views[c.staff].staff.spacing_at(heads[c.to].x));
         let staves: Vec<usize> = c.parts.iter().map(|p| staff_of(views, systems, heads, c, p)).collect();
         staves
             .into_iter()
@@ -2561,6 +2562,29 @@ pub(crate) fn complete(
     open.iter_mut().for_each(|c| complete(c.staff, &mut c.points, false));
     join_halves(views, heads, curves);
     cut_at_common_note(views, heads, curves);
+}
+
+/// A tie ends at its notes: what goes on far behind them is a staff line.
+fn cut_behind_notes(c: &mut Curve, heads: &[NoteHead], s: f32) {
+    /// How far a tie can go past the middle of a note, and where a longer one is cut in front of it, in staff spacings
+    const BEHIND: f32 = 1.0;
+    const BESIDE: f32 = 0.6;
+    if c.kind != CurveKind::Tie {
+        return;
+    }
+    let (from, to) = (heads[c.from].x, heads[c.to].x);
+    let last = c.parts.len() - 1;
+    let keep = |part: &mut Vec<(f32, f32)>, inside: &dyn Fn(f32) -> bool| {
+        if part.iter().filter(|p| inside(p.0)).count() > 2 {
+            part.retain(|p| inside(p.0));
+        }
+    };
+    if c.parts[0].first().is_some_and(|p| p.0 < from - BEHIND * s) {
+        keep(&mut c.parts[0], &|x| x >= from + BESIDE * s);
+    }
+    if c.parts[last].last().is_some_and(|p| p.0 > to + BEHIND * s) {
+        keep(&mut c.parts[last], &|x| x <= to - BESIDE * s);
+    }
 }
 
 /// How far a curve comes back between two places that are farther out
@@ -6960,6 +6984,36 @@ mod tests {
         // Without a second voice there, only one tie is left.
         assert_eq!(left(&heads[..3], &[tie(0, 2, 0.7), tie(1, 2, 0.8)]), [(1, 2)]);
         assert_eq!(left(&heads, &[tie(0, 2, 0.7), tie(1, 3, 0.8)]).len(), 2);
+    }
+
+    #[test]
+    fn a_tie_ends_at_its_notes() {
+        let mut page = Drawing::staff();
+        page.head(300.0, 1, 1.0);
+        page.stem(300.0, 1, 1.0, page.y(8));
+        page.head(500.0, 1, 1.0);
+        page.stem(500.0, 1, 1.0, page.y(8));
+        let heads = detect_heads(&page.views(), &Known::default());
+        let ends = |kind: CurveKind, from: i32, to: i32| {
+            let mut curve = Curve {
+                staff: 0,
+                kind,
+                above: false,
+                from: 0,
+                to: 1,
+                parts: vec![(from..=to).map(|x| (x as f32, 100.0)).collect()],
+                score: 1.0,
+                manual: false,
+                dashed: false,
+            };
+            cut_behind_notes(&mut curve, &heads, 20.0);
+            let part = &curve.parts[0];
+            (part[0].0 as i32, part[part.len() - 1].0 as i32)
+        };
+        assert_eq!(ends(CurveKind::Tie, 290, 510), (290, 510));
+        let (from, to) = ends(CurveKind::Tie, 270, 530);
+        assert!((308..316).contains(&from) && (484..492).contains(&to), "{from} {to}");
+        assert_eq!(ends(CurveKind::Slur, 270, 530), (270, 530));
     }
 
     #[test]
