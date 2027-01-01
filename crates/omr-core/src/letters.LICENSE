@@ -1,10 +1,12 @@
-letters.bin, mark_letters.bin, prose_letters.bin, accent_letters.bin, chord_letters.bin and the TEXT_ shapes in glyphs.rs contain drawings of letters of these fonts. They are therefore under their license, the SIL Open Font License,
+letters.bin, mark_letters.bin, prose_letters.bin, accent_letters.bin, title_letters.bin, chord_letters.bin and the TEXT_ shapes in glyphs.rs contain drawings of letters of these fonts. They are therefore under their license, the SIL Open Font License,
 Version 1.1, which is copied below. The rest of this repository is not affected.
 
 Copyright 2026 The Arimo Project Authors (https://github.com/googlefonts/arimo)
 Copyright 2017 The EB Garamond Project Authors (https://github.com/octaviopardo/EBGaramond12)
 Copyright (c) 2010-2014 by tyPoland Lukasz Dziedzic (team@latofonts.com) with Reserved Font Name "Lato"
 Copyright 2022 The Gelasio Project Authors (https://github.com/SorkinType/Gelasio)
+Copyright 2020 The Jost Project Authors (https://github.com/indestructible-type)
+Copyright 2020 The League Spartan Project Authors (https://github.com/theleagueof/league-spartan)
 Copyright 2012 The Libre Baskerville Project Authors (https://github.com/impallari/Libre-Baskerville) with Reserved Font Name Libre Baskerville.
 Copyright 2018 The Libre Caslon Text Project Authors (https://github.com/thundernixon/Libre-Caslon)
 Copyright 2011 The Old Standard Project Authors (amkryukov@gmail.com)

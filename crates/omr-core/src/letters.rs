@@ -169,6 +169,11 @@ fn more_fonts() -> Vec<Vec<Letter>> {
     decode(include_bytes!("prose_letters.bin"))
 }
 
+/// A font that is only tried for titles, because few are printed like that. It comes behind those of [`prose_fonts`].
+pub(crate) fn title_font() -> Vec<Letter> {
+    decode(include_bytes!("title_letters.bin")).pop().unwrap_or_default()
+}
+
 /// Italics as in old engravings, whose "w" has a closed bowl. They are only for directions: compared with whole texts, their
 /// thin strokes look like the marks of other fonts.
 pub(crate) fn old_italic() -> Vec<Letter> {

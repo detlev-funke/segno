@@ -1,13 +1,13 @@
 // Draws the letters of some free book fonts (SIL Open Font License) as small gray images for the recognition of lyrics
 // and chord symbols.
-// Usage: node letters.mjs   (writes letters.bin, mark_letters.bin, prose_letters.bin, accent_letters.bin and chord_letters.bin in
-// crates/omr-core/src)
+// Usage: node letters.mjs   (writes letters.bin, mark_letters.bin, prose_letters.bin, accent_letters.bin, title_letters.bin and
+// chord_letters.bin in crates/omr-core/src)
 //
 // Format: x-height in pixels and number of fonts, one byte each. Then for each letter: font, height of the top edge
 // above the baseline (signed), width, height, code point (2 bytes, little endian) and the pixels from top left to bottom
 // right with 4 bits each, 0 = paper, 15 = ink, the first one in the lower half of a byte.
 //
-// The licence of the fonts applies to all five files as well, see letters.LICENSE next to them. The fonts are only needed to
+// The licence of the fonts applies to all six files as well, see letters.LICENSE next to them. The fonts are only needed to
 // write them again: npm install --no-save $(node letters.mjs --fonts)
 import { writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -35,6 +35,9 @@ const PROSE_FONTS = [
   ['libre-baskerville', '700Bold/LibreBaskerville_700Bold', 'Libre Baskerville'],
   ['old-standard-tt', '400Regular_Italic/OldStandardTT_400Regular_Italic', 'Old Standard TT'],
 ];
+/** Only for titles: with an "a" that is a circle and a stroke */
+const TITLE_FONTS = [['jost', '400Regular/Jost_400Regular', 'Jost']];
+const CIRCLES = { Jost: [['league-spartan', '400Regular/LeagueSpartan_400Regular', 'League Spartan'], /[aäà]/] };
 const CHORD_FONTS = [
   ['tinos', '400Regular/Tinos_400Regular', 'Tinos'],
   ['tinos', '700Bold/Tinos_700Bold', 'Tinos'],
@@ -55,7 +58,7 @@ const ACCENTS_OF_OTHERS = { Lato: [FONTS[4], /[čřěő]/] };
 const CHORD_LETTERS = 'ABCDEFGHabcdefghijmsuM0123456789()/#+°ø';
 
 if (process.argv.includes('--fonts')) {
-  console.log([...new Set([...FONTS, ...PROSE_FONTS, ...CHORD_FONTS].map(([dir]) => `@expo-google-fonts/${dir}`))].join(' '));
+  console.log([...new Set([...FONTS, ...PROSE_FONTS, ...TITLE_FONTS, CIRCLES.Jost[0], ...CHORD_FONTS].map(([dir]) => `@expo-google-fonts/${dir}`))].join(' '));
   process.exit();
 }
 
@@ -114,5 +117,6 @@ write('letters.bin', FONTS, LETTERS);
 write('mark_letters.bin', FONTS, MARKS);
 write('prose_letters.bin', PROSE_FONTS, LETTERS + MARKS, {}, FONTS.length);
 write('accent_letters.bin', [...FONTS, ...PROSE_FONTS], ACCENTS, ACCENTS_OF_OTHERS);
+write('title_letters.bin', TITLE_FONTS, LETTERS + MARKS + '#', CIRCLES, FONTS.length + PROSE_FONTS.length - 1);
 // The figures of Gelasio reach above and below the others, which is unusual for chord symbols.
 write('chord_letters.bin', CHORD_FONTS, CHORD_LETTERS, { Gelasio: [CHORD_FONTS[0], /\d/] });

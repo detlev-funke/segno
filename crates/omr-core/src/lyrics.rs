@@ -11,7 +11,7 @@ use crate::heads::{Known, NoteHead, StemDirection};
 use crate::letters::{Font, Hit, Line, X_HEIGHT, is_prose_word};
 use crate::reading::{
     Again, Print, Typeset, is_hummed, is_known, is_word, known_pairs, name_strokes, read_prose_rows, read_rows,
-    split_words, typical, whole_w,
+    split_words, title_print, typical, whole_w,
 };
 use crate::staff::LINES;
 use crate::symbols::{CleanStaff, coverage};
@@ -2261,11 +2261,13 @@ pub(crate) fn read_lines(
     Some((rows, typeset))
 }
 
-/// The same for the words of one line between two `ends`, which are printed in a type of their own
+/// The same for the words of one line between two `ends`, which are printed in a type of their own. `title`: in a font that only
+/// titles have
 pub(crate) fn read_part(
     strips: &[Strip],
     (strip, ends): (usize, (f32, f32)),
     (baseline, x): (f32, f32),
+    title: bool,
 ) -> Option<(Row, Typeset)> {
     let (s, ends) = (&strips[strip], Some(ends));
     let gap = prose_gap(&on_line(s, baseline, x, ends), x);
@@ -2276,7 +2278,8 @@ pub(crate) fn read_part(
         chunks: chunks(s, (baseline, ends), x, gap, &[], x),
     }];
     rows.retain(|r| !r.chunks.is_empty());
-    let typeset = read_prose_rows(strips, &mut rows, (x, None), &mut None)?;
+    let mut print = title.then(|| title_print(strips, &rows, x));
+    let typeset = read_prose_rows(strips, &mut rows, (x, None), &mut print)?;
     Some((rows.pop()?, typeset))
 }
 
@@ -5721,6 +5724,7 @@ pub(crate) mod tests {
         fonts.extend(crate::letters::prose_fonts().into_iter().skip(fonts.len()));
         let accents = crate::letters::accents();
         fonts.iter_mut().zip(accents).for_each(|(f, own)| f.extend(own));
+        fonts.push(crate::letters::title_font());
         let mut page = strip(&[]);
         (page.width, page.height) = (1400, 300);
         page.ink = vec![0.0; page.width * page.height];

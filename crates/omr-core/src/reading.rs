@@ -6,7 +6,8 @@ use crate::fitted::{Atom, Fitted, Lexicon, Look, Printer, Templates, all_arcs, a
 use crate::letters::{
     BLURRED, BOOK_FONTS, Fits, Font, HALO, Hit, LANGUAGES, Letter, Line, Shapes, Texts, X_HEIGHT, accents,
     choose_capitals, explained, fonts, has_tail, is_prose, is_prose_word, known_syllables, known_words, mark_behind,
-    plain, printed, prose_fonts, read, read_as, read_far, read_level, rise, similar, stretched, with_narrow_capitals,
+    plain, printed, prose_fonts, read, read_as, read_far, read_level, rise, similar, stretched, title_font,
+    with_narrow_capitals,
 };
 use crate::lyrics::{Chunk, Piece, Row, Strip, Sung, is_vowel, take_brackets};
 use crate::prose::is_in_capitals;
@@ -136,8 +137,8 @@ pub(crate) fn read_prose_rows(
     const GOOD: f32 = 0.65;
     /// Bold letters have to be so much better, because they are rare.
     const BOLD: f32 = 0.04;
-    static FONTS: LazyLock<Vec<Vec<Letter>>> = LazyLock::new(prose_fonts);
-    let all = &*FONTS;
+    let all = all_fonts();
+    let titles = all.len() - 1;
     let known = Known::prose();
     let system: Vec<usize> = (0..strips.len()).collect();
     let usual = &all[..BOOK_FONTS];
@@ -155,7 +156,11 @@ pub(crate) fn read_prose_rows(
     let mut others: Vec<Row> = Vec::new();
     while let Some(now) = prints.pop_front() {
         let (f, width, edge, bold, x) = now;
-        let own = if f < BOOK_FONTS { usual } else { all };
+        let own = match f {
+            f if f < BOOK_FONTS => usual,
+            f if f < titles => &all[..titles],
+            _ => all,
+        };
         let mut read = rows.clone();
         let shapes = Shapes::new(own, f, |l| printed(&stretched(l, width), edge, bold));
         let mut level = printed(&stretched(&all[f], width), edge, bold);
@@ -194,17 +199,22 @@ pub(crate) fn read_prose_rows(
         }
         // The samples only show how small letters are printed, so that the bold ones are always learned and compared.
         if prints.is_empty() && poor && std::mem::take(&mut bold_ones) {
-            let (f, width, edge, bold, x) = find_print(strips, rows, x, &all[BOOK_FONTS..], (false, None)).0;
+            let (f, width, edge, bold, x) = find_print(strips, rows, x, &all[BOOK_FONTS..titles], (false, None)).0;
             prints.push_back((BOOK_FONTS + f, width, edge, bold, x));
         }
     }
     let (_, now, read, font) = best?;
     *rows = read;
     *print = Some(now);
-    static USUAL: LazyLock<Templates> = LazyLock::new(|| Templates::new(&FONTS[..BOOK_FONTS]));
-    static ALL: LazyLock<Templates> = LazyLock::new(|| Templates::new(&FONTS));
+    static USUAL: LazyLock<Templates> = LazyLock::new(|| Templates::new(&all_fonts()[..BOOK_FONTS]));
+    static ALL: LazyLock<Templates> = LazyLock::new(|| Templates::new(all_fonts().split_last().unwrap().1));
+    static TITLES: LazyLock<Templates> = LazyLock::new(|| Templates::new(all_fonts()));
     let (f, width, edge, bold, _) = now;
-    let templates = if f < BOOK_FONTS { &*USUAL } else { &*ALL };
+    let templates = match f {
+        f if f < BOOK_FONTS => &*USUAL,
+        f if f < titles => &*ALL,
+        _ => &*TITLES,
+    };
     Some(Typeset {
         others,
         print: now,
@@ -212,6 +222,23 @@ pub(crate) fn read_prose_rows(
         more: OnceCell::new(),
         printer: Printer::new(templates, Look { edge, bold, width }),
     })
+}
+
+/// The fonts for texts that are not sung, and behind them the one for titles
+fn all_fonts() -> &'static [Vec<Letter>] {
+    static FONTS: LazyLock<Vec<Vec<Letter>>> = LazyLock::new(|| {
+        let mut all = prose_fonts();
+        all.push(title_font());
+        all
+    });
+    &FONTS
+}
+
+/// How the lines are printed if they have the font for titles
+pub(crate) fn title_print(strips: &[Strip], rows: &[Row], x: f32) -> Print {
+    let (last, _) = all_fonts().split_last().expect("fonts");
+    let (_, width, edge, bold, x) = find_print(strips, rows, x, std::slice::from_ref(last), (false, None)).0;
+    (all_fonts().len() - 1, width, edge, bold, x)
 }
 
 /// The letters of some lines as they look on the page
@@ -249,7 +276,7 @@ fn accented(strip: &Strip, r: &Row, c: &Chunk, typeset: &Typeset) -> Option<Stri
         return None;
     }
     let (f, width, edge, bold, x) = typeset.print;
-    let own = &ACCENTS[f];
+    let own = ACCENTS.get(f)?;
     let font = typeset.more.get_or_init(|| {
         let more = printed(&stretched(own, width), edge, bold);
         Font::with_prices([typeset.font.letters.clone(), more].concat(), true)
@@ -1580,7 +1607,7 @@ impl Known {
     /// The same for words with brackets, dashes or numbers
     fn bonus_with_signs(&self, text: &str) -> f32 {
         let mut parts = text
-            .split(|c: char| "()–-/&+*©„“”".contains(c))
+            .split(|c: char| "()–-/&+*©#„“”".contains(c))
             .map(|t| t.trim_end_matches(|c| MARKS.contains(c)))
             .filter(|t| !t.is_empty())
             .map(|t| match t.parse::<u32>() {

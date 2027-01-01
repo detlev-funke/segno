@@ -777,6 +777,8 @@ pub fn read_prose(level: &GrayImage, staves: &[Staff], known: &[[f32; 4]]) -> Ve
         }
     }
     (0..found.len()).for_each(|i| reader.read_other_type(i));
+    let head = (0..found.len()).filter(|&i| found[i].line[0] < first);
+    head.for_each(|i| reader.read_title(i));
     let read = reader.with_blurred(blurred);
     let mut out = joined(read, &|i| whole.iter().position(|w| w.contains(&found[i].blobs[0])));
     out.iter_mut().for_each(|l| l.leave_out(known));
@@ -1232,6 +1234,10 @@ const TEACHERS: usize = 6;
 /// How much of the ink of a word is explained
 fn share(c: &Chunk) -> f32 {
     c.gain / c.line.energy().max(1.0)
+}
+
+fn mean_share(all: &[Chunk]) -> f32 {
+    all.iter().map(share).sum::<f32>() / all.len().max(1) as f32
 }
 
 /// Do they consist of the same ink? `x`: height of the small letters
@@ -1762,8 +1768,7 @@ impl Reader<'_> {
                 let (x0, x1) = (run[0].x0, run[run.len() - 1].x1);
                 let inside = |c: &&Chunk| (x0 - 2.0..x1 + 2.0).contains(&((c.x0 + c.x1) / 2.0));
                 let other: Vec<Chunk> = small.chunks.iter().filter(inside).cloned().collect();
-                let mean = |all: &[Chunk]| all.iter().map(share).sum::<f32>() / all.len().max(1) as f32;
-                let better = mean(&run) < POOR && mean(&other) > mean(&run) + BETTER;
+                let better = mean_share(&run) < POOR && mean_share(&other) > mean_share(&run) + BETTER;
                 chunks.extend(if better { other } else { run });
             }
             best.row.chunks = chunks;
@@ -1779,9 +1784,6 @@ impl Reader<'_> {
     /// explained, and are read again on their own.
     fn read_other_type(&mut self, i: usize) {
         const POOR: f32 = 0.55;
-        const BETTER: f32 = 0.05;
-        /// The same for each known word that is lost, as a share of the letters
-        const KNOWN: f32 = 0.1;
         /// Fewer letters do not show their type.
         const LETTERS: usize = 4;
         /// So many letters with so many known words among them are hardly a picture.
@@ -1790,7 +1792,6 @@ impl Reader<'_> {
         const FAINT: f32 = 0.4;
         let can_be_text = |l: &TextLine| l.is_text() || l.letters() >= LONG && l.score > FAINT && l.known() > KNOWN;
         let letters = |c: &Chunk| c.text.chars().filter(|c| c.is_alphanumeric()).count();
-        let mean = |all: &[Chunk]| all.iter().map(share).sum::<f32>() / all.len().max(1) as f32;
         let Some(best) = self.best[i].as_ref().filter(|b| can_be_text(&b.line)) else {
             return;
         };
@@ -1801,15 +1802,42 @@ impl Reader<'_> {
         };
         let part = &all[from..=to];
         let poor: usize = part.iter().filter(|c| is_poor(c)).map(letters).sum();
-        if poor < LETTERS || 2 * poor < part.iter().map(letters).sum() {
-            return;
+        if poor >= LETTERS && 2 * poor >= part.iter().map(letters).sum() {
+            self.read_anew(i, from..to + 1, false);
         }
+    }
+
+    /// Titles can have a font that is too rare to be tried for all lines.
+    fn read_title(&mut self, i: usize) {
+        const POOR: f32 = 0.65;
+        const LETTERS: usize = 4;
+        let best = self.best[i]
+            .as_ref()
+            .filter(|b| b.line.is_text() && b.line.letters() >= LETTERS);
+        if let Some(all) = best.map(|b| &b.row.chunks).filter(|all| mean_share(all) < POOR) {
+            self.read_anew(i, 0..all.len(), true);
+        }
+    }
+
+    /// Reads some words of a line with a print of their own, and keeps them if that explains clearly more. `title`: see
+    /// [`read_part`]
+    fn read_anew(&mut self, i: usize, which: Range<usize>, title: bool) {
+        /// How much more ink has to be explained, and still more in a rare font
+        const BETTER: f32 = 0.05;
+        const RARE: f32 = 0.03;
+        /// The same for each known word that is lost, as a share of the letters
+        const KNOWN: f32 = 0.1;
+        let Some(best) = &self.best[i] else {
+            return;
+        };
+        let all = &best.row.chunks;
+        let part = &all[which.clone()];
         // With the signs that belong to no letter
         let (first, last) = (&part[0], &part[part.len() - 1]);
         let left = first.around.0.map_or(first.x0, |a| a.1.min(first.x0));
         let signs = [last.mark, last.around.1].into_iter().flatten().map(|m| m.1);
         let ends = (left - 1.0, signs.fold(last.x1, f32::max) + 1.0);
-        let Some((mut row, typeset)) = read_part(self.strips, (i, ends), (ABOVE * X, best.x)) else {
+        let Some((mut row, typeset)) = read_part(self.strips, (i, ends), (ABOVE * X, best.x), title) else {
             return;
         };
         self.fit(&mut row, &typeset);
@@ -1818,10 +1846,10 @@ impl Reader<'_> {
         }
         let known = |c: &[Chunk]| Words::new(c, c).known;
         let lost = (known(part) - known(&row.chunks)).max(0.0);
-        if mean(&row.chunks) < mean(part) + BETTER + KNOWN * lost {
+        if mean_share(&row.chunks) < mean_share(part) + BETTER + KNOWN * lost + if title { RARE } else { 0.0 } {
             return;
         }
-        let chunks = [&all[..from], &row.chunks, &all[to + 1..]].concat();
+        let chunks = [&all[..which.start], &row.chunks, &all[which.end..]].concat();
         let (new, x) = (Row { chunks, ..row }, best.x);
         let line = self.line(&new, x);
         let old = self.best[i].replace(Reading { line, row: new, x });
@@ -2757,6 +2785,23 @@ mod tests {
     }
 
     #[test]
+    fn titles_can_have_a_rare_font() {
+        let read = |font: usize| {
+            with_reader(&[("#1 wanderlied", 20, font)], |mut reader| {
+                let text = |r: &Reader| r.best[0].as_ref().unwrap().line.text.clone();
+                let before = text(&reader);
+                reader.read_title(0);
+                [before, text(&reader)]
+            })
+        };
+        let title = crate::letters::prose_fonts().len();
+        let [before, after] = read(title);
+        assert!(before != after && after == "#1 wanderlied", "{before} {after}");
+        let [before, after] = read(6);
+        assert_eq!(before, after);
+    }
+
+    #[test]
     fn words_that_explain_more_with_the_same_letters_are_kept() {
         let row = |words: &[&str]| Row {
             strip: 0,
@@ -2765,7 +2810,12 @@ mod tests {
             chunks: {
                 let at = |k: usize| 200.0 * k as f32 / words.len() as f32;
                 let words = words.iter().enumerate();
-                words.map(|(k, w)| chunk(w, at(k), at(k + 1) - 10.0)).collect()
+                words
+                    .map(|(k, w)| Chunk {
+                        gain: 0.0,
+                        ..chunk(w, at(k), at(k + 1) - 10.0)
+                    })
+                    .collect()
             },
         };
         let read = |own: &[&str], others: &[&[&str]], shares: &[[f32; 2]]| {
