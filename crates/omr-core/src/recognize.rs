@@ -25,6 +25,7 @@ use crate::endings::Ending;
 use crate::extenders::find_extenders;
 use crate::faint::find_staves;
 use crate::fingerings::{Digit, Fingering, assign_digits, detect_digits};
+use crate::glissandos::detect_glissandos;
 use crate::graces::{mark_graces, slashed_graces};
 use crate::hairpins::{Hairpin, assign_hairpins, detect_hairpins};
 use crate::heads::{
@@ -845,9 +846,11 @@ impl Recognizer {
             pedal_lines: repeats.pedal_lines,
             trill_lines,
         };
-        let directions = cache
-            .directions
-            .get_or_insert_with(|| detect_directions(&self.level, views, &page, cache.paper.take()));
+        let directions = cache.directions.get_or_insert_with(|| {
+            let mut found = detect_directions(&self.level, views, &page, cache.paper.take());
+            found.extend(detect_glissandos(&self.level, views, &page.heads));
+            found
+        });
         page.directions = directions.clone();
         without_letters(&mut page.open_curves, directions, &page.staves);
         let mut words = pedals_in_words(&mut page.directions);
