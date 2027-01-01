@@ -1094,6 +1094,8 @@ fn read_italics(
     known: &Known,
 ) {
     const MIN_WORDS: usize = 6;
+    /// Widths that are tried for a single line, compared with the first guess
+    const WIDTHS: [f32; 3] = [1.0, 0.9, 1.1];
     /// So many words show that a single line is printed in italics.
     const MIN_LINE: usize = 4;
     const SURE: f32 = 0.6;
@@ -1166,14 +1168,22 @@ fn read_italics(
         if own[0].chunks.iter().any(|c| c.hyphen)
             && let Some((width, edge, bold)) = print_in_brackets(strip, &mut own[0], x, print)
         {
-            let shapes = Shapes::new(all, ITALIC, |l| printed(&stretched(l, width), edge, bold));
-            let level = Font::new(printed(&stretched(&all[ITALIC], width), edge, bold));
             // They often repeat words of the others.
             let mut known = known.clone();
             known.echo.clone_from(&echo);
-            learn(strips, &mut own, x, system, (shapes, &level, None), &known, None);
-            let [mut own] = own;
-            confirm(&mut own, &lines_before);
+            // A few words hardly show how wide their letters are. This is clear when these were learned, and if the
+            // words are those of another line.
+            let read = WIDTHS.map(|k| {
+                let print = |letters: &[Letter]| printed(&stretched(letters, k * width), edge, bold);
+                let (mut own, level) = (own.clone(), Font::new(print(&all[ITALIC])));
+                let shapes = Shapes::new(all, ITALIC, print);
+                learn(strips, &mut own, x, system, (shapes, &level, None), &known, None);
+                let [mut own] = own;
+                confirm(&mut own, &lines_before);
+                (own.chunks.iter().map(|c| c.score).sum::<f32>(), own)
+            });
+            let best = read.into_iter().max_by(|a, b| a.0.total_cmp(&b.0));
+            let (_, own) = best.expect("some widths");
             // If most words stay uncertain, they are better left out.
             if 2 * own.chunks.iter().filter(|c| c.sure >= SURE).count() > own.chunks.len() {
                 r.chunks = own.chunks;

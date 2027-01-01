@@ -5761,6 +5761,11 @@ pub(crate) mod tests {
 
     /// Prints lines of text with the built-in letters, `(text, left end, baseline, font)`.
     pub(crate) fn typeset(lines: &[(&str, usize, usize, usize)]) -> Strip {
+        typeset_in(lines, |_| 1.0)
+    }
+
+    /// The same with the widths of the letters of each line
+    fn typeset_in(lines: &[(&str, usize, usize, usize)], widths: impl Fn(usize) -> f32) -> Strip {
         const SIZE: f32 = 1.5;
         let mut fonts = crate::letters::fonts();
         fonts.extend(crate::letters::prose_fonts().into_iter().skip(fonts.len()));
@@ -5770,7 +5775,8 @@ pub(crate) mod tests {
         let mut page = strip(&[]);
         (page.width, page.height) = (1400, 300);
         page.ink = vec![0.0; page.width * page.height];
-        for &(text, left, baseline, font) in lines {
+        for (i, &(text, left, baseline, font)) in lines.iter().enumerate() {
+            let letters = crate::letters::stretched(&fonts[font], widths(i));
             let mut x = left;
             for c in text.chars() {
                 if c == '-' {
@@ -5778,7 +5784,7 @@ pub(crate) mod tests {
                     rows.for_each(|y| page.ink[y * page.width + x..][..9].fill(1.0));
                     x += 9;
                 }
-                let Some(l) = fonts[font].iter().find(|l| l.char == c) else {
+                let Some(l) = letters.iter().find(|l| l.char == c) else {
                     x += 14;
                     continue;
                 };
@@ -6303,15 +6309,21 @@ pub(crate) mod tests {
 
     #[test]
     fn single_lines_in_italics_are_instructions_unless_they_stand_in_brackets() {
-        let found = |other: &str| {
-            let page = typeset(&[(TEXT, 20, 60, 0), (TEXT, 20, 120, 0), (other, 20, 180, 3)]);
+        let printed = |other: &str, width: f32| {
+            let lines = [(TEXT, 20, 60, 0), (TEXT, 20, 120, 0), (other, 20, 180, 3)];
+            let page = typeset_in(&lines, |i| if i == 2 { width } else { 1.0 });
             read_lines(page, &[(60.0, None), (120.0, None), (180.0, None)])[2]
                 .1
                 .clone()
         };
+        let found = |other: &str| printed(other, 1.0);
         assert_eq!(found("second time to the end"), "");
         assert_eq!(found("(the day for - ever)"), "(the day for ever)");
         assert_eq!(found("(the day for - ever!)"), "(the day for ever!)");
+        // With other widths, so few words hardly show which one it is.
+        for width in [0.72, 1.1] {
+            assert_eq!(printed("(all we a - re!)", width), "(all we a re!)");
+        }
         assert_eq!(found("(the day for ever)"), "");
     }
 
