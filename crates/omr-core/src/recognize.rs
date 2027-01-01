@@ -383,6 +383,9 @@ impl Recognizer {
             page.texts.retain(|t| !names.iter().any(|n| t.has(n.x, n.y)));
             page.texts.extend(names.iter().cloned());
         }
+        // Such a word was read both as a direction and as a text.
+        let words = self.cache.directions.as_deref().unwrap_or_default();
+        page.texts.retain(|t| !words.iter().any(|d| t.is_same_as(d)));
         // The jump says the same as its line, unless that goes on.
         page.texts
             .retain(|t| !page.jumps.iter().any(|j| t.has(j.x, j.y) && !t.says_more(j)));

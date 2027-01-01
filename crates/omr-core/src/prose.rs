@@ -2,6 +2,7 @@
 //! staves, straightened, and read like the lyrics, see [`crate::reading`].
 
 use crate::dewarp::sample;
+use crate::directions::Direction;
 use crate::jumps::Jump;
 use crate::letters::is_prose_word;
 use crate::lyrics::{Chunk, Piece, Row, Strip, darken, distance, read_lines, read_part, with_signs};
@@ -142,6 +143,11 @@ impl TextLine {
     /// Is the point within the line?
     pub(crate) fn has(&self, x: f32, y: f32) -> bool {
         (x - self.x).abs() < self.half_width && (y - self.y).abs() < self.half_height
+    }
+
+    /// Is this a plain word that was read as a direction as well?
+    pub(crate) fn is_same_as(&self, d: &Direction) -> bool {
+        d.is_plain() && self.has(d.x, d.y) && d.contains(self.x, self.y)
     }
 
     /// Are there more words than those of a jump in the line, as in "2nd time to Coda (p. 7)"?
@@ -376,8 +382,10 @@ pub(crate) fn places(page: &Page) -> Vec<[f32; 4]> {
             .map(|d| around(d.x, d.y, d.half_width, d.half_height)),
     );
     out.extend(
+        // The plain words show how the letters of the other texts look.
         page.directions
             .iter()
+            .filter(|d| !d.is_plain())
             .map(|d| around(d.x, d.y, d.half_width, d.half_height)),
     );
     out.extend(
@@ -2292,6 +2300,33 @@ mod tests {
             manual: false,
             words: Vec::new(),
         }
+    }
+
+    #[test]
+    fn plain_words_are_read_with_the_texts() {
+        let word = |text: &str| Direction {
+            staff: 0,
+            text: text.to_string(),
+            x: 120.0,
+            y: 50.0,
+            half_width: 20.0,
+            half_height: 10.0,
+            score: 1.0,
+            framed: false,
+            manual: false,
+        };
+        let known = |text: &str| {
+            places(&Page {
+                directions: vec![word(text)],
+                ..Page::default()
+            })
+        };
+        assert!(known("Echo").is_empty());
+        assert_eq!(known("dolce"), [[100.0, 40.0, 140.0, 60.0]]);
+        // Then the word is no other text, unless it belongs to a longer one.
+        assert!(line("Echo", 50.0).is_same_as(&word("Echo")));
+        assert!(!line("Echo", 90.0).is_same_as(&word("Echo")));
+        assert!(!line("Echo Song for Two", 50.0).is_same_as(&word("Echo")));
     }
 
     #[test]

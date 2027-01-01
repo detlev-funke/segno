@@ -50,6 +50,12 @@ impl Direction {
         self.x - self.half_width + letter.min(self.half_width)
     }
 
+    /// Are its letters those of the other texts?
+    pub(crate) fn is_plain(&self) -> bool {
+        let text = self.text.to_lowercase();
+        !self.framed && PLAIN_TERMS.split_whitespace().any(|w| w == text)
+    }
+
     pub fn contains(&self, x: f32, y: f32) -> bool {
         (x - self.x).abs() <= self.half_width && (y - self.y).abs() <= self.half_height
     }
@@ -63,6 +69,8 @@ const TERMS: &str = "allegro allegretto andante andantino adagio larghetto largo
     accelerando stringendo tutti unis. div. gliss. pizz. arco ped. slowly calm fade langsam ruhig bewegt lebhaft \
     wiegend innig feierlich heiter munter getragen schnell einige alle \
     gehaucht geflüstert intro refrain glock. tpts. gt. sw. ch. hands.";
+/// The same for plain words, which are printed like the other texts
+const PLAIN_TERMS: &str = "interlude vorspiel zwischenspiel nachspiel ausklang echo unison melody mel.";
 /// Those that only stand beside another one
 const SMALL: &str = "a poco molto meno mosso piu assai non troppo ma con moto brio senza sotto voce mezza primo e in \
     gradual un subito zart sehr nicht to nothing tempo and und both";
@@ -309,7 +317,7 @@ impl Reader {
     fn new() -> Reader {
         let words = |text: &'static str| text.split_whitespace();
         Reader::with(Terms {
-            words: [TERMS, SMALL, SIMILAR]
+            words: [TERMS, PLAIN_TERMS, SMALL, SIMILAR]
                 .into_iter()
                 .flat_map(words)
                 .map(str::to_string)
@@ -1876,6 +1884,12 @@ mod tests {
                 "a tempo",
                 "sempre cresc.",
                 "Andante maestoso",
+                "unison",
+                "melody",
+                "mel.",
+                "Echo",
+                "Nachspiel",
+                "Ausklang",
             ] {
                 assert_eq!(read_line(font, text), [text], "font {font}");
             }
