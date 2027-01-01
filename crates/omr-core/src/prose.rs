@@ -632,6 +632,8 @@ const X: f32 = 16.0;
 const ABOVE: f32 = 2.7;
 const BELOW: f32 = 1.3;
 const BESIDE: f32 = 2.0;
+/// Size of the small letters in titles whose height was taken for larger, or which have smaller ones
+const SMALLER: f32 = 0.78;
 
 /// The paper of a line, straight and with letters of the usual size
 fn straight(level: &GrayImage, f: &Found) -> GrayImage {
@@ -1270,6 +1272,15 @@ fn share(c: &Chunk) -> f32 {
     c.gain / c.line.energy().max(1.0)
 }
 
+/// Letters that are smaller than they seemed are never fewer. Then some of the print was left out.
+fn loses_letters(before: &[Chunk], after: &[Chunk]) -> bool {
+    let count = |all: &[Chunk]| {
+        let letters = all.iter().flat_map(|c| c.text.chars());
+        letters.filter(|c| c.is_alphanumeric()).count()
+    };
+    count(after) < count(before)
+}
+
 fn mean_share(all: &[Chunk]) -> f32 {
     all.iter().map(share).sum::<f32>() / all.len().max(1) as f32
 }
@@ -1772,7 +1783,6 @@ impl Reader<'_> {
 
     /// Part of a title can be printed in smaller letters. Words that are hardly explained are read again as such.
     fn read_smaller(&mut self, which: &[usize], print: &mut Option<Print>) {
-        const SMALLER: f32 = 0.78;
         const POOR: f32 = 0.55;
         const BETTER: f32 = 0.08;
         let mixed = |i: &usize| {
@@ -1837,25 +1847,27 @@ impl Reader<'_> {
         let part = &all[from..=to];
         let poor: usize = part.iter().filter(|c| is_poor(c)).map(letters).sum();
         if poor >= LETTERS && 2 * poor >= part.iter().map(letters).sum() {
-            self.read_anew(i, from..to + 1, false);
+            self.read_anew(i, from..to + 1, (1.0, false));
         }
     }
 
-    /// Titles can have a font that is too rare to be tried for all lines.
+    /// Titles can have a font that is too rare to be tried for all lines. And with a bracket or many capitals in the line, its
+    /// small letters are often taken for larger ones than they are.
     fn read_title(&mut self, i: usize) {
         const POOR: f32 = 0.65;
         const LETTERS: usize = 4;
-        let best = self.best[i]
-            .as_ref()
-            .filter(|b| b.line.is_text() && b.line.letters() >= LETTERS);
-        if let Some(all) = best.map(|b| &b.row.chunks).filter(|all| mean_share(all) < POOR) {
-            self.read_anew(i, 0..all.len(), true);
+        for print in [(1.0, true), (SMALLER, false)] {
+            let best = self.best[i].as_ref();
+            let best = best.filter(|b| b.line.is_text() && b.line.letters() >= LETTERS);
+            if let Some(all) = best.map(|b| &b.row.chunks).filter(|all| mean_share(all) < POOR) {
+                self.read_anew(i, 0..all.len(), print);
+            }
         }
     }
 
-    /// Reads some words of a line with a print of their own, and keeps them if that explains clearly more. `title`: see
-    /// [`read_part`]
-    fn read_anew(&mut self, i: usize, which: Range<usize>, title: bool) {
+    /// Reads some words of a line with a print of their own, and keeps them if that explains clearly more. `size`:
+    /// compared with that of the line; `title`: see [`read_part`]
+    fn read_anew(&mut self, i: usize, which: Range<usize>, (size, title): (f32, bool)) {
         /// How much more ink has to be explained, and still more in a rare font
         const BETTER: f32 = 0.05;
         const RARE: f32 = 0.03;
@@ -1871,7 +1883,8 @@ impl Reader<'_> {
         let left = first.around.0.map_or(first.x0, |a| a.1.min(first.x0));
         let signs = [last.mark, last.around.1].into_iter().flatten().map(|m| m.1);
         let ends = (left - 1.0, signs.fold(last.x1, f32::max) + 1.0);
-        let Some((mut row, typeset)) = read_part(self.strips, (i, ends), (ABOVE * X, best.x), title) else {
+        let x = size * best.x;
+        let Some((mut row, typeset)) = read_part(self.strips, (i, ends), (ABOVE * X, x), title) else {
             return;
         };
         self.fit(&mut row, &typeset);
@@ -1883,8 +1896,11 @@ impl Reader<'_> {
         if mean_share(&row.chunks) < mean_share(part) + BETTER + KNOWN * lost + if title { RARE } else { 0.0 } {
             return;
         }
+        if size < 1.0 && loses_letters(part, &row.chunks) {
+            return;
+        }
         let chunks = [&all[..which.start], &row.chunks, &all[which.end..]].concat();
-        let (new, x) = (Row { chunks, ..row }, best.x);
+        let new = Row { chunks, ..row };
         let line = self.line(&new, x);
         let old = self.best[i].replace(Reading { line, row: new, x });
         self.others[i].extend(old.map(|o| (o.row, true)));
@@ -2892,6 +2908,35 @@ mod tests {
         assert!(before != after && after == "#1 wanderlied", "{before} {after}");
         let [before, after] = read(6);
         assert_eq!(before, after);
+    }
+
+    #[test]
+    fn smaller_letters_are_not_fewer() {
+        let words = |text: &str| -> Vec<Chunk> { text.split(' ').map(|w| chunk(w, 0.0, 10.0)).collect() };
+        let loses = |before: &str, after: &str| loses_letters(&words(before), &words(after));
+        assert!(loses("Slow Walizer ( )", "Slow Wa er"));
+        assert!(!loses("in O by J.S. Buck", "in D by J.S, Back"));
+        assert!(!loses("o Night Music", "te Night Music"));
+    }
+
+    #[test]
+    fn titles_can_be_smaller_than_they_seem() {
+        let read = |x: f32| {
+            with_reader(&[("(Garden river and hill)", 20, 4)], |mut reader| {
+                reader.best[0] = None;
+                reader.read(&[0], x / super::X, None, &mut Some((4, 1.0, 0.4, 1.25, x)));
+                let text = |r: &Reader| r.best[0].as_ref().unwrap().line.text.clone();
+                let before = text(&reader);
+                reader.read_title(0);
+                [before, text(&reader)]
+            })
+        };
+        let [before, after] = read(22.0);
+        assert!(
+            before != after && after == "(Garden river and hill)",
+            "{before} {after}"
+        );
+        assert_eq!(read(18.0), ["(Garden river and hill)"; 2]);
     }
 
     #[test]
