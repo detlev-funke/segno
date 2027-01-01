@@ -7,7 +7,7 @@ use crate::symbols::CleanStaff;
 use crate::{Articulation, BarlineKind, NoteHead, Rest};
 
 /// Width and height of a dot in staff spacings
-const SIZE: std::ops::Range<f32> = 0.15..0.7;
+const SIZE: std::ops::Range<f32> = 0.15..0.8;
 /// Least dark share of the box around it
 const MIN_FILLED: f32 = 0.55;
 /// The same for black ink, which ends in the middle of its edge
@@ -331,6 +331,12 @@ mod tests {
             })
         };
         assert!(with(13, 4.0).is_some() && with(0, 0.0).is_none());
+    }
+
+    #[test]
+    fn large_dot_of_an_old_print() {
+        let (x, y) = (X + 1.5 * SPACING, Drawing::staff().y(1));
+        assert!(place(|page| page.small_blot(x, y, 0.59)).is_some());
     }
 
     #[test]
