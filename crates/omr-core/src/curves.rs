@@ -1370,6 +1370,36 @@ fn within(a: &Stroke, b: &Stroke, written: bool, s: f32) -> bool {
     on.count() as f32 > 0.5 * a.points.len() as f32
 }
 
+/// The uneven edge of a staff line in a small picture: a flat stroke that stays at the line, which is no thicker there than
+/// elsewhere.
+fn is_edge_of_line(view: &CleanStaff, stroke: &Stroke) -> bool {
+    const MAX_ARCH: f32 = 0.45;
+    const MAX_AWAY: f32 = 0.4;
+    const DARK: f32 = 0.5;
+    const MAX_THICKER: f32 = 0.1;
+    let (s, cover) = (view.spacing, &view.cover);
+    let close = |line: &usize| {
+        let y = view.geometry.line_y(*line);
+        stroke.points.iter().all(|p| (p.1 - y).abs() < MAX_AWAY * s)
+    };
+    let Some(line) = (0..LINES).find(close).filter(|_| stroke.arch().abs() < MAX_ARCH * s) else {
+        return false;
+    };
+    let y = view.geometry.line_y(line);
+    let rows = (y - 0.5 * s).max(0.0) as usize..((y + 0.5 * s) as usize).min(cover.height());
+    let thickness = |columns: std::ops::Range<usize>| {
+        let dark = |x: usize| rows.clone().filter(|&y| cover.at(x, y) >= DARK).count();
+        let mut all: Vec<usize> = columns.map(dark).collect();
+        all.sort();
+        all.get(all.len() / 2).copied().unwrap_or(0) as f32
+    };
+    let (from, to) = (stroke.first().0, stroke.last().0);
+    // The ends of a curve are thin.
+    let middle = (0.75 * from + 0.25 * to) as usize..(0.25 * from + 0.75 * to) as usize + 1;
+    thickness(middle.start.min(cover.width())..middle.end.min(cover.width()))
+        < thickness(0..cover.width()) + MAX_THICKER * s
+}
+
 /// Joins the pieces of each curve and drops everything that is straight, too short or bent to both sides.
 fn arcs(view: &CleanStaff, taken: &Taken) -> Vec<Stroke> {
     let s = view.spacing;
@@ -1457,6 +1487,9 @@ fn arcs(view: &CleanStaff, taken: &Taken) -> Vec<Stroke> {
             a.points.iter().filter(near).count() as f32 > 0.7 * a.points.len() as f32
         };
         all.retain(|a| a.arch().abs() > 0.6 * s || taken.over_beam(a, s) || at_grace(a, taken, s) || !line(a));
+    }
+    if !taken.old && !view.written {
+        all.retain(|a| !is_edge_of_line(view, a));
     }
     // A staff line can hide one end, so that the rest is flatter.
     let cut = |a: &Stroke| max_gap > GAP && [-1.0, 1.0].iter().any(|&side| hidden_ends(view, a, side).len() > 1);
@@ -6291,6 +6324,21 @@ mod tests {
         assert_eq!(found.len(), 1);
         let (found, round) = &found[0];
         assert!(found.above && found.from == End::Chord(0) && found.to == End::Chord(1) && !round);
+    }
+
+    #[test]
+    fn uneven_edge_of_a_line_is_no_curve() {
+        let found = |width: f32| {
+            let mut page = Drawing::staff();
+            let y = page.y(-2);
+            // It rises from the line and comes back to it.
+            let point = |t: f32| (500.0 + 90.0 * t, y - 2.0 - 3.5 * (1.0 - (2.0 * t - 1.0).powi(2)));
+            let points: Vec<(f32, f32)> = (0..=30).map(|k| point(k as f32 / 30.0)).collect();
+            points.windows(2).for_each(|p| page.line(p[0], p[1], width));
+            let (views, _, taken) = chords_of(&page);
+            arcs(&views[0], &taken).len()
+        };
+        assert_eq!([1.0, 1.5, 2.0, 3.0, 4.0, 5.0].map(found), [0, 0, 0, 1, 1, 1]);
     }
 
     #[test]
