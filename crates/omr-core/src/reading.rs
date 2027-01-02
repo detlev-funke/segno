@@ -5,7 +5,7 @@
 use crate::fitted::{Atom, Fitted, Lexicon, Look, Printer, Templates, all_arcs, atoms, read_arcs, read_fitted};
 use crate::letters::{
     BLURRED, BOOK_FONTS, Fits, Font, HALO, Hit, LANGUAGES, Letter, Line, Shapes, Texts, X_HEIGHT, accents,
-    choose_capitals, explained, fonts, has_slanted_tail, has_tail, is_prose, is_prose_word, known_syllables,
+    choose_capitals, explained, fonts, has_bar, has_slanted_tail, has_tail, is_prose, is_prose_word, known_syllables,
     known_words, mark_behind, plain, printed, prose_fonts, read, read_as, read_far, read_level, rise, similar,
     stretched, title_font, with_narrow_capitals,
 };
@@ -2345,9 +2345,11 @@ struct Reading {
     bonus: f32,
 }
 
-/// What a letter must be that goes on below the baseline: an "e" and the like a "g", and a "v" a "y"
-fn with_tail(line: &Line, font: &Font, hit: &Hit) -> Option<char> {
+/// What a letter must be that goes on below the baseline, an "e" and the like a "g", and a "v" a "y", or that has a bar: an
+/// "o" an "e"
+fn with_stroke(line: &Line, font: &Font, hit: &Hit) -> Option<char> {
     match font.letters[hit.letter].char {
+        'o' if has_bar(line, font, hit) => Some('e'),
         'a' | 'c' | 'e' | 'o' | 's' => has_tail(line, font, hit).then_some('g'),
         'v' => has_slanted_tail(line, font, hit).then_some('y'),
         _ => None,
@@ -2367,7 +2369,7 @@ fn readings(
     const KNOWN: usize = 6;
     const SIMILAR: usize = 3;
     const KEPT: usize = 10;
-    /// Price of a letter that should not have a tail
+    /// Price of a letter that should not have such a stroke
     const TAIL: f32 = 4.5;
     let letter = |h: &Hit| font.letters[h.letter].char;
     let mut found: Vec<Vec<Hit>> = vec![c.hits.clone()];
@@ -2417,8 +2419,8 @@ fn readings(
             *hits = other;
         }
     }
-    // The "v" would be learned from each "y".
-    let tail = |h: &Hit| with_tail(&c.line, font, h).filter(|t| last_round || *t == 'y');
+    // The "v" would be learned from each "y", and the "o" from each "e".
+    let tail = |h: &Hit| with_stroke(&c.line, font, h).filter(|t| last_round || *t != 'g');
     let tailed = found.iter().filter(|hits| hits.iter().any(|h| tail(h).is_some()));
     let tailed = tailed.map(|hits| hits.iter().map(|h| tail(h).unwrap_or(letter(h))).collect::<String>());
     let tailed: BTreeSet<String> = tailed.collect();
@@ -3537,14 +3539,17 @@ mod tests {
 
     #[test]
     fn a_v_has_no_tail() {
-        for font in [0, 3] {
+        let tails = |font: usize, print: &str, read: &str| -> Vec<Option<char>> {
             let font = Font::without_prices(printed(&crate::letters::fonts()[font], 0.35, 1.0));
-            let tails = |print: &str, read: &str| -> Vec<Option<char>> {
-                let (line, hits) = drawn(&font, print, read);
-                hits.iter().map(|h| with_tail(&line, &font, h)).collect()
-            };
-            assert_eq!(tails("yes", "ves"), [Some('y'), None, None]);
-            assert_eq!(tails("vivo", "vivo"), [None; 4]);
+            let (line, hits) = drawn(&font, print, read);
+            hits.iter().map(|h| with_stroke(&line, &font, h)).collect()
+        };
+        for font in [0, 3] {
+            assert_eq!(tails(font, "yes", "ves"), [Some('y'), None, None]);
+            assert_eq!(tails(font, "vivo", "vivo"), [None; 4]);
+            // The bar of an "e"
+            assert_eq!(tails(font, "neon", "noon"), [None, Some('e'), None, None]);
+            assert_eq!(tails(font, "noon", "noon"), [None; 4]);
         }
     }
 

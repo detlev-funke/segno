@@ -1772,6 +1772,37 @@ pub fn has_slanted_tail(line: &Line, font: &Font, hit: &Hit) -> bool {
     !foot.is_empty()
 }
 
+/// Does the middle of an "o" have a bar, as in an "e"? However blurred an "o" is, its middle is the palest part of it.
+pub fn has_bar(line: &Line, font: &Font, hit: &Hit) -> bool {
+    /// Least ink of the bar compared with that of the arches above and below it. White paper is not quite even.
+    const DARK: f32 = 0.5;
+    /// Ink above the bar and below it at most, compared with that of the bar
+    const ABOVE: f32 = 0.8;
+    const BELOW: f32 = 0.9;
+    let (from, width) = (hit.x + HALO, font.letters[hit.letter].width - 2 * HALO);
+    let columns = from + width * 3 / 8..from + (width * 5).div_ceil(8);
+    let rows: Vec<f32> = (0..=X_HEIGHT as i32)
+        .map(|up| {
+            let y = usize::try_from(line.baseline + line.dy - 1 - up)
+                .ok()
+                .filter(|y| *y < line.height);
+            let ink = |x: usize| {
+                y.filter(|_| x < line.width)
+                    .map_or(0.0, |y| line.ink[y * line.width + x])
+            };
+            columns.clone().map(ink).sum()
+        })
+        .collect();
+    let palest = |rows: &[f32]| rows.iter().copied().fold(f32::MAX, f32::min);
+    let darkest = |rows: &[f32]| rows.iter().copied().fold(0.0, f32::max);
+    let least = DARK * darkest(&rows[..3]).min(darkest(&rows[9..]));
+    let is_bar = |bar: usize| {
+        let ink = rows[bar];
+        ink > least && palest(&rows[bar + 1..=10]) < ABOVE * ink && palest(&rows[1..bar]) < BELOW * ink
+    };
+    (4..=8).any(is_bar)
+}
+
 /// Unexplained ink where the dots of a letter are, compared with the mean of its columns, or nothing if it goes on farther
 /// up, as in the line above. `left`: the ink that the letters do not explain.
 fn dots(line: &Line, left: &[f32], font: &Font, hit: &Hit) -> f32 {
