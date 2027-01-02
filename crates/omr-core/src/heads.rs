@@ -1709,6 +1709,9 @@ impl<'a> StaffFinder<'a> {
         let small: Vec<(f32, f32)> = found.iter().filter(|h| h.size < 1.0).filter_map(|h| h.tip).collect();
         found.retain(|h| !hollow(h) || !self.inside_sign(h.x, h.y, &small));
         if !known.old {
+            if !self.coarse {
+                self.complete_black_chords(&mut found);
+            }
             self.join_parts_of_stems(&mut found);
             self.divide_mixed_chords(&mut found);
             // Only now: the dot shows that the chord is hollow.
@@ -4306,6 +4309,75 @@ impl<'a> StaffFinder<'a> {
                     let head = self.note(&hit, &self.whole, None);
                     next.push(head.clone());
                     found.push(head);
+                }
+            }
+        }
+    }
+
+    /// The stem of a chord can be lost between its heads. A clear black head without a stem that is right above or below the
+    /// others belongs to them.
+    fn complete_black_chords(&self, found: &mut Vec<NoteHead>) {
+        const MIN_SCORE: f32 = 0.7;
+        /// The same for the better one of both sizes: in small scans, the heads are narrow.
+        const MIN_BEST: f32 = 0.8;
+        const MAX_WHITE: f32 = 0.15;
+        let (s, t) = (self.s, &self.normal);
+        let offset = 0.55 * t.width * s * self.staff.head_size;
+        let black = |h: &&NoteHead| h.kind[0].value == HeadKind::Filled && h.stem.is_some() && !h.cross;
+        let mut next: Vec<NoteHead> = found.iter().filter(black).cloned().collect();
+        while let Some(h) = next.pop() {
+            let Some((tip, way)) = h.tip.zip(h.stem) else { continue };
+            let free = if way == StemDirection::Up { 1 } else { -1 };
+            let x = tip.0 - free as f32 * offset;
+            for step in [-3, -2, 2, 3].map(|d| h.step + d) {
+                let near = |o: &NoteHead| (o.view.0 - x).abs() < s && (o.step - step).abs() < 2;
+                // A poor whole note is the white beside a black head.
+                let poor = |o: &NoteHead| o.stem.is_none() && o.score < MIN_BEST;
+                let taken = |o: &NoteHead| near(o) && !poor(o);
+                // Flags and beams follow on the last head.
+                let same = |o: &NoteHead| o.stem == h.stem && o.tip.is_some_and(|t| (t.0 - tip.0).abs() < 0.3 * s);
+                let inside = |o: &NoteHead| same(o) && (o.step - step) * free > 0 && (o.step - step).abs() <= 3;
+                let beyond = (step - h.step) * free < 0;
+                if !self.steps.contains(&step) || found.iter().any(taken) || !beyond && !found.iter().any(inside) {
+                    continue;
+                }
+                let best = |t: &Template| {
+                    let all = (-4..=4).map(|d| self.match_step(t, step, x + 0.05 * d as f32 * s, free == 1));
+                    all.max_by(|a, b| a.score.total_cmp(&b.score))
+                };
+                let fits = |hit: &Hit| {
+                    let black = self.white(hit, t) <= MAX_WHITE && self.has_ledgers(hit, t);
+                    let small = || best(&self.cue).map_or(0.0, |h| h.score);
+                    black && hit.score >= MIN_SCORE && (hit.score >= MIN_BEST || small() >= MIN_BEST)
+                };
+                if let Some(hit) = best(t).filter(fits) {
+                    let head = NoteHead {
+                        tip: h.tip,
+                        ..self.note(&hit, t, h.stem)
+                    };
+                    next.push(head.clone());
+                    found.retain(|o| !(near(o) && poor(o)));
+                    found.push(head);
+                }
+            }
+        }
+        // All of them have the same stem, which can begin anew at each head.
+        for way in [StemDirection::Up, StemDirection::Down] {
+            let free = if way == StemDirection::Up { 1 } else { -1 };
+            let mut own: Vec<usize> = (0..found.len())
+                .filter(|&i| black(&&found[i]) && found[i].stem == Some(way))
+                .collect();
+            own.sort_by_key(|&i| -free * found[i].step);
+            for k in 1..own.len() {
+                let Some(tip) = found[own[k]].tip else { continue };
+                let longer = own[..k].iter().filter_map(|&i| {
+                    let next = (2..=3).contains(&(free * (found[i].step - found[own[k]].step)));
+                    let beyond =
+                        |t: &(f32, f32)| (t.0 - tip.0).abs() < 0.3 * s && free as f32 * (tip.1 - t.1) > 0.1 * s;
+                    found[i].tip.filter(|t| next && beyond(t))
+                });
+                if let Some(longest) = longer.min_by(|a, b| (free as f32 * a.1).total_cmp(&(free as f32 * b.1))) {
+                    found[own[k]].tip = Some(longest);
                 }
             }
         }
@@ -9615,6 +9687,49 @@ mod tests {
         let (steps, length) = found(225);
         assert_eq!(steps, []);
         assert!(length < 3.5, "{length}");
+    }
+
+    #[test]
+    fn heads_of_a_chord_without_the_stem_between_them() {
+        let steps = |upper: i32| {
+            let mut page = Drawing::staff();
+            for step in [upper, upper - 2, 0, -2] {
+                page.head(700.0, step, 1.0);
+            }
+            page.stem(700.0, 0, 1.0, page.y(-9));
+            notes(&page, 650.0..750.0)
+        };
+        let down = StemDirection::Down;
+        assert_eq!(steps(5), [5, 3, 0, -2].map(|step| (step, 4, down)));
+        // A third is missing between them.
+        assert_eq!(steps(6), [0, -2].map(|step| (step, 4, down)));
+    }
+
+    #[test]
+    fn stem_that_begins_anew_at_a_head_of_the_chord() {
+        // By how much the upper heads seem to have a shorter stem afterwards
+        let missing = |lowest: i32| {
+            let mut page = Drawing::staff();
+            for step in [5, 3, lowest] {
+                page.head(700.0, step, 1.0);
+            }
+            page.stem(700.0, 5, 1.0, page.y(-9));
+            let (views, known) = (page.views(), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let mut found = finder.find();
+            assert_eq!(found.len(), 3);
+            found.sort_by_key(|h| h.step);
+            let end = found[0].tip.unwrap();
+            for h in &mut found[1..] {
+                h.tip = Some((end.0, end.1 - 2.0 * finder.s));
+            }
+            finder.complete_black_chords(&mut found);
+            found.sort_by_key(|h| h.step);
+            [1, 2].map(|k| ((end.1 - found[k].tip.unwrap().1) / finder.s).round())
+        };
+        assert_eq!(missing(0), [0.0, 0.0]);
+        // Too far apart for a chord without a head in between
+        assert_eq!(missing(-1), [2.0, 2.0]);
     }
 
     #[test]
