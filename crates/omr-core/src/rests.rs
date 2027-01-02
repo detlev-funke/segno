@@ -487,9 +487,11 @@ fn is_block(staff: &CleanStaff, m: &Match, min_corner: f32) -> bool {
         rows.any(|y| mean(x0, x1, y, y + 1.0) - line(y) > max_row)
     };
     let tie = goes_on(-w - 0.6 * s, -w - 0.15 * s) && goes_on(w + 0.15 * s, w + 0.6 * s);
-    // A dot has white on both sides, but can be so close that only a narrow gap is left.
+    // A dot has white on both sides, but can be so close that only a narrow gap is left. So close, a tie ends at a stem.
     let gap = |from: f32, width: f32| free(w + from * s, w + (from + width) * s);
-    let dotted = || gap(1.1, 0.3) && (gap(0.15, 0.2) || [0.05, 0.1].iter().any(|&d| gap(d, 0.1)) && gap(0.75, 0.3));
+    let at_stem = || (0..=10).any(|i| stem(w + (0.1 + 0.1 * i as f32) * s));
+    let narrow = || [0.05, 0.1].iter().any(|&d| gap(d, 0.1)) && gap(0.75, 0.3) && !at_stem();
+    let dotted = || gap(1.1, 0.3) && (gap(0.15, 0.2) || narrow());
     let right = free(w + 0.15 * s, w + 0.6 * s) || dotted();
     filled && !head && !beam && !tie && free(-w - 0.6 * s, -w - 0.15 * s) && right
 }
@@ -1332,6 +1334,14 @@ mod tests {
         }
         // A beam or tie that goes on
         assert_eq!(found(&|page, x, y| page.line((x + 3.0, y), (x + 30.0, y), 6.0)), []);
+        // The stem of the next note
+        for end in [-60.0, 60.0] {
+            assert_eq!(
+                found(&|page, x, y| page.line((x + 6.0, y), (x + 6.0, y + end), 3.0)),
+                [],
+                "{end}"
+            );
+        }
     }
 
     #[test]
