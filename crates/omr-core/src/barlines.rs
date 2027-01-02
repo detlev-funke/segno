@@ -96,6 +96,64 @@ pub(crate) fn stroke_at(staff: &CleanStaff, index: usize, x: f32, sure: bool) ->
         .min_by(|a, b| distance(a).total_cmp(&distance(b)))
 }
 
+/// Line through the staff at about `x` on the page that can be as pale as the paper
+pub(crate) struct PaleLine {
+    pub bar: Barline,
+    /// How much darker it is than the paper beside it, on average
+    pub contrast: f32,
+    /// It does so in all four spaces.
+    pub whole: bool,
+    /// And no notehead hangs on it, or it ends the staff.
+    pub clear: bool,
+}
+
+pub(crate) fn pale_line_at(staff: &CleanStaff, index: usize, x: f32) -> PaleLine {
+    const LEANS: [f32; 5] = [0.0, -0.15, 0.15, -0.3, 0.3];
+    /// Share of the average that the two palest spaces need
+    const MIN_SPACE: (f32, f32) = (0.1, 0.35);
+    const END: f32 = 0.5;
+    /// A line beside the expected place has to be darker.
+    const FAR: f32 = 0.5;
+    let finder = Finder::new(staff, index);
+    let s = finder.s;
+    let u = staff.geometry.from_page(x, staff.staff.center_y(x)).0;
+    let reach = (NEAR * s) as i32;
+    let places = (-reach..=reach).flat_map(|d| LEANS.map(|lean| (d as f32, lean)));
+    let weight = |d: f32| 1.0 - FAR * d.abs() / reach as f32;
+    let value = |spaces: &[f32; 4]| {
+        let mut sorted = *spaces;
+        sorted.sort_unstable_by(f32::total_cmp);
+        2.0 * (sorted[0] + sorted[1]) + sorted[2] + sorted[3]
+    };
+    let all = places.map(|(d, lean)| (d, finder.contrast(u + d, lean)));
+    let best = all.max_by(|a, b| (weight(a.0) * value(&a.1)).total_cmp(&(weight(b.0) * value(&b.1))));
+    let (d, spaces) = best.unwrap_or((0.0, [0.0; 4]));
+    let stroke = Stroke {
+        u0: u + d - 0.5,
+        u1: u + d + 0.5,
+        pale: true,
+    };
+    let contrast = spaces.iter().sum::<f32>() / 4.0;
+    let mut sorted = spaces;
+    sorted.sort_unstable_by(f32::total_cmp);
+    let whole = contrast > 0.0 && sorted[0] >= MIN_SPACE.0 * contrast && sorted[1] >= MIN_SPACE.1 * contrast;
+    let (x, y) = staff.geometry.to_page(u + d, staff.step_y(0));
+    let ends = staff.staff.x1 - x < END * staff.staff.spacing_at(x);
+    PaleLine {
+        bar: Barline {
+            staff: index,
+            x,
+            y,
+            kind: BarlineKind::Single,
+            u0: stroke.u0,
+            u1: stroke.u1,
+        },
+        contrast,
+        whole,
+        clear: whole && (ends || !finder.carries_head(&[stroke], 0)),
+    }
+}
+
 /// Measure of a point: the number of barlines to its left in the same staff.
 pub fn measure_index(barlines: &[Barline], staff: usize, x: f32) -> usize {
     barlines.iter().filter(|b| b.staff == staff && b.x < x).count()
@@ -637,6 +695,34 @@ impl<'a> Finder<'a> {
             u0,
             u1,
         }
+    }
+
+    /// How much darker a vertical line is than what is on both sides of it, in each of the four spaces
+    fn contrast(&self, u: f32, lean: f32) -> [f32; 4] {
+        /// From the line to the paper beside it, and the height of the rows in each space
+        const SIDE: f32 = 0.25;
+        const HALF: f32 = 0.25;
+        let cover = &self.staff.cover;
+        let (middle, side) = (self.staff.step_y(0), (SIDE * self.s) as i32);
+        let mean = |x: i32, y: usize| {
+            let at = |x: i32| {
+                let inside = x >= 0 && (x as usize) < cover.width();
+                if inside { cover.at(x as usize, y) } else { 0.0 }
+            };
+            (x - 1..=x + 1).map(at).sum::<f32>() / 3.0
+        };
+        [3, 1, -1, -3].map(|step| {
+            let (y, half) = (self.staff.step_y(step) as usize, (HALF * self.s) as usize);
+            let rows = y - half..=y + half;
+            let n = rows.clone().count() as f32;
+            let mut sums = [0.0; 3];
+            for y in rows {
+                let x = (u + lean * (y as f32 - middle) / 4.0) as i32;
+                let values = [x - side, x, x + side].map(|x| mean(x, y));
+                sums.iter_mut().zip(values).for_each(|(s, v)| *s += v / n);
+            }
+            sums[1] - sums[0].max(sums[2])
+        })
     }
 
     /// Repeat dots in the two middle spaces. `max_around`: ink around each of them

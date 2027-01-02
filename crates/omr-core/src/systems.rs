@@ -3,7 +3,7 @@
 //! A line at the left edge connects all staves of a system. Barlines running from staff to staff connect
 //! those of one instrument, such as the two staves of a piano.
 
-use crate::barlines::{Barline, BarlineKind, stroke_at};
+use crate::barlines::{Barline, BarlineKind, PaleLine, pale_line_at, stroke_at};
 use crate::binarize::INK_LEVEL;
 use crate::corrections::Joint;
 use crate::staff::{LINES, Staff};
@@ -196,6 +196,7 @@ pub(crate) fn complete_barlines(
         }
     }
     barlines.extend(added);
+    add_pale_lines(systems, views, barlines);
     // Stems of notes with a cross as their head look like barlines, but only in one of the staves.
     let shared = |b: &Barline, staves: &Range<usize>| {
         let has = |i: &usize| {
@@ -216,6 +217,24 @@ pub(crate) fn complete_barlines(
     }
     barlines.retain(|b| !stems.contains(&(b.staff, b.x)));
     barlines.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
+}
+
+/// In a pale copy, thin barlines are found in only some of the staves. Adds them in the others, where the paper is at least a
+/// little darker at the same place.
+fn add_pale_lines(systems: &[System], views: &[CleanStaff], barlines: &mut Vec<Barline>) {
+    for system in systems.iter().filter(|s| s.staves.len() > 1) {
+        let own = barlines.iter().filter(|b| system.staves.contains(&b.staff));
+        for b in own.copied().collect::<Vec<Barline>>() {
+            // Those that were added make others certain.
+            loop {
+                let added = pale_lines(system, views, barlines, &b);
+                if added.is_empty() {
+                    break;
+                }
+                barlines.extend(added);
+            }
+        }
+    }
 }
 
 /// The pale lines that belong to a barline in the other staves of its system
@@ -253,6 +272,12 @@ fn pale_lines(system: &System, views: &[CleanStaff], barlines: &[Barline], b: &B
     let add = |l: &&PaleLine| 2 * count >= size && (is_clear(l) || sure && l.contrast >= TRACE * usual);
     let lines = lines.iter().filter(add);
     lines.map(|l| Barline { kind: b.kind, ..l.bar }).collect()
+}
+
+/// Is this column behind the beginning of the staff and not behind its end?
+fn is_within(staff: &Staff, x: f32) -> bool {
+    let s = staff.spacing_at(x);
+    (staff.x0 + 2.0 * s..staff.x1 + 0.5 * s).contains(&x)
 }
 
 /// Barlines are of the same kind in all staves of a system, so the majority corrects single mistakes, such as
@@ -475,6 +500,64 @@ mod tests {
         // One of them can be a stem.
         assert!(!differ([400.0, 740.0, 1005.0]));
         assert!(!differ([400.0, 700.0, 1000.0]));
+    }
+
+    /// Staves of one system, each on a page of its own
+    fn system(staves: &[Drawing]) -> (Vec<System>, Vec<CleanStaff>, Vec<Barline>) {
+        let views: Vec<CleanStaff> = staves.iter().flat_map(Drawing::views).collect();
+        let bars = crate::barlines::detect_barlines(&views);
+        (System::from_joints(&vec![Joint::System; views.len() - 1]), views, bars)
+    }
+
+    /// Staff with a line, and one with pale dashes of it
+    fn lined(x: f32) -> Drawing {
+        let mut page = Drawing::staff();
+        page.line((x, page.y(4)), (x, page.y(-4)), 3.0);
+        page
+    }
+
+    fn dashed(x: f32, gray: u8, length: f32) -> Drawing {
+        let mut page = Drawing::staff();
+        let top = page.y(4) + 3.0;
+        page.pale(gray, |p| {
+            for y in (0..8).map(|k| top + 10.0 * k as f32) {
+                p.line((x, y), (x, y + length), 3.0);
+            }
+        });
+        page
+    }
+
+    #[test]
+    fn pale_barlines_of_some_staves() {
+        let count = |staves: &[Drawing]| {
+            let (systems, views, bars) = system(staves);
+            let mut all = bars.clone();
+            add_pale_lines(&systems, &views, &mut all);
+            (bars.len(), all.len())
+        };
+        let pale = || dashed(703.0, 40, 4.0);
+        // One clear line shows what the pale ones are.
+        assert_eq!(count(&[lined(700.0), pale(), pale(), pale()]), (1, 4));
+        assert_eq!(count(&[lined(700.0), pale()]), (1, 2));
+        // A paler one could be anything, unless half of the staves have a barline there.
+        let paler = || dashed(700.0, 130, 4.0);
+        assert_eq!(count(&[lined(700.0), paler()]), (1, 1));
+        assert_eq!(count(&[lined(700.0), paler(), Drawing::staff()]), (1, 1));
+        let four = [lined(700.0), lined(700.0), paler(), Drawing::staff()];
+        assert_eq!(count(&four), (2, 3));
+        // All the other staves make one certain that is hardly to be seen.
+        let trace = || dashed(700.0, 200, 4.0);
+        assert_eq!(count(&[lined(700.0), lined(700.0), trace()]), (2, 3));
+        assert_eq!(count(&[lined(700.0), trace()]), (1, 1));
+        // Nothing is added where the paper is white, or where the pale line is the stem of a note.
+        assert_eq!(count(&[lined(700.0), lined(700.0), Drawing::staff()]), (2, 2));
+        assert_eq!(count(&[lined(700.0), dashed(740.0, 40, 4.0)]), (1, 1));
+        let stem = || {
+            let mut page = pale();
+            page.head(692.0, -3, 1.0);
+            page
+        };
+        assert_eq!(count(&[lined(700.0), stem(), stem(), stem()]), (1, 1));
     }
 
     /// The left edge of the page was cut off, so that nobody can see which staves belong together.
