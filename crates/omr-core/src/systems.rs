@@ -259,6 +259,8 @@ fn pale_lines(system: &System, views: &[CleanStaff], barlines: &[Barline], b: &B
     /// or if fewer have one, which could be a stem as well, and one that only all the other staves make certain
     const CLEAR: (f32, f32) = (0.25, 0.42);
     const TRACE: f32 = 0.05;
+    /// No note fits between two barlines this close.
+    const MIN_MEASURE: f32 = 2.5;
     let size = system.staves.len();
     let place = |i: usize| continued(views, b.staff, (b.x, b.y), i).0;
     let near = |o: &&Barline| (o.x - place(o.staff)).abs() < 1.5 * views[o.staff].staff.spacing_at(o.x);
@@ -270,7 +272,13 @@ fn pale_lines(system: &System, views: &[CleanStaff], barlines: &[Barline], b: &B
     with.sort_unstable();
     with.dedup();
     let missing = system.staves.clone().filter(|i| !with.contains(i));
-    let missing: Vec<usize> = missing.filter(|&i| is_within(&views[i].staff, place(i))).collect();
+    let distance = |i: usize, x: f32| (x - place(i)).abs() / views[i].staff.spacing_at(x);
+    let free = |i: &usize| {
+        let mut own = barlines.iter().filter(|o| o.staff == *i);
+        own.all(|o| distance(*i, o.x) >= MIN_MEASURE)
+    };
+    let missing = missing.filter(|&i| is_within(&views[i].staff, place(i)));
+    let missing: Vec<usize> = missing.filter(free).collect();
     if missing.is_empty() {
         return Vec::new();
     }
@@ -593,6 +601,21 @@ mod tests {
         let views: Vec<CleanStaff> = staves.iter().flat_map(Drawing::views).collect();
         let bars = crate::barlines::detect_barlines(&views);
         (System::from_joints(&vec![Joint::System; views.len() - 1]), views, bars)
+    }
+
+    /// On a tilted page, the barline of one staff points to a place beside that of another one.
+    #[test]
+    fn no_pale_line_beside_a_barline() {
+        let both = || {
+            let mut page = lined(742.0);
+            let (top, bottom) = (page.y(4), page.y(-4));
+            page.pale(120, |p| p.line((703.0, top), (703.0, bottom), 3.0));
+            page
+        };
+        let (systems, views, mut bars) = system(&[lined(700.0), both()]);
+        bars.retain(|b| b.staff == 0 || b.x > 720.0);
+        add_pale_lines(&systems, &views, &mut bars);
+        assert_eq!(bars.len(), 2);
     }
 
     /// Staff with a line, and one with pale dashes of it
