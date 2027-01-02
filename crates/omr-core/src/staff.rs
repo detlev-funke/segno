@@ -94,7 +94,25 @@ const USUAL: Range<f32> = 0.6..1.6;
 
 /// Finds all staves, sorted from top to bottom.
 pub fn detect_staves(img: &BinaryImage) -> Vec<Staff> {
-    staves_with_spacings(img, USUAL)
+    let mut staves = staves_with_spacings(img, USUAL);
+    without_next_page(&mut staves, img.width() as f32);
+    staves
+}
+
+/// At the edge of a copied book, the ends of the staves of the next page can be seen.
+fn without_next_page(staves: &mut Vec<Staff>, width: f32) {
+    const MAX_LENGTH: f32 = 0.25;
+    const AT_EDGE: f32 = 3.0;
+    const MIN_GAP: f32 = 6.0;
+    let longest = staves.iter().map(|s| s.x1 - s.x0).fold(0.0, f32::max);
+    let long = staves.iter().filter(|s| s.x1 - s.x0 > MIN_SHARE * longest);
+    let (from, to) = long.fold((width, 0.0f32), |(from, to), s| (from.min(s.x0), to.max(s.x1)));
+    staves.retain(|s| {
+        let k = s.spacing_at(s.x0);
+        let left = s.x0 < AT_EDGE * k && s.x1 + MIN_GAP * k < from;
+        let right = s.x1 > width - AT_EDGE * k && s.x0 - MIN_GAP * k > to;
+        s.x1 - s.x0 > MAX_LENGTH * longest || !left && !right
+    });
 }
 
 /// The same for the small image of a whole photo, where the staves of the sizes in between can be missing. For reading, the
@@ -940,6 +958,20 @@ mod tests {
             let found: Vec<f32> = detect_staves(&page(edges)).iter().map(|s| s.center_y(400.0)).collect();
             assert!(found.len() == 1 && (found[0] - 223.0).abs() < 1.0, "{found:?}");
         }
+    }
+
+    #[test]
+    fn ends_of_staves_of_the_next_page() {
+        let starts = |left: usize, from: usize| {
+            let on_line = |x: usize, y: usize| {
+                let inside = (left..left + 120).contains(&x) || (from..980).contains(&x);
+                inside && y >= 60 && (y - 60) % 90 < 46 && (y - 60) % 90 % 11 < 2
+            };
+            let found = detect_staves(&BinaryImage::from_fn(1000, 400, on_line));
+            found.iter().filter(|s| s.x0 < from as f32 - 20.0).count()
+        };
+        // At the edge, inside the page, right before the staff
+        assert_eq!([starts(10, 300), starts(90, 300), starts(10, 160)], [0, 4, 4]);
     }
 
     #[test]
