@@ -1248,12 +1248,31 @@ struct Reading {
 
 /// All time signatures in the order of [`meter`].
 fn read(staff: &CleanStaff, shapes: &Shapes, columns: std::ops::Range<i32>) -> Vec<Reading> {
+    /// So much the upper digit has to look like the lower one to be the same.
+    const MIN_TWIN: f32 = 0.65;
     let s = staff.spacing;
     let digit = |d: usize, step: i32| shapes.best(staff, d, step, columns.clone());
-    let upper: Vec<Option<Match>> = (0..10).map(|d| digit(d, 2)).collect();
+    let mut upper: Vec<Option<Match>> = (0..10).map(|d| digit(d, 2)).collect();
     let lower: Vec<Option<Match>> = (0..10)
         .map(|d| [2, 4, 8].contains(&d).then(|| digit(d, -2)).flatten())
         .collect();
+    // In an unusual font, a 4 can look like a 7, but the same digit twice looks alike.
+    let best = |all: &[Option<Match>]| {
+        let known = all.iter().enumerate().filter_map(|(d, m)| Some((d, (*m)?)));
+        known.max_by(|a, b| a.1.score.total_cmp(&b.1.score))
+    };
+    if let (Some((d @ 4, below)), Some((other, _))) = (best(&lower), best(&upper))
+        && other != d
+    {
+        let half = (below.x, -2);
+        let sample = Sample::new(staff, half, below.half_width, 0.9 * s, 0.9 * s, &[1.0]);
+        let columns = (below.x - 0.15 * s) as i32..(below.x + 0.15 * s) as i32 + 1;
+        if let Some(twin) = sample.best(staff, 2, columns, (0.45 * s) as i32, MIN_TWIN) {
+            let score = upper[d].map_or(0.0, |m| m.score).max(below.score);
+            upper = vec![None; 10];
+            upper[d] = Some(Match { score, ..twin });
+        }
+    }
     let fraction = |&(beats, beat_type): &(u32, u32)| -> Option<Reading> {
         let below = lower[beat_type as usize]?;
         let (x, half_width, score) = if beats < 10 {
@@ -1367,6 +1386,31 @@ mod tests {
         assert_eq!(found(blur, 2, Some(&main)), None);
         // On a later page, which does not repeat the one of the piece
         assert_eq!(found(blur, 3, None).map(|m| m.0), Some((1, 2, 2)));
+    }
+
+    /// The digits of an old print, which lie between a 4 and a 7
+    #[test]
+    fn digit_that_looks_like_the_one_below_it() {
+        use crate::drawing::Drawing;
+        let shapes = meter_shapes();
+        let columns = 560..640;
+        let page = |gray: u8| {
+            let mut page = Drawing::staff();
+            for step in [2, -2] {
+                page.pale_symbol((glyphs::DIGIT_4.0, &glyphs::DIGIT_4.1), 600.0, step, 1.0, gray);
+                page.symbol((glyphs::DIGIT_7.0, &glyphs::DIGIT_7.1), 600.0, step, 1.0);
+            }
+            page.views().remove(0)
+        };
+        let score = |view: &CleanStaff, digit: usize, step: i32| {
+            let found = shapes.best(view, digit, step, columns.clone());
+            found.map_or(0.0, |m| m.score)
+        };
+        let like_seven = |v: &CleanStaff| score(v, 7, 2) > score(v, 4, 2) && score(v, 4, -2) > score(v, 2, -2);
+        let view = (0..25).map(|k| page(10 * k)).find(like_seven).unwrap();
+        let all = read(&view, &shapes, columns.clone());
+        let best = (0..all.len()).max_by(|&a, &b| all[a].score.total_cmp(&all[b].score));
+        assert_eq!(best.map(meter), Some((4, 4, None)));
     }
 
     #[test]
