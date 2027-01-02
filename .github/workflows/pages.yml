@@ -48,6 +48,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
+      # One failing part says nothing about the other one.
+      fail-fast: false
       matrix:
         # The comparison of all symbols takes longer than all other tests together.
         part: [symbols, others]
