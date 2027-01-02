@@ -1234,6 +1234,8 @@ fn find_symbols(mut strips: Vec<Strip>, s: f32) -> Vec<Found> {
     const MIN_LEARNED: f32 = 0.38;
     /// So many as there have to be on a page are explained so well by the letters of the font.
     const MIN_SURE: f32 = 0.46;
+    /// For each of them, there can be so many digits that look a bit like a letter: some measure numbers, but no fingerings.
+    const MAX_DIGITS: usize = 3;
     /// See [`is_number`]; pages without symbols have many numbers.
     const DOUBT: f32 = 0.4;
     // Clefs, stems and beams of the staff below
@@ -1258,26 +1260,32 @@ fn find_symbols(mut strips: Vec<Strip>, s: f32) -> Vec<Found> {
             fits.then(|| read_group(&strips, g, alphabet, print.height)).flatten()
         };
         let mut read: Vec<Option<Reading>> = all.iter().map(one).collect();
+        let mut digits = 0;
         for (g, r) in all.iter().zip(&mut read) {
+            let number = r.as_ref().is_some_and(|r| is_number(r, alphabet, 0.0));
+            digits += usize::from(number && r.as_ref().is_some_and(|r| r.hits.len() == 1));
             let near = || strips[g.strip].pieces.iter().chain(&ends[g.strip]);
-            let other = |r: &Reading| is_number(r, alphabet, 0.0) || r.text == "A" && is_accent(g, near());
-            *r = r.take().filter(|r| !other(r));
+            let accent = |r: &Reading| r.text == "A" && (!has_bar(&strips[g.strip], g) || is_accent(g, near()));
+            *r = r.take().filter(|r| !number && !accent(r));
         }
         same_print(&mut read, min_score);
         without_text(&all, &mut read, min_score, learned);
         settle_pairs(&strips, &all, &mut read, alphabet, print.height, learned);
-        read
+        (read, digits)
     };
     for round in 0..ROUNDS {
-        let good: Vec<Reading> = read(&mut alphabet, MIN_LEARNED).into_iter().flatten().collect();
+        let (good, digits) = read(&mut alphabet, MIN_LEARNED);
+        let good: Vec<Reading> = good.into_iter().flatten().collect();
         let sure = |r: &&Reading| r.score >= MIN_SURE && is_large(&r.text) && !is_number(r, &alphabet, DOUBT);
-        if round == 0 && good.iter().filter(sure).count() < MIN_SYMBOLS {
-            // Other words would only confirm the letters that are learned from them.
+        let count = good.iter().filter(sure).count();
+        // Other words would only confirm the letters that are learned from them, and so would the digits of fingerings: some
+        // of them always look like letters.
+        if round == 0 && (count < MIN_SYMBOLS || digits > MAX_DIGITS * count) {
             return Vec::new();
         }
         alphabet = alphabet.adapted(&good);
     }
-    let mut last = read(&mut alphabet, MIN_SCORE);
+    let (mut last, _) = read(&mut alphabet, MIN_SCORE);
     look_again(&strips, &mut all, &mut last, &mut alphabet, print.height);
     divide(&strips, &mut all, &mut last, &mut alphabet, print.height);
     let mut out = Vec::new();
@@ -1295,8 +1303,10 @@ fn find_symbols(mut strips: Vec<Strip>, s: f32) -> Vec<Found> {
             rows: strip.top + g.y0 as f32..strip.top + g.y1 as f32,
         });
     }
-    // Single letters can be marks or belong to a title, and small ones are only used together with large ones.
-    if out.iter().filter(|f| is_large(&f.text)).count() < MIN_SYMBOLS {
+    // Single letters can be marks or belong to a title, and small ones are only used together with large ones. The same letter
+    // again and again is another sign that looks like it.
+    let same = out.iter().all(|f| f.text.len() == 1 && f.text == out[0].text);
+    if same || out.iter().filter(|f| is_large(&f.text)).count() < MIN_SYMBOLS {
         out.clear();
     }
     out
@@ -1413,6 +1423,27 @@ fn is_accent<'a>(g: &Group, mut pieces: impl Iterator<Item = &'a Piece>) -> bool
         let below = (p.y0 as f32 - g.y1 as f32) / high;
         let over = (p.x0..p.x1).contains(&middle) && p.width() < 2.5 * wide;
         over && p.height() > 0.5 * high && (-0.1..NEAR).contains(&below)
+    })
+}
+
+/// An A has a bar between its legs, an upright accent is open below.
+fn has_bar(strip: &Strip, g: &Group) -> bool {
+    /// Rows that can have the bar, as a share of the height
+    const BAND: std::ops::Range<f32> = 0.55..0.9;
+    /// Ink of the faintest place of the bar and of the legs, compared with black
+    const MIN_INK: f32 = 0.3;
+    /// The legs are at least so far apart, compared with the whole width.
+    const APART: f32 = 0.4;
+    let high = (g.y1 - g.y0) as f32;
+    let least = MIN_INK * black(strip, g);
+    let row = |share: f32| g.y0 + (share * high) as usize;
+    (row(BAND.start)..row(BAND.end)).any(|y| {
+        let ink = &strip.ink[y * strip.width..][g.x0..g.x1];
+        let dark = |v: &f32| *v > least;
+        let (first, last) = (ink.iter().position(dark), ink.iter().rposition(dark));
+        first.zip(last).is_some_and(|(first, last)| {
+            (last - first) as f32 > APART * ink.len() as f32 && ink[first..last].iter().all(dark)
+        })
     })
 }
 
@@ -2143,6 +2174,11 @@ mod tests {
 
     /// Prints words with these capitals in this font, each beginning at its column on the same line.
     fn print_words(page: &mut Drawing, font: usize, words: &[(f32, &str)], high: f32) {
+        print_row(page, font, words, high, 10);
+    }
+
+    /// The same on any line
+    fn print_row(page: &mut Drawing, font: usize, words: &[(f32, &str)], high: f32, step: i32) {
         let letters = &chord_fonts()[font];
         let capital = capital_height(letters);
         let k = high / capital;
@@ -2156,7 +2192,7 @@ mod tests {
                 // A sharp is higher than the letters and reaches below them.
                 let (size, below) = if c == '♯' { (1.4, 0.4 * high) } else { (1.0, 0.0) };
                 let (w, h) = (l.width as f32 * k * size, l.height as f32 * k * size);
-                let top = page.y(10) + below - l.top as f32 * k * size;
+                let top = page.y(step) + below - l.top as f32 * k * size;
                 page.print(&l, (x + w / 2.0, top + h / 2.0), h);
                 x += w - 1.5 * HALO as f32 * k;
             }
@@ -2215,6 +2251,29 @@ mod tests {
             print_words(&mut page, font, &places, 24.0);
             assert!(texts_above_the_staff(&page.level()).is_empty(), "{font}");
         }
+    }
+
+    #[test]
+    fn letters_among_fingerings_are_digits_too() {
+        let texts = |digits: &[&str]| {
+            let mut page = Drawing::staff();
+            print_words(&mut page, 2, &[(150.0, "B"), (450.0, "E")], 24.0);
+            let places = (0..).map(|i| 120.0 + 70.0 * i as f32).zip(digits.iter().copied());
+            let places: Vec<(f32, &str)> = places.collect();
+            for step in [15, 19] {
+                print_row(&mut page, 2, &places, 24.0, step);
+            }
+            texts_above_the_staff(&page.level())
+        };
+        assert_eq!(texts(&["3", "2"]).len(), 2);
+        assert!(texts(&["3", "2", "5"].repeat(5)).is_empty());
+    }
+
+    #[test]
+    fn the_same_letter_everywhere_is_another_sign() {
+        let mut page = Drawing::staff();
+        print_words(&mut page, 2, &[150.0, 400.0, 700.0].map(|x| (x, "B")), 24.0);
+        assert!(texts_above_the_staff(&page.level()).is_empty());
     }
 
     fn piece((x0, x1): (usize, usize), (y0, y1): (usize, usize)) -> Piece {
@@ -2278,6 +2337,27 @@ mod tests {
         assert!(!over(90));
         let beam = piece((40, 300), (76, 90));
         assert!(!is_accent(&all[0], [beam].iter()));
+    }
+
+    #[test]
+    fn an_upright_accent_has_no_bar() {
+        let (w, h) = (20, 24);
+        let has_bar = |bar: bool| {
+            let mut strip = strip_with(vec![piece((100, 100 + w), (50, 50 + h))]);
+            for y in 0..h {
+                // The right leg is thicker.
+                let (left, right) = (10 - 10 * y / h, 9 + 7 * y / h);
+                let between = |x: &usize| bar && (15..17).contains(&y) && (left..right).contains(x);
+                let dark = |x: &usize| (left..left + 2).contains(x) || (right..right + 4).contains(x) || between(x);
+                (0..w)
+                    .filter(dark)
+                    .for_each(|x| strip.ink[(50 + y) * strip.width + 100 + x] = 1.0);
+            }
+            let all = groups(std::slice::from_ref(&strip), None);
+            has_bar(&strip, &all[0])
+        };
+        assert!(has_bar(true));
+        assert!(!has_bar(false));
     }
 
     #[test]
