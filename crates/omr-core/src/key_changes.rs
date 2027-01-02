@@ -105,24 +105,31 @@ fn change(
     key: i32,
     last: bool,
 ) -> Option<(i32, Vec<Accidental>)> {
-    let read: Vec<Option<(i32, Vec<Accidental>)>> = places.iter().map(|p| p.read(signs, key)).collect();
+    let read: Vec<Option<(i32, Vec<Accidental>)>> = places.iter().map(|p| p.read(signs, shapes, key)).collect();
     let votes = |k: i32| read.iter().flatten().filter(|r| r.0 == k).count();
-    let new = read.iter().flatten().map(|r| r.0).max_by_key(|&k| votes(k))?;
-    let model = read.iter().position(|r| r.as_ref().is_some_and(|r| r.0 == new))?;
-    let (from, signs) = (&places[model], &read[model].as_ref()?.1);
-    let all: Vec<Option<Vec<Accidental>>> = places
-        .iter()
-        .zip(&read)
-        .map(|(place, read)| match read {
+    let mut keys: Vec<i32> = read.iter().flatten().map(|r| r.0).collect();
+    keys.sort_by_key(|&k| std::cmp::Reverse((votes(k), k.abs())));
+    keys.dedup();
+    let usual = *keys.first()?;
+    // The last signs are not found in every staff, but where one shows them, the others have to confirm them.
+    let longer = |k: &i32| k.signum() == usual.signum() && k.abs() > usual.abs();
+    let mut more: Vec<i32> = keys.iter().copied().filter(longer).collect();
+    more.sort_by_key(|k| -k.abs());
+    let single = places.iter().all(|p| p.bar.kind == BarlineKind::Single);
+    more.into_iter().chain([usual]).find_map(|new| {
+        let model = read.iter().position(|r| r.as_ref().is_some_and(|r| r.0 == new))?;
+        let (from, signs) = (&places[model], &read[model].as_ref()?.1);
+        let all = places.iter().zip(&read).map(|(place, read)| match read {
             Some((k, own)) if *k == new => Some(own.clone()),
             _ => place.like(from, signs, shapes),
-        })
-        .collect();
-    let agreeing = all.iter().flatten().count();
-    let single = places.iter().all(|p| p.bar.kind == BarlineKind::Single);
-    let certain = !single || last && from.ends_with(signs) || places.len() > 1 && signs.len() > 1 || signs.len() > 2;
-    let enough = 5 * agreeing >= 3 * places.len();
-    (certain && enough).then(|| (new, all.into_iter().flatten().flatten().collect()))
+        });
+        let all: Vec<Option<Vec<Accidental>>> = all.collect();
+        let agreeing = all.iter().flatten().count();
+        let certain =
+            !single || last && from.ends_with(signs) || places.len() > 1 && signs.len() > 1 || signs.len() > 2;
+        let enough = 5 * agreeing >= 3 * places.len();
+        (certain && enough).then(|| (new, all.into_iter().flatten().flatten().collect()))
+    })
 }
 
 impl Place<'_> {
@@ -144,7 +151,8 @@ impl Place<'_> {
     }
 
     /// Reads the signs as those of a key.
-    fn read(&self, signs: &[Accidental], key: i32) -> Option<(i32, Vec<Accidental>)> {
+    fn read(&self, signs: &[Accidental], shapes: &Shapes, key: i32) -> Option<(i32, Vec<Accidental>)> {
+        const MIN_NEXT: f32 = 0.3;
         let chain = self.chain(signs);
         let mut old: Vec<i32> = key_letters(key).collect();
         let cancels = |a: &&Accidental| {
@@ -160,17 +168,42 @@ impl Place<'_> {
             own.take_while(|(a, step)| a.kind == kind && a.step == *step).count()
         };
         let (flats, sharps) = (run(AccidentalKind::Flat), run(AccidentalKind::Sharp));
-        let new = sharps as i32 - flats as i32;
-        let used = naturals + flats + sharps;
+        let mut new = sharps as i32 - flats as i32;
+        let mut own = chain[..naturals + flats + sharps].to_vec();
+        // Where they stand close together, the others are only found at their places.
+        while let Some(next) = own.last().and_then(|a| self.next_sign(a, new, shapes)) {
+            // A weak one needs another one behind it.
+            let clear = |a: &Accidental| a.score >= MIN_NEXT;
+            let behind = || self.next_sign(&next, new + new.signum(), shapes);
+            if !clear(&next) && !behind().is_some_and(|a| clear(&a)) {
+                break;
+            }
+            own.push(next);
+            new += new.signum();
+        }
         // The signs of the old key are all cancelled, or there are new ones.
         let valid = if new == 0 {
             naturals > 0 && old.is_empty()
         } else {
             new != key
         };
-        let own = chain[..used].to_vec();
         // A single sign can belong to a note.
-        (valid && (used > 1 || !self.is_before_note(&own[0]))).then_some((new, own))
+        (valid && (own.len() > 1 || !self.is_before_note(&own[0]))).then_some((new, own))
+    }
+
+    /// The sign that follows the last one of this key in those with more signs
+    fn next_sign(&self, last: &Accidental, key: i32, shapes: &Shapes) -> Option<Accidental> {
+        const MIN_WEAK: f32 = 0.2;
+        const DISTANCE: std::ops::Range<f32> = 0.7..1.4;
+        let n = key.unsigned_abs() as usize;
+        let (s, x) = (self.view.spacing, (last.view[0] + last.view[2]) / 2.0);
+        let columns = (x + DISTANCE.start * s) as i32..(x + DISTANCE.end * s) as i32;
+        let step = (1..7).contains(&n).then(|| key_step(self.clef, key < 0, n))?;
+        let hit = best_sign(self.view, shapes, last.kind, step, MIN_WEAK, columns)?;
+        Some(Accidental {
+            staff: self.staff,
+            ..hit
+        })
     }
 
     /// Does nothing more fit between the signs and the end of the line?
@@ -251,4 +284,59 @@ pub(crate) fn key_at(changes: &[KeyChange], first: i32, system: usize, measure: 
         .iter()
         .rfind(|c| c.system == system && c.measure <= measure && !c.announced);
     before.map_or(first, |c| c.key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drawing::{Drawing, SPACING};
+    use crate::glyphs;
+    use crate::signatures::detect_clefs;
+
+    /// A staff with a new key behind a barline; its fifth sign is drawn by `last` in this column.
+    fn staff(last: &dyn Fn(&mut Drawing, f32)) -> CleanStaff {
+        let mut page = Drawing::staff();
+        page.symbol((glyphs::CLEF_G.0, &glyphs::CLEF_G.1), 80.0, -2, 1.0);
+        page.line((600.0, page.y(4)), (600.0, page.y(-4)), 3.0);
+        for (n, step) in [4, 1, 5, 2].into_iter().enumerate() {
+            page.sign(AccidentalKind::Sharp, 630.0 + SPACING * n as f32, step, 1.0);
+        }
+        last(&mut page, 630.0 + 4.0 * SPACING);
+        page.views().remove(0)
+    }
+
+    /// Keys and numbers of signs, if `known` signs of each staff are found at first
+    fn found(views: &[CleanStaff], known: usize) -> Vec<(i32, usize)> {
+        let systems = System::from_joints(&vec![crate::corrections::Joint::System; views.len() - 1]);
+        let (clefs, bars) = (detect_clefs(views, &systems), crate::barlines::detect_barlines(views));
+        // One by one, as all staves are at the same place of their pages
+        let own = |i: usize| {
+            let signs = crate::accidentals::detect_accidentals(&views[i..=i], &[], false);
+            let own = signs.into_iter().filter(|a| a.x > 600.0).take(known);
+            own.map(move |a| Accidental { staff: i, ..a })
+        };
+        let own: Vec<Accidental> = (0..views.len()).flat_map(own).collect();
+        let all = detect_key_changes(views, &systems, &bars, &clefs, &[], &[0], &own);
+        all.iter().map(|c| (c.key, c.signs.len())).collect()
+    }
+
+    #[test]
+    fn signs_of_a_new_key_that_are_not_found_at_first() {
+        let view = staff(&|page, x| page.sign(AccidentalKind::Sharp, x, -1, 1.0));
+        for known in [1, 3, 5] {
+            assert_eq!(found(std::slice::from_ref(&view), known), [(5, 5)]);
+        }
+    }
+
+    #[test]
+    fn one_staff_shows_the_last_sign_better_than_the_others() {
+        let clear = staff(&|page, x| page.sign(AccidentalKind::Sharp, x, -1, 1.0));
+        // A stroke through the sign
+        let worn = staff(&|page, x| {
+            page.sign(AccidentalKind::Sharp, x, -1, 1.0);
+            page.line((x - 4.0, page.y(-1) - 25.0), (x - 4.0, page.y(-1) + 25.0), 9.0);
+        });
+        assert_eq!(found(std::slice::from_ref(&worn), 4), [(4, 4)]);
+        assert_eq!(found(&[clear, worn.clone(), worn], 4), [(5, 15)]);
+    }
 }
