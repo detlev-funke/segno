@@ -6,7 +6,7 @@ use crate::accidentals::{
 };
 use crate::arpeggios::detect_arpeggios;
 use crate::articulations::{Articulation, ArticulationKind, detect_articulations, dots_at_fingerings, without_tips};
-use crate::barlines::{Barline, detect_barlines};
+use crate::barlines::{Barline, BarlineKind, detect_barlines};
 use crate::binarize::{
     Binarization, BinaryImage, fill_pores, keep_hole, level, longest_hole, unevenness, without_dots,
 };
@@ -192,6 +192,22 @@ fn without_pores(
         }
     }
     Some(solid)
+}
+
+/// Takes the filling back around double barlines and repeats: the gaps between their lines and dots are hardly larger than pores.
+fn keep_repeats(level: &GrayImage, solid: &mut GrayImage, views: &[CleanStaff], barlines: &[Barline]) {
+    /// Width of the dots with the gap between them and the lines, in staff spacings
+    const DOTS: f32 = 1.3;
+    for b in barlines.iter().filter(|b| b.kind != BarlineKind::Single) {
+        let staff = &views[b.staff].staff;
+        let half = ((b.u1 - b.u0) / 2.0 / views[b.staff].spacing + DOTS) * staff.spacing_at(b.x);
+        let range = |from: f32, to: f32, end: u32| from.max(0.0) as u32..(to.max(0.0) as u32 + 1).min(end);
+        for y in range(staff.y_at(-2.0, b.x), staff.y_at(2.0, b.x), level.height()) {
+            for x in range(b.x - half, b.x + half, level.width()) {
+                solid.put_pixel(x, y, *level.get_pixel(x, y));
+            }
+        }
+    }
 }
 
 pub fn recognize(image: &GrayImage) -> Page {
@@ -556,6 +572,9 @@ impl Recognizer {
             self.checked = true;
             if may_have_pores(views) {
                 self.solid = without_pores(&self.level, staves, views, &found, &known.accidentals);
+                if let Some(solid) = &mut self.solid {
+                    keep_repeats(&self.level, solid, views, &known.barlines);
+                }
             }
             if let Some(solid) = &self.solid {
                 self.views = clean_staves(solid, &self.staves);
@@ -1264,6 +1283,31 @@ mod tests {
         };
         assert!(may_have_pores(&all(2, 1)));
         assert!(!may_have_pores(&all(1, 2)));
+    }
+
+    /// The gaps between the lines and dots of a repeat are hardly larger than pores.
+    #[test]
+    fn repeats_of_a_worn_copy_stay_as_they_are() {
+        let mut page = Drawing::staff();
+        for x in (0..12).map(|i| 200.0 + 80.0 * i as f32) {
+            page.head(x, 1, 1.0);
+            page.stem(x, 1, 1.0, page.y(8));
+        }
+        let x = 1300.0;
+        page.line((x, page.y(4)), (x, page.y(-4)), 3.0);
+        page.line((x + 9.0, page.y(4)), (x + 9.0, page.y(-4)), 9.0);
+        for step in [1, -1] {
+            page.line((x - 8.0, page.y(step)), (x - 8.0, page.y(step)), 8.0);
+        }
+        let mut reader = Recognizer::new(&page.worn());
+        let bars = reader.run(&Corrections::default()).barlines;
+        let solid = reader.solid.as_ref().unwrap();
+        // Between the dots and the lines
+        let (x, y) = (x as u32, page.y(2) as u32..page.y(-2) as u32);
+        let all = || y.clone().flat_map(|y| (x - 12..x + 14).map(move |x| (x, y)));
+        assert!(all().all(|(x, y)| solid.get_pixel(x, y) == reader.level.get_pixel(x, y)));
+        let kinds: Vec<BarlineKind> = bars.iter().map(|b| b.kind).collect();
+        assert_eq!(kinds, [BarlineKind::RepeatEnd]);
     }
 
     /// The gaps between the strokes of a sign are hardly larger than pores.
