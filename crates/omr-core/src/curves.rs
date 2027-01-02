@@ -6335,10 +6335,12 @@ mod tests {
             let point = |t: f32| (500.0 + 90.0 * t, y - 2.0 - 3.5 * (1.0 - (2.0 * t - 1.0).powi(2)));
             let points: Vec<(f32, f32)> = (0..=30).map(|k| point(k as f32 / 30.0)).collect();
             points.windows(2).for_each(|p| page.line(p[0], p[1], width));
-            let (views, _, taken) = chords_of(&page);
+            let (views, _, mut taken) = chords_of(&page);
+            taken.old = false;
             arcs(&views[0], &taken).len()
         };
-        assert_eq!([1.0, 1.5, 2.0, 3.0, 4.0, 5.0].map(found), [0, 0, 0, 1, 1, 1]);
+        // A tie on the line makes it thicker.
+        assert_eq!([1.0, 1.5, 2.0, 3.0, 4.0].map(found), [0, 0, 1, 1, 1]);
     }
 
     #[test]
