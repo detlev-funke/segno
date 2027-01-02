@@ -866,17 +866,22 @@ impl KeyPlaces {
             let first = out.signs.iter().all(Option::is_none);
             let (from, to) = if first { (0.1, 2.2) } else { (0.5, 1.6) };
             let columns = (last + from * s) as i32..(last + to * s) as i32;
-            let hit = best_sign(staff, shapes, kind, step, MIN_SIGN, columns.clone());
             let y = staff.step_y(step);
-            let rows = (y - 1.5 * s).max(0.0) as usize..((y + 0.7 * s) as usize).min(staff.cover.height());
-            let dark = |x: usize| {
-                let known = rows.clone().filter(|&y| staff.cover.known(y));
-                known.map(|y| staff.cover.at(x, y)).fold(0.0, f32::max) > INK
+            let hit = best_sign(staff, shapes, kind, step, MIN_SIGN, columns.clone());
+            // Columns with ink between two heights
+            let dark = |from: f32, to: f32| {
+                let rows = from.max(0.0) as usize..(to.max(0.0) as usize).min(staff.cover.height());
+                let dark = |x: usize| {
+                    let known = rows.clone().filter(|&y| staff.cover.known(y));
+                    known.map(|y| staff.cover.at(x, y)).fold(0.0, f32::max) > INK
+                };
+                let columns = columns.clone().filter(|&x| x >= 0);
+                columns
+                    .filter(|&x| dark((x as usize).min(staff.cover.width() - 1)))
+                    .count() as f32
             };
-            out.ink[n] = columns
-                .filter(|&x| x >= 0 && dark((x as usize).min(staff.cover.width() - 1)))
-                .count() as f32
-                > 0.4 * s;
+            // The number of the measure only reaches the upper half of a sign above the staff.
+            out.ink[n] = dark(y - 1.5 * s, y + 0.7 * s) > 0.4 * s && dark(y + 0.1 * s, y + 0.7 * s) > 0.1 * s;
             match hit {
                 Some(m) => {
                     out.signs[n] = Some(Accidental { staff: index, ..m });
@@ -1411,6 +1416,31 @@ mod tests {
         let all = read(&view, &shapes, columns.clone());
         let best = (0..all.len()).max_by(|&a, &b| all[a].score.total_cmp(&all[b].score));
         assert_eq!(best.map(meter), Some((4, 4, None)));
+    }
+
+    #[test]
+    fn number_of_the_measure_is_no_sharp() {
+        use crate::drawing::Drawing;
+        // The next line has another key, which the unclear one could share.
+        let staff = |sharps: usize| {
+            let mut page = Drawing::staff();
+            page.symbol((glyphs::CLEF_G.0, &glyphs::CLEF_G.1), 80.0, -2, 1.0);
+            for (n, step) in [4, 1, 5, 2, -1].into_iter().enumerate().take(sharps) {
+                page.sign(AccidentalKind::Sharp, 130.0 + 20.0 * n as f32, step, 1.0);
+            }
+            for x in [168.0, 178.0].into_iter().filter(|_| sharps == 2) {
+                page.line((x, page.y(7)), (x, page.y(6)), 6.0);
+            }
+            page.views().remove(0)
+        };
+        let views = vec![staff(2), staff(5), staff(5)];
+        let systems = System::from_joints(&[crate::corrections::Joint::Separate; 2]);
+        let clefs = detect_clefs(&views, &systems);
+        let mut signs = crate::accidentals::detect_accidentals(&views, &[], false);
+        assert_eq!(
+            detect_keys(&views, &systems, &clefs, &mut signs, &[None; 3]).0,
+            [2, 5, 5]
+        );
     }
 
     #[test]
