@@ -109,13 +109,14 @@ fn staves_with_spacings(img: &BinaryImage, near: Range<f32>) -> Vec<Staff> {
     let Some(scale) = estimate_scale(&runs) else {
         return Vec::new();
     };
-    let mut kept = staves_of_size(&runs, scale, &near, img.height(), Vec::new());
+    let mut dark = Vec::new();
+    let mut kept = staves_of_size(&runs, scale, &near, img.height(), Vec::new(), &mut dark);
     // In chamber music, the staves of the other instruments are much smaller than those of the piano.
-    if let Some(other) = other_size(&runs, scale, &kept) {
+    if let Some(other) = other_size(&runs, scale, &kept, &dark) {
         let length = |s: &Staff| s.x1 - s.x0;
         let longest = kept.iter().map(length).fold(0.0, f32::max);
         let first = kept.len();
-        kept = staves_of_size(&runs, other, &near, img.height(), kept);
+        kept = staves_of_size(&runs, other, &near, img.height(), kept, &mut dark);
         let more = kept.split_off(first);
         kept.extend(more.into_iter().filter(|s| length(s) > MIN_SHARE * longest));
     }
@@ -131,8 +132,8 @@ const DIFFERENT: f32 = 1.4;
 const MIN_SHARE: f32 = 0.5;
 
 /// The size of further staves between those that were found: most of what is left there has another spacing, which is so
-/// different that no comb was looked for.
-fn other_size(runs: &ColumnRuns, scale: Scale, found: &[Staff]) -> Option<Scale> {
+/// different that no comb was looked for. `dark`: see [`staves_of_size`]
+fn other_size(runs: &ColumnRuns, scale: Scale, found: &[Staff], dark: &[Staff]) -> Option<Scale> {
     /// From the middle line to the end of the staff
     const HALF: f32 = 2.5;
     /// Each staff has four gaps in every column, which are measured at both edges of the lines. Notes hide some.
@@ -141,7 +142,7 @@ fn other_size(runs: &ColumnRuns, scale: Scale, found: &[Staff]) -> Option<Scale>
     let bands: Vec<Vec<(f32, f32)>> = (0..runs.width())
         .map(|x| {
             let x = x as f32 + 0.5;
-            let here = found.iter().filter(|s| (s.x0..=s.x1).contains(&x));
+            let here = found.iter().chain(dark).filter(|s| (s.x0..=s.x1).contains(&x));
             let band = |s: &Staff| (s.center_y(x), HALF * s.spacing_at(x));
             here.map(band).collect()
         })
@@ -153,13 +154,15 @@ fn other_size(runs: &ColumnRuns, scale: Scale, found: &[Staff]) -> Option<Scale>
     (differs && count as f32 > SAMPLES * MIN_SHARE * longest).then_some(other)
 }
 
-/// Adds the staves with about this spacing to `kept`, unless they are in the same place.
+/// Adds the staves with about this spacing to `kept`, unless they are in the same place. The dots of a dark area form lines
+/// everywhere, which get into `dark`.
 fn staves_of_size(
     runs: &ColumnRuns,
     scale: Scale,
     near: &Range<f32>,
     height: usize,
     mut kept: Vec<Staff>,
+    dark: &mut Vec<Staff>,
 ) -> Vec<Staff> {
     let detector = Detector::new(runs, scale, near, height);
     let combs: Vec<Vec<Comb>> = (0..detector.strips()).map(|i| detector.find_combs(i)).collect();
@@ -169,12 +172,16 @@ fn staves_of_size(
     let score = |t: &Track| t.iter().map(|(_, c)| c.score).sum::<f32>();
     while let Some(best) = (0..tracks.len()).max_by(|&a, &b| score(&tracks[a]).total_cmp(&score(&tracks[b]))) {
         let t = tracks.swap_remove(best);
-        if kept.iter().any(|k| detector.belongs_to(&t, k)) {
+        if kept.iter().chain(dark.iter()).any(|k| detector.belongs_to(&t, k)) {
             continue;
         }
         let Some(staff) = detector.refine(&t) else {
             continue;
         };
+        if detector.is_dark(&staff) {
+            dark.push(staff);
+            continue;
+        }
         // If the staff ends before a gap in the track, the rest is checked as a staff of its own.
         let (left, rest): (Track, Track) = t.into_iter().partition(|(i, _)| detector.strip_center(*i) < staff.x0);
         let right: Track = rest
@@ -530,8 +537,25 @@ impl<'a> Detector<'a> {
         end + dir * 0.5
     }
 
+    /// Is there more ink than paper between the lines? Not even many notes make a staff that dark, but the dots of a gray area
+    /// do, like the edges of a copy.
+    fn is_dark(&self, staff: &Staff) -> bool {
+        const MAX_INK: f32 = 0.5;
+        let places = self.columns(staff).flat_map(|x| {
+            let gap = move |k: usize| (staff.lines[k].y_at(x) + staff.lines[k + 1].y_at(x)) / 2.0;
+            (0..LINES - 1).map(move |k| self.ink_near(x as usize, gap(k), 0.0))
+        });
+        let (ink, all) = places.fold((0, 0), |(ink, all), dark| (ink + dark as usize, all + 1));
+        ink as f32 > MAX_INK * all as f32
+    }
+
+    /// Centers of the columns with the staff
+    fn columns(&self, staff: &Staff) -> impl ExactSizeIterator<Item = f32> + use<> {
+        (staff.x0.max(0.0) as usize..(staff.x1 as usize).min(self.runs.width())).map(|x| x as f32 + 0.5)
+    }
+
     fn coverage(&self, staff: &Staff) -> f32 {
-        let columns = (staff.x0.max(0.0) as usize..(staff.x1 as usize).min(self.runs.width())).map(|x| x as f32 + 0.5);
+        let columns = self.columns(staff);
         let n = columns.len().max(1);
         let hits: usize = columns
             .map(|x| self.lines_hit(x, |k| staff.lines[k].y_at(x), staff.spacing_at(x)))
@@ -900,6 +924,22 @@ mod tests {
         };
         assert_eq!(sizes(&staves), [11, 11, 20, 20]);
         assert_eq!(sizes(&staves[1..3]), [11, 20]);
+    }
+
+    #[test]
+    fn dotted_edges_of_a_copy_are_no_staves() {
+        let real = |y: usize| y >= 200 && (y - 200) % 11 < 2 && (y - 200) / 11 < LINES;
+        // Lines with many dots between them
+        let dots = |x: usize, y: usize| y % 7 < 2 || !(x + 2 * y).is_multiple_of(3);
+        let page = |edges: bool| {
+            BinaryImage::from_fn(800, 400, |x, y| {
+                real(y) || edges && !(120..320).contains(&y) && dots(x, y)
+            })
+        };
+        for edges in [false, true] {
+            let found: Vec<f32> = detect_staves(&page(edges)).iter().map(|s| s.center_y(400.0)).collect();
+            assert!(found.len() == 1 && (found[0] - 223.0).abs() < 1.0, "{found:?}");
+        }
     }
 
     #[test]
