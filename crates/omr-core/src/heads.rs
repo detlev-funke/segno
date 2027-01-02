@@ -1459,7 +1459,7 @@ impl<'a> StaffFinder<'a> {
                 self.merge(&mut found, head);
             }
         }
-        if self.coarse {
+        if self.coarse || known.worn {
             let lost = self.heads_at_beam_ends(&found);
             found.extend(lost);
         }
@@ -5460,7 +5460,8 @@ impl<'a> StaffFinder<'a> {
     }
 
     /// Best head on a step near `x`. `far_left`: the left side has to be white.
-    /// The last stem of a beam can be missing altogether in small photos. The beam still ends right above its head.
+    /// The stem at the end of a beam can be missing altogether in small photos. The beam still ends right above or below its
+    /// head.
     fn heads_at_beam_ends(&self, found: &[NoteHead]) -> Vec<NoteHead> {
         const MIN_SCORE: f32 = 0.85;
         const MIN_BAND: f32 = 0.6;
@@ -5482,21 +5483,30 @@ impl<'a> StaffFinder<'a> {
                 ink / area
             }
         };
-        let beam_above = |x: f32, y: f32| {
-            let from = (y - 4.2 * s) as i32..(y - 2.2 * s) as i32;
+        let beam_at = |x: f32, y: f32, up: bool| {
+            let sign = if up { -1.0 } else { 1.0 };
+            // Left and right end of a beam
             let ends = |y: f32| {
-                let left = [1.4, 1.0, 0.6]
-                    .iter()
-                    .all(|d| band(x - d * s, x - (d - 0.4) * s, y) >= MIN_BAND);
-                left && band(x + 0.3 * s, x + 0.8 * s, y) < 0.15
+                [1.0, -1.0].into_iter().any(|side| {
+                    let part = |from: f32, to: f32| {
+                        let (a, b) = (x + side * from * s, x + side * to * s);
+                        band(a.min(b), a.max(b), y)
+                    };
+                    let goes_on = [0.2, 0.6, 1.0].iter().all(|&d| part(d, d + 0.4) >= MIN_BAND);
+                    goes_on && part(-0.8, -0.3) < 0.15
+                })
             };
-            from.map(|y| y as f32).find(|&y| ends(y))
+            let rows = (2.2 * s) as i32..(4.2 * s) as i32;
+            // The outermost row first
+            rows.rev().map(|d| y + sign * d as f32).find(|&y| ends(y))
         };
         let taken = |x: f32, y: f32| {
-            let near = |h: &NoteHead| (h.x - x).abs() < 1.3 * s && (h.y - y).abs() < 1.5 * s;
+            let close = |(u, v): (f32, f32)| (u - x).abs() < 1.3 * s && (v - y).abs() < 1.5 * s;
+            // The end of a beam looks like a head, too.
+            let near = |h: &NoteHead| close((h.x, h.y)) || h.tip.is_some_and(close);
             found.iter().any(near) || self.known.on_sign(self.staff.geometry.to_page(x, y))
         };
-        let mut hits: Vec<(Hit, (f32, f32))> = Vec::new();
+        let mut hits: Vec<(Hit, StemDirection, (f32, f32))> = Vec::new();
         let first = self.staff.geometry.left_edge() + 3.0 * s;
         for step in -8..=8 {
             let y = self.staff.step_y(step);
@@ -5510,21 +5520,40 @@ impl<'a> StaffFinder<'a> {
                     continue;
                 }
                 let hit = self.match_step(&self.normal, step, x as f32, true);
-                let free = cover.mean(hit.x, hit.y, &self.normal.right) < 0.3;
-                if hit.score < MIN_SCORE || !free {
+                if hit.score < MIN_SCORE {
                     continue;
                 }
-                let stem = hit.x + 0.55 * s;
-                if let Some(top) = beam_above(stem, hit.y) {
-                    hits.push((hit, (stem, top)));
+                for up in [true, false] {
+                    let (direction, aside, away) = if up {
+                        (StemDirection::Up, 0.55, &self.normal.right)
+                    } else {
+                        (StemDirection::Down, -0.55, &self.normal.left)
+                    };
+                    let stem = hit.x + aside * s;
+                    let free = cover.mean(hit.x, hit.y, away) < 0.3;
+                    if let Some(end) = beam_at(stem, hit.y, up).filter(|_| free) {
+                        hits.push((hit, direction, (stem, end)));
+                    }
                 }
             }
         }
+        // A hollow head can interrupt a blurred staff line, which then ends like a beam. But a beam has another note.
+        if !self.coarse {
+            let own = hits.iter().map(|h| (h.1, h.2));
+            let others = found.iter().filter_map(|h| h.stem.zip(h.tip));
+            let ends: Vec<(StemDirection, (f32, f32))> = own.chain(others).collect();
+            hits.retain(|(_, direction, tip)| {
+                ends.iter().any(|(other, (x, y))| {
+                    let (dx, dy) = ((x - tip.0).abs(), (y - tip.1).abs());
+                    other == direction && (1.3 * s..8.0 * s).contains(&dx) && dy <= 0.4 * s + 0.3 * dx
+                })
+            });
+        }
         hits.sort_by(|a, b| b.0.score.total_cmp(&a.0.score));
         let mut out: Vec<NoteHead> = Vec::new();
-        for (hit, tip) in hits {
+        for (hit, direction, tip) in hits {
             if out.iter().all(|o| (o.x - hit.x).abs() > 1.3 * s) {
-                let note = self.note(&hit, &self.normal, Some(StemDirection::Up));
+                let note = self.note(&hit, &self.normal, Some(direction));
                 out.push(NoteHead { tip: Some(tip), ..note });
             }
         }
@@ -12574,6 +12603,71 @@ mod tests {
         assert!(!between([up(-1.0), (0.9, 6, Down, [6.0, 0.0])]));
         assert!(!between([up(-1.0), up(2.0)]));
         assert!(!between([(-1.0, -9, Up, [-3.0, -9.0]), (0.9, -9, Up, [-3.0, -9.0])]));
+    }
+
+    #[test]
+    fn heads_without_stems_at_both_ends_of_a_beam_in_a_small_photo() {
+        let s = SPACING;
+        // Two notes under or above a beam, of which those at `lost` have no stem
+        let found = |up: bool, lost: &[usize]| {
+            let mut page = Drawing::staff();
+            let (step, end) = if up { (-1, 6) } else { (1, -6) };
+            let y = page.y(end);
+            let xs = [600.0, 690.0];
+            let side = if up { 0.55 * s } else { -0.55 * s };
+            for (i, x) in xs.into_iter().enumerate() {
+                page.head(x, step, 1.0);
+                if !lost.contains(&i) {
+                    page.stem(x, step, 1.0, y);
+                }
+            }
+            page.line((xs[0] + side, y), (xs[1] + side, y), 0.5 * s);
+            let small = detect_heads(&page.small_views(), &Known::default());
+            let worn = Known {
+                worn: true,
+                ..Known::default()
+            };
+            let worn = detect_heads(&page.views(), &worn);
+            [small, worn].map(|heads| heads.iter().map(|h| (h.step, h.stem)).collect::<Vec<_>>())
+        };
+        for up in [true, false] {
+            let note = (
+                if up { -1 } else { 1 },
+                Some(if up { StemDirection::Up } else { StemDirection::Down }),
+            );
+            for lost in [&[][..], &[0], &[1]] {
+                assert_eq!(found(up, lost), [[note; 2]; 2].map(Vec::from), "{up} {lost:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn end_of_a_beam_in_a_small_photo_is_no_head() {
+        let s = SPACING;
+        let mut page = Drawing::staff();
+        for x in [600.0, 690.0] {
+            page.head(x, -7, 1.0);
+            page.stem(x, -7, 1.0, page.y(0));
+        }
+        let (stem, y) = (600.0 + 0.55 * s, page.y(0) + 0.25 * s);
+        page.line((stem, y), (690.0 + 0.55 * s, y), 0.5 * s);
+        // Something like a second beam below the left end of the first one
+        page.line((stem + 0.1 * s, y + 2.5 * s), (stem + 1.8 * s, y + 2.5 * s), 0.4 * s);
+        let heads = detect_heads(&page.small_views(), &Known::default());
+        assert!(heads.iter().all(|h| h.step == -7), "{heads:?}");
+    }
+
+    #[test]
+    fn single_head_under_the_end_of_a_line_has_no_beam() {
+        let mut page = Drawing::staff();
+        page.head(600.0, -1, 1.0);
+        page.line((600.0 + 0.55 * SPACING, page.y(6)), (900.0, page.y(6)), 0.5 * SPACING);
+        let known = Known {
+            worn: true,
+            ..Known::default()
+        };
+        let heads = detect_heads(&page.views(), &known);
+        assert!(heads.iter().all(|h| h.tip.is_none()), "{heads:?}");
     }
 
     /// The end of a short second beam next to the other one
