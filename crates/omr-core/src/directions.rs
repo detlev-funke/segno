@@ -753,8 +753,9 @@ pub(crate) fn detect_directions(
             });
         }
     }
-    frames.sort_by_key(|(k, f)| (systems.iter().position(|y| y.staves.contains(&margins[*k].0)), f.all.x0));
-    keep_ordered(&mut frames);
+    let system = |k: usize| systems.iter().position(|y| y.staves.contains(&margins[k].0));
+    frames.sort_by_key(|(k, f)| (system(*k), f.all.x0));
+    keep_ordered(&mut frames, |k| system(k).unwrap_or(systems.len()));
     // In a choir, all voices have the same words at the same place.
     let clear: Vec<(usize, usize, String, f32)> = found
         .iter()

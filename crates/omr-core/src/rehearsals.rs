@@ -11,8 +11,16 @@ pub(crate) struct Rehearsal {
     pub text: String,
     pub all: Blob,
     pub score: f32,
-    /// Or is it only the most similar number?
-    pub certain: bool,
+    pub trust: Trust,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Trust {
+    Certain,
+    /// Only the most similar number
+    Likely,
+    /// The same with signs that are hardly to be read
+    Guessed,
 }
 
 /// A line of the frame is somewhere within this distance from the edge, in staff spacings.
@@ -74,18 +82,26 @@ pub(crate) fn bare_letters<'a>(
             text: sign.to_string(),
             all: *b,
             score,
-            certain: true,
+            trust: Trust::Certain,
         })
     };
     found.filter_map(read).collect()
 }
 
-/// Removes the numbers that are not certain, except for those that continue the others. `marks`: in the order of the page,
-/// each one with its place
-pub(crate) fn keep_ordered(marks: &mut Vec<(usize, Rehearsal)>) {
+/// Removes the numbers that are not certain, except for those that continue the others or are printed above two staves of a
+/// system. `marks`: in the order of the page, each one with its place; `system`: in which one such a place is
+pub(crate) fn keep_ordered(marks: &mut Vec<(usize, Rehearsal)>, system: impl Fn(usize) -> usize) {
+    /// The views have a staff spacing of 20 pixels.
+    const BELOW: usize = 40;
     let number = |r: &Rehearsal| r.text.parse::<u32>().ok();
-    let certain = marks.iter().enumerate().filter(|(_, m)| m.1.certain);
-    let certain: Vec<(usize, u32)> = certain.filter_map(|(k, m)| Some((k, number(&m.1)?))).collect();
+    let twice = |a: &(usize, Rehearsal), b: &(usize, Rehearsal)| {
+        let below = a.0 != b.0 && a.1.all.x0.abs_diff(b.1.all.x0) < BELOW;
+        below && a.1.text == b.1.text && system(a.0) == system(b.0)
+    };
+    let twice: Vec<bool> = marks.iter().map(|a| marks.iter().any(|b| twice(a, b))).collect();
+    let all = || marks.iter().zip(&twice).enumerate();
+    let certain = all().filter(|(_, (m, twice))| m.1.trust == Trust::Certain || **twice);
+    let certain: Vec<(usize, u32)> = certain.filter_map(|(k, (m, _))| Some((k, number(&m.1)?))).collect();
     let fits = |k: usize, own: u32| {
         let ordered = |&(o, other): &(usize, u32)| if o < k { other < own } else { own < other };
         !certain.is_empty() && certain.iter().all(ordered)
@@ -93,7 +109,8 @@ pub(crate) fn keep_ordered(marks: &mut Vec<(usize, Rehearsal)>) {
     let mut places = 0..;
     marks.retain(|(_, r)| {
         let k = places.next().expect("endless");
-        r.certain || number(r).is_some_and(|own| fits(k, own))
+        let likely = r.trust == Trust::Likely && number(r).is_some_and(|own| fits(k, own));
+        r.trust == Trust::Certain || twice[k] || likely
     });
 }
 
@@ -159,11 +176,16 @@ fn rehearsal(m: &Margin, blobs: &[Blob], frame: &Blob, signs: &Signs) -> Option<
     const SIMILAR: f32 = 0.7;
     /// The same for the digits of a number, which are no letters
     const SIMILAR_DIGIT: f32 = 0.6;
-    /// The same for a number that has to continue others
+    /// The same for a number that has to continue others, and for one that is printed twice
     const SIMILAR_NEXT: f32 = 0.55;
+    const SIMILAR_TWICE: f32 = 0.45;
+    /// A digit that is a single stroke looks different in every font.
+    const ONE: f32 = 0.8;
     const MAX_DIGITS: usize = 3;
     /// Smaller specks are dirt.
     const DIRT: f32 = 0.15;
+    /// The serifs of a smaller letter form a frame as well, in staff spacings.
+    const MIN_HEIGHT: f32 = 2.4;
     let s = m.spacing;
     let is_inside = |b: &&Blob| {
         let size = b.width().max(b.height());
@@ -177,13 +199,22 @@ fn rehearsal(m: &Margin, blobs: &[Blob], frame: &Blob, signs: &Signs) -> Option<
     let whole = |b: &Blob| signs.read(m, b, &of_all, SIMILAR).is_some();
     let parts = |b: &Blob| if whole(b) { vec![*b] } else { digits(m, b) };
     let mut inside: Vec<Blob> = blobs.iter().filter(is_inside).flat_map(parts).collect();
+    let level = |a: &Blob, b: &Blob| {
+        let (top, bottom) = (b.y0 as f32 - a.y0 as f32, b.y1 as f32 - a.y1 as f32);
+        top.abs().max(bottom.abs()) < 0.2 * a.height()
+    };
+    if inside.len() < 2 && frame.height() > MIN_HEIGHT * s {
+        // In a blurred print, the signs touch the lines around them.
+        let own = without_lines(m, frame).map_or(Vec::new(), |w| m.blobs_in(w));
+        let own: Vec<Blob> = own.iter().filter(is_inside).flat_map(parts).collect();
+        // Not pieces of its lines
+        if own.len() > inside.len() && own.iter().all(|b| level(&own[0], b)) {
+            inside = own;
+        }
+    }
     inside.sort_by_key(|b| b.x0);
     let first = inside.first()?;
-    let level = |b: &Blob| {
-        let (top, bottom) = (b.y0 as f32 - first.y0 as f32, b.y1 as f32 - first.y1 as f32);
-        top.abs().max(bottom.abs()) < 0.2 * first.height()
-    };
-    if inside.len() > MAX_DIGITS || !inside.iter().all(level) || first.height() < 0.35 * frame.height() {
+    if inside.len() > MAX_DIGITS || !inside.iter().all(|b| level(first, b)) || first.height() < 0.35 * frame.height() {
         return None;
     }
     let (of, similar) = if inside.len() == 1 {
@@ -192,11 +223,24 @@ fn rehearsal(m: &Margin, blobs: &[Blob], frame: &Blob, signs: &Signs) -> Option<
         (DIGITS, SIMILAR_DIGIT)
     };
     let all = |of: &str, similar: f32| -> Option<Vec<(char, f32)>> {
-        inside.iter().map(|b| signs.read(m, b, of, similar)).collect()
+        let one = |b: &Blob| stroke(m, b).filter(|c| of.contains(*c)).map(|c| (c, ONE));
+        inside
+            .iter()
+            .map(|b| signs.read(m, b, of, similar).or_else(|| one(b)))
+            .collect()
     };
-    let own = all(of, similar);
-    let certain = own.is_some();
-    let mut read = own.or_else(|| all(DIGITS, SIMILAR_NEXT))?;
+    let ways = [
+        (of, similar, Trust::Certain),
+        (DIGITS, SIMILAR_NEXT, Trust::Likely),
+        (DIGITS, SIMILAR_TWICE, Trust::Guessed),
+    ];
+    let (mut read, mut trust) = ways
+        .into_iter()
+        .find_map(|(of, similar, trust)| Some((all(of, similar)?, trust)))?;
+    // No other digit is a ring.
+    if let [(sign @ ('0' | 'O'), _)] = &mut read[..] {
+        (*sign, trust) = (ring(m, first), Trust::Certain);
+    }
     // A bold B without serifs differs from an 8 mainly in its straight left edge.
     if let [(sign @ '8', _)] = &mut read[..] {
         *sign = if has_stem(m, first) { 'B' } else { '8' };
@@ -206,8 +250,75 @@ fn rehearsal(m: &Margin, blobs: &[Blob], frame: &Blob, signs: &Signs) -> Option<
         text,
         all: *frame,
         score: read.iter().map(|r| r.1).fold(1.0, f32::min),
-        certain,
+        trust,
     })
+}
+
+/// A bold D without serifs differs from an O mainly in its straight left edge.
+fn ring(m: &Margin, b: &Blob) -> char {
+    if has_stem(m, b) { 'D' } else { 'O' }
+}
+
+/// The paper between the lines of a frame, which a letter with serifs does not have on all sides
+fn without_lines(m: &Margin, frame: &Blob) -> Option<Blob> {
+    const MIN_LINE: f32 = 0.6;
+    let reach = (LINE * m.spacing) as usize;
+    let of_line = |dark: &dyn Fn(usize) -> bool, length: usize| {
+        (0..length).filter(|&k| dark(k)).count() as f32 > MIN_LINE * length as f32
+    };
+    let dark = |x: usize, y: usize| m.at(x as i32, y as i32) >= INK;
+    let (w, h) = (frame.x1 - frame.x0, frame.y1 - frame.y0);
+    // The first row or column behind each line
+    let behind = |is_line: &dyn Fn(usize) -> bool| (0..reach).rev().find(|&d| is_line(d)).map(|d| d + 1);
+    Some(Blob {
+        x0: frame.x0 + behind(&|d| of_line(&|k| dark(frame.x0 + d, frame.y0 + k), h))?,
+        x1: frame.x1 - behind(&|d| of_line(&|k| dark(frame.x1 - 1 - d, frame.y0 + k), h))?,
+        y0: frame.y0 + behind(&|d| of_line(&|k| dark(frame.x0 + k, frame.y0 + d), w))?,
+        y1: frame.y1 - behind(&|d| of_line(&|k| dark(frame.x0 + k, frame.y1 - 1 - d), w))?,
+    })
+}
+
+/// A sign that is a single upright stroke: 1 if it begins with a flag to the left, otherwise I
+pub(crate) fn stroke(m: &Margin, b: &Blob) -> Option<char> {
+    /// Compared with the height: the sign, its stroke, and how far the flag goes
+    const MAX_WIDTH: f32 = 0.62;
+    const MAX_STROKE: f32 = 0.3;
+    const FLAG: f32 = 0.1;
+    /// The rows without the flag and the serifs
+    const ROWS: (f32, f32) = (0.5, 0.8);
+    const MIN_ROWS: f32 = 0.95;
+    let h = b.height();
+    if b.width() > MAX_WIDTH * h {
+        return None;
+    }
+    let edges = |from: f32, to: f32| -> Vec<(usize, usize)> {
+        let rows = b.y0 + (from * h) as usize..b.y0 + (to * h) as usize;
+        let dark = |y: usize| move |x: &usize| m.at(*x as i32, y as i32) >= INK;
+        rows.filter_map(|y| Some(((b.x0..b.x1).find(dark(y))?, (b.x0..b.x1).rev().find(dark(y))? + 1)))
+            .collect()
+    };
+    let middle = edges(ROWS.0, ROWS.1);
+    if (middle.len() as f32) < MIN_ROWS * (ROWS.1 - ROWS.0) * h - 1.0 {
+        return None;
+    }
+    let (left, right) = (middle.iter().map(|e| e.0).min()?, middle.iter().map(|e| e.1).max()?);
+    if (right - left) as f32 > MAX_STROKE * h {
+        return None;
+    }
+    let most = |all: Vec<(usize, usize)>| {
+        let before = all.iter().map(|e| left.saturating_sub(e.0)).max().unwrap_or(0);
+        let behind = all.iter().map(|e| e.1.saturating_sub(right)).max().unwrap_or(0);
+        (before as f32 / h, behind as f32 / h)
+    };
+    let (top, foot) = (most(edges(0.0, ROWS.0)), most(edges(ROWS.1, 1.0)));
+    // The feet of a J and an L go to one side only.
+    let even = (foot.0 - foot.1).abs() < FLAG;
+    match even {
+        false => None,
+        _ if top.1 >= FLAG && (top.0 - top.1).abs() >= FLAG => None,
+        _ if top.0 - top.1 >= FLAG => Some('1'),
+        _ => Some('I'),
+    }
 }
 
 /// Bold digits can touch each other. Two of them are wider than any single one and part where there is the least ink.
@@ -364,10 +475,10 @@ mod tests {
                     y1: 1,
                 },
                 score: 0.6,
-                certain,
+                trust: if certain { Trust::Certain } else { Trust::Likely },
             };
             let mut all: Vec<(usize, Rehearsal)> = texts.iter().map(|t| (0, mark(t))).collect();
-            keep_ordered(&mut all);
+            keep_ordered(&mut all, |_| 0);
             all.into_iter().map(|m| m.1.text).collect::<Vec<_>>()
         };
         assert_eq!(marks(&[("5", false), ("13", true)]), ["5", "13"]);
@@ -375,6 +486,119 @@ mod tests {
         assert_eq!(marks(&[("40", true), ("32", false), ("56", true)]), ["40", "56"]);
         assert_eq!(marks(&[("5", false), ("A", true)]), ["A"]);
         assert!(marks(&[("5", false)]).is_empty());
+    }
+
+    #[test]
+    fn a_number_that_is_printed_above_two_staves() {
+        let kept = |marks: &[(usize, &str, usize)]| {
+            let mark = |&(place, text, x0): &(usize, &str, usize)| {
+                let (x1, y0, y1) = (x0 + 1, 0, 1);
+                let all = Blob { x0, x1, y0, y1 };
+                let (text, trust) = (text.to_string(), Trust::Guessed);
+                let score = 0.5;
+                (
+                    place,
+                    Rehearsal {
+                        text,
+                        all,
+                        score,
+                        trust,
+                    },
+                )
+            };
+            let mut all: Vec<(usize, Rehearsal)> = marks.iter().map(mark).collect();
+            // Two staves in each system
+            keep_ordered(&mut all, |place| place / 2);
+            all.len()
+        };
+        assert_eq!(kept(&[(0, "27", 80), (1, "27", 85)]), 2);
+        assert_eq!(kept(&[(0, "27", 80), (1, "22", 85)]), 0);
+        assert_eq!(kept(&[(0, "27", 80), (1, "27", 185)]), 0);
+        assert_eq!(kept(&[(1, "27", 80), (2, "27", 85)]), 0);
+    }
+
+    /// Strokes in a frame, each one from a point to another
+    fn strokes(lines: &[[i32; 4]], thick: i32) -> Margin {
+        let mut m = print(0, "W", [true; 4]);
+        let frame = *m.blobs().iter().max_by_key(|b| b.x1 - b.x0).unwrap();
+        for y in frame.y0 + 2..frame.y1 - 2 {
+            (frame.x0 + 2..frame.x1 - 2).for_each(|x| m.ink[y * m.width + x] = 0.0);
+        }
+        let (left, top) = (frame.x0 as i32 + 8, frame.y0 as i32 + 7);
+        for &[x0, y0, x1, y1] in lines {
+            let n = (x1 - x0).abs().max((y1 - y0).abs()).max(1);
+            for (k, d) in (0..=n).flat_map(|k| (0..thick).map(move |d| (k, d))) {
+                let (x, y) = (left + x0 + (x1 - x0) * k / n + d, top + y0 + (y1 - y0) * k / n);
+                m.ink[y as usize * m.width + x as usize] = 1.0;
+            }
+        }
+        m
+    }
+
+    #[test]
+    fn signs_of_a_single_stroke() {
+        // Without serifs, with a foot, and with serifs at both ends
+        let one = |x: i32| [[x + 5, 0, x + 5, 21], [x, 5, x + 5, 0]];
+        assert_eq!(read(&strokes(&[one(0), one(12)].concat(), 3)), ["11"]);
+        let with_foot = |x: i32| {
+            [
+                [x + 5, 0, x + 5, 21],
+                [x, 5, x + 5, 0],
+                [x, 21, x + 10, 21],
+                [x, 20, x + 10, 20],
+            ]
+        };
+        assert_eq!(read(&strokes(&[with_foot(0), with_foot(14)].concat(), 3)), ["11"]);
+        let serifs = [
+            [5, 0, 5, 21],
+            [1, 0, 9, 0],
+            [1, 1, 9, 1],
+            [1, 20, 9, 20],
+            [1, 21, 9, 21],
+        ];
+        assert_eq!(read(&strokes(&serifs, 3)), ["I"]);
+        assert_eq!(read(&print(0, "O", [true; 4])), ["O"]);
+        assert_eq!(read(&print(0, "J", [true; 4])), ["J"]);
+        let mut m = print(0, "0", [true; 4]);
+        let b = *m.blobs().iter().min_by_key(|b| b.x1 - b.x0).unwrap();
+        assert_eq!(ring(&m, &b), 'O');
+        // The straight left edge of a D without serifs
+        (b.y0..b.y1).for_each(|y| m.ink[y * m.width + b.x0] = 1.0);
+        assert_eq!(ring(&m, &b), 'D');
+    }
+
+    #[test]
+    fn a_letter_with_serifs_is_no_frame() {
+        let mut m = print(0, "W", [true; 4]);
+        m.ink.fill(0.0);
+        for (x, y) in (0..26).flat_map(|y| (0..24).map(move |x| (x, y))) {
+            let (upright, serif) = ((2..7).contains(&x) || (17..22).contains(&x), !(3..23).contains(&y));
+            if upright || serif && x != 12 || (12..14).contains(&y) && (2..22).contains(&x) {
+                m.ink[(y + 10) * m.width + x + 50] = 1.0;
+            }
+        }
+        let all = m.blobs();
+        assert!(all.len() == 1 && is_frame(&m, &all[0]));
+        assert_eq!(read(&m), Vec::<String>::new());
+    }
+
+    #[test]
+    fn signs_that_touch_their_frame() {
+        // Both of the digits, and only the first one
+        for (gap, count) in [(0, 1), (6, 2)] {
+            let mut m = print(0, "42", [true; 4]);
+            let all = m.blobs();
+            let frame = *all.iter().max_by_key(|b| b.x1 - b.x0).unwrap();
+            let digits = all.iter().filter(|b| **b != frame).copied().reduce(Blob::with).unwrap();
+            let (left, right) = (digits.x0 - 2, digits.x1 + gap);
+            for y in frame.y0..frame.y1 {
+                let outside = (frame.x0..left).chain(right + 2..frame.x1);
+                outside.for_each(|x| m.ink[y * m.width + x] = 0.0);
+                let lines = [left, left + 1, right, right + 1];
+                lines.iter().for_each(|x| m.ink[y * m.width + x] = 1.0);
+            }
+            assert_eq!((m.blobs().len(), read(&m)), (count, vec!["42".to_string()]));
+        }
     }
 
     #[test]
@@ -394,14 +618,14 @@ mod tests {
             }
             let m = print_with(&[mixed], "5", [true; 4]);
             let found = rehearsals(&m, &m.blobs(), || &signs);
-            found.into_iter().map(|r| (r.text, r.certain)).next()
+            found.into_iter().map(|r| (r.text, r.trust)).next()
         };
         for font in 0..fonts().len() {
-            assert_eq!(read(font, 0.0), Some(("5".to_string(), true)), "{font}");
+            assert_eq!(read(font, 0.0), Some(("5".to_string(), Trust::Certain)), "{font}");
         }
         let soft: Vec<_> = (0..fonts().len()).flat_map(|f| (40..55).map(move |k| (f, k))).collect();
         let found: Vec<_> = soft.iter().map(|&(f, k)| read(f, 0.01 * k as f32)).collect();
-        assert!(found.contains(&Some(("5".to_string(), false))), "{found:?}");
+        assert!(found.contains(&Some(("5".to_string(), Trust::Likely))), "{found:?}");
     }
 
     #[test]
