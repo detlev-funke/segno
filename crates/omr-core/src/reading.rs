@@ -2350,7 +2350,7 @@ struct Reading {
 fn with_stroke(line: &Line, font: &Font, hit: &Hit) -> Option<char> {
     match font.letters[hit.letter].char {
         'o' if has_bar(line, font, hit) => Some('e'),
-        'a' | 'c' | 'e' | 'o' | 's' => has_tail(line, font, hit).then_some('g'),
+        'a' | 'c' | 'e' | 'o' | 's' | 'u' => has_tail(line, font, hit).then_some('g'),
         'v' => has_slanted_tail(line, font, hit).then_some('y'),
         _ => None,
     }
@@ -3551,6 +3551,9 @@ mod tests {
             assert_eq!(tails(font, "neon", "noon"), [None, Some('e'), None, None]);
             assert_eq!(tails(font, "noon", "noon"), [None; 4]);
         }
+        // Without serifs, a "g" is a "u" with a tail.
+        const SANS: usize = 4;
+        assert_eq!(tails(SANS, "gun", "uun"), [Some('g'), None, None]);
     }
 
     #[test]
