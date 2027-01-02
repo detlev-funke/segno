@@ -1410,6 +1410,9 @@ fn drop_unknown(rows: &mut Vec<Row>, played: impl Fn(usize) -> bool) {
         let familiar =
             |r: &Row| 2 * r.words().filter(|c| is_known(c) || sung.contains(&text(c))).count() > r.words().count();
         let clear = |r: &Row, sure: f32| 2 * r.words().filter(|c| c.sure >= sure).count() > r.words().count();
+        // As in "fum fum fum, the night", where each of both is too few
+        let clear_or_known =
+            |r: &Row| 2 * r.words().filter(|c| c.sure >= 0.9 || is_known(c)).count() > r.words().count();
         // As in "fum, fum, fum!", unlike the names of voices and signs
         let repeated = |r: &Row| {
             let long = || r.words().filter(|c| bare(&c.text).chars().count() > 1);
@@ -1420,7 +1423,7 @@ fn drop_unknown(rows: &mut Vec<Row>, played: impl Fn(usize) -> bool) {
             .map(|r| {
                 r.words().count() < 3
                     || known(r) >= least(r)
-                    || clear(r, 0.9)
+                    || clear_or_known(r)
                     || familiar(r)
                     || repeated(r) && clear(r, 0.6)
             })
@@ -4992,9 +4995,9 @@ pub(crate) mod tests {
 
     #[test]
     fn rows_without_a_known_word_are_no_lyrics() {
-        let left_below = |texts: &[&str], sure: f32, played: bool| {
+        let left_below = |texts: &[&str], sure: &dyn Fn(&str) -> f32, played: bool| {
             let word = |w: &str| Chunk {
-                sure,
+                sure: sure(w),
                 ..chunk(w, 0.0, 10.0)
             };
             let row = |t: &&str| Row {
@@ -5007,7 +5010,7 @@ pub(crate) mod tests {
             drop_unknown(&mut rows, |_| played);
             rows.len()
         };
-        let left_if = |texts: &[&str], sure: f32| left_below(texts, sure, false);
+        let left_if = |texts: &[&str], sure: f32| left_below(texts, &|_| sure, false);
         let left = |texts: &[&str]| left_if(texts, 0.5);
         let lyrics = "When the night is dark, and all the world";
         assert_eq!(left(&[lyrics, "Onuxus. Sopxano. sotro"]), 1);
@@ -5018,8 +5021,15 @@ pub(crate) mod tests {
         assert_eq!(left_if(&[lyrics, "Fum, fum, fum"], 0.5), 1);
         assert_eq!(left(&[lyrics, "Onuxus. the sotro"]), 2);
         // Below a choir, between the staves of a piano
-        assert_eq!(left_below(&[lyrics, "Onuxus. the sotro"], 0.5, true), 1);
+        assert_eq!(left_below(&[lyrics, "Onuxus. the sotro"], &|_| 0.5, true), 1);
         assert_eq!(left(&[lyrics, "Onuxus. the sotro vxoe."]), 1);
+        // Some words are clear, and others known.
+        let clear = |w: &str| if w == "fum" { 0.95 } else { 0.5 };
+        assert_eq!(
+            left_below(&[lyrics, "fum fum fum the night sotro vxoe"], &clear, false),
+            2
+        );
+        assert_eq!(left(&[lyrics, "fum fum fum the night sotro vxoe"]), 1);
         // One word can be a rare one, and the lists do not have all languages.
         assert_eq!(left(&[lyrics, "Onuxus."]), 2);
         assert_eq!(left(&["Qxa zwu vrk", "Onuxus. Sopxano. sotro"]), 2);
