@@ -987,6 +987,8 @@ impl Marks<'_> {
         const MISSING: std::ops::Range<f32> = 0.3..1.2;
         /// Ink in each row of the pale part
         const MIN_TRACE: f32 = 0.12;
+        /// And how much of it can be without any
+        const MAX_BARE: f32 = 0.15;
         let s = self.staff.spacing;
         let n = stems.len();
         for (from, right) in (0..n).map(|i| (i, true)).chain((0..n).rev().map(|i| (i, false))) {
@@ -1013,7 +1015,8 @@ impl Marks<'_> {
                 let cover = &self.staff.cover;
                 let ink = |y: i32, d: i32| cover.at((b.x as i32 + d).max(0) as usize, y.max(0) as usize);
                 let rows = end.min(b.tip) as i32..end.max(b.tip) as i32;
-                rows.into_iter().all(|y| (-2..=2).any(|d| ink(y, d) >= MIN_TRACE))
+                let bare = |y: &i32| !(-2..=2).any(|d| ink(*y, d) >= MIN_TRACE);
+                rows.filter(bare).count() as f32 <= MAX_BARE * s
             };
             let beam = |(shift, rise): (i32, i32)| {
                 let start = a.tip + half + shift as f32 * 0.08 * s;
@@ -3153,17 +3156,17 @@ mod tests {
 
     #[test]
     fn pale_end_of_a_stem_goes_on_to_the_beam_of_its_neighbor() {
-        // Gray of the last part of the second stem
-        let values = |gray: Option<u8>| {
+        // Gray of the last part of the second stem, and how much is missing at the beam
+        let values = |gray: Option<u8>, bare: f32| {
             let mut page = Drawing::staff();
             let (s, y) = (SPACING, page.y(7));
-            for x in [400.0, 520.0] {
+            for x in [400.0, 580.0] {
                 page.head(x, 0, 1.0);
             }
             page.stem(400.0, 0, 1.0, y);
-            let x = page.stem(520.0, 0, 1.0, y + 0.95 * s);
+            let x = page.stem(580.0, 0, 1.0, y + 0.95 * s);
             if let Some(gray) = gray {
-                page.pale(gray, |p| p.line((x, y), (x, y + 0.95 * s), 3.0));
+                page.pale(gray, |p| p.line((x, y + bare * s), (x, y + 0.95 * s), 3.0));
             }
             page.line((400.0 + 0.55 * s, y), (x, y), 0.5 * s);
             let (views, mut known) = (page.views(), Known::default());
@@ -3171,7 +3174,8 @@ mod tests {
             detect_durations(&views, &mut known, &mut heads);
             heads.iter().map(|h| h.value).collect::<Vec<_>>()
         };
-        assert_eq!([values(Some(190)), values(None)], [[8, 8], [8, 4]]);
+        assert_eq!([values(Some(190), 0.0), values(None, 0.0)], [[8, 8], [8, 4]]);
+        assert_eq!([0.45, 0.65].map(|bare| values(Some(190), bare)), [[8, 8], [8, 4]]);
     }
 
     #[test]
