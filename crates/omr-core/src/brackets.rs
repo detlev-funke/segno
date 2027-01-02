@@ -36,7 +36,9 @@ pub(crate) fn mark_brackets(staves: &[CleanStaff], heads: &mut [NoteHead]) {
                 while k + 3 <= voice.len() {
                     let group: Vec<usize> = voice[k..k + 3].iter().flat_map(|c| c.iter().copied()).collect();
                     let notes: Vec<&NoteHead> = group.iter().map(|&h| &heads[h]).collect();
-                    if has_bracket(staff, &notes) {
+                    // Two voices with a beam look like many things.
+                    let beamed = direction.is_none() && notes.iter().any(|n| n.beam);
+                    if !beamed && has_bracket(staff, &notes) {
                         number += 1;
                         group.iter().for_each(|&h| heads[h].bracket = number);
                         k += 3;
@@ -107,6 +109,21 @@ fn has_bracket(staff: &CleanStaff, notes: &[&NoteHead]) -> bool {
             rows.filter(|&d| (0..(0.7 * s) as i32).any(|dx| ink(x - 0.35 * s + dx as f32, y + d as f32) >= DARK));
         inked.count() as f32 >= 0.9 * count as f32
     };
+    // The line stops in front of its digit, while a slur or a beam goes on where a stem crosses it.
+    let gap = |x: f32, y: f32, slope: f32| {
+        let blank = |x: f32| {
+            let y = y + slope * (x - middle) / (x1 - x0);
+            (-1..=1).all(|d| ink(x, y + d as f32) < DARK)
+        };
+        let beside = (0.35 * s) as i32..=(0.9 * s) as i32;
+        [-1.0, 1.0]
+            .iter()
+            .any(|side| beside.clone().any(|d| blank(x + side * d as f32)))
+    };
+    // The digit can hang on the line, and the bracket often begins farther to the left than it ends to the right.
+    // A beam needs no bracket: above or below one, only a clear one counts.
+    let beamed = notes.iter().any(|n| n.beam);
+    let (wide, hang) = if beamed { (3, 0) } else { (6, 2) };
     let (line, last) = (staff.step_y(4), staff.step_y(-4));
     let above = ((top.min(line) - MAX_DISTANCE * s) as i32..(top.min(line) - 0.4 * s) as i32).rev();
     let below = (bottom.max(last) + 0.4 * s) as i32..(bottom.max(last) + MAX_DISTANCE * s) as i32;
@@ -116,7 +133,10 @@ fn has_bracket(staff: &CleanStaff, notes: &[&NoteHead]) -> bool {
             let slope = k as f32 / 4.0 * MAX_SLOPE * s;
             is_line(x0 + 0.8 * s, middle - 1.0 * s, y, slope)
                 && is_line(middle + 1.0 * s, x1 - 0.2 * s, y, slope)
-                && (-3..=3).any(|d| digit(middle + 0.12 * d as f32 * s, y))
+                && (-wide..=wide).any(|d| {
+                    let x = middle + 0.12 * d as f32 * s;
+                    gap(x, y, slope) && (-hang..=hang).any(|low| digit(x, y + 0.25 * low as f32 * s))
+                })
         })
     });
     outside || has_bracket_inside(staff, notes, (x0, x1))
@@ -192,20 +212,29 @@ mod tests {
     use crate::heads::{Known, detect_heads};
     use crate::letters::fonts;
 
-    /// Triplet of quarter notes at these steps with a bracket above them
-    fn groups(steps: [i32; 3]) -> Vec<u32> {
+    /// Triplet of quarter notes at these steps with a bracket above them, and how far its digit is from the middle
+    fn groups(steps: [i32; 3], (dx, dy): (f32, f32)) -> Vec<u32> {
         let fonts = fonts();
         let digit = fonts[0].iter().find(|l| l.char == '3').unwrap();
+        let mut page = quarters(steps);
+        let y = page.y(4) - 40.0;
+        page.line((400.0, y), (445.0, y), 2.0);
+        page.line((482.0, y), (525.0, y), 2.0);
+        page.print(digit, (460.0 + dx, y + dy), 20.0);
+        marked(&page)
+    }
+
+    fn quarters(steps: [i32; 3]) -> Drawing {
         let mut page = Drawing::staff();
         for (k, step) in steps.into_iter().enumerate() {
             let x = 400.0 + 60.0 * k as f32;
             page.head(x, step, 1.0);
             page.stem(x, step, 1.0, page.y(step + if step < 0 { 7 } else { -7 }));
         }
-        let y = page.y(4) - 40.0;
-        page.line((400.0, y), (445.0, y), 2.0);
-        page.line((475.0, y), (525.0, y), 2.0);
-        page.print(digit, (460.0, y), 20.0);
+        page
+    }
+
+    fn marked(page: &Drawing) -> Vec<u32> {
         let views = page.views();
         let mut heads = detect_heads(&views, &Known::default());
         mark_brackets(&views, &mut heads);
@@ -214,7 +243,23 @@ mod tests {
 
     #[test]
     fn triplet_around_the_middle_line() {
-        assert_eq!(groups([-3, -2, -1]), [1; 3]);
-        assert_eq!(groups([1, -1, -2]), [1; 3]);
+        assert_eq!(groups([-3, -2, -1], (0.0, 0.0)), [1; 3]);
+        assert_eq!(groups([1, -1, -2], (0.0, 0.0)), [1; 3]);
+    }
+
+    #[test]
+    fn digit_beside_the_middle_of_its_bracket() {
+        assert_eq!(groups([-3, -2, -1], (0.0, 9.0)), [1; 3]);
+        assert_eq!(groups([-3, -2, -1], (12.0, 0.0)), [1; 3]);
+        assert_eq!(groups([-3, -2, -1], (0.0, 30.0)), [0; 3]);
+    }
+
+    #[test]
+    fn stem_through_a_straight_slur_is_no_digit() {
+        let mut page = quarters([-3, -2, -1]);
+        let y = page.y(4) - 40.0;
+        page.line((400.0, y), (525.0, y), 2.0);
+        page.line((455.0, y - 12.0), (455.0, y + 12.0), 3.0);
+        assert_eq!(marked(&page), [0; 3]);
     }
 }
