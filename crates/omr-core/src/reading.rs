@@ -1890,6 +1890,14 @@ pub(crate) fn is_hummed(text: &str) -> bool {
     text.len() > 1 && start.len() < text.len() && ["", "h", "H", "M"].contains(&start)
 }
 
+/// Is it a vowel that is sung for its sound, as in "uh", "Aah" and "oooh"?
+pub(crate) fn is_vocalise(text: &str) -> bool {
+    let text = text.to_lowercase();
+    let vowel = text.trim_end_matches('h');
+    let first = vowel.chars().next().filter(|c| "aou".contains(*c));
+    first.is_some_and(|first| text.len() > 1 && vowel.chars().all(|c| c == first))
+}
+
 /// Can a syllable begin like that in German, English or Latin?
 fn possible(text: &str) -> bool {
     const BEGINNINGS: &str = "bl br ch cl cr dr dw fl fr gh gl gn gr kl kn kr pf ph pl pr ps rh sc sh sk sl sm sn sp sq \
@@ -3294,6 +3302,8 @@ mod tests {
     fn hummed_syllables_have_no_vowel() {
         assert!(["Hm", "hmm", "Mm", "mm"].iter().all(|t| possible(t)));
         assert!(!["Hn", "Hr", "mh", "m."].iter().any(|t| is_hummed(t)) && !possible("Hn"));
+        assert!(["uh", "Ah", "Uuuh", "ooh", "aa"].iter().all(|t| is_vocalise(t)));
+        assert!(!["a", "h", "ach", "uah", "hu", "ih"].iter().any(|t| is_vocalise(t)));
         let known = Known::new();
         assert!(look_alikes("Hrn", false, &known).contains(&"Hm".to_string()));
         assert!(!look_alikes("Hen", false, &known).contains(&"Hm".to_string()));

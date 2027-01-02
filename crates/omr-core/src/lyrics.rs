@@ -10,7 +10,7 @@ use crate::dynamics::Dynamic;
 use crate::heads::{Known, NoteHead, StemDirection};
 use crate::letters::{Font, Hit, Line, X_HEIGHT, is_prose_word};
 use crate::reading::{
-    Again, Print, Typeset, is_hummed, is_known, is_word, known_pairs, name_strokes, read_prose_rows,
+    Again, Print, Typeset, is_hummed, is_known, is_vocalise, is_word, known_pairs, name_strokes, read_prose_rows,
     read_rows, size_fits, split_words, title_print, typical, whole_w,
 };
 use crate::staff::LINES;
@@ -1028,6 +1028,13 @@ impl Chunk {
     fn has_letters(&self) -> bool {
         let letters = self.text.chars().filter(|c| c.is_alphabetic()).count();
         letters > 0 && 2 * letters >= self.text.chars().filter(|c| !"()".contains(*c)).count()
+    }
+
+    /// Is it clearly a word, also where no others stand beside it?
+    fn is_clear(&self) -> bool {
+        const SURE: f32 = 0.85;
+        let word = bare(&self.text);
+        self.sure > SURE && (is_known(word) || is_known(&word.to_lowercase()) || is_vocalise(word))
     }
 
     /// Do its letters explain hardly any ink compared with the `usual` share? Then the text is no reading, for example at the
@@ -2152,7 +2159,6 @@ pub(crate) fn read_text(
     if !single.is_empty() {
         /// Lines that show the font
         const SAMPLES: usize = 6;
-        const MIN_SURE: f32 = 0.7;
         let mut samples: Vec<&Row> = rows.iter().filter(|r| r.strip != upmost).collect();
         samples.sort_by_key(|r| std::cmp::Reverse(r.chunks.len()));
         let places: Vec<(usize, f32)> = single.iter().map(|r| (r.strip, r.baseline)).collect();
@@ -2164,19 +2170,16 @@ pub(crate) fn read_text(
                 c.add_mark();
                 c.add_around(&first);
             });
-            let clear = |c: &Chunk| {
-                let word = bare(&c.text);
-                let known = is_known(word) || is_known(&word.to_lowercase());
-                known && word.chars().count() > 1 && c.sure > MIN_SURE && !c.is_guess(typical)
-            };
+            let sure = |c: &Chunk| c.is_clear() && !c.is_guess(typical);
+            let long = |c: &Chunk| bare(&c.text).chars().count() > 1;
+            // The end of a direction like "(without words)" whose beginning is known
+            let signs = |sign: char| r.chunks.iter().filter(|c| c.text.contains(sign)).count();
+            let is_whole = signs('(') == signs(')');
             let staff = strips[r.strip].staff;
-            if let [c] = &r.chunks[..]
-                && clear(c)
-                && !r.is_direction(x)
-            {
+            if is_whole && r.chunks.iter().all(sure) && r.chunks.iter().any(long) && !r.is_direction(x) {
                 let y = strips[r.strip].top + r.baseline - 0.6 * x;
                 let verse = lines.iter().filter(|l| l.staff == staff && l.y < y).count();
-                let words = vec![word(&c)];
+                let words = r.chunks.iter().map(|c| word(&c)).collect();
                 for l in lines.iter_mut().filter(|l| l.staff == staff && l.verse >= verse) {
                     l.verse += 1;
                 }
@@ -3252,8 +3255,8 @@ struct Usual {
     lowest: f32,
 }
 
-/// Words without others beside them below a note, with their baselines and their left and right ends. `lines`: those that were
-/// found below the staff, with their ends
+/// Words with hardly any others beside them, each below a note, with their baselines and their left and right ends. `lines`:
+/// those that were found below the staff, with their ends
 fn single_words(
     strip: &Strip,
     lines: &[(f32, (f32, f32))],
@@ -3270,6 +3273,8 @@ fn single_words(
     const OFF: f32 = 0.5;
     /// From the note, in staff spacings
     const NEAR: f32 = 0.8;
+    /// Words in a row
+    const MOST: usize = 3;
     let mut letters: Vec<&Piece> = strip.pieces.iter().collect();
     letters.retain(|p| (0.8 * x..2.0 * x).contains(&p.height()) && p.width() < 6.0 * x);
     letters.sort_by_key(|p| p.x0);
@@ -3284,8 +3289,8 @@ fn single_words(
             None => words.push(vec![p]),
         }
     }
-    let mut out: Vec<(f32, (f32, f32))> = Vec::new();
-    for w in words {
+    let near = |(x0, x1): (f32, f32)| events.iter().any(|e| e.distance(x0, x1, s) < NEAR);
+    let whole = |w: &Vec<&Piece>| {
         let b = w.iter().map(|p| p.y1 as f32).sum::<f32>() / w.len() as f32;
         // With the letters that have a tail, and the mark behind it
         let row = on_line(strip, b, x, None);
@@ -3296,7 +3301,20 @@ fn single_words(
         }) {
             (x0, x1) = (x0.min(p.x0), x1.max(p.x1));
         }
-        let (x0, x1) = (x0 as f32, x1 as f32);
+        (b, (x0 as f32, x1 as f32))
+    };
+    let words: Vec<(f32, (f32, f32))> = words.iter().map(whole).collect();
+    let mut out: Vec<(f32, (f32, f32))> = Vec::new();
+    for &(b, (mut x0, mut x1)) in words.iter().filter(|w| near(w.1)) {
+        // The next ones if they have notes as well
+        let mut count = 1;
+        while let Some(next) = words.iter().find(|(k, (from, to))| {
+            let gap = (from - x1).max(x0 - to);
+            (k - b).abs() < LEVEL * x && (0.0..ALONE * x).contains(&gap) && near((*from, *to))
+        }) {
+            (x0, x1, count) = (x0.min(next.1.0), x1.max(next.1.1), count + 1);
+        }
+        let row = on_line(strip, b, x, None);
         let beside = |p: &Piece| {
             // The number of a verse
             let number = (p.x1 as f32) < x0 && p.width() < 1.1 * x && p.height() > 1.2 * x;
@@ -3311,15 +3329,19 @@ fn single_words(
         let letters = row
             .iter()
             .filter(|p| p.x0 as f32 >= x0 && p.x1 as f32 <= x1 && p.height() > 0.8 * x);
-        let near = events.iter().any(|e| e.distance(x0, x1, s) < NEAR);
-        if letters.count() > 1
-            && near
+        // Some of them touch one another.
+        let letters = letters.map(|p| (p.width() / x).round().max(1.0)).sum::<f32>();
+        if letters > 1.0
+            && count <= MOST
             && usual
             && lines.iter().all(free)
             && !row.iter().any(beside)
             && out.iter().all(|o| o.1.0 != x0)
         {
-            out.push((b, (x0, x1)));
+            let hyphen = row
+                .iter()
+                .find(|p| is_flat(p, b, x) && (0.0..ALONE * x).contains(&(p.x0 as f32 - x1)));
+            out.push((b, (x0, hyphen.map_or(x1, |p| p.x1 as f32))));
         }
     }
     out
@@ -4821,6 +4843,13 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn words_alone_have_to_be_clear() {
+        let is_clear = |text: &str, sure: f32| Chunk { sure, ..chunk(text, 0.0, 30.0) }.is_clear();
+        assert!(is_clear("sing", 0.93) && is_clear("Ooh", 0.93));
+        assert!(!is_clear("To", 0.77) && !is_clear("sgni", 0.99));
+    }
+
+    #[test]
     fn words_above_all_staves_are_sung_elsewhere() {
         let row = |strip: usize, text: &str| Row {
             strip,
@@ -5666,6 +5695,29 @@ pub(crate) mod tests {
         assert!(found(&[], &[(51.0, (0.0, 150.0))], &[52.0], 224.0).is_empty());
         assert_eq!(found(&[], &[(35.0, (0.0, 150.0))], &[52.0], 224.0).len(), 1);
         assert!(found(&[], &[(35.0, (0.0, 230.0))], &[52.0], 224.0).is_empty());
+        // Touching letters, as in "uh", and a single one
+        let found = |width: usize| {
+            let usual = Usual {
+                baselines: vec![52.0],
+                lowest: 40.0,
+            };
+            let page = drawn(&[(200..200 + width, 30..50)]);
+            single_words(&page, &[], &usual, 20.0, &[note(200.0 + width as f32 / 2.0)], 20.0).len()
+        };
+        assert_eq!((found(36), found(20)), (1, 0));
+        // "The sea -", each with a note, and the same without the second note
+        let next = [(284..300, 30..50), (302..318, 30..50), (336..348, 38..42)];
+        let page = drawn(&[&word[..], &next].concat());
+        let usual = Usual {
+            baselines: vec![52.0],
+            lowest: 40.0,
+        };
+        let found = |notes: &[f32]| {
+            let events: Vec<Sung> = notes.iter().map(|&n| note(n)).collect();
+            single_words(&page, &[], &usual, 20.0, &events, 20.0)
+        };
+        assert_eq!(found(&[224.0, 301.0]), [(50.0, (200.0, 348.0))]);
+        assert!(found(&[224.0]).is_empty());
     }
 
     #[test]
