@@ -831,9 +831,11 @@ pub(crate) fn without_signs(rests: &mut Vec<Rest>, signs: &[Accidental]) {
     rests.retain(|r| r.manual || r.value <= 2 || r.score >= CLEAR || !signs.iter().any(|a| is_sign(r, a)));
 }
 
-/// Drops doubtful rests that are broken sharps of a key signature. They would confirm each other in several staves.
+/// Drops doubtful and blurred rests that are broken sharps of a key signature. They would confirm each other in several staves.
 pub(crate) fn without_key_signs(rests: &mut Vec<Rest>, signs: &[Accidental]) {
-    rests.retain(|r| r.manual || !r.doubtful || !signs.iter().any(|a| a.contains(r.x, r.y)));
+    const CLEAR: f32 = 0.6;
+    let vague = |r: &Rest| r.doubtful || r.value > 2 && r.score < CLEAR;
+    rests.retain(|r| r.manual || !vague(r) || !signs.iter().any(|a| a.contains(r.x, r.y)));
 }
 
 /// Drops the dashes right above or below noteheads: the note is to be held for its full length. A staccato dot can stand between.
@@ -1301,15 +1303,14 @@ mod tests {
             score: 0.6,
             manual: false,
         };
-        let left = |doubtful: bool, x: f32| {
-            let mut rests = vec![Rest { doubtful, ..own }];
+        let left = |doubtful: bool, score: f32, x: f32| {
+            let mut rests = vec![Rest { doubtful, score, ..own }];
             without_key_signs(&mut rests, &[sign(x)]);
             rests.len()
         };
-        assert_eq!(
-            [left(true, own.x), left(false, own.x), left(true, own.x + 30.0)],
-            [0, 1, 1]
-        );
+        let beside = own.x + 30.0;
+        assert_eq!([left(true, 0.9, own.x), left(true, 0.9, beside)], [0, 1]);
+        assert_eq!([left(false, 0.9, own.x), left(false, 0.4, own.x)], [1, 0]);
     }
 
     #[test]
