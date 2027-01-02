@@ -5708,7 +5708,8 @@ impl<'a> StaffFinder<'a> {
                     // Gaps between other symbols can be filled as well, but have no rim. The lines cut off the ends of
                     // steep heads.
                     let on_line = step.abs() <= 4 && step % 2 == 0 && inside >= 0.9;
-                    let steep = t.steep && !self.known.old && (1.0 - cores[i] >= 0.9 || on_line);
+                    let closed = all[i] >= 0.85;
+                    let steep = t.steep && !self.known.old && (1.0 - cores[i] >= 0.9 || on_line || closed);
                     let min_rim = match (steep, on_line) {
                         (false, _) => MIN_RIM,
                         (true, false) => MIN_STEEP_RIM,
@@ -5899,6 +5900,38 @@ impl<'a> StaffFinder<'a> {
         }
     }
 
+    /// The hole of a steep half note and the line through it look like a small head, mostly only in one of a chord.
+    fn steep_instead_of_small(&self, stem: &Stem, best: &mut (f32, Vec<NoteHead>)) {
+        const MIN_HOLE: f32 = 0.25;
+        const MIN_MEAN: f32 = 0.82;
+        const MIN_WHITE: f32 = 0.7;
+        let white = |h: &NoteHead| {
+            let (step, x, y, score) = (h.step, h.x, h.y, h.score);
+            self.white(&Hit { step, x, y, score }, &self.cue)
+        };
+        let small = |h: &NoteHead| h.size < 1.0 && white(h) >= MIN_HOLE;
+        let Some(first) = best.1.first().filter(|_| !self.known.old && !self.coarse) else {
+            return;
+        };
+        let (Some(direction), tip) = (first.stem, first.tip) else {
+            return;
+        };
+        if !best.1.iter().all(small) {
+            return;
+        }
+        let hits = self.chord(stem, direction, &self.steep);
+        let mean = hits.iter().map(|h| h.score).sum::<f32>() / hits.len().max(1) as f32;
+        let same = |h: &NoteHead| hits.iter().any(|o| (o.step - h.step).abs() <= 1);
+        let open = hits.iter().all(|h| self.white(h, &self.steep) >= MIN_WHITE);
+        if mean >= MIN_MEAN && open && hits.len() >= best.1.len() && best.1.iter().all(same) {
+            let note = |h: &Hit| NoteHead {
+                tip,
+                ..self.note(h, &self.steep, Some(direction))
+            };
+            *best = (mean, hits.iter().map(note).collect());
+        }
+    }
+
     fn heads_on(&self, stem: &Stem) -> Vec<NoteHead> {
         const SURE: f32 = 0.88;
         const VAGUE: f32 = 0.76;
@@ -5994,6 +6027,7 @@ impl<'a> StaffFinder<'a> {
             }
         }
         self.half_instead_of_small(stem, &mut best);
+        self.steep_instead_of_small(stem, &mut best);
         if self.coarse {
             // The size of such small heads says nothing.
             for h in &mut best.1 {
@@ -7511,7 +7545,57 @@ impl<'a> StaffFinder<'a> {
                 _ => MIN_SHARE,
             };
             covered.iter().map(|c| (c / FULL).min(1.0)).sum::<f32>() >= min_share * covered.len() as f32
+                || on_head && t.width > 1.0 && self.has_thin_ends(h, k * sign)
         }) && !self.hangs_below_ledger(h, t)
+    }
+
+    /// Does a short ledger line, the one at this step, come out of both sides of a wide head? It can end closer to it than in
+    /// most prints.
+    fn has_thin_ends(&self, h: &Hit, line: i32) -> bool {
+        const DARK: f32 = 0.5;
+        const PALE: f32 = 0.2;
+        const MAX_LINE: f32 = 0.3;
+        const MIN_END: f32 = 0.12;
+        const REACH: f32 = 1.3;
+        if self.known.old || self.coarse {
+            return false;
+        }
+        let (s, cover) = (self.s, &self.staff.cover);
+        let y = self.staff.step_y(line);
+        let at = |x: f32, dy: i32| {
+            let (x, y) = (x as i32, y as i32 + dy);
+            let inside = x >= 0 && y >= 0 && (x as usize) < cover.width() && (y as usize) < cover.height();
+            if inside { cover.at(x as usize, y as usize) } else { 0.0 }
+        };
+        let near = (0.16 * s) as i32;
+        // Height of the ink at the line, 0 on paper
+        let height = |x: f32| {
+            let line = (-near..=near)
+                .max_by(|a, b| at(x, *a).total_cmp(&at(x, *b)))
+                .unwrap_or(0);
+            match at(x, line) {
+                c if c <= PALE => Some(0.0),
+                c if c < DARK => None,
+                _ => {
+                    let run = |side: i32| (1..s as i32).take_while(|d| at(x, line + side * d) >= DARK).count();
+                    Some((1 + run(-1) + run(1)) as f32 / s)
+                }
+            }
+        };
+        [-1.0, 1.0].into_iter().all(|side| {
+            let columns = (0..(REACH * s) as i32).map(|d| height(h.x + side * d as f32));
+            let mut columns = columns.skip_while(|c| *c == Some(0.0) || c.is_some_and(|c| c <= MAX_LINE));
+            let mut thin = 0;
+            let paper = columns.any(|c| {
+                thin = match c {
+                    Some(c) if c > MAX_LINE => 0,
+                    Some(c) if c > 0.0 => thin + 1,
+                    _ => thin,
+                };
+                c == Some(0.0)
+            });
+            paper && thin as f32 >= MIN_END * s
+        })
     }
 
     /// Does the last ledger line reach beyond the head at both sides, but nothing at the line position where the head
@@ -11503,6 +11587,43 @@ mod tests {
             heads.last().unwrap().size
         };
         assert_eq!((size(true), size(false)), (CUE_SIZE, 1.0));
+    }
+
+    /// One of them fits a small head better, the line through a hole closes it, and ledger lines end close to the heads.
+    #[test]
+    fn chord_of_steep_half_notes_with_narrow_holes() {
+        let found =
+            |steps: [i32; 2], outline: (f32, f32, f32), hole: (f32, f32, f32), ledger: (f32, f32), stem: f32| {
+                let mut page = Drawing::staff();
+                for step in steps {
+                    page.leaning(700.0, step, outline, hole);
+                    for line in [6, 8, -6] {
+                        if step.signum() == i32::signum(line) && step.abs() >= line.abs() {
+                            let (half, y) = (ledger.0 * SPACING, page.y(line));
+                            page.line((700.0 - half, y), (700.0 + half, y), ledger.1);
+                        }
+                    }
+                }
+                let (x, from, to) = match steps[0] < 0 {
+                    true => (700.0 + stem * SPACING, steps[1], steps[0] + 7),
+                    false => (700.0 - stem * SPACING, steps[0], steps[1] - 7),
+                };
+                page.line((x, page.y(from)), (x, page.y(to)), 3.0);
+                let (views, known) = (page.views(), Known::default());
+                let heads = StaffFinder::new(&views[0], 0, Vec::new(), &known).find();
+                assert!(heads.iter().all(|h| h.kind[0].value == HeadKind::Hollow));
+                let mut found: Vec<(i32, f32)> = heads.iter().map(|h| (h.step, h.size)).collect();
+                found.sort_by_key(|h| -h.0);
+                found
+            };
+        let (high, low) = ([8, 1], [-4, -6]);
+        let whole = |steps: [i32; 2]| steps.map(|step| (step, 1.0));
+        let small = found(high, (0.68, 0.38, 29.19), (0.46, 0.25, 41.55), (0.79, 3.15), 0.55);
+        assert_eq!(small, whole(high));
+        let closed = found(low, (0.71, 0.39, 18.98), (0.6, 0.2, 32.36), (0.96, 3.24), 0.58);
+        assert_eq!(closed, whole(low));
+        let ledger = found(low, (0.65, 0.4, 35.99), (0.61, 0.2, 39.39), (0.73, 2.4), 0.54);
+        assert_eq!(ledger, whole(low));
     }
 
     #[test]

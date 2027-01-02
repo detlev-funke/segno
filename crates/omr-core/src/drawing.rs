@@ -154,6 +154,17 @@ impl Drawing {
         });
     }
 
+    /// Head between two ovals, each with its half axes in staff spacings and how far it rises to the right in degrees
+    pub fn leaning(&mut self, x: f32, step: i32, outline: (f32, f32, f32), hole: (f32, f32, f32)) {
+        self.fill((x, self.y(step)), SPACING, |dx, dy| {
+            let d = |(a, b, tilt): (f32, f32, f32)| {
+                let (sin, cos) = tilt.to_radians().sin_cos();
+                ((dx * cos - dy * sin) / (a * SPACING)).hypot((dx * sin + dy * cos) / (b * SPACING))
+            };
+            d(outline) <= 1.0 && d(hole) >= 1.0
+        });
+    }
+
     /// Letter of a dynamic mark around a point
     pub fn letter(&mut self, rows: &[&str], (x, y): (f32, f32)) {
         let k = glyphs::PER_SPACE / SPACING;
