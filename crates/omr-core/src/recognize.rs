@@ -7,7 +7,9 @@ use crate::accidentals::{
 use crate::arpeggios::detect_arpeggios;
 use crate::articulations::{Articulation, ArticulationKind, detect_articulations, dots_at_fingerings, without_tips};
 use crate::barlines::{Barline, detect_barlines};
-use crate::binarize::{Binarization, BinaryImage, fill_pores, keep_hole, level, unevenness, without_dots};
+use crate::binarize::{
+    Binarization, BinaryImage, fill_pores, keep_hole, level, longest_hole, unevenness, without_dots,
+};
 use crate::brackets::mark_brackets;
 use crate::breaths::{BREATH, detect_breaths};
 use crate::chord_brackets::detect_chord_brackets;
@@ -146,6 +148,11 @@ fn without_pores(
     /// Spread of the gray in the heads. Good prints have up to 0.063, blurred worn copies more than 0.067.
     const MIN_UNEVEN: f32 = 0.065;
     const MIN_HEADS: usize = 10;
+    /// Length of a hole that is too long for a pore, in staff spacings, and the score of its head
+    const MIN_HOLE: f32 = 0.35;
+    const MIN_CLEAR: f32 = 0.8;
+    /// Spread of the gray in a hollow head. Black ones with long cracks have up to 0.18, those with narrow holes more than 0.23.
+    const MIN_HOLLOW: f32 = 0.21;
     let mut spacings: Vec<f32> = staves.iter().map(|s| s.spacing_at((s.x0 + s.x1) / 2.0)).collect();
     spacings.sort_by(f32::total_cmp);
     let black = || {
@@ -164,7 +171,13 @@ fn without_pores(
     // A ledger line divides the hole of a half note into two that are hardly larger than pores.
     // The gaps between the arms of an x are as small.
     let crosses = has_crosses(found.iter().flatten());
-    let open = |h: &&NoteHead| is_open(h, &found[h.staff], &views[h.staff]) || crosses && h.cross;
+    let narrow = |h: &NoteHead| {
+        let clear = h.kind[0].value != HeadKind::Filled && !h.cross && h.score >= MIN_CLEAR;
+        let s = staves[h.staff].spacing_at(h.x);
+        let uneven = || unevenness(level, std::iter::once((h.x, h.y, s)));
+        clear && longest_hole(level, (h.x, h.y), s) >= MIN_HOLE && uneven() >= MIN_HOLLOW
+    };
+    let open = |h: &&NoteHead| is_open(h, &found[h.staff], &views[h.staff]) || crosses && h.cross || narrow(h);
     for h in found.iter().flatten().filter(open) {
         keep_hole(level, &mut solid, (h.x, h.y), staves[h.staff].spacing_at(h.x));
     }
@@ -1206,6 +1219,40 @@ mod tests {
         let heads = reader.run(&Corrections::default()).heads;
         assert_eq!(heads.len(), places.len());
         assert!(reader.solid.is_none());
+    }
+
+    /// Their holes are hardly wider than pores, but longer.
+    #[test]
+    fn narrow_half_notes_of_a_worn_copy() {
+        let mut page = Drawing::staff();
+        let steps = [1, -1, 2, 1, -2, 3, 0, 1, -1, 2, 3, 1, 0, 2, -1, 1];
+        let x = |i: usize| 200.0 + 65.0 * i as f32;
+        for (i, &step) in steps.iter().enumerate() {
+            page.head(x(i), step, 1.0);
+            page.stem(x(i), step, 1.0, page.y(step) - 3.5 * SPACING);
+        }
+        let halves = [3, 5, 7, 11];
+        let mut image = page.worn();
+        for (px, py, pixel) in image.enumerate_pixels_mut() {
+            let (sin, cos) = 27f32.to_radians().sin_cos();
+            let inside = halves.iter().any(|&i| {
+                let (u, v) = (px as f32 - x(i), py as f32 - page.y(steps[i]));
+                ((u * cos - v * sin) / 9.0).hypot((u * sin + v * cos) / 2.5) < 1.0
+            });
+            if inside {
+                pixel[0] = 255;
+            }
+        }
+        let mut reader = Recognizer::new(&image);
+        let mut heads = reader.run(&Corrections::default()).heads;
+        heads.sort_by(|a, b| a.x.total_cmp(&b.x));
+        let hollow = |h: &NoteHead| h.kind[0].value == HeadKind::Hollow;
+        assert!(reader.solid.is_some());
+        assert_eq!(heads.len(), steps.len());
+        assert_eq!(
+            (0..steps.len()).filter(|&i| hollow(&heads[i])).collect::<Vec<_>>(),
+            halves
+        );
     }
 
     #[test]

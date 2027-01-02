@@ -1,6 +1,7 @@
 //! Separates black from white: Otsu for scans, Sauvola for unevenly lit photos.
 
 use image::{GrayImage, Luma};
+use std::collections::HashSet;
 
 /// Binary image; `true` = ink.
 #[derive(Clone)]
@@ -310,6 +311,40 @@ pub(crate) fn unevenness(level: &GrayImage, heads: impl Iterator<Item = (f32, f3
     all.get(all.len() / 2).copied().unwrap_or(0.0)
 }
 
+/// Length of the longest connected white spot within a head, in staff spacings. Pores are short; the hole of a half note is
+/// long, even if it is narrow or crossed by a line.
+pub(crate) fn longest_hole(level: &GrayImage, (x, y): (f32, f32), s: f32) -> f32 {
+    const SIZE: (f32, f32) = (0.58, 0.42);
+    let (sin, cos) = 27f32.to_radians().sin_cos();
+    let along = |u: i32, v: i32| (u as f32 * cos - v as f32 * sin) / s;
+    let white = |u: i32, v: i32| {
+        let across = (u as f32 * sin + v as f32 * cos) / s;
+        let (px, py) = (x as i32 + u, y as i32 + v);
+        let dark = || level.get_pixel_checked(px as u32, py as u32).is_none_or(|p| p[0] < 128);
+        (along(u, v) / SIZE.0).hypot(across / SIZE.1) < 1.0 && px >= 0 && py >= 0 && !dark()
+    };
+    let reach = (0.65 * s) as i32 + 1;
+    let all = (-reach..=reach).flat_map(|v| (-reach..=reach).map(move |u| (u, v)));
+    let mut left: HashSet<(i32, i32)> = all.filter(|&(u, v)| white(u, v)).collect();
+    let mut longest = 0.0;
+    while let Some(&first) = left.iter().next() {
+        left.remove(&first);
+        let mut spot = vec![first];
+        let mut done = 0;
+        while let Some(&(u, v)) = spot.get(done) {
+            done += 1;
+            let beside = [(u - 1, v), (u + 1, v), (u, v - 1), (u, v + 1)];
+            spot.extend(beside.into_iter().filter(|p| left.remove(p)));
+        }
+        let (from, to) = spot
+            .iter()
+            .map(|&(u, v)| along(u, v))
+            .fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p), b.max(p)));
+        longest = f32::max(longest, to - from + 1.0 / s);
+    }
+    longest
+}
+
 /// Takes the filling back around a hollow head.
 pub(crate) fn keep_hole(level: &GrayImage, filled: &mut GrayImage, (x, y): (f32, f32), s: f32) {
     let range = |c: f32, r: f32, end: u32| (c - r).max(0.0) as u32..((c + r) as u32 + 1).min(end);
@@ -341,6 +376,29 @@ mod tests {
         let uneven = |img: &GrayImage| unevenness(img, [(15.0, 15.0, S)].into_iter());
         assert!(uneven(&img) > 0.2, "{}", uneven(&img));
         assert!(uneven(&filled) < 0.05, "{}", uneven(&filled));
+    }
+
+    #[test]
+    fn hole_of_a_half_note_is_longer_than_a_pore() {
+        const S: f32 = 16.0;
+        let (sin, cos) = 27f32.to_radians().sin_cos();
+        let longest = |white: &dyn Fn(f32, f32) -> bool| {
+            let img = GrayImage::from_fn(40, 40, |x, y| {
+                let (u, v) = (x as f32 - 20.0, y as f32 - 20.0);
+                let (along, across) = (u * cos - v * sin, u * sin + v * cos);
+                let ink = (along / 10.0).hypot(across / 7.0) < 1.0 && !white(along, across);
+                Luma([if ink { 30 } else { 220 }])
+            });
+            longest_hole(&img, (20.0, 20.0), S)
+        };
+        let narrow = |u: f32, v: f32| u.abs() < 7.0 && v.abs() < 1.5;
+        assert!(longest(&narrow) > 0.7);
+        // A staff line through its middle
+        let crossed = |u: f32, v: f32| narrow(u, v) && (v * cos - u * sin).abs() > 1.0;
+        assert!((0.3..0.5).contains(&longest(&crossed)));
+        let pores = |u: f32, v: f32| (u + 20.0) % 5.0 < 2.0 && (v + 20.0) % 4.0 < 2.0;
+        assert!(longest(&pores) < 0.25);
+        assert_eq!(longest(&|_, _| false), 0.0);
     }
 
     #[test]
