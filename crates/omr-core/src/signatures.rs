@@ -1044,6 +1044,34 @@ pub struct MeterChange {
     pub meter: Meter,
 }
 
+/// The time signature of the page and the changes. A page from the middle of a piece often has only changes, and the first
+/// one says nothing about the measures before it.
+pub(crate) fn detect_meters(
+    staves: &[CleanStaff],
+    systems: &[System],
+    clefs: &[Clef],
+    keys: &[Accidental],
+    barlines: &[Barline],
+) -> (Option<Meter>, Vec<MeterChange>) {
+    let main = detect_meter(staves, systems, clefs, keys, barlines);
+    let changes = |main: Option<&Meter>| detect_meter_changes(staves, systems, clefs, keys, barlines, main);
+    let first = systems.first().map_or(0..0, |s| s.staves.clone());
+    let begins = |m: &Meter| m.places.first().is_none_or(|p| first.contains(&p.0));
+    if main.as_ref().is_some_and(begins) {
+        let found = changes(main.as_ref());
+        return (main, found);
+    }
+    let found = changes(None);
+    let value = |m: &Meter| (m.beats, m.beat_type, m.symbol);
+    match main {
+        Some(m) if !found.iter().any(|c| c.measure == 0 && value(&c.meter) == value(&m)) => {
+            let found = changes(Some(&m));
+            (Some(m), found)
+        }
+        _ => (None, found),
+    }
+}
+
 /// Time signatures after barlines, and other ones at the beginning of a line. All staves have to agree on them. `main`: that
 /// of the page, which is not repeated on the later pages of a piece.
 pub(crate) fn detect_meter_changes(
@@ -1107,7 +1135,7 @@ pub(crate) fn detect_meter_changes(
             };
             let score = mean(k);
             let (beats, beat_type, symbol) = meter(k);
-            let same = main.is_none_or(|m| (beats, beat_type, symbol) == (m.beats, m.beat_type, m.symbol));
+            let same = main.is_some_and(|m| (beats, beat_type, symbol) == (m.beats, m.beat_type, m.symbol));
             let min = match readings.len() {
                 1 => MIN_SINGLE,
                 2 => MIN_CHANGE,
@@ -1382,6 +1410,36 @@ mod tests {
         let first = staff([two, two], blurs.find(|&b| blurred(b)).unwrap());
         let views = [first, staff([three, four], 0.0)];
         assert_eq!(found(&views, Joint::Separate).map(|m| m.0), Some((2, 2)));
+    }
+
+    #[test]
+    fn page_from_the_middle_of_a_piece_has_only_changes_of_the_meter() {
+        use crate::drawing::Drawing;
+        type Digits = (f32, [(f32, [&'static str; 40]); 2]);
+        let staff = |signs: &[Digits]| {
+            let mut page = Drawing::staff();
+            page.symbol((glyphs::CLEF_G.0, &glyphs::CLEF_G.1), 100.0, -2, 1.0);
+            page.line((600.0, page.y(4)), (600.0, page.y(-4)), 6.0);
+            for (x, digits) in signs {
+                for ((origin, rows), step) in digits.iter().zip([2, -2]) {
+                    page.symbol((*origin, rows), *x, step, 1.0);
+                }
+            }
+            page.views().remove(0)
+        };
+        let found = |first: &[Digits], second: &[Digits]| {
+            let views = [staff(first), staff(second)];
+            let systems = System::from_joints(&[crate::corrections::Joint::Separate]);
+            let (clefs, bars) = (detect_clefs(&views, &systems), crate::barlines::detect_barlines(&views));
+            let (main, changes) = detect_meters(&views, &systems, &clefs, &[], &bars);
+            let changes = changes.iter().map(|c| (c.system, c.measure, c.meter.beats));
+            (main.map(|m| m.beats), changes.collect::<Vec<_>>())
+        };
+        let (two, three) = (glyphs::DIGIT_2, glyphs::DIGIT_3);
+        let (start, later) = ((170.0, [two, two]), (640.0, [three, two]));
+        assert_eq!(found(&[later], &[start]), (None, vec![(0, 1, 3), (1, 0, 2)]));
+        assert_eq!(found(&[later], &[]), (None, vec![(0, 1, 3)]));
+        assert_eq!(found(&[start, later], &[start]).0, Some(2));
     }
 
     #[test]

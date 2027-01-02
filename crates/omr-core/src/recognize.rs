@@ -56,7 +56,7 @@ use crate::rhythm::{LocalLength, Printed, Rhythm, check_rhythm};
 use crate::sharpen::sharpened;
 use crate::signatures::{
     Clef, Meter, MeterChange, MeterSymbol, WrittenMeter, detect_clef_changes, detect_clefs, detect_keys, detect_meter,
-    detect_meter_changes, written_meter,
+    detect_meters, written_meter,
 };
 use crate::single_lines::{add_single_lines, without_tablatures};
 use crate::small_rests::rests_of_small_voices;
@@ -501,12 +501,10 @@ impl Recognizer {
         let new_keys = take_signs(&key_changes, &mut signs, &mut barlines, views);
         let input = (systems.clone(), clefs.clone(), key_signs.clone(), barlines.clone());
         let (meter, meter_changes) = cache.meter.get(input, |(systems, clefs, keys, bars)| {
-            let main = detect_meter(views, systems, clefs, keys, bars);
-            let changes = match old {
-                false => detect_meter_changes(views, systems, clefs, keys, bars, main.as_ref()),
-                true => Vec::new(),
-            };
-            (main, changes)
+            if old {
+                return (detect_meter(views, systems, clefs, keys, bars), Vec::new());
+            }
+            detect_meters(views, systems, clefs, keys, bars)
         });
 
         // What is in the middle of a wide gap between two staves would be cut off in both views.
