@@ -184,6 +184,8 @@ fn rehearsal(m: &Margin, blobs: &[Blob], frame: &Blob, signs: &Signs) -> Option<
     const MAX_DIGITS: usize = 3;
     /// Smaller specks are dirt.
     const DIRT: f32 = 0.15;
+    /// The same compared with the height of the signs
+    const SPECK: f32 = 0.4;
     /// The serifs of a smaller letter form a frame as well, in staff spacings.
     const MIN_HEIGHT: f32 = 2.4;
     let s = m.spacing;
@@ -198,7 +200,14 @@ fn rehearsal(m: &Margin, blobs: &[Blob], frame: &Blob, signs: &Signs) -> Option<
     // A wide letter is one sign.
     let whole = |b: &Blob| signs.read(m, b, &of_all, SIMILAR).is_some();
     let parts = |b: &Blob| if whole(b) { vec![*b] } else { digits(m, b) };
-    let mut inside: Vec<Blob> = blobs.iter().filter(is_inside).flat_map(parts).collect();
+    // In a grainy copy, its lines and the paper are full of specks that are smaller than any sign.
+    let signs_of = |blobs: &[Blob]| -> Vec<Blob> {
+        let all: Vec<Blob> = blobs.iter().filter(is_inside).copied().collect();
+        let tallest = all.iter().map(Blob::height).fold(0.0, f32::max);
+        let large = all.into_iter().filter(|b| b.height() >= SPECK * tallest);
+        large.flat_map(|b| parts(&b)).collect()
+    };
+    let mut inside = signs_of(blobs);
     let level = |a: &Blob, b: &Blob| {
         let (top, bottom) = (b.y0 as f32 - a.y0 as f32, b.y1 as f32 - a.y1 as f32);
         top.abs().max(bottom.abs()) < 0.2 * a.height()
@@ -206,7 +215,7 @@ fn rehearsal(m: &Margin, blobs: &[Blob], frame: &Blob, signs: &Signs) -> Option<
     if inside.len() < 2 && frame.height() > MIN_HEIGHT * s {
         // In a blurred print, the signs touch the lines around them.
         let own = without_lines(m, frame).map_or(Vec::new(), |w| m.blobs_in(w));
-        let own: Vec<Blob> = own.iter().filter(is_inside).flat_map(parts).collect();
+        let own = signs_of(&own);
         // Not pieces of its lines
         if own.len() > inside.len() && own.iter().all(|b| level(&own[0], b)) {
             inside = own;
@@ -667,6 +676,21 @@ mod tests {
         // A wide letter is still one.
         for letter in ["W", "M"] {
             assert_eq!(read(&print(0, letter, [true; 4])), [letter]);
+        }
+    }
+
+    #[test]
+    fn specks_around_a_mark() {
+        for text in ["6", "A", "42"] {
+            let mut m = print(0, text, [true; 4]);
+            let frame = *m.blobs().iter().max_by_key(|b| b.x1 - b.x0).unwrap();
+            for (x, y) in [(frame.x0 + 4, 20), (frame.x1 - 6, 15), (frame.x1 - 6, 34)] {
+                for (dx, dy) in (0..5).flat_map(|dy| (0..2).map(move |dx| (dx, dy))) {
+                    m.ink[(y + dy) * m.width + x + dx] = 1.0;
+                }
+            }
+            assert!(m.blobs().len() > text.len() + 1);
+            assert_eq!(read(&m), [text]);
         }
     }
 
