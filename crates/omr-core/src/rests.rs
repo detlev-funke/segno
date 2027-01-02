@@ -635,16 +635,17 @@ pub(crate) fn rests_in_empty_measures(
     out
 }
 
-/// Two doubtful half rests at the same place in two staves of a system confirm each other.
+/// Two doubtful half rests at the same place in two staves of a system confirm each other, and a clear rest confirms a pale
+/// one of the same kind.
 pub(crate) fn confirm_together(rests: &mut [Rest], systems: &[System], staves: &[Staff]) {
     const REACH: f32 = 0.5;
     let system = |r: &Rest| systems.iter().position(|s| s.staves.contains(&r.staff));
-    let half: Vec<Rest> = rests.iter().filter(|r| r.value == 2).copied().collect();
-    for r in rests.iter_mut().filter(|r| r.doubtful && r.value == 2) {
+    let others: Vec<Rest> = rests.iter().filter(|r| r.value == 2 || !r.doubtful).copied().collect();
+    for r in rests.iter_mut().filter(|r| r.doubtful && r.value >= 2 && !r.cue) {
         let reach = REACH * staves[r.staff].spacing_at(r.x);
-        let same =
-            |o: &Rest| o.staff != r.staff && o.step == r.step && system(o) == system(r) && (o.x - r.x).abs() < reach;
-        r.doubtful = !half.iter().any(same);
+        let near = |o: &Rest| o.step == r.step && system(o) == system(r) && (o.x - r.x).abs() < reach;
+        let same = |o: &Rest| o.staff != r.staff && o.value == r.value && !o.cue && near(o);
+        r.doubtful = !others.iter().any(same);
     }
 }
 
@@ -657,6 +658,37 @@ pub(crate) fn confirm_below_notes(rests: &mut [Rest], heads: &[NoteHead], staves
         if heads.iter().any(above) {
             r.doubtful = false;
         }
+    }
+}
+
+/// Without the pores of a worn copy, the notches of small rests are filled as well. Adds the `first` ones, which were found
+/// before, where they are clearer.
+pub(crate) fn add_first(first: &[Rest], barlines: &[Barline], staves: &[CleanStaff], rests: &mut Vec<Rest>) {
+    // The staves can have been corrected since then.
+    let on_staff = |r: &Rest| {
+        let place = staves.iter().enumerate().find_map(|(i, staff)| {
+            let view = staff.geometry.from_page(r.x, r.y);
+            let near = (view.1 - staff.step_y(r.step)).abs() < staff.spacing;
+            near.then_some((i, view))
+        })?;
+        Some(Rest {
+            staff: place.0,
+            measure: measure_index(barlines, place.0, r.x),
+            view: place.1,
+            ..*r
+        })
+    };
+    for r in first.iter().filter(|r| r.value >= 8 && !r.manual).filter_map(on_staff) {
+        let clash = |o: &Rest| {
+            let apart = (o.x - r.x).abs() >= 0.8 * (o.half_width + r.half_width);
+            o.staff == r.staff && !apart && (o.y - r.y).abs() < o.half_height + r.half_height
+        };
+        let clearer = |o: &Rest| o.doubtful && !r.doubtful && !o.manual;
+        if rests.iter().any(|o| clash(o) && !clearer(o)) {
+            continue;
+        }
+        rests.retain(|o| !clash(o));
+        rests.push(r);
     }
 }
 
@@ -783,6 +815,11 @@ pub(crate) fn without_signs(rests: &mut Vec<Rest>, signs: &[Accidental]) {
     const CLEAR: f32 = 0.6;
     let is_sign = |r: &Rest, a: &Accidental| a.staff == r.staff && a.score >= CERTAIN && r.contains(a.x, a.y);
     rests.retain(|r| r.manual || r.value <= 2 || r.score >= CLEAR || !signs.iter().any(|a| is_sign(r, a)));
+}
+
+/// Drops doubtful rests that are broken sharps of a key signature. They would confirm each other in several staves.
+pub(crate) fn without_key_signs(rests: &mut Vec<Rest>, signs: &[Accidental]) {
+    rests.retain(|r| r.manual || !r.doubtful || !signs.iter().any(|a| a.contains(r.x, r.y)));
 }
 
 /// Drops the dashes right above or below noteheads: the note is to be held for its full length. A staccato dot can stand between.
@@ -1115,6 +1152,7 @@ pub fn detect_rests(staves: &[CleanStaff], barlines: &[Barline], old: bool) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::accidentals::AccidentalKind;
     use crate::corrections::Joint;
     use crate::drawing::{Drawing, SPACING};
     use crate::heads::{CUE_SIZE, detect_heads};
@@ -1198,6 +1236,62 @@ mod tests {
     }
 
     #[test]
+    fn clear_rest_confirms_a_pale_one_of_the_same_kind() {
+        let mut page = Drawing::staff();
+        let (origin, rows) = glyphs::REST_EIGHTH;
+        page.symbol((origin, &rows), 700.0, 0, 1.0);
+        let views = page.views();
+        let own = detect_rests(&views, &[], false)[0];
+        let staves: Vec<Staff> = (0..2).map(|_| views[0].staff.clone()).collect();
+        let doubtful = |value: u32, dx: f32, pale: bool| {
+            let other = Rest {
+                staff: 1,
+                value,
+                x: own.x + dx,
+                doubtful: pale,
+                ..own
+            };
+            let mut rests = vec![Rest { doubtful: true, ..own }, other];
+            confirm_together(&mut rests, &System::from_joints(&[Joint::System]), &staves);
+            rests[0].doubtful
+        };
+        assert!(!doubtful(8, 4.0, false));
+        assert!(doubtful(8, 4.0, true));
+        assert!(doubtful(8, 40.0, false));
+        assert!(doubtful(4, 4.0, false));
+    }
+
+    #[test]
+    fn broken_sharp_of_a_key_signature_is_no_doubtful_rest() {
+        let mut page = Drawing::staff();
+        let (origin, rows) = glyphs::REST_QUARTER;
+        page.symbol((origin, &rows), 700.0, 0, 1.0);
+        let own = detect_rests(&page.views(), &[], false)[0];
+        let sign = |x: f32| Accidental {
+            staff: 0,
+            step: 0,
+            kind: AccidentalKind::Sharp,
+            x,
+            y: own.y,
+            half_width: 8.0,
+            above: 20.0,
+            below: 20.0,
+            view: [0.0; 4],
+            score: 0.6,
+            manual: false,
+        };
+        let left = |doubtful: bool, x: f32| {
+            let mut rests = vec![Rest { doubtful, ..own }];
+            without_key_signs(&mut rests, &[sign(x)]);
+            rests.len()
+        };
+        assert_eq!(
+            [left(true, own.x), left(false, own.x), left(true, own.x + 30.0)],
+            [0, 1, 1]
+        );
+    }
+
+    #[test]
     fn half_rest_with_a_dot_close_to_it() {
         // A half rest between two notes with more ink beside it
         let found = |beside: &dyn Fn(&mut Drawing, f32, f32)| {
@@ -1241,6 +1335,39 @@ mod tests {
         }
         // The ends of a tie are paler than its middle.
         assert!(!found(0, 140));
+    }
+
+    #[test]
+    fn rests_found_before_the_pores_were_filled() {
+        let mut page = Drawing::staff();
+        let (origin, rows) = glyphs::REST_EIGHTH;
+        for x in [400.0, 700.0] {
+            page.symbol((origin, &rows), x, 0, 1.0);
+        }
+        let views = page.views();
+        let own = detect_rests(&views, &[], false);
+        assert_eq!(own.len(), 2);
+        let added = |now: Vec<Rest>| {
+            let mut rests = now;
+            add_first(&own, &[], &views, &mut rests);
+            rests.sort_by(|a, b| a.x.total_cmp(&b.x));
+            rests.iter().map(|r| (r.value, r.doubtful)).collect::<Vec<_>>()
+        };
+        let clear = [(8, false); 2];
+        assert_eq!(added(vec![]), clear);
+        assert_eq!(added(vec![own[0]]), clear);
+        // At the same place, a clear one is better than a doubtful one, but no other.
+        let quarter = |doubtful: bool| Rest {
+            value: 4,
+            doubtful,
+            ..own[0]
+        };
+        assert_eq!(added(vec![quarter(true)]), clear);
+        assert_eq!(added(vec![quarter(false)]), [(4, false), (8, false)]);
+        // Larger ones have no notches.
+        let mut rests = Vec::new();
+        add_first(&[quarter(false)], &[], &views, &mut rests);
+        assert!(rests.is_empty());
     }
 
     #[test]

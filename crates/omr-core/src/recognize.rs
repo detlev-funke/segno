@@ -49,8 +49,8 @@ use crate::pedals::{PedalLine, hooks_before_simile, is_pedal, pedals_in_words};
 use crate::prose::{TextLine, places, read_prose};
 use crate::repeats::Repeats;
 use crate::rests::{
-    Rest, confirm_above_small_notes, confirm_below_notes, confirm_together, detect_rests, free_doubtful,
-    rests_in_empty_measures, torn_eighths, without_dashes, without_signs,
+    Rest, add_first, confirm_above_small_notes, confirm_below_notes, confirm_together, detect_rests, free_doubtful,
+    rests_in_empty_measures, torn_eighths, without_dashes, without_key_signs, without_signs,
 };
 use crate::rhythm::{LocalLength, Printed, Rhythm, check_rhythm};
 use crate::sharpen::sharpened;
@@ -221,6 +221,8 @@ pub struct Recognizer {
     level: GrayImage,
     /// The same without the pores in the heads of worn copies, for everything but text, if it was needed.
     solid: Option<GrayImage>,
+    /// The rests that were found before that, see [`add_first`]
+    first_rests: Vec<Rest>,
     /// It is known whether it is needed.
     checked: bool,
     detected: Vec<Staff>,
@@ -372,6 +374,7 @@ impl Recognizer {
             detected,
             level: leveled,
             solid: None,
+            first_rests: Vec::new(),
             checked: false,
             changes: Vec::new(),
             filled: false,
@@ -542,11 +545,12 @@ impl Recognizer {
         let meters = || meter.iter().chain(meter_changes.iter().map(|c| &c.meter));
         let on_meter = |r: &Rest| meters().any(|m| m.contains(r.x, r.y));
         rests.retain(|r| !on_clef(r.x, r.y) && !on_meter(r) && !on_chord(r.x, r.y));
+        without_key_signs(&mut rests, &key_signs);
         if !old {
             rests.extend(torn_eighths(&rests, &systems, views, &barlines));
         }
         confirm_together(&mut rests, &systems, staves);
-        let doubtful: Vec<Rest> = rests.extract_if(.., |r| r.doubtful).collect();
+        let mut doubtful: Vec<Rest> = rests.extract_if(.., |r| r.doubtful).collect();
         corrections::rests(&mut rests, &by_hand.rests, views, &barlines);
         without_rests(&mut signs, &rests);
         let breaths = detect_breaths(views, &rests, &signs, old);
@@ -581,6 +585,7 @@ impl Recognizer {
                 }
             }
             if let Some(solid) = &self.solid {
+                self.first_rests = known.rests.iter().chain(&doubtful).copied().collect();
                 self.views = clean_staves(solid, &self.staves);
                 self.taller = false;
                 self.cache = Cache::default();
@@ -612,6 +617,18 @@ impl Recognizer {
         // What is left of the heads on a pale mark is better than it, see `heads_on_staff`.
         let mark_on = |d: &Dynamic| heads.iter().any(|h| d.contains(h.x, h.y));
         known.dynamics.retain(|d| !d.can_be_notes() || !mark_on(d));
+        if !self.first_rests.is_empty() {
+            let mut first = self.first_rests.clone();
+            // Their staff can have another number since a correction.
+            first.retain(|r| {
+                !heads.iter().any(|h| r.contains(h.x, h.y))
+                    && !corrections::is_removed(&by_hand.rests, (r.x, r.y), r.half_height)
+            });
+            known.rests.append(&mut doubtful);
+            add_first(&first, &known.barlines, views, &mut known.rests);
+            confirm_together(&mut known.rests, &systems, staves);
+            doubtful = known.rests.extract_if(.., |r| r.doubtful).collect();
+        }
         // Where the music of each staff begins
         let mut starts: Vec<f32> = clefs.iter().map(|c| c.end).collect();
         for sign in &key_signs {
