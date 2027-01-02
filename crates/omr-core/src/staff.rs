@@ -10,7 +10,7 @@
 
 use crate::binarize::BinaryImage;
 use crate::corrections::{StaffFrame, straight};
-use crate::runs::{ColumnRuns, Scale, estimate_scale, estimate_scale_where};
+use crate::runs::{ColumnRuns, Run, Scale, estimate_scale, estimate_scale_where};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
@@ -201,12 +201,15 @@ fn staves_of_size(
             continue;
         }
         // If the staff ends before a gap in the track, the rest is checked as a staff of its own.
+        let all = t.len();
         let (left, rest): (Track, Track) = t.into_iter().partition(|(i, _)| detector.strip_center(*i) < staff.x0);
         let right: Track = rest
             .into_iter()
             .filter(|(i, _)| detector.strip_center(*i) > staff.x1)
             .collect();
-        tracks.extend([left, right].into_iter().filter(|t| t.len() >= MIN_HITS));
+        // All of it can be in the gray edge of a copy, where no staff remains.
+        let rests = [left, right].into_iter().filter(|t| (MIN_HITS..all).contains(&t.len()));
+        tracks.extend(rests);
         let mut others = kept.iter_mut().filter(|k| collides(k, &staff));
         match (others.next(), others.next()) {
             (None, _) => kept.push(staff),
@@ -460,6 +463,14 @@ impl<'a> Detector<'a> {
                 model = self.fit(&model);
             }
         }
+        let clear = (self.leave_gray(&model, x0, 1.0), self.leave_gray(&model, x1, -1.0));
+        if clear != (x0, x1) {
+            (x0, x1) = clear;
+            if x1 - x0 < MIN_LENGTH * model.at(x0).1 {
+                return None;
+            }
+            model = self.fit(&model.resample(x0, x1, self.strip_width as f32));
+        }
         let staff = model.into_staff(x0, x1, self.scale.thickness);
         let confidence = self.coverage(&staff);
         (confidence >= MIN_CONFIDENCE).then_some(Staff { confidence, ..staff })
@@ -553,6 +564,53 @@ impl<'a> Detector<'a> {
         }
         // From the column center to the outer edge.
         end + dir * 0.5
+    }
+
+    /// At the edge of a copy, the lines seem to go on in an area full of dots. The staff only begins where they are darker than
+    /// what is between them. `dir`: from this end into the staff
+    fn leave_gray(&self, model: &Model, end: f32, dir: f32) -> f32 {
+        const MIN_INK: f32 = 0.25;
+        /// Black pieces in a column. A brace or a clef has fewer of them.
+        const MIN_PIECES: f32 = 6.0;
+        const MIN_CLEARER: f32 = 0.35;
+        /// Nor do the lines themselves have gaps there.
+        const MAX_LINES: f32 = 0.9;
+        const ROWS: [f32; 5] = [0.3, 0.4, 0.5, 0.6, 0.7];
+        /// So far the dots pull the lines that were measured here away from the real ones, in staff spacings.
+        const SHIFTS: [f32; 5] = [0.0, -0.08, 0.08, -0.16, 0.16];
+        let n = model.at(end).1.round().max(1.0) as usize;
+        let in_columns = |k: usize, value: &dyn Fn(usize, [f32; LINES]) -> f32| {
+            let places = (k..k + n).map(|k| end + dir * (k as f32 + 0.5));
+            let inside = places.filter(|x| (0.0..self.runs.width() as f32).contains(x));
+            inside.map(|x| value(x as usize, model.lines(x).0)).sum::<f32>() / n as f32
+        };
+        let on = |k: usize| {
+            let shifted = |shift: f32| {
+                in_columns(k, &|x, lines| {
+                    let s = lines[1] - lines[0];
+                    let dark = lines.iter().filter(|&&y| self.ink_near(x, y + shift * s, 0.0));
+                    dark.count() as f32 / LINES as f32
+                })
+            };
+            SHIFTS.into_iter().map(shifted).fold(0.0, f32::max)
+        };
+        let between = |k: usize| {
+            in_columns(k, &|x, lines| {
+                let gaps = lines.windows(2).flat_map(|l| ROWS.map(|t| l[0] + t * (l[1] - l[0])));
+                let dark = gaps.filter(|&y| self.ink_near(x, y, 0.0)).count();
+                dark as f32 / (ROWS.len() * (LINES - 1)) as f32
+            })
+        };
+        let pieces = in_columns(0, &|x, lines| {
+            let inside = |r: &&Run| (r.start as f32) < lines[LINES - 1] && (r.start + r.len) as f32 > lines[0];
+            self.runs.column(x).iter().filter(inside).count() as f32
+        });
+        let hidden = |k: usize| on(k) - between(k) < MIN_CLEARER;
+        if pieces < MIN_PIECES || between(0) < MIN_INK || on(0) > MAX_LINES || !hidden(0) {
+            return end;
+        }
+        let from = (1..self.runs.width()).find(|&k| !hidden(k)).unwrap_or(0);
+        end + dir * (from + n / 2) as f32
     }
 
     /// Is there more ink than paper between the lines? Not even many notes make a staff that dark, but the dots of a gray area
@@ -958,6 +1016,31 @@ mod tests {
             let found: Vec<f32> = detect_staves(&page(edges)).iter().map(|s| s.center_y(400.0)).collect();
             assert!(found.len() == 1 && (found[0] - 223.0).abs() < 1.0, "{found:?}");
         }
+    }
+
+    #[test]
+    fn staff_ends_at_the_gray_edge_of_a_copy() {
+        // Dots without any order
+        let dot = |x: usize, y: usize, share: usize| (x * 7919 + y * 104_729 + x * y * 31) % 101 < share;
+        let ends = |left: usize, share: usize, brace: bool| {
+            let page = BinaryImage::from_fn(1000, 450, |x, y| {
+                let (inside, second) = (y >= 50 && (y - 50) % 100 < 50, (125..225).contains(&y));
+                let line = inside && (y - 50) % 100 % 12 < 2 && (x >= left || !second);
+                let edge = second && x < left && dot(x / 2, y / 2, share);
+                let brace = brace && second && inside && (left..left + 10).contains(&x);
+                x < 950 && (line || edge || brace)
+            });
+            let staves = detect_staves(&page);
+            assert_eq!(staves.len(), 4);
+            (staves[1].x0.round(), staves[1].x1.round())
+        };
+        for (left, share) in [(90, 50), (90, 65), (250, 50)] {
+            let (x0, x1) = ends(left, share, false);
+            assert!((x0 - left as f32).abs() <= 6.0 && x1 == 950.0, "{x0} {x1}");
+        }
+        // Without an edge, neither the lines nor a thick bracket are cut.
+        assert_eq!(ends(90, 0, false), (90.0, 950.0));
+        assert_eq!(ends(90, 0, true), (90.0, 950.0));
     }
 
     #[test]
