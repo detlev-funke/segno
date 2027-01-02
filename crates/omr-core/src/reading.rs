@@ -2047,6 +2047,10 @@ pub(crate) fn name_strokes(strips: &[Strip], rows: &mut [Row], sung: &[Vec<Sung>
             if ["l’m", "l’ll", "l’ve", "l’d"].contains(&c.text.trim_end_matches(|c| MARKS.contains(c))) {
                 c.text.replace_range(..1, "I");
             }
+            // There, the apostrophe can touch the "I". No word begins like that.
+            if ["Pm", "Pll", "Pve", "Pd"].contains(&c.text.trim_end_matches(|c| MARKS.contains(c))) {
+                c.text.replace_range(..1, "I’");
+            }
             // No syllable begins with "ll", but the bar of an "H" can be too pale. A very wide "W" looks like "Vy".
             for (wrong, right) in [("ll", "H"), ("Il", "H"), ("Vy", "W")] {
                 let other = c.text.strip_prefix(wrong).map(|rest| format!("{right}{rest}"));

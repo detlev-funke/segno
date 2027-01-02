@@ -5897,6 +5897,7 @@ pub(crate) mod tests {
         assert_eq!(named(&["when", "l", "sing"], &[0, 1, 2]), ["when", "I", "sing"]);
         assert_eq!(named(&["when", "’l", "sing"], &[0, 1, 2]), ["when", "I", "sing"]);
         assert_eq!(named(&["now", "l’m"], &[0, 1]), ["now", "I’m"]);
+        assert_eq!(named(&["Pll,", "Pan"], &[0, 1]), ["I’ll,", "Pan"]);
         assert_eq!(named(&["schenkl"], &[0]), ["schenkt"]);
         assert_eq!(named(&["llush.", "when"], &[0, 1]), ["Hush.", "when"]);
         assert_eq!(named(&["Vyind", "when"], &[0, 1]), ["Wind", "when"]);
