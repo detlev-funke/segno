@@ -1030,11 +1030,24 @@ impl Chunk {
         letters > 0 && 2 * letters >= self.text.chars().filter(|c| !"()".contains(*c)).count()
     }
 
-    /// Is it clearly a word, also where no others stand beside it?
-    fn is_clear(&self) -> bool {
+    /// Is it clearly a word, also where no others stand beside it? `held`: a long line begins behind it
+    fn is_clear(&self, held: bool) -> bool {
         const SURE: f32 = 0.85;
         let word = bare(&self.text);
-        self.sure > SURE && (is_known(word) || is_known(&word.to_lowercase()) || is_vocalise(word))
+        let vocalise = is_vocalise(word);
+        let known = || is_known(word) || is_known(&word.to_lowercase());
+        held && vocalise || self.sure > SURE && (vocalise || known())
+    }
+
+    /// A word that is held with nothing beside it is more likely an "Oo" than an "On" if both look alike.
+    fn prefer_vocalise(&mut self) {
+        /// So much less ink can the vowel explain.
+        const LESS: f32 = 1.0;
+        let vocalise = |text: &str| is_vocalise(bare(text));
+        let other = self.near(LESS).find(|o| vocalise(&o.0)).map(|o| o.0.clone());
+        if let Some(other) = other.filter(|_| !vocalise(&self.text)) {
+            self.text = other;
+        }
     }
 
     /// Do its letters explain hardly any ink compared with the `usual` share? Then the text is no reading, for example at the
@@ -2166,11 +2179,15 @@ pub(crate) fn read_text(
         read_rows(&strips, &mut single, x, &system, (&sung.below, s));
         verse_numbers::find(&strips, views, &mut single, x, &mut print);
         for mut r in single.into_iter().filter(|r| places.contains(&(r.strip, r.baseline))) {
+            let held = matches!(&r.chunks[..], [c] if is_held(&strips[r.strip], c.x1, r.baseline, x));
             r.chunks.iter_mut().for_each(|c| {
+                if held {
+                    c.prefer_vocalise();
+                }
                 c.add_mark();
                 c.add_around(&first);
             });
-            let sure = |c: &Chunk| c.is_clear() && !c.is_guess(typical);
+            let sure = |c: &Chunk| c.is_clear(held) && !c.is_guess(typical);
             let long = |c: &Chunk| bare(&c.text).chars().count() > 1;
             // The end of a direction like "(without words)" whose beginning is known
             let signs = |sign: char| r.chunks.iter().filter(|c| c.text.contains(sign)).count();
@@ -3325,7 +3342,8 @@ fn single_words(
             let apart = (k - b).abs() / x;
             apart > HIDING || apart > OFF && (to < x0 || from > x1)
         };
-        let usual = b < usual.lowest || usual.baselines.iter().any(|k| (k - b).abs() < OFF * x);
+        let usual =
+            b < usual.lowest || usual.baselines.iter().any(|k| (k - b).abs() < OFF * x) || is_held(strip, x1, b, x);
         let letters = row
             .iter()
             .filter(|p| p.x0 as f32 >= x0 && p.x1 as f32 <= x1 && p.height() > 0.8 * x);
@@ -3345,6 +3363,23 @@ fn single_words(
         }
     }
     out
+}
+
+/// Does a long line begin behind a word that ends at `x1`, which shows that it is held? Nothing stands above it.
+fn is_held(strip: &Strip, x1: f32, baseline: f32, x: f32) -> bool {
+    const LINE: Range<f32> = 0.8..5.0;
+    /// Rows above and below the baseline that it can take, and rows that are empty
+    const LEVEL: Range<f32> = -0.35..0.35;
+    const ABOVE: Range<f32> = -1.1..-0.45;
+    const THIN: f32 = 0.3;
+    let ink = |u: usize, rows: &Range<f32>| {
+        let row = |d: f32| (baseline + d * x).clamp(0.0, strip.height as f32) as usize;
+        let rows = row(rows.start)..row(rows.end);
+        rows.filter(|v| strip.ink[v * strip.width + u] >= INK).count()
+    };
+    let (from, to) = ((x1 + LINE.start * x) as usize, (x1 + LINE.end * x) as usize);
+    let line = |u: &usize| (1..=(THIN * x) as usize).contains(&ink(*u, &LEVEL)) && ink(*u, &ABOVE) == 0;
+    to <= strip.width && 10 * (from..to).filter(line).count() >= 9 * (to - from)
 }
 
 /// The usual distance of two verses, if some lines have both of them over the whole width
@@ -4844,9 +4879,25 @@ pub(crate) mod tests {
 
     #[test]
     fn words_alone_have_to_be_clear() {
-        let is_clear = |text: &str, sure: f32| Chunk { sure, ..chunk(text, 0.0, 30.0) }.is_clear();
-        assert!(is_clear("sing", 0.93) && is_clear("Ooh", 0.93));
-        assert!(!is_clear("To", 0.77) && !is_clear("sgni", 0.99));
+        let is_clear = |text: &str, sure: f32, held: bool| {
+            Chunk {
+                sure,
+                ..chunk(text, 0.0, 30.0)
+            }
+            .is_clear(held)
+        };
+        assert!(is_clear("sing", 0.93, false) && is_clear("Ooh", 0.93, false));
+        assert!(!is_clear("To", 0.77, true) && !is_clear("sgni", 0.99, true));
+        assert!(is_clear("Oo", 0.5, true) && !is_clear("Oo", 0.5, false));
+        let held = |less: f32| {
+            let mut c = chunk("On", 0.0, 30.0);
+            c.others = [("On", 0.0), ("Or", 0.5), ("Oo", less)]
+                .map(|o| (o.0.to_string(), o.1))
+                .to_vec();
+            c.prefer_vocalise();
+            c.text
+        };
+        assert_eq!((held(-0.3).as_str(), held(2.5).as_str()), ("Oo", "On"));
     }
 
     #[test]
@@ -5717,6 +5768,17 @@ pub(crate) mod tests {
             single_words(&page, &[], &usual, 20.0, &events, 20.0)
         };
         assert_eq!(found(&[224.0, 301.0]), [(50.0, (200.0, 348.0))]);
+        // Lower than usual: only the line behind "sea" shows that it is sung. A dash is shorter, and a beam thicker.
+        let low = |blocks: &[(Range<usize>, Range<usize>)]| {
+            let usual = Usual {
+                baselines: Vec::new(),
+                lowest: 40.0,
+            };
+            let page = drawn(&[&word[..], blocks].concat());
+            single_words(&page, &[], &usual, 20.0, &[note(224.0)], 20.0).len()
+        };
+        assert_eq!((low(&[(260..390, 48..51)]), low(&[])), (1, 0));
+        assert_eq!((low(&[(260..300, 48..51)]), low(&[(260..390, 42..53)])), (0, 0));
         assert!(found(&[224.0]).is_empty());
     }
 

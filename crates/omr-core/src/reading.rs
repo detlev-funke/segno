@@ -1791,6 +1791,8 @@ impl Known {
             Some(kind) if kind.common => Known::BONUS,
             Some(kind) if kind.word && !part => Known::VOCABULARY,
             Some(_) => Known::PART,
+            // No list has all of these, however long they are.
+            None if !part && !self.is_prose() && is_vocalise(word) => Known::VOCABULARY,
             None if !part && text.char_indices().any(|(i, c)| is_mixed(&text[..i], c)) => -Known::IMPOSSIBLE,
             // An m looks almost like that.
             None if possible(text) && text.contains("rn") => -Known::RN,
@@ -3305,6 +3307,8 @@ mod tests {
         assert!(["uh", "Ah", "Uuuh", "ooh", "aa"].iter().all(|t| is_vocalise(t)));
         assert!(!["a", "h", "ach", "uah", "hu", "ih"].iter().any(|t| is_vocalise(t)));
         let known = Known::new();
+        let bonus = |text: &str| known.bonus(text, (false, false));
+        assert!(bonus("Ooooh") > bonus("Ooool") + 0.5 && bonus("Uuuuh,") > bonus("Uuuub,") + 0.5);
         assert!(look_alikes("Hrn", false, &known).contains(&"Hm".to_string()));
         assert!(!look_alikes("Hen", false, &known).contains(&"Hm".to_string()));
     }
