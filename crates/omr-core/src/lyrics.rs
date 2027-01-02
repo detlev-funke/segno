@@ -10,8 +10,8 @@ use crate::dynamics::Dynamic;
 use crate::heads::{Known, NoteHead, StemDirection};
 use crate::letters::{Font, Hit, Line, X_HEIGHT, is_prose_word};
 use crate::reading::{
-    Again, Print, Typeset, is_hummed, is_known, is_word, known_pairs, name_strokes, read_prose_rows, read_rows,
-    split_words, title_print, typical, whole_w,
+    Again, Print, Typeset, is_hummed, is_known, is_word, known_pairs, name_strokes, read_prose_rows,
+    read_rows, size_fits, split_words, title_print, typical, whole_w,
 };
 use crate::staff::LINES;
 use crate::symbols::{CleanStaff, coverage};
@@ -1814,7 +1814,7 @@ pub(crate) fn read_text(
         }
     }
     darken(&mut strips);
-    let x = x_height(&strips, s);
+    let x = size_of_letters(&strips, s);
     let sung = Notes::new(views, heads, curves);
     // Strip, baseline and ends
     let mut lines: Vec<(usize, f32, Ends)> = Vec::new();
@@ -2988,18 +2988,7 @@ pub(crate) fn darken(strips: &mut [Strip]) {
 
 /// Most frequent height of a piece: that of small letters without ascender.
 fn x_height(strips: &[Strip], s: f32) -> f32 {
-    let heights: Vec<f32> = strips
-        .iter()
-        .flat_map(|t| &t.pieces)
-        .map(|p| p.height())
-        .filter(|h| *h > 0.45 * s)
-        .collect();
-    let near = |h: f32| {
-        heights
-            .iter()
-            .map(|o| (1.0 - ((o - h) / (0.07 * s)).powi(2)).max(0.0))
-            .sum::<f32>()
-    };
+    let near = frequency(strips, s);
     let candidates = (9..36).map(|i| 0.05 * s * i as f32);
     let most = candidates.max_by(|&a, &b| near(a).total_cmp(&near(b))).unwrap_or(s);
     // In short words, and next to figures, tall letters can be more frequent than small ones.
@@ -3007,6 +2996,74 @@ fn x_height(strips: &[Strip], s: f32) -> f32 {
     let ratio = ratios.max_by(|&a, &b| near(most / a).total_cmp(&near(most / b)));
     let small = ratio.filter(|r| *r > 1.4 && near(most / r) >= 0.4 * near(most));
     small.map_or(most, |r| most / r)
+}
+
+/// How many pieces have about a certain height
+fn frequency(strips: &[Strip], s: f32) -> impl Fn(f32) -> f32 {
+    let pieces = strips.iter().flat_map(|t| &t.pieces);
+    let heights: Vec<f32> = pieces.map(|p| p.height()).filter(|h| *h > 0.45 * s).collect();
+    move |h| {
+        let near = |o: &f32| (1.0 - ((o - h) / (0.07 * s)).powi(2)).max(0.0);
+        heights.iter().map(near).sum()
+    }
+}
+
+/// The height of the small letters. With few words and many chord symbols, or dots of a screen, other heights are more frequent.
+/// Then the letters themselves show the right one.
+fn size_of_letters(strips: &[Strip], s: f32) -> f32 {
+    /// So many pieces have the height of the small letters at least, compared with the most frequent one, or at all.
+    const SOME: f32 = 0.12;
+    const ENOUGH: f32 = 15.0;
+    const MOST: usize = 4;
+    /// Height of the letters with arms, and number of small letters that stand beside them even in a few short words
+    const TALL: f32 = 1.45;
+    const FEW: f32 = 5.0;
+    /// Heights that are closer to one another than this are the same.
+    const SAME: f32 = 0.12;
+    /// So much more of the ink has to be explained with a smaller height than with the usual one, and with a larger one, which
+    /// mostly is that of the tall letters.
+    const SMALLER: f32 = 1.1;
+    const LARGER: f32 = 1.6;
+    let usual = x_height(strips, s);
+    let near = frequency(strips, s);
+    let height = |i: i32| 0.05 * s * i as f32;
+    let is_peak = |i: &i32| (-2..3).all(|d| near(height(*i)) >= near(height(i + d)));
+    let mut peaks: Vec<f32> = (9..36).filter(is_peak).map(height).collect();
+    peaks.sort_by(|&a, &b| near(b).total_cmp(&near(a)));
+    let least = ENOUGH.min(SOME * near(usual));
+    let mut others: Vec<f32> = Vec::new();
+    for h in peaks.into_iter().filter(|&h| near(h) > least) {
+        if others.iter().chain([&usual]).all(|o| (h - o).abs() > SAME * o) {
+            others.push(h);
+        }
+    }
+    others.truncate(MOST);
+    // With hardly any small letters, they are no peak.
+    let small = usual / TALL;
+    if near(small) >= FEW && others.iter().all(|o| (small - o).abs() > 0.5 * SAME * o) {
+        others.push(small);
+    }
+    if others.is_empty() {
+        return usual;
+    }
+    let fit = |x: f32| {
+        let lines = strips.iter().enumerate();
+        let lines: Vec<(usize, f32)> = lines
+            .flat_map(|(i, t)| baselines(t, x).into_iter().map(move |b| (i, b)))
+            .collect();
+        let gap = word_gap(lines.iter().map(|&(i, b)| on_line(&strips[i], b, x, None)), x);
+        let row = |&(strip, baseline): &(usize, f32)| Row {
+            strip,
+            baseline,
+            own: None,
+            chunks: chunks(&strips[strip], (baseline, None), x, gap, &[], s),
+        };
+        size_fits(strips, &lines.iter().map(row).collect::<Vec<_>>(), x)
+    };
+    let own = fit(usual);
+    let least = |x: f32| own * if x < usual { SMALLER } else { LARGER };
+    let better = others.into_iter().map(|x| (fit(x), x)).filter(|o| o.0 > least(o.1));
+    better.max_by(|a, b| a.0.total_cmp(&b.0)).map_or(usual, |o| o.1)
 }
 
 /// Where another verse would be below these lines if they are verses, and how exactly that is known.
@@ -4052,6 +4109,29 @@ pub(crate) mod tests {
         // A few stray parts below the size of the small letters do not count.
         let torn = [[(21, 0)].repeat(20), [(14, 0)].repeat(4)].concat();
         assert!((x_height(&[strip(&torn)], 20.0) - 21.0).abs() < 1.5);
+    }
+
+    #[test]
+    fn letters_show_their_size_among_many_tall_ones() {
+        let few = [("Hal le lu jah", 40, 60, 0), ("Hal le lu", 700, 60, 0)];
+        let chords = [
+            ("F Bb C F Bb F C", 40, 110, 1),
+            ("Bb F Bb C F C Bb", 500, 110, 1),
+            ("C F Bb F", 960, 110, 1),
+            ("F F F C F F F C F F F C F F F C F F F C", 40, 160, 1),
+            ("F F F C F F F C F F F C F F F C F F F C", 40, 210, 1),
+        ];
+        // The tall letters have 26 pixels, the small ones 18.
+        let strips = [typeset(&[&few[..], &chords].concat())];
+        let usual = x_height(&strips, 20.0);
+        assert!(usual > 24.0, "{usual}");
+        let size = size_of_letters(&strips, 20.0);
+        assert!((16.5..19.5).contains(&size), "{size}");
+        let usual = [typeset(&[
+            ("When all the birds are singing in the morning", 40, 60, 0),
+            chords[0],
+        ])];
+        assert_eq!(size_of_letters(&usual, 20.0), x_height(&usual, 20.0));
     }
 
     #[test]

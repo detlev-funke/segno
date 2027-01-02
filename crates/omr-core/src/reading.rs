@@ -888,6 +888,47 @@ fn find_print(
     }
 }
 
+/// The share of the ink of some words that the letters of any font explain if they have this size
+pub(crate) fn size_fits(strips: &[Strip], rows: &[Row], x: f32) -> f32 {
+    const SAMPLES: usize = 16;
+    /// Widths of the words, in x-heights
+    const WORD: Range<f32> = 1.5..9.0;
+    const WIDTHS: [f32; 3] = [0.78, 0.9, 1.03];
+    const SIZES_NEAR: [f32; 5] = [0.82, 0.88, 0.95, 1.03, 1.11];
+    let words = rows.iter().flat_map(|r| r.chunks.iter().map(move |c| (r, c)));
+    let some: Vec<_> = words.filter(|(_, c)| WORD.contains(&((c.x1 - c.x0) / x))).collect();
+    let some: Vec<_> = some.iter().step_by(some.len().div_ceil(SAMPLES).max(1)).collect();
+    let all = fonts();
+    let small = all
+        .iter()
+        .map(|all| all.iter().filter(|l| is_small(l)).cloned().collect());
+    let small: Vec<Vec<Letter>> = small.collect();
+    let share = |lines: &[Line], levels: &mut [Option<i32>], letters: &[Letter], width: f32| {
+        let font = Font::new(printed(&stretched(letters, width), 0.4, 1.25));
+        let one = |(line, level): (&Line, &mut Option<i32>)| {
+            let dy = *level.get_or_insert_with(|| read_level(line, &font).1);
+            read(line, &font, &Fits::new(line, &font, dy)).0 / line.energy().max(1.0)
+        };
+        let mut all: Vec<f32> = lines.iter().zip(levels).map(one).collect();
+        // Scraps of the music fit no size.
+        all.sort_by(|a, b| b.total_cmp(a));
+        all.truncate(all.len().div_ceil(2));
+        all.iter().sum::<f32>() / all.len().max(1) as f32
+    };
+    // The height of the pieces is not exactly that of the letters.
+    let cut_all = |k: f32| -> Vec<Line> { some.iter().map(|(r, c)| cut(&strips[r.strip], r, c, k * x)).collect() };
+    let lines = cut_all(0.95);
+    let mut levels = vec![None; lines.len()];
+    let prints = (0..all.len()).flat_map(|f| WIDTHS.map(|width| (f, width)));
+    let prints = prints.map(|(f, width)| (share(&lines, &mut levels, &small[f], width), f, width));
+    let Some((_, f, width)) = prints.max_by(|a, b| a.0.total_cmp(&b.0)) else {
+        return 0.0;
+    };
+    // At the right size, the tall letters fit as well.
+    let near = SIZES_NEAR.map(|k| share(&cut_all(k), &mut vec![None; some.len()], &all[f], width));
+    near.into_iter().fold(0.0, f32::max)
+}
+
 /// See [`find_print`]. `kind`: the letters that decide. Also the share of the ink of the samples that they explain
 fn find_print_of(
     strips: &[Strip],
