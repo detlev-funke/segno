@@ -137,6 +137,60 @@ fn may_have_pores(views: &[CleanStaff]) -> bool {
     2 * coarse < views.len() && !views.iter().any(|v| v.written)
 }
 
+/// Are many stems of the black heads only dotted lines, as in copies of copies? Their heads can be black all over.
+fn has_broken_stems(level: &GrayImage, staves: &[Staff], found: &[Vec<NoteHead>]) -> bool {
+    const MIN_STEMS: usize = 10;
+    const MIN_SCORE: f32 = 0.8;
+    /// Share of the broken ones. Good prints have up to 0.13, one photo has 0.2, worn copies have more than 0.23.
+    const MIN_SHARE: f32 = 0.22;
+    /// Gray of a row without ink
+    const BARE: u8 = 110;
+    /// Share of such rows in a broken stem
+    const MAX_BARE: f32 = 0.15;
+    /// Typical gray of the stems. In pale photos, which have 88 or more, such rows mean nothing; worn copies have up to 58.
+    const MAX_GRAY: u8 = 70;
+    let clear = |h: &&NoteHead| {
+        h.kind[0].value == HeadKind::Filled && h.size == 1.0 && !h.cross && h.stem.is_some() && h.score > MIN_SCORE
+    };
+    let clear = found.iter().flatten().filter(clear);
+    let stems: Vec<Vec<u8>> = clear
+        .map(|h| rows_of_stem(level, h, staves[h.staff].spacing_at(h.x)))
+        .collect();
+    if stems.len() < MIN_STEMS {
+        return false;
+    }
+    let mut inks: Vec<u8> = stems
+        .iter()
+        .filter_map(|rows| rows.get(rows.len() / 5).copied())
+        .collect();
+    inks.sort_unstable();
+    let pale = inks.get(inks.len() / 2).is_none_or(|&ink| ink > MAX_GRAY);
+    let is_broken = |rows: &&Vec<u8>| {
+        let bare = rows.iter().filter(|&&gray| gray >= BARE).count();
+        bare as f32 > MAX_BARE * rows.len() as f32
+    };
+    !pale && stems.iter().filter(is_broken).count() as f32 >= MIN_SHARE * stems.len() as f32
+}
+
+/// Gray of the stem beside this head in the rows that every stem has, from dark to light
+fn rows_of_stem(level: &GrayImage, h: &NoteHead, s: f32) -> Vec<u8> {
+    /// Distance from the head
+    const PART: (f32, f32) = (0.6, 2.6);
+    const SIDE: f32 = 0.55;
+    const REACH: f32 = 0.3;
+    let up = if h.stem == Some(StemDirection::Up) { 1.0 } else { -1.0 };
+    let x = h.x + up * SIDE * s;
+    let columns = (x - REACH * s).max(0.0) as u32..=(x + REACH * s).max(0.0) as u32;
+    let darkest = |d: i32| {
+        let y = (h.y - up * d as f32).max(0.0) as u32;
+        let gray = columns.clone().filter_map(|x| level.get_pixel_checked(x, y));
+        gray.map(|p| p[0]).min().unwrap_or(0)
+    };
+    let mut rows: Vec<u8> = ((PART.0 * s) as i32..(PART.1 * s) as i32).map(darkest).collect();
+    rows.sort_unstable();
+    rows
+}
+
 /// Copies of copies have black heads with many white pores. If the heads found so far are like that, the page without them.
 fn without_pores(
     level: &GrayImage,
@@ -225,6 +279,8 @@ pub struct Recognizer {
     first_rests: Vec<Rest>,
     /// It is known whether it is needed.
     checked: bool,
+    /// Thin strokes of the copy are broken, see [`has_broken_stems`].
+    broken: bool,
     detected: Vec<Staff>,
     staves: Vec<Staff>,
     /// Corrections that `staves` contain.
@@ -376,6 +432,7 @@ impl Recognizer {
             solid: None,
             first_rests: Vec::new(),
             checked: false,
+            broken: false,
             changes: Vec::new(),
             filled: false,
             taller: false,
@@ -569,6 +626,7 @@ impl Recognizer {
             clef_changes,
             old,
             worn: self.solid.is_some(),
+            broken: self.broken,
             articulations: Vec::new(),
             fingerings: Vec::new(),
         };
@@ -583,10 +641,13 @@ impl Recognizer {
                 if let Some(solid) = &mut self.solid {
                     keep_repeats(&self.level, solid, views, &known.barlines);
                 }
+                self.broken = self.solid.is_some() || has_broken_stems(&self.level, staves, &found);
             }
-            if let Some(solid) = &self.solid {
+            if self.broken {
                 self.first_rests = known.rests.iter().chain(&doubtful).copied().collect();
-                self.views = clean_staves(solid, &self.staves);
+                if let Some(solid) = &self.solid {
+                    self.views = clean_staves(solid, &self.staves);
+                }
                 self.taller = false;
                 self.cache = Cache::default();
                 return self.run(by_hand);
@@ -1241,6 +1302,40 @@ mod tests {
         }
         assert_eq!(read(&page.worn()), (true, printed.clone()));
         assert_eq!(read(&blurred), (true, printed));
+    }
+
+    /// Dotted stems are the sign of a worn copy, even if its heads are black all over. Pale ones are not.
+    #[test]
+    fn broken_stems_of_a_worn_copy() {
+        let read = |gap: u32, gray: u8| {
+            let mut page = Drawing::staff();
+            let xs: Vec<f32> = (0..12).map(|i| 200.0 + 80.0 * i as f32).collect();
+            page.pale(gray, |page| {
+                for &x in &xs {
+                    page.stem(x, -1, 1.0, page.y(-1) - 3.5 * SPACING);
+                }
+            });
+            let mut image = page.image().clone();
+            let (top, bottom) = (page.y(-1) as u32 - 4 * SPACING as u32, page.y(-1) as u32);
+            for &x in &xs {
+                let stem = (x + 0.55 * SPACING) as u32;
+                for y in (top..bottom).filter(|y| y % 6 < gap) {
+                    (stem - 3..=stem + 3).for_each(|x| image.put_pixel(x, y, image::Luma([255])));
+                }
+            }
+            let mut heads = Drawing::staff();
+            xs.iter().for_each(|&x| heads.head(x, -1, 1.0));
+            for (pixel, head) in image.pixels_mut().zip(heads.image().pixels()) {
+                pixel[0] = pixel[0].min(head[0]);
+            }
+            let mut reader = Recognizer::new(&image);
+            let heads = reader.run(&Corrections::default()).heads;
+            assert_eq!(heads.len(), xs.len());
+            (reader.broken, reader.solid.is_some())
+        };
+        assert_eq!(read(2, 0), (true, false));
+        assert_eq!(read(0, 0), (false, false));
+        assert_eq!(read(0, 120), (false, false));
     }
 
     /// Small gaps at the rims of the heads, as in a small scan, are no pores.

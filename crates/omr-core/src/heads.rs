@@ -254,6 +254,8 @@ pub struct Known {
     pub(crate) old: bool,
     /// Copy of a copy, whose black heads had pores before they were filled, and have ragged edges.
     pub(crate) worn: bool,
+    /// The same, or a copy with black heads whose thin strokes are broken.
+    pub(crate) broken: bool,
 }
 
 impl Known {
@@ -273,6 +275,7 @@ impl Known {
             fingerings: Vec::new(),
             old: self.old,
             worn: self.worn,
+            broken: self.broken,
         }
     }
 
@@ -1459,10 +1462,6 @@ impl<'a> StaffFinder<'a> {
                 self.merge(&mut found, head);
             }
         }
-        if self.coarse || known.worn {
-            let lost = self.heads_at_beam_ends(&found);
-            found.extend(lost);
-        }
         if known.old {
             // The white between a head and its dot
             let all = found.clone();
@@ -1708,6 +1707,11 @@ impl<'a> StaffFinder<'a> {
         let hollow = |h: &NoteHead| h.score < 0.9 && h.kind[0].value == HeadKind::Hollow;
         let small: Vec<(f32, f32)> = found.iter().filter(|h| h.size < 1.0).filter_map(|h| h.tip).collect();
         found.retain(|h| !hollow(h) || !self.inside_sign(h.x, h.y, &small));
+        // Only where nothing else has found a head
+        if self.coarse || known.broken {
+            let lost = self.heads_at_beam_ends(&found);
+            found.extend(lost);
+        }
         if !known.old {
             if !self.coarse {
                 self.complete_black_chords(&mut found);
@@ -13068,7 +13072,7 @@ mod tests {
             page.line((xs[0] + side, y), (xs[1] + side, y), 0.5 * s);
             let small = detect_heads(&page.small_views(), &Known::default());
             let worn = Known {
-                worn: true,
+                broken: true,
                 ..Known::default()
             };
             let worn = detect_heads(&page.views(), &worn);
@@ -13107,7 +13111,7 @@ mod tests {
         page.head(600.0, -1, 1.0);
         page.line((600.0 + 0.55 * SPACING, page.y(6)), (900.0, page.y(6)), 0.5 * SPACING);
         let known = Known {
-            worn: true,
+            broken: true,
             ..Known::default()
         };
         let heads = detect_heads(&page.views(), &known);

@@ -177,7 +177,7 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             bars: &bars,
             old,
             coarse: s < COARSE,
-            worn: known.worn,
+            worn: known.broken,
         };
         stems.iter_mut().for_each(|stem| marks.leave_text(stem));
         if old {
@@ -1586,6 +1586,23 @@ impl Marks<'_> {
         sign: f32,
         size: f32,
         counts: impl Fn((f32, f32), (f32, f32)) -> bool,
+    ) -> (u32, f32, f32) {
+        let found = self.count_levels(a, b, sign, size, &counts);
+        if !self.worn {
+            return found;
+        }
+        // Ragged edges fit an uneven beam as well, but from there, the next one is not where it should be.
+        let even = Marks { worn: false, ..*self }.count_levels(a, b, sign, size, &counts);
+        if even.0 >= found.0 { even } else { found }
+    }
+
+    fn count_levels(
+        &self,
+        a: (f32, f32),
+        b: (f32, f32),
+        sign: f32,
+        size: f32,
+        counts: &impl Fn((f32, f32), (f32, f32)) -> bool,
     ) -> (u32, f32, f32) {
         /// Of one that is only found further outside than the first one
         const MIN_LENGTH: f32 = 2.5;
@@ -3065,7 +3082,7 @@ mod tests {
         }
         let views = if worn { page.views() } else { page.small_views() };
         let mut known = Known {
-            worn,
+            broken: worn,
             ..Known::default()
         };
         let mut heads = detect_heads(&views, &known);
@@ -3193,6 +3210,37 @@ mod tests {
         assert_eq!(values(3, 0.12, 0.5), [8, 8]);
         assert_eq!(values(3, 0.12, 0.3), [8, 8]);
         assert_eq!(values(2, 0.3, 0.0), [4, 4]);
+    }
+
+    #[test]
+    fn three_beams_with_ragged_edges_in_a_worn_copy() {
+        // Number of beams if each one has an uneven lower edge. `tip`: how far the stems go beyond the middle of the outer one
+        let found = |beams: i32, tip: f32, worn: bool| {
+            let mut page = Drawing::staff();
+            let (s, y) = (SPACING, page.y(9));
+            for k in 0..beams {
+                let y = y + k as f32 * BEAM_DISTANCE * s;
+                page.line((400.0, y), (480.0, y), 0.5 * s);
+                for x in (402..480).step_by(7) {
+                    page.line((x as f32, y + 0.3 * s), (x as f32 + 4.0, y + 0.3 * s), 0.14 * s);
+                }
+            }
+            let views = page.views();
+            let marks = Marks {
+                staff: &views[0],
+                bars: &[],
+                old: false,
+                coarse: false,
+                worn,
+            };
+            let at = |x: f32| views[0].geometry.from_page(x, y - tip * s);
+            marks.levels(at(400.0), at(480.0), 1.0, 1.0).0
+        };
+        for beams in 1..=3 {
+            for tip in [0.1, 0.25, 0.4] {
+                assert_eq!(found(beams, tip, true), beams as u32, "{beams} {tip}");
+            }
+        }
     }
 
     #[test]
