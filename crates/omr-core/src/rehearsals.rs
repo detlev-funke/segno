@@ -557,14 +557,34 @@ mod tests {
             [1, 21, 9, 21],
         ];
         assert_eq!(read(&strokes(&serifs, 3)), ["I"]);
-        assert_eq!(read(&print(0, "O", [true; 4])), ["O"]);
         assert_eq!(read(&print(0, "J", [true; 4])), ["J"]);
-        let mut m = print(0, "0", [true; 4]);
-        let b = *m.blobs().iter().min_by_key(|b| b.x1 - b.x0).unwrap();
-        assert_eq!(ring(&m, &b), 'O');
-        // The straight left edge of a D without serifs
-        (b.y0..b.y1).for_each(|y| m.ink[y * m.width + b.x0] = 1.0);
-        assert_eq!(ring(&m, &b), 'D');
+    }
+
+    /// Without serifs and with soft edges: an upright and a bow
+    #[test]
+    fn a_bold_d_is_no_ring() {
+        const HEIGHT: f32 = 20.0;
+        let letter = |width: f32, thick: f32| {
+            let (mut m, straight) = (strokes(&[], 1), 0.4 * width);
+            let inside = |x: f32, y: f32, edge: f32| {
+                let (a, b) = (width - straight - edge, HEIGHT / 2.0 - edge);
+                let bow = ((x - straight) / a).powi(2) + ((y - HEIGHT / 2.0) / b).powi(2) <= 1.0;
+                x >= edge && (edge..=HEIGHT - edge).contains(&y) && (bow || x < straight)
+            };
+            for (x, y) in (0..24).flat_map(|y| (0..24).map(move |x| (x, y))) {
+                let near = (0..64).map(|k| {
+                    let (u, v) = (x as f32 - 3.5, y as f32 - 3.5);
+                    let (u, v) = (u + 3.0 * (k % 8) as f32 / 7.0, v + 3.0 * (k / 8) as f32 / 7.0);
+                    f32::from(inside(u, v, 0.0) && !inside(u, v, thick))
+                });
+                m.ink[(y + 16) * m.width + x + 57] = near.sum::<f32>() / 64.0;
+            }
+            read(&m)
+        };
+        for (width, thick) in [(15.0, 4.0), (16.0, 4.0), (16.0, 5.0)] {
+            assert_eq!(letter(width, thick), ["D"]);
+        }
+        assert_eq!(read(&print(0, "O", [true; 4])), ["O"]);
     }
 
     #[test]
