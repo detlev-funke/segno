@@ -151,8 +151,11 @@ pub(crate) fn head_size(staves: &[CleanStaff]) -> (f32, bool) {
     const MIN_SMALL: f32 = 0.5;
     /// If all of them are small, it is a print with small heads.
     const MAX_SMALL: f32 = 0.92;
+    /// How well the heads fit that are not small: 0.82 to 0.84 by hand, but 0.93 in a print, whether its font has rather small
+    /// heads or there are as many cue notes.
+    const MAX_FIT: f32 = 0.885;
     let mut small = 0;
-    let mut filled = 0;
+    let mut usual = Vec::new();
     let mut sums = [0.0f32; SIZES.len()];
     let mut heads = 0;
     // Staves of a single line can be printed smaller.
@@ -170,8 +173,11 @@ pub(crate) fn head_size(staves: &[CleanStaff]) -> (f32, bool) {
                 sums.iter_mut().zip(&edges).for_each(|(sum, e)| *sum += sharpness(e));
                 heads += 1;
                 if h.kind[0].value == HeadKind::Filled {
-                    filled += 1;
-                    small += (h.size < 1.0) as usize;
+                    if h.size < 1.0 {
+                        small += 1;
+                    } else {
+                        usual.push(h.score);
+                    }
                 }
             }
         }
@@ -182,8 +188,11 @@ pub(crate) fn head_size(staves: &[CleanStaff]) -> (f32, bool) {
         .iter()
         .filter(|v| !v.staff.single)
         .any(|v| v.staff.spacing_at((v.staff.x0 + v.staff.x1) / 2.0) < COARSE);
+    let filled = small + usual.len();
     let share = small as f32 / filled.max(1) as f32;
-    let written = !coarse && filled >= MIN_WRITTEN && (MIN_SMALL..MAX_SMALL).contains(&share);
+    usual.sort_by(f32::total_cmp);
+    let fits = usual.get(usual.len() / 2).is_some_and(|&score| score > MAX_FIT);
+    let written = !coarse && filled >= MIN_WRITTEN && (MIN_SMALL..MAX_SMALL).contains(&share) && !fits;
     let size = if heads < MIN_HEADS {
         1.0
     } else {
@@ -11284,6 +11293,28 @@ mod tests {
         };
         assert_eq!((size(&[]), size(&[StemDirection::Up])), (1.0, 1.0));
         assert_eq!(size(&[StemDirection::Down]), CUE_SIZE);
+    }
+
+    #[test]
+    fn heads_written_by_hand_fit_no_size() {
+        // Every fourth head is larger. By hand, each of them is a short thick stroke.
+        let page = |draw: fn(&mut Drawing, f32, i32, bool)| {
+            let mut page = Drawing::staff();
+            (0..28).for_each(|i| draw(&mut page, 200.0 + 38.0 * i as f32, [1, -2, 2][i % 3], i % 4 == 0));
+            page.views()[0].written
+        };
+        assert!(page(|page, x, step, large| {
+            let (y, (a, b, w)) = (page.y(step), if large { (8.0, 4.0, 9.0) } else { (5.0, 3.0, 8.0) });
+            page.line((x - a, y + b), (x + a, y - b), w);
+            let stem = x + a + 0.4 * w;
+            page.line((stem, y - b), (stem, y - 3.5 * SPACING), 2.0);
+        }));
+        // Cue notes
+        assert!(!page(|page, x, step, large| {
+            let size = if large { 1.0 } else { 0.7 };
+            page.head(x, step, size);
+            page.stem(x, step, size, page.y(step) - 3.5 * SPACING);
+        }));
     }
 
     #[test]
