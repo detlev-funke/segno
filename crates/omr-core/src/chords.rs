@@ -53,7 +53,7 @@ pub struct Harmony {
 
 /// The endings with their meaning in MusicXML and their price, the usual ones first.
 #[rustfmt::skip]
-const ENDINGS: [(&str, &str, &[Degree], f32); 74] = [
+const ENDINGS: [(&str, &str, &[Degree], f32); 76] = [
     ("", "major", &[], 0.0),
     ("m", "minor", &[], 0.0),
     ("7", "dominant", &[], 0.0),
@@ -121,6 +121,8 @@ const ENDINGS: [(&str, &str, &[Degree], f32); 74] = [
     ("7(♭5)", "dominant", &[("alter", 5, -1)], 0.5),
     ("7(♯5)", "augmented-seventh", &[], 0.5),
     ("sus9", "suspended-fourth", &[("add", 7, -1), ("add", 9, 0)], 0.5),
+    ("7sus", "suspended-fourth", &[("add", 7, -1)], 1.0),
+    ("9sus", "suspended-fourth", &[("add", 7, -1), ("add", 9, 0)], 1.0),
     ("9sus4", "suspended-fourth", &[("add", 7, -1), ("add", 9, 0)], 0.5),
     ("(add4)", "major", &[("add", 4, 0)], 0.5),
     ("m7(add4)", "minor-seventh", &[("add", 4, 0)], 0.5),
@@ -239,7 +241,7 @@ const STYLES: [(f32, f32); 10] = [
 /// The first ones are on the baseline.
 const ON_BASELINE: usize = 2;
 /// The same for sharps and flats, which are often from another font.
-const SIGNS: [(f32, f32); 13] = [
+const SIGNS: [(f32, f32); 15] = [
     (1.0, 0.0),
     (1.35, -0.15),
     (1.3, 0.2),
@@ -253,6 +255,8 @@ const SIGNS: [(f32, f32); 13] = [
     (1.3, 0.0),
     (1.4, -0.4),
     (1.9, -0.5),
+    (2.0, -0.6),
+    (1.7, -0.15),
 ];
 
 /// The same for the ring of diminished chords.
@@ -263,6 +267,8 @@ const DASHES: [(f32, f32); 3] = [(1.0, 0.65), (1.0, 0.8), (1.0, 0.95)];
 
 /// So many columns can belong to two letters, for example to a D and an m.
 const OVERLAP: usize = 10;
+/// The same beside a raised sharp, which can stand above a small letter
+const ABOVE: usize = 18;
 
 /// The same for slashes, which do not reach below the baseline in every font
 const SLASHES: [(f32, f32); 2] = [(1.0, 0.0), (0.78, 0.15)];
@@ -327,6 +333,17 @@ fn price(char: char) -> f32 {
         '#' => TYPEWRITER,
         '♯' | '♭' | '–' => SIGN,
         _ => PRICE,
+    }
+}
+
+/// Price of a note that nearly always has another name, such as E sharp
+const RARE: f32 = 2.0;
+
+fn is_rare(letter: char, sign: char) -> bool {
+    match sign {
+        '♯' => "EBH".contains(letter.to_ascii_uppercase()),
+        '♭' => "CFH".contains(letter.to_ascii_uppercase()),
+        _ => false,
     }
 }
 
@@ -446,7 +463,7 @@ impl Alphabet {
             grammar: grammar(&shapes),
             font: shapes.iter().map(|s| s.letter.clone()).collect(),
             shapes,
-            shared: vec![f32::NAN; n * n * OVERLAP],
+            shared: vec![f32::NAN; n * n * ABOVE],
             capital,
         }
     }
@@ -559,12 +576,30 @@ impl Alphabet {
 
     fn shared(&mut self, a: usize, b: usize, overlap: usize) -> f32 {
         let n = self.shapes.len();
-        let known = &mut self.shared[(a * n + b) * OVERLAP + overlap - 1];
+        let known = &mut self.shared[(a * n + b) * ABOVE + overlap - 1];
         if known.is_nan() {
-            *known = shared(&self.shapes[a].letter, &self.shapes[b].letter, overlap);
+            let (one, other) = (&self.shapes[a].letter, &self.shapes[b].letter);
+            *known = shared(one, other, overlap);
+            let below = matches!(self.shapes[a].char, '♯' | '♭') && self.shapes[b].char.is_ascii_lowercase();
+            if known.is_infinite() && below && stacked(one, other, overlap) {
+                *known = 0.0;
+            }
         }
         *known
     }
+}
+
+/// Is one of the letters above the other, if the second one begins `overlap` columns before the end of the first one?
+fn stacked(a: &Letter, b: &Letter, overlap: usize) -> bool {
+    /// Share of the ink that they can have in common
+    const SHARED: f32 = 0.04;
+    let mut sum = 0.0;
+    for y in (a.top - a.height as i32).max(b.top - b.height as i32)..a.top.min(b.top) {
+        let row = |l: &Letter| (l.top - 1 - y) as usize * l.width;
+        let first = a.ink[row(a)..][..a.width].iter().skip(a.width.saturating_sub(overlap));
+        sum += first.zip(&b.ink[row(b)..][..b.width]).map(|(p, q)| p * q).sum::<f32>();
+    }
+    sum < SHARED * a.energy().min(b.energy())
 }
 
 /// Can one of them stand instead of the other?
@@ -696,7 +731,19 @@ impl Group {
     /// A symbol begins with a letter. Smaller pieces before it are dirt.
     fn drop_dirt(&mut self, height: f32) {
         const MIN_HEIGHT: f32 = 0.6;
-        let first = self.pieces.iter().position(|p| p.height() >= MIN_HEIGHT * height);
+        /// Largest gap between the parts of a pale letter
+        const BROKEN: f32 = 0.1;
+        let whole = |k: usize| {
+            let (mut x1, mut y0, mut y1) = (self.pieces[k].x1, self.pieces[k].y0, self.pieces[k].y1);
+            for p in &self.pieces[k + 1..] {
+                if p.x0 as f32 > x1 as f32 + BROKEN * height || (x1.max(p.x1) - self.pieces[k].x0) as f32 > height {
+                    break;
+                }
+                (x1, y0, y1) = (x1.max(p.x1), y0.min(p.y0), y1.max(p.y1));
+            }
+            (y1 - y0) as f32 >= MIN_HEIGHT * height
+        };
+        let first = (0..self.pieces.len()).find(|k| whole(*k));
         if let Some(first) = first.filter(|f| *f > 0) {
             *self = self.part(first..self.pieces.len());
         }
@@ -742,6 +789,52 @@ fn has_sides(strip: &Strip, p: &Piece) -> bool {
     side(p.x0..p.x0 + wide) && side(p.x1 - wide..p.x1)
 }
 
+/// Joins the parts of pale letters whose thin strokes are missing. `height`: of the letters
+fn mend(pieces: &mut Vec<Piece>, height: f32) {
+    /// A part is lower than a letter and larger than dirt. All sizes are compared with the height of the letters.
+    const LOW: f32 = 0.7;
+    const DIRT: f32 = 0.2;
+    /// Largest size of the whole letter
+    const LETTER: f32 = 1.1;
+    /// Largest gaps between the parts
+    const BESIDE: f32 = 0.05;
+    const BELOW: f32 = 0.35;
+    /// Common share of the heights of two letters
+    const SAME: f32 = 0.6;
+    let is_part = |p: &Piece| p.height() < LOW * height && p.height().max(p.width()) > DIRT * height;
+    let both = |p: &Piece, q: &Piece| Piece {
+        x0: p.x0.min(q.x0),
+        x1: p.x1.max(q.x1),
+        y0: p.y0.min(q.y0),
+        y1: p.y1.max(q.y1),
+        id: p.id,
+    };
+    let fits = |p: &Piece, q: &Piece| {
+        let gap = |a: usize, b: usize| (a as f32 - b as f32) / height;
+        let whole = both(p, q);
+        let (beside, below) = (gap(p.x0.max(q.x0), p.x1.min(q.x1)), gap(p.y0.max(q.y0), p.y1.min(q.y1)));
+        // Two small letters stand side by side.
+        let letters = -below > SAME * p.height().min(q.height()) / height && beside > -BESIDE;
+        beside <= BESIDE && below <= BELOW && !letters && whole.height().max(whole.width()) < LETTER * height
+    };
+    let mut i = 0;
+    while i < pieces.len() {
+        let other = (i + 1..pieces.len()).find(|&k| {
+            // The first one can be joined already.
+            let (p, q) = (&pieces[i], &pieces[k]);
+            (is_part(p) || is_part(q)) && fits(p, q)
+        });
+        match other {
+            Some(k) => {
+                pieces[i] = both(&pieces[i], &pieces[k]);
+                pieces.remove(k);
+            }
+            None => i += 1,
+        }
+    }
+    pieces.sort_by_key(|p| p.x0);
+}
+
 /// Collects pieces next to each other. `height`: usual height of the roots, if known.
 fn groups(strips: &[Strip], height: Option<f32>) -> Vec<Group> {
     /// Largest gap within a symbol, compared with the height of its letters.
@@ -750,8 +843,12 @@ fn groups(strips: &[Strip], height: Option<f32>) -> Vec<Group> {
     const DASH_GAP: f32 = 0.6;
     /// The same between a letter and a raised sharp, in each direction
     const BESIDE: f32 = 0.15;
+    /// Width of a letter with a small one that touches it
+    const JOINED: f32 = 2.5;
     /// Largest dot of a raster, compared with the height of the letters
     const SPECK: f32 = 0.2;
+    /// Smallest gap between a frame and what is in it
+    const INNER: f32 = 0.1;
     /// The sharp can begin so far above the letter.
     const OVER: f32 = 0.45;
     let mut out = Vec::new();
@@ -761,16 +858,24 @@ fn groups(strips: &[Strip], height: Option<f32>) -> Vec<Group> {
         if let Some(height) = height {
             // Dots of a raster would join everything; a clean print has few of them besides those of letters.
             let speck = |p: &Piece| p.height().max(p.width()) < SPECK * height;
-            if 4 * pieces.iter().filter(|p| speck(p)).count() > 3 * pieces.len() {
+            let specks = pieces.iter().filter(|p| speck(p)).count();
+            let clean = 8 * specks <= pieces.len() + 8;
+            if 4 * specks > 3 * pieces.len() {
                 pieces.retain(|p| !speck(p));
             }
             // The frame around a number would join the lines beside it.
-            let around = |p: &Piece, q: &Piece| p.x0 < q.x0 && p.x1 > q.x1 && p.y0 < q.y0 && p.y1 > q.y1;
+            // The part of a broken letter is closer to the others than a number to its frame.
+            let far = (INNER * height) as usize;
+            let around =
+                |p: &Piece, q: &Piece| p.x0 + far < q.x0 && p.x1 > q.x1 + far && p.y0 + far < q.y0 && p.y1 > q.y1 + far;
             let large: Vec<Piece> = pieces.iter().filter(|q| q.height() > 0.5 * height).copied().collect();
             let (outer, rest) = pieces.into_iter().partition(|p| large.iter().any(|q| around(p, q)));
             let frames: Vec<Piece> = Vec::into_iter(outer).filter(|p| has_sides(own, p)).collect();
             pieces = rest;
             pieces.retain(|q| !frames.iter().any(|p| around(p, q)));
+            if clean {
+                mend(&mut pieces, height);
+            }
         }
         let mut open: Vec<Group> = Vec::new();
         for p in pieces {
@@ -783,12 +888,21 @@ fn groups(strips: &[Strip], height: Option<f32>) -> Vec<Group> {
                 let away = p.x0 as f32 - g.x1 as f32;
                 // A sharp can begin at the upper end of its letter.
                 let raised = p.y0 < g.y0 && (0.5..1.3).contains(&(p.height() / high)) && p.width() < high;
+                // or stand above the next one, if they are joined
+                let over =
+                    p.x0 as f32 > g.x0 as f32 + 0.3 * high && p.x1 < g.x1 && ((g.x1 - g.x0) as f32) < JOINED * high;
                 let level = both > 0.35 * p.height().min((g.y1 - g.y0) as f32);
                 away < gap * high
-                    && (level || raised && (-OVER * high..BESIDE * high).contains(&away) && both > -BESIDE * high)
+                    && (level
+                        || raised && (over || (-OVER * high..BESIDE * high).contains(&away)) && both > -BESIDE * high)
             };
-            match open.iter_mut().rfind(|g| near(g)) {
-                Some(g) => {
+            // Dirt above or below a letter joins nothing else.
+            let size = |g: &Group| (g.y1 - g.y0).max(g.x1 - g.x0) as f32;
+            let small = |g: &Group| height.is_some_and(|h| size(g) < SPECK * h);
+            let found = open.iter().rposition(|g| near(g) && !small(g));
+            match found.or_else(|| open.iter().rposition(near)) {
+                Some(k) => {
+                    let g = &mut open[k];
                     g.pieces.push(p);
                     (g.x1, g.y0, g.y1) = (g.x1.max(p.x1), g.y0.min(p.y0), g.y1.max(p.y1));
                 }
@@ -973,11 +1087,13 @@ fn read(line: &Line, alphabet: &mut Alphabet) -> Option<(f32, Vec<Hit>)> {
     /// Price for being a pixel above or below the others.
     const DRIFT: f32 = 0.4;
     /// That is only tried if the letter explains at least this share.
-    const ROUGHLY: f32 = -0.25;
+    const ROUGHLY: f32 = -0.45;
     /// Price for ink between or behind the letters.
     const UNREAD: f32 = 0.5;
     /// So many places are tried for each letter.
     const PLACES: usize = 3;
+    /// For a sharp or flat, so many are kept together.
+    const SIGNED: usize = 16;
     /// The first letter begins at one of these columns.
     const START: usize = 7;
     /// Largest gap between two letters.
@@ -1002,6 +1118,7 @@ fn read(line: &Line, alphabet: &mut Alphabet) -> Option<(f32, Vec<Hit>)> {
     }
     let mut cells: Vec<Cell> = Vec::new();
     let mut places: Vec<Cell> = Vec::new();
+    let mut kept: Vec<Cell> = Vec::new();
     // The cells of each state
     let mut own: Vec<std::ops::Range<usize>> = Vec::with_capacity(grammar.len());
     let mut gains = vec![(f32::NAN, 0); alphabet.shapes.len() * line.width];
@@ -1031,14 +1148,30 @@ fn read(line: &Line, alphabet: &mut Alphabet) -> Option<(f32, Vec<Hit>)> {
                     continue;
                 }
                 let end = cell.x + alphabet.shapes[cell.shape].letter.width;
-                for x in end.saturating_sub(OVERLAP).max(cell.x + 1)..(end + GAP).min(reached.len()) {
+                let char = |c: &Cell| alphabet.shapes[c.shape].char;
+                let root = cell.before.filter(|_| is_sign(cell.shape)).map_or(cell, |b| cells[b]);
+                // A small root is a minor chord by itself.
+                let minor = state.ending && alphabet.shapes[i].char == 'm' && ('a'..='h').contains(&char(&root));
+                let root_end = root.x + alphabet.shapes[root.shape].letter.width;
+                let rare = minor || is_rare(char(&cell), alphabet.shapes[i].char);
+                let rare = if rare { RARE } else { 0.0 };
+                let small = alphabet.shapes[i].char.is_ascii_lowercase();
+                let reach = if small && is_sign(cell.shape) { ABOVE } else { OVERLAP };
+                for x in end.saturating_sub(reach).max(cell.x + 1)..(end + GAP).min(reached.len()) {
                     let twice = if x < end {
                         alphabet.shared(cell.shape, i, end - x)
                     } else {
                         inked[x] - inked[end]
                     };
-                    if cell.total - twice > reached[x].0 {
-                        reached[x] = (cell.total - twice, Some(b));
+                    // Below a raised sharp, the letter before it is the next one.
+                    let twice = if is_sign(cell.shape) && x < root_end {
+                        twice + alphabet.shared(root.shape, i, (root_end - x).min(ABOVE))
+                    } else {
+                        twice
+                    };
+                    let total = cell.total - twice - rare;
+                    if total > reached[x].0 {
+                        reached[x] = (total, Some(b));
                     }
                 }
             }
@@ -1074,22 +1207,28 @@ fn read(line: &Line, alphabet: &mut Alphabet) -> Option<(f32, Vec<Hit>)> {
                 }
             }
             places.sort_by(|a, b| b.total.total_cmp(&a.total));
-            for c in places.drain(..).take(PLACES) {
-                if let Some(price) = state.last {
-                    let end = c.x + alphabet.shapes[c.shape].letter.width;
-                    let total = c.total - price - (inked[line.width] - inked[end]);
-                    // Parentheses around the symbol come in pairs.
-                    let mut first = c;
-                    while let Some(b) = first.before {
-                        first = cells[b];
-                    }
-                    let pair = (first.state == 0) == (k + 1 == grammar.len());
-                    if pair && best.is_none_or(|b| total > b.0) {
-                        best = Some((total, cells.len()));
-                    }
+            kept.extend(places.drain(..).take(PLACES));
+        }
+        // There are many sizes of the signs, and everything can follow them.
+        if state.shapes.first().is_some_and(|i| is_sign(*i)) {
+            kept.sort_by(|a, b| b.total.total_cmp(&a.total));
+            kept.truncate(SIGNED);
+        }
+        for c in kept.drain(..) {
+            if let Some(price) = state.last {
+                let end = c.x + alphabet.shapes[c.shape].letter.width;
+                let total = c.total - price - (inked[line.width] - inked[end]);
+                // Parentheses around the symbol come in pairs.
+                let mut first = c;
+                while let Some(b) = first.before {
+                    first = cells[b];
                 }
-                cells.push(c);
+                let pair = (first.state == 0) == (k + 1 == grammar.len());
+                if pair && best.is_none_or(|b| total > b.0) {
+                    best = Some((total, cells.len()));
+                }
             }
+            cells.push(c);
         }
         own.push(from..cells.len());
     }
@@ -1148,6 +1287,11 @@ fn read_group(strips: &[Strip], g: &Group, alphabet: &mut Alphabet, height: f32)
             // A letter that touches a tall sharp, which begins as high or higher
             add(p.y0 as f32 + 0.97 * height);
             add(p.y1 as f32 - 0.5 * height);
+            if p.width() > 0.6 * height {
+                add(p.y1 as f32 - 0.6 * height);
+                // or a flat that reaches a bit below it
+                add(p.y1 as f32 - 0.15 * height);
+            }
         }
     }
     let mut best: Option<Reading> = None;
@@ -1234,6 +1378,11 @@ fn find_symbols(mut strips: Vec<Strip>, s: f32) -> Vec<Found> {
     const MIN_LEARNED: f32 = 0.38;
     /// So many as there have to be on a page are explained so well by the letters of the font.
     const MIN_SURE: f32 = 0.46;
+    /// The same for those with a sharp or flat, which no other words have
+    const MIN_SIGNED: f32 = 0.42;
+    /// Size of a letter that is joined with a tall sharp, compared with the height of the letters
+    const SIGNED_HEIGHT: std::ops::Range<f32> = 1.7..2.2;
+    const SIGNED_WIDTH: std::ops::Range<f32> = 1.0..2.2;
     /// For each of them, there can be so many digits that look a bit like a letter: some measure numbers, but no fingerings.
     const MAX_DIGITS: usize = 3;
     /// See [`is_number`]; pages without symbols have many numbers.
@@ -1251,6 +1400,13 @@ fn find_symbols(mut strips: Vec<Strip>, s: f32) -> Vec<Found> {
     let Some(print) = find_print(&strips, &fonts, s) else {
         return Vec::new();
     };
+    // A tall sharp reaches down to the staff.
+    let signed = |p: &Piece| {
+        SIGNED_HEIGHT.contains(&(p.height() / print.height)) && SIGNED_WIDTH.contains(&(p.width() / print.height))
+    };
+    for (strip, cut) in strips.iter_mut().zip(&mut ends) {
+        strip.pieces.extend(cut.extract_if(.., |p| signed(p)));
+    }
     let mut alphabet = Alphabet::new(&fonts, &print);
     let mut all = groups(&strips, Some(print.height));
     let read = |alphabet: &mut Alphabet, min_score: f32| {
@@ -1276,7 +1432,14 @@ fn find_symbols(mut strips: Vec<Strip>, s: f32) -> Vec<Found> {
     for round in 0..ROUNDS {
         let (good, digits) = read(&mut alphabet, MIN_LEARNED);
         let good: Vec<Reading> = good.into_iter().flatten().collect();
-        let sure = |r: &&Reading| r.score >= MIN_SURE && is_large(&r.text) && !is_number(r, &alphabet, DOUBT);
+        let sure = |r: &&Reading| {
+            let least = if r.text.contains(['♯', '♭']) {
+                MIN_SIGNED
+            } else {
+                MIN_SURE
+            };
+            r.score >= least && is_large(&r.text) && !is_number(r, &alphabet, DOUBT)
+        };
         let count = good.iter().filter(sure).count();
         // Other words would only confirm the letters that are learned from them, and so would the digits of fingerings: some
         // of them always look like letters.
@@ -1288,6 +1451,7 @@ fn find_symbols(mut strips: Vec<Strip>, s: f32) -> Vec<Found> {
     let (mut last, _) = read(&mut alphabet, MIN_SCORE);
     look_again(&strips, &mut all, &mut last, &mut alphabet, print.height);
     divide(&strips, &mut all, &mut last, &mut alphabet, print.height);
+    without_second_row(&all, &mut last, print.height);
     let mut out = Vec::new();
     for (g, r) in all.iter().zip(last) {
         let Some(r) = r else { continue };
@@ -1305,7 +1469,7 @@ fn find_symbols(mut strips: Vec<Strip>, s: f32) -> Vec<Found> {
     }
     // Single letters can be marks or belong to a title, and small ones are only used together with large ones. The same letter
     // again and again is another sign that looks like it.
-    let same = out.iter().all(|f| f.text.len() == 1 && f.text == out[0].text);
+    let same = out.iter().all(|f| f.text == out[0].text);
     if same || out.iter().filter(|f| is_large(&f.text)).count() < MIN_SYMBOLS {
         out.clear();
     }
@@ -1316,8 +1480,8 @@ fn find_symbols(mut strips: Vec<Strip>, s: f32) -> Vec<Found> {
 /// row. Their letters can seem a bit larger or smaller.
 fn look_again(
     strips: &[Strip],
-    groups: &mut [Group],
-    read: &mut [Option<Reading>],
+    groups: &mut Vec<Group>,
+    read: &mut Vec<Option<Reading>>,
     alphabet: &mut Alphabet,
     height: f32,
 ) {
@@ -1326,36 +1490,57 @@ fn look_again(
     /// So many others have to be in the row.
     const MIN_ROW: usize = 2;
     const FIRST: std::ops::Range<f32> = 0.75..1.5;
+    /// Smallest gap to what stands before it
+    const MIN_GAP: f32 = 0.3;
     let rows: Vec<(usize, f32)> = groups
         .iter()
         .zip(read.iter())
         .filter_map(|(g, r)| Some((g.strip, r.as_ref().filter(|r| r.score >= MIN_SCORE)?.baseline)))
         .collect();
-    for (g, r) in groups.iter_mut().zip(read).filter(|(_, r)| r.is_none()) {
+    let mut i = 0;
+    while i < groups.len() {
+        let g = &groups[i];
+        i += 1;
+        if read[i - 1].is_some() {
+            continue;
+        }
         let in_row = |part: &Group| {
             let y = part.pieces[0].y1 as f32;
             let near = |row: &&(usize, f32)| row.0 == part.strip && (row.1 - y).abs() < 0.4 * height;
             rows.iter().filter(near).count() >= MIN_ROW
         };
-        let starts = if fits(g, height) { 1 } else { g.pieces.len() };
-        let parts = (0..starts).filter(|&k| FIRST.contains(&(g.pieces[k].height() / height)));
-        let mut best: Option<(Group, Reading)> = None;
-        for part in parts.map(|k| g.part(k..g.pieces.len())) {
+        // Another sign can stand close before it.
+        let fitting = fits(g, height);
+        let apart = |k: usize| {
+            let before = g.pieces[..k].iter().map(|p| p.x1).max().unwrap_or(0);
+            !fitting || k == 0 || g.pieces[k].x0 as f32 - before as f32 > MIN_GAP * height
+        };
+        let starts = (0..g.pieces.len()).filter(|k| apart(*k));
+        let parts = starts.filter(|&k| FIRST.contains(&(g.pieces[k].height() / height)));
+        let mut best: Option<(usize, Group, Reading)> = None;
+        for k in parts {
+            let part = g.part(k..g.pieces.len());
             if !fits(&part, height) || !in_row(&part) {
                 continue;
             }
             for size in SIZES {
                 let found = read_group(strips, &part, alphabet, size * height);
-                let Some(found) = found.filter(|f| f.score >= MIN_LOOK) else {
+                // Stems and flags look a bit like small letters.
+                let enough = |f: &Reading| f.score >= if is_large(&f.text) { MIN_LOOK } else { MIN_SCORE };
+                let Some(found) = found.filter(enough) else {
                     continue;
                 };
-                if best.as_ref().is_none_or(|b| found.score > b.1.score) {
-                    best = Some((part.clone(), found));
+                if best.as_ref().is_none_or(|b| found.score > b.2.score) {
+                    best = Some((k, part.clone(), found));
                 }
             }
         }
-        if let Some((part, found)) = best {
-            (*g, *r) = (part, Some(found));
+        if let Some((k, part, found)) = best {
+            // Another symbol can be before it.
+            let before = (k > 0).then(|| g.part(0..k));
+            (groups[i - 1], read[i - 1]) = (part, Some(found));
+            read.extend(before.iter().map(|_| None));
+            groups.extend(before);
         }
     }
 }
@@ -1402,6 +1587,45 @@ fn divide(
             read.insert(i + 1, Some(b.1));
         }
     }
+}
+
+/// The symbols stand in one row. Words above or below it are lyrics or belong to the title.
+fn without_second_row(groups: &[Group], read: &mut [Option<Reading>], height: f32) {
+    /// Distance of two rows and of two words in the same row, compared with the height of the letters
+    const ROW: f32 = 0.8;
+    const SAME: f32 = 0.3;
+    /// Another row with so many other words has no symbols.
+    const MIN_WORDS: usize = 2;
+    const WORD: std::ops::Range<f32> = 0.45..1.6;
+    let rows: Vec<Option<(usize, f32)>> = groups
+        .iter()
+        .zip(read.iter())
+        .map(|(g, r)| Some((g.strip, r.as_ref()?.baseline)))
+        .collect();
+    let in_row = |row: (usize, f32)| {
+        let same = rows.iter().flatten();
+        same.filter(|o| o.0 == row.0 && (o.1 - row.1).abs() < SAME * height)
+            .count()
+    };
+    let wrong = |i: usize| {
+        let Some(row) = rows[i] else { return false };
+        let larger = |o: usize| {
+            let other = rows[o].filter(|o| o.0 == row.0 && (o.1 - row.1).abs() > ROW * height);
+            other.is_some_and(|o| in_row(o) > in_row(row))
+        };
+        let (g, mut others) = (&groups[i], (0..groups.len()).filter(|o| larger(*o)).peekable());
+        let word = |k: &usize| {
+            let o = &groups[*k];
+            let size = o.root().height() / height;
+            let same = o.strip == g.strip && (o.root().y1 as f32 - row.1).abs() < SAME * height;
+            rows[*k].is_none() && same && WORD.contains(&size) && !is_line(o, height)
+        };
+        others.peek().is_some()
+            && (others.any(|o| groups[o].x0 < g.x1 && g.x0 < groups[o].x1)
+                || (0..groups.len()).filter(word).count() >= MIN_WORDS)
+    };
+    let wrong: Vec<bool> = (0..groups.len()).map(wrong).collect();
+    read.iter_mut().zip(wrong).filter(|r| r.1).for_each(|r| *r.0 = None);
 }
 
 /// A word goes on with a letter that reaches out of the strip.
@@ -1683,6 +1907,11 @@ fn settle_pairs(
                     ['E', 'F'] => has_foot(&item.glyph).map_or(letter, |foot| usize::from(!foot)),
                     _ => letter,
                 };
+                // E and F with a sharp or flat: one of them is usual.
+                let sign = r.hits.get(item.hit + 1).map_or(' ', |h| alphabet.shapes[h.shape].char);
+                let [rare, other] = [letter, 1 - letter].map(|l| is_rare(pair[l], sign));
+                let clear = item.gains[letter] - item.gains[1 - letter] > OBVIOUS;
+                let letter = if rare && !other && !clear { 1 - letter } else { letter };
                 r.hits[item.hit].shape = item.shapes[letter];
                 r.text = r.hits.iter().map(|h| alphabet.shapes[h.shape].char).collect();
             }
@@ -1800,7 +2029,7 @@ fn without_text(groups: &[Group], read: &mut [Option<Reading>], min_score: f32, 
             // Words begin with lower letters, too, and are wider than the figures of fingerings.
             let size = o.root().height() / height;
             let wide = (o.x1 - o.x0) as f32 > height;
-            if beside && size < 1.6 && (size >= 0.7 || size >= 0.45 && wide) {
+            if beside && !is_line(o, height) && size < 1.6 && (size >= 0.7 || size >= 0.45 && wide) {
                 *(if *good { &mut own } else { &mut other }) += 1;
             }
         }
@@ -1814,7 +2043,9 @@ fn without_text(groups: &[Group], read: &mut [Option<Reading>], min_score: f32, 
         g.strip == o.strip && (o.root().y1 as f32 - g.root().y1 as f32).abs() < 0.3 * g.root().height()
     };
     let near = |i: usize| {
-        let enough = read[i].as_ref().is_some_and(|r| r.score >= share * min_score);
+        // The figures of a measure number look a bit like small letters.
+        let least = |r: &Reading| if small(r) { min_score } else { share * min_score };
+        let enough = read[i].as_ref().is_some_and(|r| r.score >= least(r));
         enough && (0..groups.len()).any(|o| kept[o] && beside(i, o))
     };
     let kept: Vec<bool> = (0..groups.len()).map(|i| kept[i] || near(i)).collect();
@@ -1852,12 +2083,22 @@ fn strip(level: &GrayImage, views: &[CleanStaff], staff: usize, within: bool) ->
     Some(out)
 }
 
+/// The end of a barline or stem at the upper edge of the strip
+fn is_line(g: &Group, height: f32) -> bool {
+    /// Width compared with the height of the letters
+    const NARROW: f32 = 0.2;
+    g.y0 == 0 && ((g.x1 - g.x0) as f32) < NARROW * height
+}
+
 /// Can it be a chord symbol, judging by its size?
 fn fits(g: &Group, height: f32) -> bool {
+    if is_line(g, height) {
+        return false;
+    }
     /// Symbols are not longer than that, compared with the height of their letters.
     const LONGEST: f32 = 11.0;
     /// Small letters are lower than capital ones, and parentheses and those that touch a raised sharp higher.
-    const HEIGHTS: std::ops::Range<f32> = 0.6..2.05;
+    const HEIGHTS: std::ops::Range<f32> = 0.6..2.2;
     ((g.x1 - g.x0) as f32) < LONGEST * height && HEIGHTS.contains(&(g.root().height() / height))
 }
 
@@ -2199,6 +2440,24 @@ mod tests {
         }
     }
 
+    /// Prints letters of this size, raised by a share of the height of the capitals, and returns their right end.
+    fn print_part(page: &mut Drawing, font: usize, x: f32, text: &str, (high, size, raised): (f32, f32, f32)) -> f32 {
+        let letters = &chord_fonts()[font];
+        let capital = capital_height(letters);
+        let k = high * size / capital;
+        text.chars().fold(x, |x, c| {
+            let l = match c {
+                '♯' => sign('♯', &SHARP.1, capital),
+                '♭' => sign('♭', &FLAT.1, capital),
+                _ => letters.iter().find(|l| l.char == c).unwrap().clone(),
+            };
+            let (w, h) = (l.width as f32 * k, l.height as f32 * k);
+            let top = page.y(11) - raised * high - l.top as f32 * k;
+            page.print(&l, (x + w / 2.0, top + h / 2.0), h);
+            x + w - 1.5 * HALO as f32 * k
+        })
+    }
+
     fn texts_above_the_staff(level: &GrayImage) -> Vec<String> {
         let views = clean_staves(level, &detect_staves(&BinaryImage::from_level(level)));
         let found = detect_chords(level, &views, &System::from_joints(&[]));
@@ -2212,6 +2471,50 @@ mod tests {
         let places: Vec<(f32, &str)> = (0..).map(|i| 150.0 + 180.0 * i as f32).zip(words).collect();
         print_words(&mut page, 0, &places, 26.0);
         assert_eq!(texts_above_the_staff(&page.level()), words);
+    }
+
+    #[test]
+    fn signs_much_higher_than_their_letters() {
+        let high = 26.0;
+        let mut page = Drawing::staff();
+        for (k, (letter, sign, (size, raised), suffix)) in [
+            ("F", "♯", (2.0, -0.6), "m"),
+            ("E", "♭", (1.7, -0.15), ""),
+            ("B", "♭", (1.7, -0.15), "m"),
+            ("A", "", (1.0, 0.0), "m"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = 150.0 + 250.0 * k as f32;
+            let x = print_part(&mut page, 0, x, letter, (high, 1.0, 0.0));
+            let x = print_part(&mut page, 0, x, sign, (high, size, raised));
+            print_part(&mut page, 0, x, suffix, (high, 1.0, 0.0));
+        }
+        assert_eq!(texts_above_the_staff(&page.level()), ["F♯m", "E♭", "B♭m", "Am"]);
+    }
+
+    #[test]
+    fn a_raised_sharp_above_the_next_letter() {
+        let texts = |suffix: &str| {
+            let high = 30.0;
+            let mut page = Drawing::staff();
+            for (k, letter) in ["G", "D", "F"].into_iter().enumerate() {
+                let x = print_part(&mut page, 0, 150.0 + 250.0 * k as f32, letter, (high, 1.0, 0.0));
+                print_part(&mut page, 0, x + 2.0, "♯", (high, 0.95, 0.85));
+                print_part(&mut page, 0, x + 2.0, suffix, (high, 0.74, 0.0));
+            }
+            print_part(&mut page, 0, 950.0, "A", (high, 1.0, 0.0));
+            texts_above_the_staff(&page.level())
+        };
+        assert_eq!(texts("m"), ["G♯m", "D♯m", "F♯m", "A"]);
+        assert_eq!(texts(""), ["G♯", "D♯", "F♯", "A"]);
+    }
+
+    #[test]
+    fn some_notes_are_rare() {
+        assert!(is_rare('F', '♭') && is_rare('e', '♯'));
+        assert!(!is_rare('E', '♭') && !is_rare('F', '♯') && !is_rare('E', 'm'));
     }
 
     #[test]
@@ -2274,6 +2577,24 @@ mod tests {
         let mut page = Drawing::staff();
         print_words(&mut page, 2, &[150.0, 400.0, 700.0].map(|x| (x, "B")), 24.0);
         assert!(texts_above_the_staff(&page.level()).is_empty());
+        // Words, too
+        let texts = |last: &str| {
+            let mut page = Drawing::staff();
+            print_words(&mut page, 2, &[(150.0, "Dm"), (400.0, "Dm"), (700.0, last)], 24.0);
+            texts_above_the_staff(&page.level())
+        };
+        assert!(texts("Dm").is_empty());
+        assert_eq!(texts("A"), ["Dm", "Dm", "A"]);
+    }
+
+    #[test]
+    fn another_sign_close_before_a_symbol() {
+        let mut page = Drawing::staff();
+        let words = [(150.0, "D"), (400.0, "G"), (700.0, "E"), (1000.0, "Dm")];
+        print_words(&mut page, 0, &words, 26.0);
+        let end = print_part(&mut page, 0, 540.0, "gu", (26.0, 1.0, 0.1));
+        print_words(&mut page, 0, &[(end + 12.0, "A")], 26.0);
+        assert_eq!(texts_above_the_staff(&page.level()).len(), 5);
     }
 
     fn piece((x0, x1): (usize, usize), (y0, y1): (usize, usize)) -> Piece {
@@ -2317,6 +2638,43 @@ mod tests {
             .flat_map(|x| [55, 65, 75].map(|y| piece((x, x + 2), (y, y + 2))));
         let strip = strip_with(letters.into_iter().chain(dots).collect());
         assert_eq!(columns(strip), [(100, 120), (200, 220)]);
+    }
+
+    #[test]
+    fn the_parts_of_a_pale_letter_belong_together() {
+        let after = |mut pieces: Vec<Piece>| {
+            mend(&mut pieces, 30.0);
+            pieces.iter().map(|p| (p.x0, p.x1, p.y0, p.y1)).collect::<Vec<_>>()
+        };
+        // An F without the thin parts of its stem
+        let f = [((100, 122), (50, 54)), ((102, 110), (57, 67)), ((100, 108), (71, 80))];
+        assert_eq!(after(f.map(|(x, y)| piece(x, y)).to_vec()), [(100, 122, 50, 80)]);
+        // Two small letters
+        let letters = vec![piece((100, 115), (62, 80)), piece((115, 130), (56, 80))];
+        assert_eq!(after(letters).len(), 2);
+        // A letter and dirt below it
+        let dirt = vec![piece((100, 120), (50, 80)), piece((105, 109), (82, 85))];
+        assert_eq!(after(dirt).len(), 2);
+    }
+
+    #[test]
+    fn dirt_above_a_letter_joins_nothing_else() {
+        let parts = [
+            piece((100, 112), (50, 80)),
+            piece((108, 113), (44, 47)),
+            piece((118, 130), (44, 80)),
+        ];
+        assert_eq!(columns(strip_with(parts.to_vec())), [(100, 130), (108, 113)]);
+    }
+
+    #[test]
+    fn a_letter_above_a_diagram_is_not_part_of_it() {
+        let over = |width: usize| {
+            let below = piece((100, 100 + width), (81, 100));
+            columns(strip_with(vec![below, piece((125, 145), (52, 80))])).len()
+        };
+        assert_eq!(over(140), 2);
+        assert_eq!(over(55), 1, "a joined letter below a raised sharp");
     }
 
     #[test]
@@ -2400,6 +2758,85 @@ mod tests {
                 ink,
             },
         }
+    }
+
+    /// Groups of one piece and their readings. None: another word
+    fn row(places: &[(usize, usize, Option<&str>)]) -> (Vec<Group>, Vec<Option<Reading>>) {
+        let pieces = places.iter().map(|&(x, y, _)| piece((x, x + 22), (y - 28, y)));
+        let groups = pieces.map(|p| Group {
+            strip: 0,
+            x0: p.x0,
+            x1: p.x1,
+            y0: p.y0,
+            y1: p.y1,
+            pieces: vec![p],
+        });
+        let of = |&(_, y, text): &(usize, usize, Option<&str>)| {
+            let baseline = y as f32;
+            text.map(|text| Reading {
+                baseline,
+                ..reading(&[5], text, 0.7)
+            })
+        };
+        (groups.collect(), places.iter().map(of).collect())
+    }
+
+    #[test]
+    fn symbols_stand_in_one_row() {
+        let left = |above: &[(usize, usize, Option<&str>)]| {
+            let below = [(100, 100, Some("Fm")), (200, 100, Some("B♭")), (300, 100, Some("C"))];
+            let (groups, mut read) = row(&[&below, above].concat());
+            without_second_row(&groups, &mut read, 28.0);
+            read.iter().flatten().map(|r| r.text.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(left(&[(190, 60, Some("Am"))]).len(), 3, "a word above a symbol");
+        assert_eq!(
+            left(&[(240, 60, Some("Am"))]).len(),
+            4,
+            "a symbol higher than the others"
+        );
+        let words = [(400, 60, None), (440, 60, None)];
+        assert_eq!(
+            left(&[&[(240, 60, Some("Am"))], &words[..]].concat()).len(),
+            3,
+            "lyrics"
+        );
+    }
+
+    #[test]
+    fn barlines_are_no_words() {
+        let kept = |width: usize| {
+            let (mut groups, mut read) = row(&[(100, 28, Some("F")), (200, 28, Some("B"))]);
+            for x in [300, 400, 500, 600] {
+                let p = piece((x, x + width), (0, 26));
+                let (x0, x1, y0, y1) = (p.x0, p.x1, p.y0, p.y1);
+                groups.push(Group {
+                    pieces: vec![p],
+                    strip: 0,
+                    x0,
+                    x1,
+                    y0,
+                    y1,
+                });
+                read.push(None);
+            }
+            without_text(&groups, &mut read, 0.5, true);
+            read.iter().flatten().count()
+        };
+        assert_eq!(kept(4), 2);
+        assert_eq!(kept(20), 0, "words");
+    }
+
+    #[test]
+    fn measure_numbers_beside_symbols_are_no_small_letters() {
+        let kept = |text| {
+            let (groups, mut read) = row(&[(100, 60, Some("F")), (200, 60, Some("B♭")), (300, 60, Some(text))]);
+            read[2].as_mut().unwrap().score = 0.45;
+            without_text(&groups, &mut read, 0.5, true);
+            read[2].is_some()
+        };
+        assert!(!kept("a11"));
+        assert!(kept("A"), "a pale symbol");
     }
 
     #[test]
