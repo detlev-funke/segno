@@ -91,7 +91,8 @@ pub fn detect_systems(level: &GrayImage, staves: &[Staff], barlines: &[Barline])
         // Fewer staves can play in some systems.
         usual[i] &= connected[i] || !have_other_measures(staves, barlines, i);
     }
-    let connected = usual;
+    let mut connected = usual;
+    join_by_measures(level, staves, barlines, &mut connected);
     split(0..staves.len(), |i| connected[i])
         .into_iter()
         .map(|system| {
@@ -100,6 +101,30 @@ pub fn detect_systems(level: &GrayImage, staves: &[Staff], barlines: &[Barline])
             System { staves: system, parts }
         })
         .collect()
+}
+
+/// Where the left edge was cut off or lies in the dark margin of a copy, nobody can see the line that joins the staves. There, a
+/// voice belongs to the staves below it if its barlines stand at the same places and the system above is not much closer.
+fn join_by_measures(level: &GrayImage, staves: &[Staff], barlines: &[Barline], connected: &mut [bool]) {
+    const CUT: f32 = 2.5;
+    const FURTHER: f32 = 1.2;
+    let hidden = |i: usize| {
+        let (a, b) = (&staves[i], &staves[i + 1]);
+        let places = ((a.x0, a.center_y(a.x0)), (b.x0, b.center_y(b.x0)));
+        let cut = [a, b].iter().any(|s| s.x0 < CUT * s.spacing_at(s.x0));
+        cut || is_dirty(level, a, b, places.0, places.1)
+    };
+    let distance = |i: usize| {
+        let (a, b) = (&staves[i], &staves[i + 1]);
+        let x = a.x0.max(b.x0);
+        b.center_y(x) - a.center_y(x)
+    };
+    for i in (0..connected.len()).rev() {
+        // Two voices that are alone can be two systems.
+        let alone = !connected[i] && connected.get(i + 1) == Some(&true) && (i == 0 || !connected[i - 1]);
+        let near = i == 0 || distance(i) < FURTHER * distance(i - 1);
+        connected[i] |= alone && near && hidden(i) && have_same_measures(staves, barlines, i);
+    }
 }
 
 /// Where a barline of the staff `from` crosses the middle line of another one. On a tilted page, barlines are not
@@ -193,6 +218,43 @@ pub(crate) fn complete_barlines(
     barlines.sort_by(|a, b| a.staff.cmp(&b.staff).then(a.x.total_cmp(&b.x)));
 }
 
+/// The pale lines that belong to a barline in the other staves of its system
+fn pale_lines(system: &System, views: &[CleanStaff], barlines: &[Barline], b: &Barline) -> Vec<Barline> {
+    /// Contrast of a line compared with the barlines that were found: one that counts if half of several staves have a barline
+    /// or if fewer have one, which could be a stem as well, and one that only all the other staves make certain
+    const CLEAR: (f32, f32) = (0.25, 0.42);
+    const TRACE: f32 = 0.05;
+    let size = system.staves.len();
+    let place = |i: usize| continued(views, b.staff, (b.x, b.y), i).0;
+    let near = |o: &&Barline| (o.x - place(o.staff)).abs() < 1.5 * views[o.staff].staff.spacing_at(o.x);
+    let same = barlines
+        .iter()
+        .filter(|o| system.staves.contains(&o.staff))
+        .filter(near);
+    let mut with: Vec<usize> = same.map(|o| o.staff).collect();
+    with.sort_unstable();
+    with.dedup();
+    let missing = system.staves.clone().filter(|i| !with.contains(i));
+    let missing: Vec<usize> = missing.filter(|&i| is_within(&views[i].staff, place(i))).collect();
+    if missing.is_empty() {
+        return Vec::new();
+    }
+    let line = |i: usize| pale_line_at(&views[i], i, place(i));
+    let mut found: Vec<f32> = with.iter().map(|&i| line(i).contrast).collect();
+    found.sort_unstable_by(f32::total_cmp);
+    let usual = found[found.len() / 2];
+    let lines: Vec<PaleLine> = missing.into_iter().map(line).collect();
+    let most = size > 2 && 2 * with.len() >= size;
+    let least = usual * if most { CLEAR.0 } else { CLEAR.1 };
+    // Ties across a barline enclose white fields that look like noteheads, see `stroke_at`.
+    let is_clear = |l: &PaleLine| (l.clear || most && l.whole) && l.contrast >= least;
+    let count = with.len() + lines.iter().filter(|l| is_clear(l)).count();
+    let sure = size > 2 && count + 1 >= size;
+    let add = |l: &&PaleLine| 2 * count >= size && (is_clear(l) || sure && l.contrast >= TRACE * usual);
+    let lines = lines.iter().filter(add);
+    lines.map(|l| Barline { kind: b.kind, ..l.bar }).collect()
+}
+
 /// Barlines are of the same kind in all staves of a system, so the majority corrects single mistakes, such as
 /// notes that look like the dots of a repeat.
 pub fn unify_barlines(systems: &[System], staves: &[Staff], barlines: &mut [Barline]) {
@@ -269,8 +331,21 @@ fn barlines_run_through(level: &GrayImage, staves: &[Staff], barlines: &[Barline
 
 /// Do the barlines within staff `i` and the next one stand at different places? Then both are not played together.
 fn have_other_measures(staves: &[Staff], barlines: &[Barline], i: usize) -> bool {
-    const NEAR: f32 = 0.7;
     const MIN_COUNT: usize = 3;
+    let (count, other, shared) = shared_measures(staves, barlines, i);
+    count.min(other) >= MIN_COUNT && 4 * shared <= count
+}
+
+/// Do most of them stand at the same places? Some can be missing in a pale copy.
+fn have_same_measures(staves: &[Staff], barlines: &[Barline], i: usize) -> bool {
+    const MIN_COUNT: usize = 2;
+    let (count, other, shared) = shared_measures(staves, barlines, i);
+    shared >= MIN_COUNT && 3 * shared >= 2 * count.min(other)
+}
+
+/// Number of barlines within staff `i`, within the next one, and of those that go through both
+fn shared_measures(staves: &[Staff], barlines: &[Barline], i: usize) -> (usize, usize, usize) {
+    const NEAR: f32 = 0.7;
     let inner = |k: usize| {
         let staff = &staves[k];
         let edge = 3.0 * staff.spacing_at(staff.x0);
@@ -282,8 +357,7 @@ fn have_other_measures(staves: &[Staff], barlines: &[Barline], i: usize) -> bool
     // On a tilted page, barlines are not vertical.
     let below = |x: f32| x - slope * (b.center_y(x) - a.center_y(x));
     let shared = |p: &&Barline| inner(i + 1).any(|q| (q.x - below(p.x)).abs() < NEAR * a.spacing_at(p.x));
-    let (count, other) = (inner(i).count(), inner(i + 1).count());
-    count.min(other) >= MIN_COUNT && 4 * inner(i).filter(shared).count() <= count
+    (inner(i).count(), inner(i + 1).count(), inner(i).filter(shared).count())
 }
 
 /// Is there a continuous line in the gap between the staves? It connects the given points on their middle lines,
@@ -355,6 +429,7 @@ fn ink_between(level: &GrayImage, a: &Staff, b: &Staff, from: (f32, f32), to: (f
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drawing::Drawing;
 
     #[test]
     fn marks_between_the_staves_of_a_piano() {
@@ -400,6 +475,45 @@ mod tests {
         // One of them can be a stem.
         assert!(!differ([400.0, 740.0, 1005.0]));
         assert!(!differ([400.0, 700.0, 1000.0]));
+    }
+
+    /// The left edge of the page was cut off, so that nobody can see which staves belong together.
+    #[test]
+    fn staves_at_a_cut_edge() {
+        let staff = Drawing::staff().views()[0].staff.clone();
+        // Another line, the voice, and both staves of the piano
+        let joined = |left: f32, voice: [f32; 2], piano: bool, below: f32| {
+            let mut staves = vec![staff.clone(); 4];
+            for (s, y) in staves.iter_mut().zip([0.0, 250.0, 250.0 + below, 450.0 + below]) {
+                let offset = staff.x0 - left;
+                s.x0 -= offset;
+                s.lines.iter_mut().flat_map(|l| &mut l.points).for_each(|p| {
+                    p.0 -= offset;
+                    p.1 += y;
+                });
+            }
+            let bar = |(staff, x): (usize, f32)| Barline {
+                staff,
+                x,
+                y: 0.0,
+                kind: BarlineKind::Single,
+                u0: x,
+                u1: x + 3.0,
+            };
+            let places = voice.map(|x| (1, x)).into_iter();
+            let places = places.chain([0, 2, 3].into_iter().flat_map(|i| [(i, 400.0), (i, 700.0)]));
+            let bars: Vec<Barline> = places.map(bar).collect();
+            let level = GrayImage::from_pixel(1400, 1300, image::Luma([255]));
+            let mut connected = [false, false, piano];
+            join_by_measures(&level, &staves, &bars, &mut connected);
+            connected
+        };
+        assert_eq!(joined(20.0, [402.0, 700.0], true, 200.0)[1..], [true, true]);
+        assert!(!joined(20.0, [402.0, 760.0], true, 200.0)[1]);
+        // Further away, where the line would be visible, and for two lines of the same kind
+        assert!(!joined(20.0, [402.0, 700.0], true, 350.0)[1]);
+        assert!(!joined(100.0, [402.0, 700.0], true, 200.0)[1]);
+        assert!(!joined(20.0, [402.0, 700.0], false, 200.0)[1]);
     }
 
     #[test]
