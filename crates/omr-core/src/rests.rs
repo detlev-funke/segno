@@ -1334,13 +1334,10 @@ mod tests {
         }
         // A beam or tie that goes on
         assert_eq!(found(&|page, x, y| page.line((x + 3.0, y), (x + 30.0, y), 6.0)), []);
-        // The stem of the next note
-        for end in [-60.0, 60.0] {
-            assert_eq!(
-                found(&|page, x, y| page.line((x + 6.0, y), (x + 6.0, y + end), 3.0)),
-                [],
-                "{end}"
-            );
+        // The stem of the next note, which goes past the block
+        for (from, to) in [(10.0, -60.0), (-10.0, 60.0)] {
+            let stem = |page: &mut Drawing, x: f32, y: f32| page.line((x + 6.0, y + from), (x + 6.0, y + to), 3.0);
+            assert_eq!(found(&stem), [], "{to}");
         }
     }
 
