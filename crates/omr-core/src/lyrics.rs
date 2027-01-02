@@ -1926,6 +1926,10 @@ pub(crate) fn read_text(
         r.chunks
             .retain(|c| c.hyphen || c.text.chars().count() < 3 || c.has_letters());
     }
+    let title = |r: &Row| r.strip == upmost && !r.chunks.iter().any(|c| c.hyphen) && !is_repeated(r, &rows);
+    let titles: Vec<bool> = rows.iter().map(title).collect();
+    let mut titles = titles.into_iter();
+    rows.retain(|_| !titles.next().unwrap_or(false));
     let played = accompaniment(&rows, &strips, systems);
     // One word that is not divided, like "Alle" above the next staff
     let sung_beside = |r: &Row| {
@@ -2209,8 +2213,8 @@ pub(crate) fn read_text(
     }
 }
 
-/// The strip above the first staff and its lines, if these are certainly lyrics and no title: several syllables with hyphens
-/// that stand above the notes. `x`: height of the small letters; `gap`: see [`word_gap`]
+/// The strip above the first staff and its lines, if these can be lyrics and no title: several syllables that stand above the
+/// notes. `x`: height of the small letters; `gap`: see [`word_gap`]
 fn words_above(
     level: &GrayImage,
     views: &[CleanStaff],
@@ -2239,16 +2243,30 @@ fn words_above(
     (!rows.is_empty()).then_some((strip, rows))
 }
 
-/// Are they certainly syllables, even before they are read? Nearly all have a note of their own, and some a hyphen.
+/// Can they be syllables? Nearly all have a note of their own, and some a hyphen. Without one, a few words that all have their
+/// notes can still be a title, see [`is_repeated`].
 fn follows_notes(words: &[Chunk], events: &[Sung], s: f32) -> bool {
     const MIN_WORDS: usize = 4;
+    const FEW: Range<usize> = 3..7;
     const NEAR: f32 = 0.6;
     let ends: Vec<(f32, f32)> = words.iter().map(|c| (c.x0, c.x1)).collect();
     let events: Vec<&Sung> = events.iter().collect();
     let places = assign(&ends, &events, s);
     let near = |(e, p): (&(f32, f32), &Option<usize>)| p.is_some_and(|p| events[p].distance(e.0, e.1, s) < NEAR);
     let count = ends.iter().zip(&places).filter(|w| near(*w)).count();
-    words.len() >= MIN_WORDS && 5 * count >= 4 * words.len() && words.iter().any(|c| c.hyphen)
+    if words.iter().any(|c| c.hyphen) {
+        words.len() >= MIN_WORDS && 5 * count >= 4 * words.len()
+    } else {
+        FEW.contains(&words.len()) && count == words.len()
+    }
+}
+
+/// Do other lines have the same words in the same order?
+fn is_repeated(row: &Row, rows: &[Row]) -> bool {
+    let texts = |r: &Row| -> Vec<String> { r.words().map(|c| bare(&c.text).to_lowercase()).collect() };
+    let own = texts(row);
+    let others = rows.iter().filter(|o| o.strip != row.strip).map(texts);
+    !own.is_empty() && { others }.any(|o| o.windows(own.len()).any(|w| w == own))
 }
 
 /// Reads lines of text that is not sung, one in each strip in `which`, where the small letters are up to `x` high above the
@@ -4803,6 +4821,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn words_above_all_staves_are_sung_elsewhere() {
+        let row = |strip: usize, text: &str| Row {
+            strip,
+            baseline: 0.0,
+            own: None,
+            chunks: text.split(' ').map(|w| chunk(w, 0.0, 10.0)).collect(),
+        };
+        let rows = ["the birds sing with me,", "Sing with you"].map(|t| row(0, t));
+        assert!(is_repeated(&row(1, "Sing with me"), &rows));
+        assert!(!is_repeated(&row(1, "Sing with us"), &rows));
+        assert!(!is_repeated(&row(0, "Sing with me"), &rows));
+    }
+
+    #[test]
     fn rows_without_a_known_word_are_no_lyrics() {
         let left_below = |texts: &[&str], sure: f32, played: bool| {
             let word = |w: &str| Chunk {
@@ -5966,8 +5998,10 @@ pub(crate) mod tests {
         };
         let notes: Vec<Sung> = (0..5).map(note).collect();
         assert!(follows_notes(&words(60.0, true), &notes, 20.0));
-        // A title without hyphens, one that stands anywhere, and a few words
-        assert!(!follows_notes(&words(60.0, false), &notes, 20.0));
+        // Without hyphens, each word needs its note.
+        assert!(follows_notes(&words(60.0, false), &notes, 20.0));
+        assert!(!follows_notes(&words(60.0, false), &notes[1..], 20.0));
+        // A title that stands anywhere, and a few words
         assert!(!follows_notes(&words(40.0, true), &notes, 20.0));
         assert!(!follows_notes(&words(60.0, true)[..3], &notes, 20.0));
     }
