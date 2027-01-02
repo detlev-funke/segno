@@ -1935,6 +1935,108 @@ fn tie_between(
     best
 }
 
+/// Tie between two heads that nearly touch each other: a small half ellipse, which is as high as wide.
+/// `stems`: whether both notes have stems up, or both down. Their tie lies on the other side.
+fn tiny_tie(
+    view: &CleanStaff,
+    taken: &Taken,
+    (a, b): ((f32, f32), (f32, f32)),
+    stems: Option<StemDirection>,
+) -> Option<(f32, bool, Stroke)> {
+    /// Between the middles of the heads, like the others in staff spacings
+    const DISTANCE: Range<f32> = 1.2..2.3;
+    const WIDTHS: [f32; 4] = [0.28, 0.35, 0.42, 0.5];
+    const HEIGHTS: [f32; 3] = [0.35, 0.5, 0.65];
+    /// Points of the half ellipse
+    const POINTS: usize = 16;
+    const MIN_DARK: f32 = 0.85;
+    const MIN_SEEN: f32 = 0.45;
+    /// Share of ink inside, outside and on the open side
+    const MAX_BESIDE: f32 = 0.2;
+    const INK: f32 = 0.4;
+    let s = view.spacing;
+    if taken.old || view.written || view.is_coarse() || !DISTANCE.contains(&((b.0 - a.0) / s)) {
+        return None;
+    }
+    let (heads, boxes) = taken.between(a, b);
+    let on_ellipse = |h: &[f32; 4], x: f32, y: f32| ((x - h[0]) / h[2]).powi(2) + ((y - h[1]) / h[3]).powi(2) < 1.0;
+    // The edges of both heads, a stem and what is left of a staff line can form an arc.
+    let on_own = |x: f32, y: f32| [a, b].iter().any(|p| on_ellipse(&[p.0, p.1, 0.75 * s, 0.6 * s], x, y));
+    // Also those of ledger lines
+    let on_line = |y: f32| {
+        let line = (y - view.geometry.line_y(0)) / s;
+        (line - line.round()).abs() < 0.16
+    };
+    let visible = |x: f32, y: f32| {
+        let inside = y >= 0.0 && (y as usize) < view.cover.height() && x >= 0.0 && (x as usize) < view.cover.width();
+        let on_head = |h: &[f32; 4]| on_ellipse(h, x, y);
+        let in_box = |b: &[f32; 4]| (b[0]..b[2]).contains(&x) && (b[1]..b[3]).contains(&y);
+        inside && !on_line(y) && view.cover.known(y as usize) && !heads.iter().any(on_head) && !boxes.iter().any(in_box)
+    };
+    // Share of the points that are dark, and of those that are visible. On the heads, the arc itself is not dark, while the
+    // paper around it is not visible.
+    let share = |points: &mut dyn Iterator<Item = (f32, f32)>, reach: i32| {
+        let (mut n, mut seen, mut dark) = (0, 0, 0);
+        for (x, y) in points {
+            n += 1;
+            if visible(x, y) && (reach > 0 || !on_own(x, y)) {
+                seen += 1;
+                let near = (-reach..=reach).flat_map(|dx| (-reach..=reach).map(move |dy| (dx, dy)));
+                let ink = |(dx, dy): (i32, i32)| {
+                    let column = (x as i32 + dx).clamp(0, view.cover.width() as i32 - 1) as usize;
+                    let row = (y as i32 + dy).clamp(0, view.cover.height() as i32 - 1) as usize;
+                    view.cover.at(column, row)
+                };
+                dark += (!on_own(x, y) && near.map(ink).fold(0.0, f32::max) >= INK) as i32;
+            }
+        }
+        (dark as f32 / seen.max(1) as f32, seen as f32 / n.max(1) as f32)
+    };
+    let y = (a.1 + b.1) / 2.0;
+    // Between other notes of two chords, there is no room.
+    let free = |side: &f32| {
+        let beyond = |h: &[f32; 4]| (0.3..2.2).contains(&(side * (h[1] - y) / s));
+        let on_stems = stems.is_some_and(|stem| (stem == StemDirection::Up) == (*side < 0.0));
+        !on_stems && !heads.iter().any(beyond)
+    };
+    let mut best: Option<(f32, bool, Stroke)> = None;
+    for (side, shift, tip) in [-1.0f32, 1.0]
+        .into_iter()
+        .filter(free)
+        .flat_map(|side| (-3..=3).flat_map(move |x| (0..8).map(move |t| (side, 0.1 * x as f32, 0.8 + 0.1 * t as f32))))
+    {
+        let x = (a.0 + b.0) / 2.0 + shift * s;
+        for (w, h) in WIDTHS.into_iter().flat_map(|w| HEIGHTS.map(|h| (w * s, h * s))) {
+            let base = y + side * (tip * s - h);
+            // Around the middle of the open side; `k` is the size, and below 0 it is the other half.
+            let bow = |k: f32| {
+                (0..=POINTS).map(move |i| {
+                    let angle = std::f32::consts::PI * i as f32 / POINTS as f32;
+                    (x - w * k.abs() * angle.cos(), base + side * h * k * angle.sin())
+                })
+            };
+            let (dark, seen) = share(&mut bow(1.0), 1);
+            if dark < MIN_DARK || seen < MIN_SEEN || best.as_ref().is_some_and(|b| dark <= b.0) {
+                continue;
+            }
+            let away = 1.0 + 0.3 * s / w;
+            if [0.35, away, -0.7, -1.0]
+                .iter()
+                .all(|&k| share(&mut bow(k), 0).0 <= MAX_BESIDE)
+            {
+                best = Some((
+                    dark,
+                    side < 0.0,
+                    Stroke {
+                        points: bow(1.0).collect(),
+                    },
+                ));
+            }
+        }
+    }
+    best
+}
+
 /// Two voices can share both heads, each with a tie on its own side. A flag or a stem often crosses one of them.
 fn ties_of_shared_heads(view: &CleanStaff, taken: &Taken, heads: &[NoteHead], found: &mut [(Found, usize, usize)]) {
     /// See [`TIE`]
@@ -1992,7 +2094,11 @@ fn ties(
                 };
                 a.beam && near(a, heads[h].view.1) && near(&chords[j], heads[o].view.1)
             };
-            let tie = tie_between(view, taken, (heads[h].view, heads[o].view), None, TIE);
+            let ends = (heads[h].view, heads[o].view);
+            let tie = tie_between(view, taken, ends, None, TIE).or_else(|| {
+                let stems = a.stem.filter(|_| a.stem == chords[j].stem);
+                tiny_tie(view, taken, ends, stems)
+            });
             if let Some((score, above, arc)) = tie.filter(|t| !t.1 || !on_beam(&t.2)) {
                 let found = Found {
                     staff,
@@ -6548,6 +6654,36 @@ mod tests {
         for k in 0..20 {
             page.line(point(k as f32 / 20.0), point((k + 1) as f32 / 20.0), width);
         }
+    }
+
+    #[test]
+    fn tiny_tie_between_heads_that_nearly_touch() {
+        // The lower half of small circles below two heads, `stems`: direction that the search gets
+        let below = |sizes: &[f32], stems: StemDirection| {
+            let mut page = Drawing::staff();
+            for x in [600.0, 640.0] {
+                page.head(x, 1, 1.0);
+                page.stem(x, 1, 1.0, page.y(8));
+            }
+            for w in sizes {
+                let point = |k: i32| {
+                    let angle = std::f32::consts::PI * k as f32 / 12.0;
+                    (620.0 + w * angle.cos(), page.y(1) + 20.0 + w * angle.sin())
+                };
+                let points: Vec<(f32, f32)> = (0..=12).map(point).collect();
+                points.windows(2).for_each(|p| page.line(p[0], p[1], 2.0));
+            }
+            let views = page.views();
+            let mut heads = detect_heads(&views, &Known::default());
+            heads.sort_by(|a, b| a.view.0.total_cmp(&b.view.0));
+            let taken = Taken::new(&views, 0, &heads, &Known::default(), &[]);
+            tiny_tie(&views[0], &taken, (heads[0].view, heads[1].view), Some(stems)).map(|t| !t.1)
+        };
+        use StemDirection::{Down, Up};
+        assert_eq!(below(&[8.0], Up), Some(true));
+        // A tie on the side of the stems, and a blob
+        assert_eq!(below(&[8.0], Down), None);
+        assert_eq!(below(&[0.5, 2.0, 3.5, 5.0, 6.5, 8.0], Up), None);
     }
 
     /// The ledger lines of two close heads touch each other.
