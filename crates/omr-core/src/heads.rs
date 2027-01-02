@@ -8569,7 +8569,33 @@ impl<'a> StaffFinder<'a> {
             let line = dark.count() as f32 >= 0.9 * columns.len() as f32 && ends(-1.0) && ends(1.0);
             h.step.abs() >= 8 && line && paper(-1.0) && paper(1.0)
         };
-        beyond(2) || short() || another()
+        // On a short line, the head itself is what ends where the line goes on.
+        let hole = || {
+            let lean = |u: f32| {
+                [-1.0, 1.0]
+                    .iter()
+                    .all(|k| self.has_walls_at(&[0.2 * k], h.x + k * u * self.s, h.y, t))
+            };
+            [0.0, 0.1, 0.2].into_iter().any(lean)
+        };
+        let through = || {
+            let hole = if h.step % 2 == 0 {
+                hole()
+            } else {
+                self.has_walls(h.x, h.y, t)
+            };
+            // The frame of a rehearsal mark goes on.
+            let short = |k: i32| {
+                let y = self.staff.step_y(k * h.step.signum()) as usize;
+                let paper = |x: f32| cover.at((x.max(0.0) as usize).min(cover.width() - 1), y) <= 0.2;
+                [-1.0, 1.0]
+                    .iter()
+                    .all(|side| (16..=32).any(|d| paper(h.x + side * 0.05 * self.s * d as f32)))
+            };
+            let line = h.step / 2 * 2;
+            hole && self.has_thin_ends(h, line) && (6..line.abs()).step_by(2).all(short)
+        };
+        beyond(2) || short() || another() || through()
     }
 
     fn select_wholes(&self, hits: &[(Hit, f32)], t: &Template, out: &mut Vec<NoteHead>) {
@@ -9072,6 +9098,22 @@ mod tests {
             found.iter().map(|h| h.step).collect::<Vec<_>>()
         };
         assert_eq!(found(10.6), steps);
+    }
+
+    /// The line ends right behind the head that it goes through. A letter has none.
+    #[test]
+    fn whole_note_on_a_short_ledger_line() {
+        let steps = |half: f32| {
+            let mut page = Drawing::staff();
+            page.whole(500.0, 6, (0.76, 0.47), (0.42, 0.36));
+            let y = page.y(6);
+            page.line((500.0 - half * SPACING, y), (500.0 + half * SPACING, y), 2.0);
+            let (views, known) = (page.views(), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let found = finder.whole_notes(&finder.strokes());
+            found.iter().map(|h| h.step).collect::<Vec<_>>()
+        };
+        assert_eq!((steps(0.92), steps(0.7)), (vec![6], vec![]));
     }
 
     /// The digits above the staff enclose two small holes, and their feet reach to the left and right like a ledger line.
