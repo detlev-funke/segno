@@ -2308,14 +2308,16 @@ impl<'a> StaffFinder<'a> {
     fn without_single_small(&self, found: &mut [NoteHead], voices: &[StemDirection]) {
         const VOICE: f32 = 8.0;
         const SHORT: f32 = 3.2;
-        let small: Vec<(f32, f32)> = found
+        // Small voices have black heads, too. Without any, the half notes only have a thin rim.
+        let black = |h: &NoteHead| h.kind[0].value == HeadKind::Filled;
+        let any_black = found
             .iter()
-            .filter(|h| h.size < 1.0 && !self.is_usual_size(h))
-            .map(|h| (h.x, h.y))
-            .collect();
+            .any(|h| black(h) && h.size < 1.0 && !self.is_usual_size(h) && !self.known.on_sign((h.x, h.y)));
+        let is_small = |h: &NoteHead| h.size < 1.0 && !self.is_usual_size(h) && (any_black || black(h));
+        let small: Vec<(f32, f32)> = found.iter().filter(|h| is_small(h)).map(|h| (h.x, h.y)).collect();
         // The other notes of a small voice are further away, but their stems are just as short.
         let length = |h: &NoteHead| h.tip.map(|t| (t.1 - h.y) / self.s);
-        let sure = found.iter().filter(|h| h.size < 1.0 && !self.is_usual_size(h));
+        let sure = found.iter().filter(|h| is_small(h));
         let stems: Vec<(f32, f32)> = sure.filter_map(|h| Some((h.x, length(h)?))).collect();
         let in_voice = |h: &NoteHead| {
             let same = |&(x, l): &(f32, f32), own: f32| {
@@ -11315,6 +11317,28 @@ mod tests {
             page.head(x, step, size);
             page.stem(x, step, size, page.y(step) - 3.5 * SPACING);
         }));
+    }
+
+    #[test]
+    fn half_notes_are_only_small_beside_small_black_heads() {
+        let mut page = Drawing::staff();
+        for (x, size) in [(400.0, 0.7), (700.0, 1.0)] {
+            page.head(x, 1, size);
+            page.stem(x, 1, size, page.y(-6));
+        }
+        let (views, known) = (page.views(), Known::default());
+        let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+        let size = |with_small: bool| {
+            let mut heads = finder.find();
+            heads.sort_by(|a, b| a.x.total_cmp(&b.x));
+            assert_eq!(heads.len(), 2);
+            heads.iter_mut().for_each(|h| ((h.x, h.y), h.size) = (h.view, CUE_SIZE));
+            heads[1].kind[0].value = HeadKind::Hollow;
+            heads.drain(..usize::from(!with_small));
+            finder.without_single_small(&mut heads, &[]);
+            heads.last().unwrap().size
+        };
+        assert_eq!((size(true), size(false)), (CUE_SIZE, 1.0));
     }
 
     #[test]
