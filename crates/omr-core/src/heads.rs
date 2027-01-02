@@ -8396,7 +8396,23 @@ impl<'a> StaffFinder<'a> {
                         && up.min(down) < 0.7 * s
                         && up.max(down) >= MIN_STROKE * s
                 };
-                let blocks = |m: &Stem| on_stroke(m) && !touches(m) && !other(m) && !wrong_side(m) && !voice(m);
+                // The sides of whole notes above each other are two strokes that begin and end together.
+                let are_sides = |m: &Stem| {
+                    let other = |o: &Stem| {
+                        let ends = (m.top - o.top).abs().max((m.bottom - o.bottom).abs());
+                        (0.7 * s..1.2 * s).contains(&(m.x - o.x).abs())
+                            && (m.x + o.x - 2.0 * x).abs() < 0.25 * s
+                            && ends < 0.3 * s
+                    };
+                    let printed = !self.known.old && !self.coarse && !small;
+                    printed
+                        && alone >= 0.85
+                        && white >= 0.5
+                        && corners[0].max(corners[1]) < 0.05
+                        && strokes.iter().any(other)
+                };
+                let blocks =
+                    |m: &Stem| on_stroke(m) && !(touches(m) || other(m) || wrong_side(m) || voice(m) || are_sides(m));
                 if !strokes.iter().any(blocks) && self.has_ledgers(&h, t) {
                     hits.push((h, alone));
                 }
@@ -9257,6 +9273,30 @@ mod tests {
         let small = found(-2, Some([(0.62, 0.38, 15.42), (0.47, 0.21, 35.98)]), 6.07);
         assert_eq!(small, [(-2, 1.0, HeadKind::Hollow)]);
         assert_eq!(found(0, None, 0.0), [(0, 1.0, HeadKind::Filled)]);
+    }
+
+    #[test]
+    fn sides_of_whole_notes_above_each_other_are_no_stems() {
+        let is_found = |sides: &[f32]| {
+            let mut page = Drawing::staff();
+            for step in [-2, -4, -6] {
+                page.whole(700.0, step, (0.79, 0.52), (0.4, 0.42));
+            }
+            let (views, known) = (page.views(), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let at = |step: i32, d: f32| views[0].geometry.from_page(700.0 + d * SPACING, page.y(step));
+            let strokes: Vec<Stem> = sides
+                .iter()
+                .map(|&d| Stem {
+                    x: at(-4, d).0,
+                    top: at(-1, d).1,
+                    bottom: at(-7, d).1,
+                })
+                .collect();
+            let hits = finder.whole_hits(&finder.whole, &strokes);
+            hits.iter().any(|(h, _)| h.step == -4)
+        };
+        assert_eq!([is_found(&[-0.45, 0.45]), is_found(&[-0.45])], [true, false]);
     }
 
     /// The digits above the staff enclose two small holes, and their feet reach to the left and right like a ledger line.
