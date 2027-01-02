@@ -261,6 +261,8 @@ fn pale_lines(system: &System, views: &[CleanStaff], barlines: &[Barline], b: &B
     const TRACE: f32 = 0.05;
     /// No note fits between two barlines this close.
     const MIN_MEASURE: f32 = 2.5;
+    /// From the last barline to where the lines of a worn staff end
+    const END: f32 = 1.2;
     let size = system.staves.len();
     let place = |i: usize| continued(views, b.staff, (b.x, b.y), i).0;
     let near = |o: &&Barline| (o.x - place(o.staff)).abs() < 1.5 * views[o.staff].staff.spacing_at(o.x);
@@ -277,7 +279,10 @@ fn pale_lines(system: &System, views: &[CleanStaff], barlines: &[Barline], b: &B
         let mut own = barlines.iter().filter(|o| o.staff == *i);
         own.all(|o| distance(*i, o.x) >= MIN_MEASURE)
     };
-    let missing = missing.filter(|&i| is_within(&views[i].staff, place(i)));
+    // At the end of the line, all staves end with the same barline, even if little of it is left in some of them.
+    let most = size > 2 && 2 * with.len() >= size;
+    let ends = |i: usize| most && distance(i, views[i].staff.x1) < END;
+    let missing = missing.filter(|&i| is_within(&views[i].staff, place(i)) || ends(i));
     let missing: Vec<usize> = missing.filter(free).collect();
     if missing.is_empty() {
         return Vec::new();
@@ -287,13 +292,13 @@ fn pale_lines(system: &System, views: &[CleanStaff], barlines: &[Barline], b: &B
     found.sort_unstable_by(f32::total_cmp);
     let usual = found[found.len() / 2];
     let lines: Vec<PaleLine> = missing.into_iter().map(line).collect();
-    let most = size > 2 && 2 * with.len() >= size;
     let least = usual * if most { CLEAR.0 } else { CLEAR.1 };
     // Ties across a barline enclose white fields that look like noteheads, see `stroke_at`.
     let is_clear = |l: &PaleLine| (l.clear || most && l.whole) && l.contrast >= least;
     let count = with.len() + lines.iter().filter(|l| is_clear(l)).count();
     let sure = size > 2 && count + 1 >= size;
-    let add = |l: &&PaleLine| 2 * count >= size && (is_clear(l) || sure && l.contrast >= TRACE * usual);
+    let add =
+        |l: &&PaleLine| 2 * count >= size && (is_clear(l) || sure && l.contrast >= TRACE * usual || ends(l.bar.staff));
     let lines = lines.iter().filter(add);
     lines.map(|l| Barline { kind: b.kind, ..l.bar }).collect()
 }
@@ -601,6 +606,23 @@ mod tests {
         let views: Vec<CleanStaff> = staves.iter().flat_map(Drawing::views).collect();
         let bars = crate::barlines::detect_barlines(&views);
         (System::from_joints(&vec![Joint::System; views.len() - 1]), views, bars)
+    }
+
+    #[test]
+    fn all_staves_end_with_the_same_barline() {
+        let count = |staves: &[Drawing]| {
+            let (systems, views, mut bars) = system(staves);
+            let found = bars.len();
+            add_pale_lines(&systems, &views, &mut bars);
+            (found, bars.len())
+        };
+        let end = Drawing::staff().views()[0].staff.x1 - 2.0;
+        // Nothing is left of the line in the last staff.
+        assert_eq!(count(&[lined(end), lined(end), Drawing::staff()]), (2, 3));
+        assert_eq!(count(&[lined(end), Drawing::staff(), Drawing::staff()]), (1, 1));
+        // The staff goes on.
+        let before = end - 2.0 * crate::drawing::SPACING;
+        assert_eq!(count(&[lined(before), lined(before), Drawing::staff()]), (2, 2));
     }
 
     /// On a tilted page, the barline of one staff points to a place beside that of another one.

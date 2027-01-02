@@ -126,6 +126,7 @@ pub(crate) fn pale_line_at(staff: &CleanStaff, index: usize, x: f32) -> PaleLine
         2.0 * (sorted[0] + sorted[1]) + sorted[2] + sorted[3]
     };
     let all = places.map(|(d, lean)| (d, finder.contrast(u + d, lean)));
+    let all = all.filter(|a| value(&a.1) > 0.0);
     let best = all.max_by(|a, b| (weight(a.0) * value(&a.1)).total_cmp(&(weight(b.0) * value(&b.1))));
     let (d, spaces) = best.unwrap_or((0.0, [0.0; 4]));
     let stroke = Stroke {
