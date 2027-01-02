@@ -814,9 +814,14 @@ pub(crate) fn has_own_style(better: f32, found: f32, before: f32) -> bool {
 }
 
 /// Does another font explain the page certainly better? Both after its letters were learned: the shares of the ink that is
-/// explained and of the letters in known words.
+/// explained and of the letters in known words. The learned letters explain most of the ink in any font, but with a wrong one,
+/// fewer words are known.
 fn is_better(other: (f32, f32), best: (f32, f32)) -> bool {
-    other.0 > CLEAR_SHARE * best.0 && other.1 > best.1
+    /// Worth of known words compared with that of ink, and the least difference
+    const KNOWN: f32 = 0.1;
+    const BETTER: f32 = 0.01;
+    let value = |(ink, known): (f32, f32)| ink + KNOWN * known;
+    other.1 > best.1 && (other.0 > CLEAR_SHARE * best.0 || value(other) > value(best) + BETTER)
 }
 
 /// Drops the lines that go only over a part of the width and cannot be read well with the font of the others.
@@ -3764,7 +3769,8 @@ mod tests {
     fn another_font_has_to_explain_more_ink_and_more_words() {
         assert!(is_better((0.7, 0.72), (0.65, 0.7)));
         assert!(!is_better((0.7, 0.68), (0.65, 0.7)));
-        assert!(!is_better((0.66, 0.9), (0.65, 0.7)));
+        // Many more known words, or a few
+        assert!(is_better((0.64, 0.9), (0.65, 0.65)) && !is_better((0.64, 0.75), (0.65, 0.65)));
     }
 
     #[test]
