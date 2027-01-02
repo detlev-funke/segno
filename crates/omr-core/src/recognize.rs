@@ -456,7 +456,7 @@ impl Recognizer {
         barlines.retain(|b| b.u0 > clefs[b.staff].end || clefs[b.staff].score == 0.0);
         without_written_stems(views, &systems, &mut barlines);
         complete_barlines(&self.level, &systems, views, &mut barlines);
-        unify_barlines(&systems, staves, &mut barlines);
+        unify_barlines(&systems, views, &mut barlines);
         corrections::barlines(&mut barlines, &by_hand.barlines, views, &systems);
 
         let input = (systems.clone(), clefs.clone());

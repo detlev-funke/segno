@@ -154,6 +154,12 @@ pub(crate) fn pale_line_at(staff: &CleanStaff, index: usize, x: f32) -> PaleLine
     }
 }
 
+/// How clearly the two dots of a repeat stand out to the left and to the right of a barline, whatever its lines look like
+pub(crate) fn dots_beside(staff: &CleanStaff, bar: &Barline) -> [f32; 2] {
+    let finder = Finder::new(staff, bar.staff);
+    [finder.dots(bar.u0, -1.0), finder.dots(bar.u1, 1.0)]
+}
+
 /// Measure of a point: the number of barlines to its left in the same staff.
 pub fn measure_index(barlines: &[Barline], staff: usize, x: f32) -> usize {
     barlines.iter().filter(|b| b.staff == staff && b.x < x).count()
@@ -723,6 +729,26 @@ impl<'a> Finder<'a> {
             }
             sums[1] - sums[0].max(sums[2])
         })
+    }
+
+    /// See [`dots_beside`].
+    fn dots(&self, edge: f32, side: f32) -> f32 {
+        const REACH: (f32, f32) = (0.25, 1.2);
+        let cover = &self.staff.cover;
+        let at = |d: i32| {
+            let x = edge + side * d as f32;
+            let most = |step: i32, area: &[Span]| {
+                let y = self.staff.step_y(step);
+                (-2..=2)
+                    .map(|dy| cover.mean(x, y + dy as f32, area))
+                    .fold(0.0, f32::max)
+            };
+            let dots = most(1, &self.dot).min(most(-1, &self.dot));
+            let around = most(1, &self.around_dot).max(most(-1, &self.around_dot));
+            dots - around.max(most(3, &self.dot)).max(most(-3, &self.dot))
+        };
+        let places = (REACH.0 * self.s) as i32..=(REACH.1 * self.s) as i32;
+        places.map(at).fold(0.0, f32::max)
     }
 
     /// Repeat dots in the two middle spaces. `max_around`: ink around each of them

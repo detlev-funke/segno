@@ -3,7 +3,7 @@
 //! A line at the left edge connects all staves of a system. Barlines running from staff to staff connect
 //! those of one instrument, such as the two staves of a piano.
 
-use crate::barlines::{Barline, BarlineKind, PaleLine, pale_line_at, stroke_at};
+use crate::barlines::{Barline, BarlineKind, PaleLine, dots_beside, pale_line_at, stroke_at};
 use crate::binarize::INK_LEVEL;
 use crate::corrections::Joint;
 use crate::staff::{LINES, Staff};
@@ -282,13 +282,14 @@ fn is_within(staff: &Staff, x: f32) -> bool {
 
 /// Barlines are of the same kind in all staves of a system, so the majority corrects single mistakes, such as
 /// notes that look like the dots of a repeat.
-pub fn unify_barlines(systems: &[System], staves: &[Staff], barlines: &mut [Barline]) {
+pub fn unify_barlines(systems: &[System], views: &[CleanStaff], barlines: &mut [Barline]) {
+    unify_repeats(systems, views, barlines);
     let kinds: Vec<_> = barlines
         .iter()
         .map(|b| {
             let system = systems.iter().find(|s| s.staves.contains(&b.staff));
             let size = system.map_or(1, |s| s.staves.len());
-            let reach = 2.0 * staves[b.staff].spacing_at(b.x);
+            let reach = 2.0 * views[b.staff].staff.spacing_at(b.x);
             let beside =
                 |o: &&Barline| system.is_some_and(|s| s.staves.contains(&o.staff)) && (o.x - b.x).abs() < reach;
             let votes: Vec<_> = barlines.iter().filter(beside).map(|o| o.kind).collect();
@@ -301,6 +302,55 @@ pub fn unify_barlines(systems: &[System], staves: &[Staff], barlines: &mut [Barl
                 None if b.kind == BarlineKind::Final && single && !last => BarlineKind::Single,
                 None if single && last && votes.contains(&BarlineKind::Final) => BarlineKind::Final,
                 None => b.kind,
+            }
+        })
+        .collect();
+    barlines.iter_mut().zip(kinds).for_each(|(b, kind)| b.kind = kind);
+}
+
+/// The dots of a repeat can be too pale or too close to something else in one staff, but not in all of them. The thick line of
+/// a repeat is always found as the one of a final barline.
+fn unify_repeats(systems: &[System], views: &[CleanStaff], barlines: &mut [Barline]) {
+    use BarlineKind::*;
+    /// Beside a thick line and without one, where a flat with its bowl looks a little like dots as well
+    const MIN_DOTS: [f32; 2] = [0.25, 0.4];
+    let is_thick = |b: &Barline| !matches!(b.kind, Single | Double);
+    let dots: Vec<[[bool; 2]; 2]> = barlines
+        .iter()
+        .map(|b| {
+            let [left, right] = dots_beside(&views[b.staff], b);
+            let both = b.kind == RepeatBoth;
+            MIN_DOTS.map(|min| {
+                [
+                    left >= min || both || b.kind == RepeatEnd,
+                    right >= min || both || b.kind == RepeatStart,
+                ]
+            })
+        })
+        .collect();
+    let kinds: Vec<BarlineKind> = barlines
+        .iter()
+        .map(|b| {
+            let Some(system) = systems.iter().find(|s| s.staves.contains(&b.staff)) else {
+                return b.kind;
+            };
+            let near = |o: &Barline| {
+                let x = continued(views, b.staff, (b.x, b.y), o.staff).0;
+                system.staves.contains(&o.staff) && (o.x - x).abs() < 1.5 * views[o.staff].staff.spacing_at(x)
+            };
+            let all: Vec<usize> = (0..barlines.len()).filter(|&k| near(&barlines[k])).collect();
+            let thick = all.iter().any(|&k| is_thick(&barlines[k]));
+            // The dots of two chords can lie like those of a repeat.
+            let least = if thick { 2 } else { 3 };
+            let seen = |side: usize| {
+                let count = all.iter().filter(|&&k| dots[k][usize::from(!thick)][side]).count();
+                count >= least && 4 * count >= 3 * all.len()
+            };
+            match (seen(0), seen(1)) {
+                (true, true) => RepeatBoth,
+                (true, false) => RepeatEnd,
+                (false, true) => RepeatStart,
+                _ => b.kind,
             }
         })
         .collect();
@@ -558,6 +608,35 @@ mod tests {
             page
         };
         assert_eq!(count(&[lined(700.0), stem(), stem(), stem()]), (1, 1));
+    }
+
+    /// In one of the staves, the dots are smeared.
+    #[test]
+    fn dots_of_a_repeat_in_several_staves() {
+        let repeat = |dot: f32, smeared: bool| {
+            let mut page = Drawing::staff();
+            page.line((700.0, page.y(4)), (700.0, page.y(-4)), 3.0);
+            page.line((713.0, page.y(4)), (713.0, page.y(-4)), 9.0);
+            for y in [page.y(1), page.y(-1)] {
+                if smeared {
+                    page.pale(120, |p| p.line((686.0, y), (686.0, y), 18.0));
+                }
+                page.line((686.0, y), (686.0, y), dot * crate::drawing::SPACING);
+            }
+            page
+        };
+        let kinds = |staves: &[Drawing]| {
+            let (systems, views, mut bars) = system(staves);
+            let before: Vec<BarlineKind> = bars.iter().map(|b| b.kind).collect();
+            unify_barlines(&systems, &views, &mut bars);
+            (before, bars.iter().map(|b| b.kind).collect::<Vec<_>>())
+        };
+        let (before, after) = kinds(&[repeat(0.4, false), repeat(0.4, true)]);
+        assert_eq!(before, [BarlineKind::RepeatEnd, BarlineKind::Final]);
+        assert_eq!(after, [BarlineKind::RepeatEnd; 2]);
+        // Only one of the staves has dots.
+        let (_, after) = kinds(&[repeat(0.4, false), repeat(0.0, false), repeat(0.0, false)]);
+        assert_eq!(after, [BarlineKind::Final; 3]);
     }
 
     /// The left edge of the page was cut off, so that nobody can see which staves belong together.
