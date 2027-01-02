@@ -253,13 +253,45 @@ fn fill_dots(level: &GrayImage) -> GrayImage {
 }
 
 /// Blackens what lies within porous areas of ink, like the heads and beams of worn copies. The hole of a half note stays,
-/// because there is more paper around its middle. `spacing`: of the staves.
+/// because there is more paper around its middle, and so does the narrow gap between two beams, which is longer than any head.
+/// `spacing`: of the staves.
 pub(crate) fn fill_pores(level: &GrayImage, spacing: f32) -> GrayImage {
     /// Half the size of the area around a pixel, in staff spacings, and how much of it has to be ink
     const REACH: f32 = 0.3;
     const MIN_INK: f32 = 0.6;
+    /// Length of a gap, how far above and below it there is ink, and the height of this ink. Heads are shorter even with their
+    /// ledger lines, ties and staff lines are thinner.
+    const GAP: f32 = 1.9;
+    const BESIDE: f32 = 0.35;
+    const THICK: f32 = 0.25;
     let (w, h) = (level.width() as usize, level.height() as usize);
     let raw = level.as_raw();
+    let is_dark = |x: usize, y: usize| y >= h || raw[y * w + x] < 128;
+    let beside = (BESIDE * spacing).round().max(1.0) as usize;
+    let in_gap = |x: usize, y: usize| {
+        let thick = (THICK * spacing).round() as usize;
+        let ink = |x: usize, y: usize| {
+            let below = (1..=beside).find(|d| is_dark(x, y + d));
+            let above = (1..=beside).find(|&d| d > y || is_dark(x, y - d));
+            below.is_some_and(|d| (d..d + thick).all(|d| is_dark(x, y + d)))
+                && above.is_some_and(|d| (d..d + thick).all(|d| d > y || is_dark(x, y - d)))
+        };
+        let long = (GAP * spacing) as usize;
+        // Slanted ones go on in the next row.
+        let side = |left: bool| {
+            let (mut u, mut v, mut n) = (x, y, 0);
+            while n < long && if left { u > 0 } else { u + 1 < w } {
+                u = if left { u - 1 } else { u + 1 };
+                let next = [v, v + 1, v.saturating_sub(1)];
+                let Some(&row) = next.iter().find(|&&v| !is_dark(u, v) && ink(u, v)) else {
+                    break;
+                };
+                (v, n) = (row, n + 1);
+            }
+            n
+        };
+        ink(x, y) && side(true) + side(false) >= long
+    };
     // Number of dark pixels above and to the left
     let stride = w + 1;
     let mut sum = vec![0u32; stride * (h + 1)];
@@ -283,7 +315,7 @@ pub(crate) fn fill_pores(level: &GrayImage, spacing: f32) -> GrayImage {
         let v = level.get_pixel(x, y)[0];
         let (x, y) = (x as usize, y as usize);
         // A wide and a tall rectangle together are nearly round.
-        let within = v >= 128 && (ink(x, y, long, short) + ink(x, y, short, long)) / 2.0 >= MIN_INK;
+        let within = v >= 128 && (ink(x, y, long, short) + ink(x, y, short, long)) / 2.0 >= MIN_INK && !in_gap(x, y);
         Luma([if within { 0 } else { v }])
     })
 }
@@ -399,6 +431,29 @@ mod tests {
         let pores = |u: f32, v: f32| (u + 20.0) % 5.0 < 2.0 && (v + 20.0) % 4.0 < 2.0;
         assert!(longest(&pores) < 0.25);
         assert_eq!(longest(&|_, _| false), 0.0);
+    }
+
+    #[test]
+    fn gap_between_two_beams_is_no_pore() {
+        const S: f32 = 10.0;
+        // Two beams with a pore in the upper one, and a head with one
+        for slope in [0.0, 0.17, -0.3] {
+            let white = |x: u32, y: u32| {
+                let (u, v) = (x as f32 - 50.0, y as f32 - 50.0);
+                let beam = (v - slope * u).round() as i32;
+                let pore = (beam == -5 || beam == -4) && (40..42).contains(&x);
+                let head = (u - 40.0).hypot(v - 30.0) < 5.0 && !((89..91).contains(&x) && (79..81).contains(&y));
+                !(u.abs() < 25.0 && ((-6..0).contains(&beam) || (2..8).contains(&beam)) && !pore || head)
+            };
+            let page = GrayImage::from_fn(110, 110, |x, y| Luma([if white(x, y) { 220 } else { 30 }]));
+            let filled = fill_pores(&page, S);
+            let at =
+                |x: u32, beam: f32| filled.get_pixel(x, (50.0 + slope * (x as f32 - 50.0) + beam).round() as u32)[0];
+            for x in 30..=70 {
+                assert_eq!(at(x, 0.0), 220, "{slope} {x}");
+            }
+            assert_eq!([at(40, -4.0), filled.get_pixel(89, 79)[0]], [0, 0], "{slope}");
+        }
     }
 
     #[test]
