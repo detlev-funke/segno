@@ -2339,6 +2339,14 @@ impl<'a> StaffFinder<'a> {
             let small = small.iter().any(near) || in_voice(h);
             if !small && !h.stem.is_some_and(|d| voices.contains(&d)) {
                 h.size = 1.0;
+                // The hole can be around what fits a small head.
+                if black(h) && !self.known.old && !self.coarse {
+                    let t = &self.normal;
+                    let hit = self.match_step(t, h.step, h.x, h.stem == Some(StemDirection::Up));
+                    if hit.score >= MIN_SCORE {
+                        h.kind = self.note(&hit, t, h.stem).kind;
+                    }
+                }
             }
         }
     }
@@ -5154,6 +5162,18 @@ impl<'a> StaffFinder<'a> {
         paper.min(self.white(h, t)).max(0.0)
     }
 
+    /// The hole of a head on a staff line, above and below that line: in small scans, it takes most of a narrow one.
+    fn hole_beside_line(&self, h: &Hit, t: &Template) -> f32 {
+        const LINE: f32 = 0.16;
+        if self.known.old || self.coarse || !self.staff.is_small() || h.step.abs() > 4 || h.step % 2 != 0 {
+            return 0.0;
+        }
+        let line = self.staff.step_y(h.step) - h.y;
+        let beside = |p: &&Span| (p.dy as f32 - line).abs() > LINE * self.s;
+        let core: Vec<Span> = t.core.iter().filter(beside).copied().collect();
+        1.0 - self.staff.cover.mean(h.x, h.y, &core)
+    }
+
     /// Two long strokes side by side look like a hollow head on a stem, but are a double barline.
     fn without_double_bars(&self, chords: &mut [Chord], strokes: &[Stem]) {
         const MIN_COMMON: f32 = 3.0;
@@ -7796,7 +7816,7 @@ impl<'a> StaffFinder<'a> {
     }
 
     fn note(&self, h: &Hit, t: &Template, stem: Option<StemDirection>) -> NoteHead {
-        let white = self.hole(h, t);
+        let white = self.hole(h, t).max(self.hole_beside_line(h, t));
         // Filled heads have a few white pixels at most, hollow ones a clear hole.
         let hollow = 1.0 / (1.0 + (-(white - MIN_BRIGHTER) / 0.025).exp());
         let mut kind = match stem {
@@ -8248,12 +8268,12 @@ impl<'a> StaffFinder<'a> {
                         && white >= 0.35
                         && crowded <= 0.04
                         && corners[0].max(corners[1]) <= 0.03
-                        && self.has_walls(x, y, t)
+                        && self.has_leaning_hole(x, y, t)
                         && self.has_tall_sides(x, y)
                 };
                 let min_rim = match framed || torn {
+                    _ if lonely() => 0.36,
                     true => 0.55,
-                    false if lonely() => 0.48,
                     false => min_rim,
                 };
                 if alone < min_whole || !(0.12..max_white).contains(&white) || mean(&t.rim) < min_rim {
@@ -8491,6 +8511,15 @@ impl<'a> StaffFinder<'a> {
     /// The same for a hole that is divided by a staff line.
     fn has_walls_beside_line(&self, x: f32, y: f32, t: &Template) -> bool {
         self.has_walls_at(&[-0.2, 0.2], x, y, t)
+    }
+
+    /// The same for the hole of a whole note, which can lean to one side.
+    fn has_leaning_hole(&self, x: f32, y: f32, t: &Template) -> bool {
+        [0.0, 0.075, 0.15].iter().any(|u| {
+            [(-u, -0.15), (0.0, 0.0), (*u, 0.15)]
+                .iter()
+                .all(|&(u, v)| self.has_walls_at(&[v], x + u * self.s, y, t))
+        })
     }
 
     /// Unlike the white between two dots
@@ -9116,6 +9145,46 @@ mod tests {
             found.iter().map(|h| h.step).collect::<Vec<_>>()
         };
         assert_eq!((steps(0.92), steps(0.7)), (vec![6], vec![]));
+    }
+
+    /// The same with a hole that leans to the left
+    #[test]
+    fn whole_note_of_a_small_scan_with_a_leaning_hole() {
+        let mut page = Drawing::staff();
+        page.leaning(700.0, 1, (0.65, 0.46, 0.0), (0.49, 0.18, -40.98));
+        let (views, known) = (page.views_with(10.6), Known::default());
+        let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+        let found = finder.whole_notes(&finder.strokes());
+        assert_eq!(found.iter().map(|h| h.step).collect::<Vec<_>>(), [1]);
+    }
+
+    /// The staff line takes the middle of the hole. What is left of it can look like a small black head.
+    #[test]
+    fn half_note_on_a_blurred_line_of_a_small_scan() {
+        let found = |step: i32, hollow: Option<[(f32, f32, f32); 2]>, line: f32| {
+            let mut page = Drawing::staff();
+            let y = page.y(step);
+            match hollow {
+                Some([outline, hole]) => {
+                    page.leaning(700.0, step, outline, hole);
+                    page.line((700.0 - 0.5 * SPACING, y), (700.0 + 0.5 * SPACING, y), line);
+                }
+                None => page.head(700.0, step, 1.0),
+            }
+            let x = 700.0 + 0.49 * SPACING;
+            page.line((x, y), (x, page.y(step + 7)), 3.0);
+            let (views, known) = (page.views_with(10.6), Known::default());
+            let heads = StaffFinder::new(&views[0], 0, Vec::new(), &known).find();
+            heads
+                .iter()
+                .map(|h| (h.step, h.size, h.kind[0].value))
+                .collect::<Vec<_>>()
+        };
+        let line = found(0, Some([(0.66, 0.43, 20.69), (0.48, 0.21, 31.6)]), 5.63);
+        assert_eq!(line, [(0, 1.0, HeadKind::Hollow)]);
+        let small = found(-2, Some([(0.62, 0.38, 15.42), (0.47, 0.21, 35.98)]), 6.07);
+        assert_eq!(small, [(-2, 1.0, HeadKind::Hollow)]);
+        assert_eq!(found(0, None, 0.0), [(0, 1.0, HeadKind::Filled)]);
     }
 
     /// The digits above the staff enclose two small holes, and their feet reach to the left and right like a ledger line.
