@@ -93,7 +93,9 @@ pub fn detect_systems(level: &GrayImage, staves: &[Staff], barlines: &[Barline])
     }
     let mut connected = usual;
     join_by_measures(level, staves, barlines, &mut connected);
-    split(0..staves.len(), |i| connected[i])
+    let systems = split(0..staves.len(), |i| connected[i]);
+    let barred = like_the_others(&systems, &barred);
+    systems
         .into_iter()
         .map(|system| {
             // The same instruments play in all systems, but barlines may be missing in some gap.
@@ -101,6 +103,20 @@ pub fn detect_systems(level: &GrayImage, staves: &[Staff], barlines: &[Barline])
             System { staves: system, parts }
         })
         .collect()
+}
+
+/// In a pale copy, the barlines between both staves of a piano can have gaps in one of the systems. Its staves belong together as
+/// in all the others of the same size. `barred`: do barlines join a staff to the next one?
+fn like_the_others(systems: &[Range<usize>], barred: &[bool]) -> Vec<bool> {
+    const MIN_OTHERS: usize = 2;
+    let mut out = barred.to_vec();
+    for system in systems {
+        let others = || systems.iter().filter(|o| o.len() == system.len() && *o != system);
+        for k in 0..system.len() - 1 {
+            out[system.start + k] |= others().count() >= MIN_OTHERS && others().all(|o| barred[o.start + k]);
+        }
+    }
+    out
 }
 
 /// Where the left edge was cut off or lies in the dark margin of a copy, nobody can see the line that joins the staves. There, a
@@ -550,6 +566,26 @@ mod tests {
         // One of them can be a stem.
         assert!(!differ([400.0, 740.0, 1005.0]));
         assert!(!differ([400.0, 700.0, 1000.0]));
+    }
+
+    #[test]
+    fn parts_as_in_the_other_systems() {
+        let joined = |sizes: &[usize], barred: &[bool]| {
+            let ends = sizes.iter().scan(0, |end, size| {
+                *end += size;
+                Some(*end - size..*end)
+            });
+            like_the_others(&ends.collect::<Vec<_>>(), barred)
+        };
+        // A voice and a piano: its barlines are pale in the last system.
+        let barred = [false, true, false, false, true, false, false, false];
+        assert!(joined(&[3, 3, 3], &barred)[7]);
+        // Only one other system, or one of a different size
+        assert!(!joined(&[3, 3], &[false, true, false, false, false])[4]);
+        assert!(!joined(&[3, 3, 2], &barred[..7])[6]);
+        // The others do not agree.
+        let barred = [false, true, false, false, false, false, false, false];
+        assert_eq!(joined(&[3, 3, 3], &barred), barred);
     }
 
     /// Staves of one system, each on a page of its own
