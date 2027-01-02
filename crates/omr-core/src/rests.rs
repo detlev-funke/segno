@@ -417,6 +417,8 @@ fn is_block(staff: &CleanStaff, m: &Match, min_corner: f32) -> bool {
     /// Darkness of all corners that a tie never has
     const SHARP: f32 = 0.97;
     const SHARP_ALONE: f32 = 0.85;
+    /// The same compared with its middle, in gray prints
+    const SHARP_GRAY: f32 = 0.92;
     let s = staff.spacing;
     let mean = |x0: f32, x1: f32, y0: f32, y1: f32| {
         let rows = (y0.round() as i32..y1.round() as i32).map(|dy| Span {
@@ -445,8 +447,10 @@ fn is_block(staff: &CleanStaff, m: &Match, min_corner: f32) -> bool {
             known(y, y + size) && ends.iter().all(|&x| mean(x, x + size, y, y + size) >= min)
         })
     };
+    let middle = mean(-0.4 * w, 0.4 * w, top + inset, bottom - inset);
     // Beside a tie, there are notes.
-    let sharp = has_corners(SHARP) || m.step == 0 && has_corners(SHARP_ALONE) && is_alone(staff, m);
+    let sharp =
+        has_corners(SHARP.min(SHARP_GRAY * middle)) || m.step == 0 && has_corners(SHARP_ALONE) && is_alone(staff, m);
     // A little higher than the block, so that slanted beams do not slip past.
     let (y0, y1) = (top - 0.3 * s, bottom + 0.3 * s);
     let free = |x0: f32, x1: f32| mean(x0, x1, y0, y1) <= MAX_BESIDE;
@@ -483,8 +487,9 @@ fn is_block(staff: &CleanStaff, m: &Match, min_corner: f32) -> bool {
         rows.any(|y| mean(x0, x1, y, y + 1.0) - line(y) > max_row)
     };
     let tie = goes_on(-w - 0.6 * s, -w - 0.15 * s) && goes_on(w + 0.15 * s, w + 0.6 * s);
-    // A dot has white on both sides.
-    let dotted = || free(w + 0.15 * s, w + 0.35 * s) && free(w + 1.1 * s, w + 1.4 * s);
+    // A dot has white on both sides, but can be so close that only a narrow gap is left.
+    let gap = |from: f32, width: f32| free(w + from * s, w + (from + width) * s);
+    let dotted = || gap(1.1, 0.3) && (gap(0.15, 0.2) || [0.05, 0.1].iter().any(|&d| gap(d, 0.1)) && gap(0.75, 0.3));
     let right = free(w + 0.15 * s, w + 0.6 * s) || dotted();
     filled && !head && !beam && !tie && free(-w - 0.6 * s, -w - 0.15 * s) && right
 }
@@ -1190,6 +1195,52 @@ mod tests {
         assert_eq!(doubtful(vec![at(0, 0.0), at(1, 40.0)]), [true, true]);
         // In another system
         assert_eq!(doubtful(vec![at(1, 0.0), at(2, 0.0)]), [true, true]);
+    }
+
+    #[test]
+    fn half_rest_with_a_dot_close_to_it() {
+        // A half rest between two notes with more ink beside it
+        let found = |beside: &dyn Fn(&mut Drawing, f32, f32)| {
+            let mut page = Drawing::staff();
+            let y = page.y(0) - 5.0;
+            page.line((693.0, y), (707.0, y), 9.0);
+            beside(&mut page, 711.5, y);
+            let rests = detect_rests(&page.views(), &[], false);
+            rests.iter().map(|r| (r.value, r.step)).collect::<Vec<_>>()
+        };
+        assert_eq!(found(&|_, _, _| ()), [(2, 0)]);
+        // Width of the gap
+        for gap in [3.0, 5.0, 7.0] {
+            assert_eq!(
+                found(&|page, x, y| page.line((x + gap + 4.0, y), (x + gap + 4.0, y), 8.0)),
+                [(2, 0)],
+                "{gap}"
+            );
+        }
+        // A beam or tie that goes on
+        assert_eq!(found(&|page, x, y| page.line((x + 3.0, y), (x + 30.0, y), 6.0)), []);
+    }
+
+    #[test]
+    fn gray_half_rest_between_notes() {
+        let found = |middle: u8, ends: u8| {
+            let mut page = Drawing::staff();
+            let y = page.y(0) - 5.0;
+            for x in [655.0, 745.0] {
+                page.head(x, 1, 1.0);
+                page.stem(x, 1, 1.0, page.y(-6));
+            }
+            page.pale(ends, |page| page.line((693.0, y), (707.0, y), 9.0));
+            page.pale(middle, |page| page.line((700.0, y), (700.0, y), 9.0));
+            let rests = detect_rests(&page.views(), &[], false);
+            rests.iter().any(|r| r.value == 2 && !r.doubtful)
+        };
+        assert!(found(0, 0));
+        for gray in [45, 70, 90] {
+            assert!(found(gray, gray), "{gray}");
+        }
+        // The ends of a tie are paler than its middle.
+        assert!(!found(0, 140));
     }
 
     #[test]
