@@ -7,7 +7,7 @@ use crate::accidentals::{
 use crate::arpeggios::detect_arpeggios;
 use crate::articulations::{Articulation, ArticulationKind, detect_articulations, dots_at_fingerings, without_tips};
 use crate::barlines::{Barline, detect_barlines};
-use crate::binarize::{Binarization, BinaryImage, fill_pores, keep_hole, level, pores, unevenness, without_dots};
+use crate::binarize::{Binarization, BinaryImage, fill_pores, keep_hole, level, unevenness, without_dots};
 use crate::brackets::mark_brackets;
 use crate::breaths::{BREATH, detect_breaths};
 use crate::chord_brackets::detect_chord_brackets;
@@ -143,10 +143,8 @@ fn without_pores(
     found: &[Vec<NoteHead>],
     signs: &[Accidental],
 ) -> Option<GrayImage> {
-    /// Share of the pores in the ink of the heads. Good prints have up to 2 %, worn copies more than 4 %.
-    const MIN_PORES: f32 = 0.03;
-    /// Spread of the gray in the heads. Good prints have up to 0.057, blurred worn copies more than 0.067.
-    const MIN_UNEVEN: f32 = 0.062;
+    /// Spread of the gray in the heads. Good prints have up to 0.063, blurred worn copies more than 0.067.
+    const MIN_UNEVEN: f32 = 0.065;
     const MIN_HEADS: usize = 10;
     let mut spacings: Vec<f32> = staves.iter().map(|s| s.spacing_at((s.x0 + s.x1) / 2.0)).collect();
     spacings.sort_by(f32::total_cmp);
@@ -157,11 +155,12 @@ fn without_pores(
     if black().count() < MIN_HEADS {
         return None;
     }
-    let mut solid = fill_pores(level, spacings[spacings.len() / 2]);
-    let heads = || black().map(|h| (h.x, h.y, staves[h.staff].spacing_at(h.x)));
-    if pores(level, &solid, heads()) < MIN_PORES && unevenness(level, heads()) < MIN_UNEVEN {
+    // Gaps at the rims of the heads say nothing: in small scans, filling them makes 3 % more ink.
+    let heads = black().map(|h| (h.x, h.y, staves[h.staff].spacing_at(h.x)));
+    if unevenness(level, heads) < MIN_UNEVEN {
         return None;
     }
+    let mut solid = fill_pores(level, spacings[spacings.len() / 2]);
     // A ledger line divides the hole of a half note into two that are hardly larger than pores.
     // The gaps between the arms of an x are as small.
     let crosses = has_crosses(found.iter().flatten());
@@ -1184,6 +1183,29 @@ mod tests {
         }
         assert_eq!(read(&page.worn()), (true, printed.clone()));
         assert_eq!(read(&blurred), (true, printed));
+    }
+
+    /// Small gaps at the rims of the heads, as in a small scan, are no pores.
+    #[test]
+    fn gaps_at_the_rims_are_no_pores() {
+        let mut page = Drawing::staff();
+        let places: Vec<(f32, i32)> = (0..12).map(|i| (200.0 + 80.0 * i as f32, [1, -1, 2][i % 3])).collect();
+        for &(x, step) in &places {
+            page.head(x, step, 1.0);
+            page.stem(x, step, 1.0, page.y(step) - 3.5 * SPACING);
+        }
+        let mut image = page.image().clone();
+        for &(x, step) in &places {
+            for (u, v) in [(-10.0, 1.0), (-9.0, 4.0), (8.0, -5.0)] {
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    image.put_pixel((x + u) as u32 + dx, (page.y(step) + v) as u32 + dy, image::Luma([255]));
+                }
+            }
+        }
+        let mut reader = Recognizer::new(&image);
+        let heads = reader.run(&Corrections::default()).heads;
+        assert_eq!(heads.len(), places.len());
+        assert!(reader.solid.is_none());
     }
 
     #[test]

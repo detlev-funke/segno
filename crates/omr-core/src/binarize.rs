@@ -287,24 +287,8 @@ pub(crate) fn fill_pores(level: &GrayImage, spacing: f32) -> GrayImage {
     })
 }
 
-/// How much more ink [`fill_pores`] has made of these black heads, given as `(x, y, staff spacing)`.
-pub(crate) fn pores(level: &GrayImage, filled: &GrayImage, heads: impl Iterator<Item = (f32, f32, f32)>) -> f32 {
-    let (mut ink, mut new) = (0u32, 0u32);
-    for (x, y, s) in heads {
-        let range = |c: f32, r: f32, end: u32| (c - r).max(0.0) as u32..((c + r) as u32 + 1).min(end);
-        for y in range(y, 0.35 * s, level.height()) {
-            for x in range(x, 0.55 * s, level.width()) {
-                let was = level.get_pixel(x, y)[0] < 128;
-                ink += u32::from(was);
-                new += u32::from(!was && filled.get_pixel(x, y)[0] < 128);
-            }
-        }
-    }
-    new as f32 / ink.max(1) as f32
-}
-
-/// How uneven the middle of these black heads is: the spread of its gray, from 0 to 1. The pores of a blurred copy are no
-/// longer white, but still brighter than the ink around them.
+/// How uneven the middle of these black heads is, given as `(x, y, staff spacing)`: the spread of its gray, from 0 to 1. The
+/// pores of a blurred copy are no longer white, but still brighter than the ink around them.
 pub(crate) fn unevenness(level: &GrayImage, heads: impl Iterator<Item = (f32, f32, f32)>) -> f32 {
     let spread = |(x, y, s): (f32, f32, f32)| {
         let (a, b) = (0.35 * s, 0.25 * s);
@@ -354,13 +338,9 @@ mod tests {
         let filled = fill_pores(&img, S);
         assert!((10..=20).all(|x| (12..=18).all(|y| filled.get_pixel(x, y)[0] < 128)));
         assert_eq!(filled.get_pixel(45, 15)[0], 220);
-        let share = |x: f32| pores(&img, &filled, [(x, 15.0, S)].into_iter());
-        assert!(
-            share(15.0) > 0.1 && share(45.0) < 0.02,
-            "{} {}",
-            share(15.0),
-            share(45.0)
-        );
+        let uneven = |img: &GrayImage| unevenness(img, [(15.0, 15.0, S)].into_iter());
+        assert!(uneven(&img) > 0.2, "{}", uneven(&img));
+        assert!(uneven(&filled) < 0.05, "{}", uneven(&filled));
     }
 
     #[test]
