@@ -523,6 +523,10 @@ impl Recognizer {
             detect_meters(views, systems, clefs, keys, bars)
         });
 
+        // The stems of two 4 touch each other and look like a barline.
+        let is_line = |b: &Barline| matches!(b.kind, BarlineKind::Single | BarlineKind::Final);
+        barlines.retain(|b| !is_line(b) || !meter.iter().any(|m| m.contains(b.x, b.y)));
+
         // What is in the middle of a wide gap between two staves would be cut off in both views.
         let gaps = cache.gaps.get_or_insert_with(|| views_of_gaps(views, &self.level));
         let all_views = || views.iter().enumerate().chain(gaps.iter().map(|(i, view)| (*i, view)));
@@ -1283,6 +1287,28 @@ mod tests {
         };
         assert!(may_have_pores(&all(2, 1)));
         assert!(!may_have_pores(&all(1, 2)));
+    }
+
+    /// In some fonts, the stems of the digits of 4/4 touch each other.
+    #[test]
+    fn stems_of_a_time_signature_are_no_barline() {
+        // A thick one looks like the end of the piece.
+        for width in [0.22, 0.3] {
+            let mut page = Drawing::staff();
+            page.symbol((glyphs::CLEF_G.0, &glyphs::CLEF_G.1), 90.0, -2, 1.0);
+            for step in [4, 0] {
+                let (top, bar, foot) = (page.y(step), page.y(step) + 1.35 * SPACING, page.y(step - 4));
+                let (x, left) = (190.0, 190.0 - 0.9 * SPACING);
+                page.line((x, top), (x, foot), width * SPACING);
+                page.line((x, top), (left, bar), 2.0);
+                page.line((left, bar), (x + 0.4 * SPACING, bar), 3.0);
+            }
+            page.line((700.0, page.y(4)), (700.0, page.y(-4)), 4.0);
+            let read = recognize(page.image());
+            assert_eq!(read.meter.map(|m| (m.beats, m.beat_type)), Some((4, 4)));
+            let bars: Vec<i32> = read.barlines.iter().map(|b| (b.x / 10.0).round() as i32).collect();
+            assert_eq!(bars, [70]);
+        }
     }
 
     /// The gaps between the lines and dots of a repeat are hardly larger than pores.
