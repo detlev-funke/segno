@@ -120,6 +120,8 @@ pub struct NoteHead {
 /// Half axes of a normal head in staff spacings.
 const HEAD: (f32, f32) = (0.62, 0.46);
 const WHOLE: (f32, f32) = (0.85, 0.48);
+/// Some fonts have larger whole notes, which nearly reach the next lines.
+const LARGE_WHOLE: (f32, f32) = (1.0, 0.57);
 pub(crate) const CUE_SIZE: f32 = 0.75;
 /// Size of the second voice in some piano reductions.
 const TINY_SIZE: f32 = 0.64;
@@ -1193,6 +1195,7 @@ struct StaffFinder<'a> {
     steep: Template,
     whole: Template,
     small_whole: Template,
+    large_whole: Template,
     steps: std::ops::RangeInclusive<i32>,
     first_x: f32,
     /// Small photo, in which thin lines are often broken.
@@ -1253,6 +1256,7 @@ impl<'a> StaffFinder<'a> {
             steep: Template::new(STEEP_HALF, 1.0, STEEP_TILT, s * staff.head_size),
             whole: Template::new(WHOLE, 1.0, 0.0, s * staff.head_size),
             small_whole: Template::new(WHOLE, CUE_SIZE, 0.0, s * staff.head_size),
+            large_whole: Template::new(LARGE_WHOLE, 1.0, 0.0, s * staff.head_size),
             steps: -reach..=reach,
             staff,
             bars,
@@ -7975,6 +7979,17 @@ impl<'a> StaffFinder<'a> {
             };
             small.retain(|h| !beside(h));
             out.extend(small);
+            // The rim of a large one is beside that of the usual shape, where nothing should be.
+            let mut large = self.whole_hits(&self.large_whole, strokes);
+            large.retain(|(h, _)| self.is_clear_ring(h, &self.large_whole));
+            let mut found = Vec::new();
+            self.select_wholes(&large, &self.large_whole, &mut found);
+            let beside = |h: &NoteHead| {
+                out.iter()
+                    .any(|o| (o.x - h.x).abs() < 1.2 * s && (o.y - h.y).abs() < 0.8 * s)
+            };
+            found.retain(|h| !beside(h));
+            out.extend(found);
         }
         if self.known.old {
             for head in self.broken_wholes(strokes) {
@@ -7985,6 +8000,19 @@ impl<'a> StaffFinder<'a> {
             }
         }
         out
+    }
+
+    /// Is the whole rim there, with a hole inside and nothing but paper around it?
+    fn is_clear_ring(&self, h: &Hit, t: &Template) -> bool {
+        const MIN_RIM: f32 = 0.86;
+        const MIN_WHITE: f32 = 0.5;
+        const MAX_CORNER: f32 = 0.08;
+        let mean = |area: &[Span]| self.staff.cover.mean(h.x, h.y, area);
+        let corner = |area: &[Span]| self.staff.cover_solid.mean(h.x, h.y, area);
+        mean(&t.rim) >= MIN_RIM
+            && 1.0 - mean(&t.core) >= MIN_WHITE
+            && corner(&t.left_corners).max(corner(&t.right_corners)) <= MAX_CORNER
+            && (self.has_walls(h.x, h.y, t) || self.has_walls_beside_line(h.x, h.y, t))
     }
 
     /// Places where a whole note fits, away from the strokes. Score with and without the ink above and below, which
@@ -8091,7 +8119,23 @@ impl<'a> StaffFinder<'a> {
                 let max_white = if clear || torn { 0.98 } else { max_white };
                 // The staff line and the ledger line above and below take a part of the rim.
                 let framed = ledger() && inside >= 0.85 && crowded < 0.08 && corners[0].max(corners[1]) < 0.05;
-                let min_rim = if framed || torn { 0.55 } else { min_rim };
+                // In small scans, the heads are blurred and rather narrow, so that only a part of their rim is in its place.
+                let closed = !open && !below_line && !torn;
+                let lonely = || {
+                    let printed = !self.known.old && !self.coarse && !small && closed && self.staff.is_small();
+                    printed
+                        && inside >= 0.84
+                        && white >= 0.35
+                        && crowded <= 0.04
+                        && corners[0].max(corners[1]) <= 0.03
+                        && self.has_walls(x, y, t)
+                        && self.has_tall_sides(x, y)
+                };
+                let min_rim = match framed || torn {
+                    true => 0.55,
+                    false if lonely() => 0.48,
+                    false => min_rim,
+                };
                 if alone < min_whole || !(0.12..max_white).contains(&white) || mean(&t.rim) < min_rim {
                     continue;
                 }
@@ -8329,6 +8373,18 @@ impl<'a> StaffFinder<'a> {
         self.has_walls_at(&[-0.2, 0.2], x, y, t)
     }
 
+    /// Unlike the white between two dots
+    fn has_tall_sides(&self, x: f32, y: f32) -> bool {
+        const DARK: f32 = 0.5;
+        let (s, cover) = (self.s, &self.staff.cover);
+        let dark = |u: f32, v: f32| {
+            let inside = u >= 0.0 && v >= 0.0 && (u as usize) < cover.width() && (v as usize) < cover.height();
+            inside && cover.at(u as usize, v as usize) >= DARK
+        };
+        let side = |k: f32, v: f32| (6..=17).any(|d| dark(x + k * 0.05 * d as f32 * s, y + v * s));
+        [-0.25, 0.25].iter().all(|&v| side(-1.0, v) && side(1.0, v))
+    }
+
     /// Is there white at these heights (in staff spaces), with ink to the left and right of it?
     fn has_walls_at(&self, heights: &[f32], x: f32, y: f32, t: &Template) -> bool {
         const DARK: f32 = 0.5;
@@ -8361,9 +8417,16 @@ impl<'a> StaffFinder<'a> {
             let x = (x.max(0.0) as usize).min(cover.width() - 1);
             rows.map(|y| cover.at(x, y)).fold(0.0, f32::max)
         };
-        let end = |side: f32| {
-            let all = (2..=6).map(|d| darkest(h.x + side * (half + 0.05 * self.s * d as f32)));
+        let end = |first: i32, side: f32| {
+            let all = (first..first + 5).map(|d| darkest(h.x + side * (half + 0.05 * self.s * d as f32)));
             all.sum::<f32>() / 5.0
+        };
+        let beyond = |first: i32| end(first, -1.0).min(end(first, 1.0)) >= MIN_COVER;
+        // Right outside the only ledger line, the head is so narrow at the line that this shows earlier, and ends there.
+        // Nor is the number of a measure a head, whose hole goes from one side to the other.
+        let short = || {
+            let ends = || end(10, -1.0).max(end(10, 1.0)) <= 0.2;
+            h.step.abs() == 7 && beyond(-2) && ends() && self.has_walls(h.x, h.y, t)
         };
         // Or there is another ledger line, with nothing but paper around it.
         let another = || {
@@ -8388,7 +8451,7 @@ impl<'a> StaffFinder<'a> {
             let line = dark.count() as f32 >= 0.9 * columns.len() as f32 && ends(-1.0) && ends(1.0);
             h.step.abs() >= 8 && line && paper(-1.0) && paper(1.0)
         };
-        end(-1.0) >= MIN_COVER && end(1.0) >= MIN_COVER || another()
+        beyond(2) || short() || another()
     }
 
     fn select_wholes(&self, hits: &[(Hit, f32)], t: &Template, out: &mut Vec<NoteHead>) {
@@ -8855,6 +8918,73 @@ mod tests {
         };
         assert_eq!(read(false), [(1, Some(StemDirection::Down))]);
         assert_eq!(read(true), [(1, Some(StemDirection::Up))]);
+    }
+
+    #[test]
+    fn large_whole_notes() {
+        let steps = [0, 2, -2, 4, -4, 1, -3];
+        let mut page = Drawing::staff();
+        for (i, &step) in steps.iter().enumerate() {
+            page.whole(300.0 + 130.0 * i as f32, step, (1.02, 0.6), (0.44, 0.4));
+        }
+        let (views, known) = (page.views(), Known::default());
+        let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+        let mut found = finder.whole_notes(&finder.strokes());
+        found.sort_by(|a, b| a.x.total_cmp(&b.x));
+        assert_eq!(found.iter().map(|h| h.step).collect::<Vec<_>>(), steps);
+    }
+
+    /// Only a part of their rim is where it is in other fonts, and the ledger line above them is hardly longer than they are.
+    #[test]
+    fn narrow_whole_notes_of_a_small_scan() {
+        let steps = [1, -1, -3, -7, 3];
+        let found = |spacing: f32| {
+            let mut page = Drawing::staff();
+            for (i, &step) in steps.iter().enumerate() {
+                let x = 300.0 + 130.0 * i as f32;
+                page.whole(x, step, (0.7, 0.45), (0.26, 0.36));
+                if step == -7 {
+                    page.line((x - 0.95 * SPACING, page.y(-6)), (x + 0.95 * SPACING, page.y(-6)), 2.0);
+                }
+            }
+            let (views, known) = (page.views_with(spacing), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let mut found = finder.whole_notes(&finder.strokes());
+            found.sort_by(|a, b| a.x.total_cmp(&b.x));
+            found.iter().map(|h| h.step).collect::<Vec<_>>()
+        };
+        assert_eq!(found(10.6), steps);
+    }
+
+    /// The digits above the staff enclose two small holes, and their feet reach to the left and right like a ledger line.
+    #[test]
+    fn number_of_a_measure_is_no_whole_note() {
+        let steps = |number: bool| {
+            let mut page = Drawing::staff();
+            page.whole(500.0, 7, (0.8, 0.48), (0.42, 0.36));
+            let y = page.y(6);
+            page.line((500.0 - 0.95 * SPACING, y), (500.0 + 0.95 * SPACING, y), 2.0);
+            if number {
+                page.line((500.0, y - 0.35 * SPACING), (500.0, y - 0.65 * SPACING), 5.0);
+            }
+            let (views, known) = (page.views(), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let found = finder.whole_notes(&finder.strokes());
+            found.iter().map(|h| h.step).collect::<Vec<_>>()
+        };
+        assert_eq!(steps(false), [7]);
+        assert!(steps(true).is_empty());
+    }
+
+    #[test]
+    fn white_between_two_dots_of_a_small_scan_is_no_whole_note() {
+        let mut page = Drawing::staff();
+        for x in [500.0, 500.0 + 1.55 * SPACING] {
+            page.line((x, page.y(-1)), (x, page.y(-1)), 0.4 * SPACING);
+        }
+        let (views, known) = (page.views_with(11.4), Known::default());
+        let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+        assert!(finder.whole_notes(&finder.strokes()).is_empty());
     }
 
     #[test]

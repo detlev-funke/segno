@@ -145,6 +145,15 @@ impl Drawing {
         });
     }
 
+    /// Whole note with these half axes of its outline and of its hole, in staff spacings
+    pub fn whole(&mut self, x: f32, step: i32, outline: (f32, f32), hole: (f32, f32)) {
+        let center = (x, self.y(step));
+        self.fill(center, 1.2 * SPACING, |dx, dy| {
+            let d = |(a, b): (f32, f32)| (dx / (a * SPACING)).hypot(dy / (b * SPACING));
+            d(outline) <= 1.0 && d(hole) >= 1.0
+        });
+    }
+
     /// Letter of a dynamic mark around a point
     pub fn letter(&mut self, rows: &[&str], (x, y): (f32, f32)) {
         let k = glyphs::PER_SPACE / SPACING;
