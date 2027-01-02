@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.8.25
+
+- **Half and whole notes:** Prints with rather small noteheads are no longer taken for handwriting, which lost their half notes and
+  lyrics. Half notes in small scans are no longer filled and read as quarters, nor taken for cue notes, and those with narrow holes are
+  found in chords, too. More whole notes are found, such as large ones on lines and those on short ledger lines, and two above each
+  other are no longer read as one half note.
+- **Notes:** Seconds that lean the other way in old prints, the middle one of three grace notes without its stem, and low heads on pale
+  ledger lines are found more often. Chords in pale copies whose stem is broken between the heads are read completely. A flag is no
+  longer taken for a flat or a second head. Reading no longer fails on notes at the edge of the picture.
+- **Rhythm:** Gray half rests and those whose dot stands close to them are found. Stems that end at the inner one of two or three beams
+  no longer hide the outer ones. A broken sharp of the key is no longer read as a rest. In worn copies, the two beams of sixteenths are
+  kept apart, and pale eighth rests are found. Triplet brackets are found if their digit is not exactly in the middle, and if the stems
+  of the notes change direction.
+- **Chord symbols:** They are found between the voices and the piano and between the two staves of a piano, and also in soft, pale,
+  dotted and italic print, with raised sharps and endings such as `sus9`, `m7(add4)` and `(no3rd)`. Measure numbers, accents and words no
+  longer become chord symbols.
+- **Lyrics:** They are found on pages with few words and many chord symbols or with a dot screen, where whole lines were missing. Short
+  lines of two or three syllables and hummed "uh", "Ooh" and "Oo" are read, and so are lines that repeat a word, such as "fum, fum,
+  fum!". Translations in italics are read more reliably, above all on poor pictures. Dots of a screen and dirt no longer become hyphens,
+  and "e" and "o", "J" and "l", and a single "I" are told apart better in small or pale print.
+- **Texts:** More words for the musicians are read, such as "unison", "melody", "Echo" and instructions for organ stops, and words
+  crossed by a pencil line are found again. Accents in short names are read. Titles whose small letters were taken for larger ones are
+  read better.
+- **Barlines and systems:** Pale barlines are found if other staves of the system have them at the same place, and repeats are the same
+  in all staves of a system. A voice and its piano stay together where the left edge of a copy is cut off or dark. First and second
+  endings whose bracket reaches down to the staff are read.
+- **Rehearsal marks:** Many more numbers and letters in frames are read, also in blurred prints, and large letters without a frame.
+- **Keys and time signatures:** New time signatures are found on pages that begin without one. 4/4 in narrow bold digits is no longer
+  read as 7/4 or as a barline. A change of key shows all its sharps or flats, and a measure number above the staff no longer adds a sharp.
+- **Slurs and ties:** Dashed slurs drawn by hand are found, also in small pictures, and so are ties between repeated notes that stand
+  very close together. Ties end at their notes and no longer run on along a staff line. The uneven edge of a staff line is no longer read
+  as a slur, nor a slur at the last line of a small photo as a rest.
+- **Staves:** No staves are found any more in the dark edge of a copy, and the ends of the staves of the next page are left out.
+
 ## 0.8.24
 
 - **Slurs and ties:** They are drawn closer to the print: smooth along staff lines, up to their pale ends, and no longer on into the
