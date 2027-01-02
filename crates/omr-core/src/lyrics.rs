@@ -1889,6 +1889,7 @@ pub(crate) fn read_text(
     let system: Vec<usize> = (0..views.len())
         .map(|i| systems.iter().position(|y| y.staves.contains(&i)).unwrap_or(usize::MAX))
         .collect();
+    drop_specks(&strips, &mut rows, x);
     read_rows(&strips, &mut rows, x, &system, (&sung.below, s));
     split_words(&strips, &mut rows, (&sung.below, s), Again::Never);
     name_strokes(&strips, &mut rows, &sung.below, 0.7 * x, s);
@@ -3928,6 +3929,56 @@ fn is_stubby(p: &Piece, baseline: f32, x: f32) -> bool {
         && (0.33..0.7).contains(&middle)
 }
 
+/// Takes the hyphens away that are not longer than the dots of a screen or the dirt around the lines.
+fn drop_specks(strips: &[Strip], rows: &mut [Row], x: f32) {
+    const LENGTH: Range<f32> = 0.25..0.95;
+    const HEIGHT: Range<f32> = 0.1..0.5;
+    /// No hyphen and no dot of an "i" is so far above or below a baseline, in x-heights.
+    const ABOVE: f32 = 1.9;
+    const BELOW: f32 = 0.45;
+    /// Fewer say nothing. In a screen, most dots are smaller than any hyphen, and they are at least such a share of all pieces.
+    /// Other copies have less dust, so that the larger pieces there are strokes of the music, or hyphens of other lines.
+    const MANY: usize = 6;
+    const DUST: f32 = 0.2;
+    /// A hyphen is longer than most of them by so much.
+    const LONGER: f32 = 1.3;
+    let speck = |p: &Piece| {
+        let (length, height) = (p.width() / x, p.height() / x);
+        LENGTH.contains(&length) && HEIGHT.contains(&height) && length > 0.95 * height
+    };
+    let (mut lengths, mut dust, mut all): (Vec<f32>, usize, usize) = (Vec::new(), 0, 0);
+    for (i, strip) in strips.iter().enumerate() {
+        let lines: Vec<f32> = rows.iter().filter(|r| r.strip == i).map(|r| r.baseline).collect();
+        let apart = |p: &&Piece| {
+            let above = |b: &f32| (b - (p.y0 + p.y1) as f32 / 2.0) / x;
+            !lines.is_empty() && lines.iter().map(above).all(|a| a > ABOVE || a < -BELOW)
+        };
+        all += if lines.is_empty() { 0 } else { strip.pieces.len() };
+        for p in strip.pieces.iter().filter(apart) {
+            dust += usize::from(p.width().max(p.height()) < LENGTH.start * x);
+            lengths.extend(speck(p).then(|| p.width()));
+        }
+    }
+    if lengths.len() < MANY || (dust as f32) < DUST * all as f32 {
+        return;
+    }
+    lengths.sort_by(f32::total_cmp);
+    let least = LONGER * lengths[lengths.len() / 2];
+    for r in rows {
+        let pieces = on_line(&strips[r.strip], r.baseline, x, None);
+        let hyphen = |p: &&Piece| is_flat(p, r.baseline, x) || is_stubby(p, r.baseline, x);
+        let starts: Vec<f32> = r.chunks.iter().skip(1).map(|c| c.x0).chain([f32::MAX]).collect();
+        for (c, next) in r.chunks.iter_mut().zip(starts).filter(|(c, _)| c.hyphen) {
+            let between = pieces.iter().filter(hyphen);
+            let between = between.filter(|p| p.x0 as f32 >= c.x1 - 1.0 && (p.x1 as f32) < next + 1.0);
+            let longest = between.map(|p| p.width()).max_by(f32::total_cmp);
+            if longest.is_some_and(|l| l < least) {
+                (c.hyphen, c.part) = (false, false);
+            }
+        }
+    }
+}
+
 /// Can it be a period or a comma?
 fn is_low(p: &Piece, baseline: f32, x: f32) -> bool {
     baseline - (p.y0 as f32) < 0.45 * x
@@ -4184,6 +4235,31 @@ pub(crate) mod tests {
         // A few stray parts below the size of the small letters do not count.
         let torn = [[(21, 0)].repeat(20), [(14, 0)].repeat(4)].concat();
         assert!((x_height(&[strip(&torn)], 20.0) - 21.0).abs() < 1.5);
+    }
+
+    #[test]
+    fn specks_are_no_hyphens() {
+        // "na na" twice, with a dash of so many pixels in the first gap and a longer one in the second
+        let words = [0, 80, 160].map(|x| (100 + x..140 + x, 30..50));
+        let hyphens = |length: usize, specks: usize, dust: usize| {
+            let dashes = [(150..150 + length, 38..43), (228..242, 38..43)];
+            let dirt: Vec<_> = (0..specks).map(|i| (60 + 30 * i..67 + 30 * i, 6..11)).collect();
+            let dots: Vec<_> = (0..dust).map(|i| (5 + 9 * i..8 + 9 * i, 0..3)).collect();
+            let strips = [drawn(&[&words[..], &dashes, &dirt, &dots].concat())];
+            let mut rows = [Row {
+                strip: 0,
+                baseline: 50.0,
+                own: None,
+                chunks: chunks(&strips[0], (50.0, None), 20.0, 0.34, &[], 20.0),
+            }];
+            drop_specks(&strips, &mut rows, 20.0);
+            rows[0].chunks.iter().map(|c| c.hyphen).collect::<Vec<_>>()
+        };
+        assert_eq!(hyphens(8, 3, 40), [true, true, false]);
+        assert_eq!(hyphens(8, 8, 40), [false, true, false]);
+        assert_eq!(hyphens(12, 8, 40), [true, true, false]);
+        // Strokes of the music, with hardly any dust
+        assert_eq!(hyphens(8, 8, 2), [true, true, false]);
     }
 
     #[test]
