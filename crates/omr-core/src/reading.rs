@@ -2133,8 +2133,9 @@ fn dotted(line: &Line) -> bool {
             .nth(row)
             .map_or(0.0, |r| r.iter().copied().fold(0.0, f32::max))
     };
-    let gap = (3..=9).map(dark).fold(f32::MAX, f32::min);
-    gap < 0.5 * dark(12).min(dark(1).max(dark(2)))
+    let least = dark(12).min(dark(1).max(dark(2)));
+    // A dot is hardly higher. Farther up, a pale stroke can be broken, but a gap is white.
+    (3..=6).any(|up| dark(up) < 0.5 * least) || (7..=9).any(|up| dark(up) < 0.15 * least)
 }
 
 /// Moves the first letter of a word to the one before if only then both can be words, as in "pe nsleigh".
@@ -3274,6 +3275,10 @@ mod tests {
             }
         };
         assert!(dotted(&line(6..8)));
+        // A stroke that is broken farther up, and a high dot
+        let mut broken = line(9..11);
+        broken.ink[20 - 9..20 - 7].fill(0.3);
+        assert!(!dotted(&broken) && dotted(&line(9..11)));
         // The word "I", and ink that does not reach the baseline
         assert!(!dotted(&line(0..0)));
         assert!(!dotted(&line(0..6)));
