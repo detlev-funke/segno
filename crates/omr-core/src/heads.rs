@@ -443,6 +443,8 @@ pub(crate) fn without_written_heads(staves: &[CleanStaff], signs: &mut Vec<Accid
 }
 
 pub(crate) fn heads_on_staff(staves: &[CleanStaff], i: usize, known: &Known) -> Vec<NoteHead> {
+    /// How far the middle of a head can be beyond the end of the staff lines
+    const MAX_BEYOND: f32 = 0.7;
     let bars = known.barlines.iter().filter(|b| b.staff == i).copied().collect();
     let mut finder = StaffFinder::new(&staves[i], i, bars, known);
     let clef = known.clefs.iter().map(|c| c.end + 0.5 * finder.s);
@@ -453,6 +455,9 @@ pub(crate) fn heads_on_staff(staves: &[CleanStaff], i: usize, known: &Known) -> 
         clef.fold(finder.first_x, f32::max)
     };
     let mut found = finder.find();
+    // The holes of a binding are dark in a copy and can be right beside the staff.
+    let end = staves[i].staff.x1 + MAX_BEYOND * staves[i].staff.spacing_at(staves[i].staff.x1);
+    found.retain(|h| h.x < end);
     // The stem of a flat above a head looks like a second stem.
     let spacing = |x: f32| staves[i].staff.spacing_at(x);
     let twin = |a: &NoteHead| found.iter().any(|b| a.stem != b.stem && unison(a, b, spacing(a.x)));
@@ -11739,6 +11744,19 @@ mod tests {
             steps
         };
         assert_eq!((steps(0.32), steps(0.6)), (vec![0], vec![]));
+    }
+
+    #[test]
+    fn nothing_beyond_the_staff_lines_is_a_note() {
+        let mut page = Drawing::staff();
+        page.head(900.0, 0, 1.0);
+        page.stem(900.0, 0, 1.0, page.y(-7));
+        let mut views = page.views();
+        let mut heads = |beyond: f32| {
+            views[0].staff.x1 = 900.0 - beyond;
+            detect_heads(&views, &Known::default()).len()
+        };
+        assert_eq!([heads(-60.0), heads(10.0), heads(18.0)], [1, 1, 0]);
     }
 
     /// The heads of an old print
