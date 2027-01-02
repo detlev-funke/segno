@@ -1751,6 +1751,8 @@ impl Marks<'_> {
         const MIN_COARSE_SHARE: f32 = 0.85;
         /// In small images worn beams are hardly thicker than one pixel, and in worn copies they are uneven.
         const THIN: f32 = 0.24;
+        /// A shorter one is not long enough to tell an uneven beam from other ink.
+        const MIN_WORN: f32 = 1.0;
         let cover = &self.staff.cover;
         // There, a thick staff line looks the same.
         let on_line = || {
@@ -1759,7 +1761,8 @@ impl Marks<'_> {
                 .iter()
                 .any(|l| [a, b].iter().all(|p| (p.1 - l).abs() < 0.25 * self.staff.spacing))
         };
-        let uneven = self.coarse || self.staff.written || self.worn && !on_line();
+        let is_long = (b.0 - a.0).abs() >= MIN_WORN * self.staff.spacing;
+        let uneven = self.coarse || self.staff.written || self.worn && is_long && !on_line();
         let half = if uneven { THIN } else { 0.3 } * BEAM * size * self.staff.spacing;
         let (a, b) = if a.0 <= b.0 { (a, b) } else { (b, a) };
         let slope = (b.1 - a.1) / (b.0 - a.0).max(1.0);
@@ -3186,6 +3189,28 @@ mod tests {
         assert_eq!(values(3, 0.12, 0.5), [8, 8]);
         assert_eq!(values(3, 0.12, 0.3), [8, 8]);
         assert_eq!(values(2, 0.3, 0.0), [4, 4]);
+    }
+
+    #[test]
+    fn short_beam_in_a_worn_copy_is_not_uneven() {
+        let found = |length: f32, thick: f32, worn: bool| {
+            let mut page = Drawing::staff();
+            let (s, y) = (SPACING, page.y(7));
+            page.line((380.0, y), (520.0, y), thick * s);
+            let views = page.views();
+            let marks = Marks {
+                staff: &views[0],
+                bars: &[],
+                old: false,
+                coarse: false,
+                worn,
+            };
+            let at = |x: f32| views[0].geometry.from_page(x, y);
+            marks.is_band(at(400.0), at(400.0 + length * s), 1.0)
+        };
+        assert!(found(3.0, 0.27, true) && !found(3.0, 0.27, false));
+        assert!(!found(0.5, 0.27, true));
+        assert!(found(0.5, 0.5, true) && found(0.5, 0.5, false));
     }
 
     #[test]
