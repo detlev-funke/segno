@@ -8039,12 +8039,12 @@ impl<'a> StaffFinder<'a> {
             // An arpeggio looks like the edge of half notes.
             let mut heads = pale.heads_on(&stem);
             heads.retain(|h| h.kind[0].value == HeadKind::Filled);
-            let sure = heads.iter().any(|h| h.score >= MIN_SCORE);
+            let near = |a: &NoteHead, b: &NoteHead| (a.x - b.x).abs() < 1.5 * s && (a.y - b.y).abs() < 1.2 * s;
+            // The head of a note with another stem does not prove this one, which can be the side of its flags.
+            let of_other = |h: &NoteHead| found.iter().any(|o| near(o, h) && !on_stem(o));
+            let sure = heads.iter().any(|h| h.score >= MIN_SCORE && !of_other(h));
             for mut head in heads {
-                let other = |h: &NoteHead| {
-                    let near = (h.x - head.x).abs() < 1.5 * s && (h.y - head.y).abs() < 1.2 * s;
-                    near && !(on_stem(h) && (h.step - head.step).abs() >= 2)
-                };
+                let other = |h: &NoteHead| near(h, &head) && !(on_stem(h) && (h.step - head.step).abs() >= 2);
                 let chord = found.iter().find(|h| on_stem(h) && h.stem == head.stem);
                 // Right before the free end of the stem, there are flags.
                 let is_flag = chord.and_then(|h| h.tip).is_some_and(|tip| {
@@ -9802,6 +9802,37 @@ mod tests {
             steps
         };
         assert_eq!(steps(-3), [3]);
+    }
+
+    #[test]
+    fn side_of_flags_is_no_pale_stem() {
+        // A clear head, which can have a stem that goes down already, and a spot below it
+        let steps = |shift: f32, other: bool| {
+            let mut page = Drawing::staff();
+            page.head(700.0, 0, 1.0);
+            page.small_blot(700.0, page.y(-5) + shift, 1.0);
+            page.pale(185, |page| _ = page.stem(700.0, -5, 1.0, page.y(6)));
+            let (views, known) = (page.views(), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let (x, y) = views[0].geometry.from_page(700.0, page.y(0));
+            let hit = Hit {
+                step: 0,
+                x,
+                y,
+                score: 1.0,
+            };
+            let mut head = finder.note(&hit, &finder.normal, Some(StemDirection::Down));
+            head.tip = Some((x - 0.55 * finder.s, y + 3.5 * finder.s));
+            let mut found = if other { vec![head] } else { Vec::new() };
+            finder.on_pale_stems(&mut found, &[]);
+            let mut steps: Vec<i32> = found.iter().map(|h| h.step).collect();
+            steps.sort();
+            steps
+        };
+        assert_eq!(steps(6.0, true), [0]);
+        assert_eq!(steps(6.0, false), [-5, 0]);
+        // This one is clear itself.
+        assert_eq!(steps(3.0, true), [-5, 0]);
     }
 
     #[test]
