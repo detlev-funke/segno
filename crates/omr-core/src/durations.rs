@@ -47,6 +47,7 @@ pub fn join_beams(staves: &[CleanStaff], barlines: &[Barline], old: bool, heads:
             bars: &bars,
             old,
             coarse: staff.staff.spacing_at((staff.staff.x0 + staff.staff.x1) / 2.0) < COARSE,
+            worn: false,
         };
         let found = marks.beams(&stems);
         for (a, b) in pairs {
@@ -106,6 +107,7 @@ pub(crate) fn beams_between(
         bars: &[],
         old,
         coarse: upper.is_coarse(),
+        worn: false,
     };
     // The space between them can be too wide for one view.
     let count = |a: &Stem, b: &Stem| -> u32 {
@@ -175,6 +177,7 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             bars: &bars,
             old,
             coarse: s < COARSE,
+            worn: known.worn,
         };
         stems.iter_mut().for_each(|stem| marks.leave_text(stem));
         if old {
@@ -184,6 +187,9 @@ pub fn detect_durations(staves: &[CleanStaff], known: &mut Known, heads: &mut [N
             marks.end_at_beams(&mut stems);
             if !staff.written {
                 marks.go_on_to_beams(&mut stems);
+                if marks.coarse || marks.worn {
+                    marks.reach_ends_of_beams(&mut stems);
+                }
             }
         }
         let beams = marks.beams(&stems);
@@ -580,6 +586,7 @@ pub(crate) fn dots_of_rests(staves: &[CleanStaff], known: &Known, heads: &[NoteH
             bars: &bars,
             old: known.old,
             coarse: staff.staff.spacing_at(r.x) < COARSE,
+            worn: false,
         };
         r.dots = marks.dots_of_rest(&occupied(staff, r.staff, heads, known), r, usual);
     }
@@ -887,6 +894,8 @@ struct Marks<'a> {
     old: bool,
     /// The image has only a few pixels between the staff lines.
     coarse: bool,
+    /// Worn copies have pale stems.
+    worn: bool,
 }
 
 impl Marks<'_> {
@@ -1024,6 +1033,81 @@ impl Marks<'_> {
             let places = slopes.into_iter().flat_map(|d| (-2..=2).map(move |k| (k, d)));
             if let Some(tip) = places.into_iter().find_map(beam) {
                 stems[to].tip = tip;
+            }
+        }
+    }
+
+    /// In small photos and worn copies, thin stems can be dotted lines that seem to end far from their beam. But the beam
+    /// itself is clear and ends exactly at the two stems.
+    fn reach_ends_of_beams(&self, stems: &mut [Stem]) {
+        const MAX_LENGTH: f32 = 8.0;
+        const MAX_SLOPE: f32 = 0.3;
+        /// Distance between the head and the outer edge of the beam
+        const STEM: std::ops::Range<f32> = 2.0..5.5;
+        /// How much longer than it seems a stem can be
+        const MISSING: std::ops::Range<f32> = -0.3..3.0;
+        /// Share of the rows of the missing part with some ink
+        const MIN_ROWS: f32 = 0.45;
+        const MIN_TRACE: f32 = 0.15;
+        const MAX_BESIDE: f32 = 0.3;
+        let s = self.staff.spacing;
+        let n = stems.len();
+        for i in 0..n {
+            let Some(j) = (i + 1..n).find(|&j| stems[i].may_share_beam(&stems[j], s)) else {
+                continue;
+            };
+            let (a, b) = (&stems[i], &stems[j]);
+            let length = b.x - a.x;
+            if length > MAX_LENGTH * s
+                || a.is_small()
+                || b.is_small()
+                || self.bars.iter().any(|m| m.u0 > a.x && m.u1 < b.x)
+                || self.levels((a.x, a.tip), (b.x, b.tip), a.sign, a.size).0 > 0
+            {
+                continue;
+            }
+            let half = self.offset(0, a.size) * a.sign;
+            let missing = |m: &Stem, tip: f32| m.sign * (m.tip - tip) / s;
+            let fits = |m: &Stem, tip: f32| {
+                STEM.contains(&(m.sign * (m.head - tip) / s)) && MISSING.contains(&missing(m, tip))
+            };
+            let traced = |m: &Stem, tip: f32| {
+                let cover = &self.staff.cover;
+                let inside = |y: &i32| (0..cover.height() as i32).contains(y) && cover.known(*y as usize);
+                let rows: Vec<i32> = (tip.min(m.tip) as i32..tip.max(m.tip) as i32).filter(inside).collect();
+                let ink =
+                    |y: i32, d: i32| cover.at(((m.x as i32 + d).max(0) as usize).min(cover.width() - 1), y as usize);
+                let dark = rows
+                    .iter()
+                    .filter(|&&y| (-3..=3).any(|d| ink(y, d) >= MIN_TRACE))
+                    .count();
+                dark as f32 >= MIN_ROWS * rows.len() as f32
+            };
+            let beam = |(shift, rise): (i32, i32)| {
+                let start = a.head - a.sign * (STEM.start * s + shift as f32 * 0.1 * s) + half;
+                let at = |x: f32| start + rise as f32 * (x - a.x) / length;
+                let (ta, tb) = (at(a.x) - half, at(b.x) - half);
+                if !fits(a, ta) || !fits(b, tb) {
+                    return None;
+                }
+                let (x0, x1) = (a.x + 0.2 * s, b.x - 0.2 * s);
+                let band = self.is_band((x0, at(x0)), (x1, at(x1)), a.size);
+                let paper = |x0: f32, x1: f32| {
+                    let rows = [-0.1, 0.0, 0.1].map(|d| floor(at((x0 + x1) / 2.0) + d * s));
+                    let ink = rows.iter().map(|&y| self.ink_in_row(x0..x1, y));
+                    ink.sum::<f32>() / 3.0 <= MAX_BESIDE
+                };
+                let ends = || paper(a.x - 0.8 * s, a.x - 0.35 * s) && paper(b.x + 0.35 * s, b.x + 0.8 * s);
+                let found = band && ends() && self.is_thick((x0, x1), (at(x0), at(x1)));
+                let cost = missing(a, ta).abs() + missing(b, tb).abs() + rise.abs() as f32 / s;
+                (found && traced(a, ta) && traced(b, tb)).then_some((cost, ta, tb))
+            };
+            let steps = (MAX_SLOPE * length / 2.0) as i32;
+            let shifts = 0..=((STEM.end - STEM.start) * 10.0) as i32;
+            let places = shifts.flat_map(|k| (-steps..=steps).map(move |d| (k, 2 * d)));
+            let best = places.filter_map(beam).min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((_, ta, tb)) = best {
+                (stems[i].tip, stems[j].tip) = (ta, tb);
             }
         }
     }
@@ -1549,7 +1633,7 @@ impl Marks<'_> {
         // Pale stems can end at an inner beam.
         let (mut ya, mut yb) = (ya, yb);
         let ends = (a.0 + margin, b.0 - margin);
-        while self.coarse && (n as usize) < MAX_BEAMS {
+        while !self.old && !self.staff.written && (n as usize) < MAX_BEAMS {
             let d = BEAM_DISTANCE * size * s * sign;
             let outer = find(ya - d, yb - d, 3, 0);
             let outer = outer.filter(|&o| self.is_light_between(ends, o, (ya, yb)) && self.is_thick(ends, o));
@@ -1665,10 +1749,17 @@ impl Marks<'_> {
     fn is_band(&self, a: (f32, f32), b: (f32, f32), size: f32) -> bool {
         const MIN_SHARE: f32 = 0.92;
         const MIN_COARSE_SHARE: f32 = 0.85;
-        /// In small images worn beams are hardly thicker than one pixel.
+        /// In small images worn beams are hardly thicker than one pixel, and in worn copies they are uneven.
         const THIN: f32 = 0.24;
         let cover = &self.staff.cover;
-        let uneven = self.coarse || self.staff.written;
+        // There, a thick staff line looks the same.
+        let on_line = || {
+            let lines = [4, 2, 0, -2, -4].map(|k| self.staff.step_y(k));
+            lines
+                .iter()
+                .any(|l| [a, b].iter().all(|p| (p.1 - l).abs() < 0.25 * self.staff.spacing))
+        };
+        let uneven = self.coarse || self.staff.written || self.worn && !on_line();
         let half = if uneven { THIN } else { 0.3 } * BEAM * size * self.staff.spacing;
         let (a, b) = if a.0 <= b.0 { (a, b) } else { (b, a) };
         let slope = (b.1 - a.1) / (b.0 - a.0).max(1.0);
@@ -2776,6 +2867,7 @@ mod tests {
                 bars: &[],
                 old: false,
                 coarse: false,
+                worn: false,
             };
             let stem = Stem {
                 x: view.geometry.from_page(x, middle).0,
@@ -2886,6 +2978,7 @@ mod tests {
                 bars: &[],
                 old: known.old,
                 coarse: false,
+                worn: false,
             };
             let place = |y: f32| view.geometry.from_page(x, y);
             let mut stem = Stem {
@@ -2944,10 +3037,15 @@ mod tests {
     /// Notes on the lowest space in a small image, whose stems end at the second line and this far beyond it.
     /// `line`, `beam`: thickness of the staff lines and of the beam at the second one
     fn small_notes(tips: &[f32], line: f32, beam: f32) -> Vec<NoteHead> {
+        notes_up_to(2, tips, line, beam, false)
+    }
+
+    /// The same with stems up to a `step`, in a small image or a `worn` copy of the usual size
+    fn notes_up_to(step: i32, tips: &[f32], line: f32, beam: f32, worn: bool) -> Vec<NoteHead> {
         let mut page = Drawing::staff();
-        let (s, y) = (SPACING, page.y(2));
-        for step in [-4, -2, 0, 2, 4] {
-            page.line((40.0, page.y(step)), (1360.0, page.y(step)), line * s);
+        let (s, y) = (SPACING, page.y(step));
+        for k in [-4, -2, 0, 2, 4] {
+            page.line((40.0, page.y(k)), (1360.0, page.y(k)), line * s);
         }
         let xs: Vec<f32> = (0..tips.len())
             .map(|k| {
@@ -2959,7 +3057,11 @@ mod tests {
         if beam > 0.0 {
             page.line((xs[0], y), (xs[xs.len() - 1], y), beam * s);
         }
-        let (views, mut known) = (page.small_views(), Known::default());
+        let views = if worn { page.views() } else { page.small_views() };
+        let mut known = Known {
+            worn,
+            ..Known::default()
+        };
         let mut heads = detect_heads(&views, &known);
         detect_durations(&views, &mut known, &mut heads);
         heads.sort_by(|a, b| a.x.total_cmp(&b.x));
@@ -3000,6 +3102,7 @@ mod tests {
                 bars: &[],
                 old: false,
                 coarse: true,
+                worn: false,
             };
             let zoom = 6.8 / SPACING;
             let stems = xs.iter().map(|x| {
@@ -3075,26 +3178,95 @@ mod tests {
     }
 
     #[test]
-    fn thin_line_beyond_a_beam_in_a_small_photo() {
+    fn uneven_beam_and_thick_staff_line_in_a_worn_copy() {
+        let values = |step: i32, line: f32, beam: f32| {
+            let heads = notes_up_to(step, &[0.0; 2], line, beam, true);
+            heads.iter().map(|h| h.value).collect::<Vec<_>>()
+        };
+        assert_eq!(values(3, 0.12, 0.5), [8, 8]);
+        assert_eq!(values(3, 0.12, 0.3), [8, 8]);
+        assert_eq!(values(2, 0.3, 0.0), [4, 4]);
+    }
+
+    #[test]
+    fn thin_line_beyond_a_beam() {
         // Number of beams between stems that end at the inner one
-        let found = |outer: f32| {
+        let found = |outer: f32, small: bool| {
             let mut page = Drawing::staff();
             let (s, y) = (SPACING, page.y(7));
             let above = y - BEAM_DISTANCE * s;
             page.line((400.0, y), (480.0, y), 0.5 * s);
             page.line((380.0, above), (500.0, above), outer * s);
-            let views = page.small_views();
+            let (views, zoom) = if small {
+                (page.small_views(), 6.8 / SPACING)
+            } else {
+                (page.views(), 1.0)
+            };
             let marks = Marks {
                 staff: &views[0],
                 bars: &[],
                 old: false,
-                coarse: true,
+                coarse: small,
+                worn: false,
             };
-            let zoom = 6.8 / SPACING;
             let tip = |x: f32| views[0].geometry.from_page(x * zoom, (y - 0.25 * s) * zoom);
             marks.levels(tip(400.0), tip(480.0), 1.0, 1.0).0
         };
-        assert_eq!([found(0.5), found(0.2)], [2, 1]);
+        for small in [true, false] {
+            assert_eq!([found(0.5, small), found(0.2, small)], [2, 1], "{small}");
+        }
+    }
+
+    #[test]
+    fn dotted_stems_reach_the_ends_of_their_beam_in_a_small_photo() {
+        // Length of two stems that seem to end after one spacing. `dots`: distance between the dots of the rest, `beyond`: how far
+        // the beam goes on beyond the second one
+        let lengths = |dots: Option<i32>, beyond: f32, beam: f32| {
+            let mut page = Drawing::staff();
+            let (s, xs, head) = (SPACING, [400.0, 480.0], page.y(-3));
+            let end = head + 3.5 * s;
+            for x in xs {
+                page.line((x, head), (x, head + s), 3.0);
+                let places = (0..50).map(|k| head + 1.2 * s + (k * dots.unwrap_or(100)) as f32);
+                for y in places.filter(|&y| y < end && dots.is_some()) {
+                    page.line((x, y), (x, y), 3.0);
+                }
+            }
+            let y = end - 0.25 * s;
+            page.line((xs[0], y), (xs[1] + beyond * s, y), beam * s);
+            let views = page.small_views();
+            let (view, zoom) = (&views[0], 6.8 / SPACING);
+            let marks = Marks {
+                staff: view,
+                bars: &[],
+                old: false,
+                coarse: true,
+                worn: false,
+            };
+            let stem = |x: f32| {
+                let place = |y: f32| view.geometry.from_page(x * zoom, y * zoom);
+                Stem {
+                    x: place(head).0,
+                    tip: place(head + s).1,
+                    head: place(head).1,
+                    sign: -1.0,
+                    size: 1.0,
+                    small: false,
+                    shared: false,
+                    heads: vec![0],
+                }
+            };
+            let mut stems = xs.map(stem);
+            marks.reach_ends_of_beams(&mut stems);
+            stems.map(|stem| ((stem.tip - stem.head) / view.spacing).round() as i32)
+        };
+        for length in lengths(Some(6), 0.0, 0.5) {
+            assert!((3..=4).contains(&length), "{length}");
+        }
+        // Without any ink, with a line that goes on, and with one that is too thin
+        assert_eq!(lengths(None, 0.0, 0.5), [1, 1]);
+        assert_eq!(lengths(Some(6), 2.0, 0.5), [1, 1]);
+        assert_eq!(lengths(Some(6), 0.0, 0.1), [1, 1]);
     }
 
     #[test]
@@ -3325,6 +3497,7 @@ mod tests {
                 bars: &[],
                 old: false,
                 coarse: false,
+                worn: false,
             };
             let found = marks.is_pale_flag(&stems(&views[0], 0, &heads)[0]);
             detect_durations(&views, &mut known, &mut heads);
