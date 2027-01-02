@@ -2346,7 +2346,9 @@ impl<'a> StaffFinder<'a> {
     /// Heads that fit the usual shape nearly as well as the small one are only printed a little smaller.
     fn is_usual_size(&self, h: &NoteHead) -> bool {
         if h.kind[0].value != HeadKind::Filled {
-            return self.known.old;
+            // Small notes have short stems.
+            let long = h.tip.is_some_and(|t| (t.1 - h.y).abs() > SMALL_STEM * self.s);
+            return self.known.old || long;
         }
         let up = h.stem == Some(StemDirection::Up);
         // See `small_instead`
@@ -11614,7 +11616,7 @@ mod tests {
         let mut page = Drawing::staff();
         for (x, size) in [(400.0, 0.7), (700.0, 1.0)] {
             page.head(x, 1, size);
-            page.stem(x, 1, size, page.y(-6));
+            page.stem(x, 1, size, page.y(-4));
         }
         let (views, known) = (page.views(), Known::default());
         let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
@@ -11666,6 +11668,30 @@ mod tests {
         assert_eq!(closed, whole(low));
         let ledger = found(low, (0.65, 0.4, 35.99), (0.61, 0.2, 39.39), (0.73, 2.4), 0.54);
         assert_eq!(ledger, whole(low));
+    }
+
+    /// Long stems show that they are not.
+    #[test]
+    fn half_notes_with_long_stems_are_not_small() {
+        let size = |end: i32| {
+            let mut page = Drawing::staff();
+            for (x, end) in [(400.0, -4), (460.0, end)] {
+                page.head(x, 1, 0.7);
+                page.stem(x, 1, 0.7, page.y(end));
+            }
+            let (views, known) = (page.views(), Known::default());
+            let finder = StaffFinder::new(&views[0], 0, Vec::new(), &known);
+            let mut heads = finder.find();
+            heads.sort_by(|a, b| a.x.total_cmp(&b.x));
+            assert_eq!(heads.len(), 2);
+            heads.iter_mut().for_each(|h| ((h.x, h.y), h.size) = (h.view, CUE_SIZE));
+            heads[1].kind[0].value = HeadKind::Hollow;
+            // Too far away to be a neighbour
+            heads[1].x += 300.0;
+            finder.without_single_small(&mut heads, &[]);
+            heads[1].size
+        };
+        assert_eq!((size(-4), size(-7)), (CUE_SIZE, 1.0));
     }
 
     #[test]
