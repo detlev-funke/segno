@@ -1037,6 +1037,13 @@ fn correct_until(
     const MAX_COST: u32 = 4;
     /// With more doubtful notes, only small changes are tried.
     const MAX_DOUBTFUL: usize = 10;
+    /// Dirt that was taken for music can have hundreds of notes in a measure. Real ones have up to 24, and need up to 80
+    /// tries.
+    const MAX_EVENTS: usize = 100;
+    const MAX_TRIES: usize = 2000;
+    if events.len() > MAX_EVENTS {
+        return false;
+    }
     let doubtful: Vec<usize> = (0..events.len())
         .filter(|&i| !events[i].alternatives.is_empty())
         .collect();
@@ -1044,6 +1051,7 @@ fn correct_until(
     // `strict`: only changes that no other staff contradicts.
     // The cheapest change that no other staff contradicts, or else the cheapest of all.
     let mut doubted = None;
+    let mut tries = 0;
     for cost in 1..=MAX_COST {
         // Beyond that, only if everything found so far is impossible.
         let impossible = |f: &Vec<(usize, _)>| f.iter().all(|f| f.0 >= IMPOSSIBLE);
@@ -1051,7 +1059,11 @@ fn correct_until(
             break;
         }
         let mut found = Vec::new();
-        choose(events, &doubtful, cost, &mut Vec::new(), &mut |choice| {
+        let few = choose(events, &doubtful, cost, &mut Vec::new(), &mut |choice| {
+            tries += 1;
+            if tries > MAX_TRIES {
+                return false;
+            }
             let mut changed = events.to_vec();
             for &(e, k) in choice {
                 changed[e].duration = events[e].alternatives[k].duration;
@@ -1060,7 +1072,11 @@ fn correct_until(
             if good(&changed) {
                 found.push((contradictions(&changed), choice.to_vec()));
             }
+            true
         });
+        if !few {
+            return false;
+        }
         if found.is_empty() {
             continue;
         }
@@ -1103,14 +1119,14 @@ fn keep_flags(event: &mut Event) {
     event.alternatives.retain(|a| !(short && loses(a)));
 }
 
-/// Calls `test` for all choices of alternatives (event, index) with exactly this total cost.
+/// Calls `test` for all choices of alternatives (event, index) with exactly this total cost, until it returns `false`.
 fn choose(
     events: &[Event],
     doubtful: &[usize],
     cost: u32,
     choice: &mut Vec<(usize, usize)>,
-    test: &mut impl FnMut(&[(usize, usize)]),
-) {
+    test: &mut impl FnMut(&[(usize, usize)]) -> bool,
+) -> bool {
     if cost == 0 {
         return test(choice);
     }
@@ -1122,10 +1138,14 @@ fn choose(
             .filter(|(_, a)| a.cost <= cost)
         {
             choice.push((e, k));
-            choose(events, &doubtful[i + 1..], cost - other.cost, choice, test);
+            let more = choose(events, &doubtful[i + 1..], cost - other.cost, choice, test);
             choice.pop();
+            if !more {
+                return false;
+            }
         }
     }
+    true
 }
 
 /// Notes under the same beams, from left to right
@@ -2719,6 +2739,28 @@ mod tests {
             cost: 1,
         })];
         assert!(corrected_triplets(&events, WHOLE / 2, |_| 0, false, &mut [], &mut []));
+    }
+
+    #[test]
+    fn hundreds_of_doubtful_notes_are_not_all_combined() {
+        let tests = |count: usize| {
+            let mut note = event(Some(StemDirection::Up), 4, 0);
+            note.alternatives = [(8, 1), (2, 2)]
+                .map(|(value, cost)| Change::note(Alternative { value, dots: 0, cost }))
+                .to_vec();
+            let tests = std::cell::Cell::new(0);
+            let good = |e: &[Event]| {
+                tests.set(tests.get() + 1);
+                e.len() == 1
+            };
+            let (heads, rests): (&mut [NoteHead], &mut [Rest]) = (&mut [], &mut []);
+            assert!(!correct_until(good, |_| 0, false, &vec![note; count], heads, rests));
+            tests.get()
+        };
+        // 8 of cost 1, 8 + 28 of cost 2, 56 + 56 of cost 3, 28 + 168 + 70 of cost 4
+        assert_eq!(tests(8), 422);
+        assert_eq!([tests(60), tests(300)], [60 + 60 + 1770, 0]);
+        assert!(tests(100) <= 2000);
     }
 
     /// One staff per system. Each measure has this number of quarter rests; the last barline of a staff is final.
