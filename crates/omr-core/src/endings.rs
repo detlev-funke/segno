@@ -41,6 +41,8 @@ impl Ending {
 
 /// Length of a hook in staff spacings.
 const HOOK: (f32, f32) = (0.6, 3.8);
+/// The same for one that goes down to the staff
+const MAX_TO_STAFF: f32 = 5.2;
 /// So far do the numbers reach behind the hook.
 const REACH: f32 = 9.0;
 
@@ -304,15 +306,18 @@ fn hook(m: &Margin, x: i32, y: i32, reach: i32) -> Option<f32> {
         let height = (end + 1 - y) as f32;
         let thin = aside(-side).min(aside(side)) <= 0.3 * height;
         if thin && rows as f32 >= 0.85 * height {
-            height / s
+            (height / s, end + 2 >= m.height as i32)
         } else {
-            0.0
+            (0.0, false)
         }
     };
-    let best = (x - reach..=x + reach).map(length).fold(0.0, f32::max);
+    let best = (x - reach..=x + reach)
+        .map(length)
+        .fold((0.0, false), |a, b| if b.0 > a.0 { b } else { a });
+    let max = if best.1 { MAX_TO_STAFF } else { HOOK.1 };
     // One that goes on up is a barline or a stem.
     let up = (x - reach..=x + reach).any(|u| (1..=(0.6 * s) as i32).all(|d| m.at(u, y - d) >= INK));
-    (!up && (HOOK.0..=HOOK.1).contains(&best)).then_some(best)
+    (!up && (HOOK.0..=max).contains(&best.0)).then_some(best.0)
 }
 
 struct Shapes {
@@ -397,7 +402,7 @@ impl Line {
                 text.push(b);
                 continue;
             }
-            let digit = read(m, &b, &shapes.digits).filter(|d| {
+            let digit = read(m, &without_period(m, &b), &shapes.digits).filter(|d| {
                 let clear = d.1 >= MIN_CLEAR.0 && d.2 >= MIN_CLEAR.1 && b.height() >= MIN_CLEAR_HEIGHT * s;
                 (d.1 >= MIN_LIKENESS || clear) && out.last().is_none_or(|&l| l < d.0)
             });
@@ -434,6 +439,22 @@ impl Line {
         let score = if complete { score } else { 0.5 * score };
         label.map(|label| (out, score, label))
     }
+}
+
+/// A digit without the period that touches it in a blurred print
+fn without_period(m: &Margin, b: &Blob) -> Blob {
+    /// Compared with the height of the digit
+    const HIGH: f32 = 0.3;
+    const WIDE: std::ops::Range<f32> = 0.1..0.35;
+    let low = b.y1 - (HIGH * b.height()) as usize;
+    let is_low = |x: &usize| !(b.y0..low).any(|y| m.at(*x as i32, y as i32) >= INK);
+    let width = (b.x0..b.x1).rev().take_while(is_low).count();
+    let x1 = if WIDE.contains(&(width as f32 / b.height())) {
+        b.x1 - width
+    } else {
+        b.x1
+    };
+    Blob { x1, ..*b }
 }
 
 /// Is it the closing one behind this digit? It is narrow and reaches further up or down.
@@ -557,6 +578,29 @@ mod tests {
     }
 
     #[test]
+    fn period_that_touches_a_digit() {
+        let mut m = Margin::above(&Drawing::staff().level(), &Drawing::staff().views(), 0).unwrap();
+        m.ink.fill(0.0);
+        let digit = |m: &mut Margin, x0: usize, x1: usize, y0: usize| {
+            for y in y0..90 {
+                (x0..x1).for_each(|x| m.ink[y * m.width + x] = 1.0);
+            }
+        };
+        digit(&mut m, 100, 124, 54);
+        digit(&mut m, 124, 131, 84);
+        let b = m.blobs_in(Blob {
+            x0: 90,
+            x1: 150,
+            y0: 40,
+            y1: 95,
+        })[0];
+        assert_eq!((b.x1, without_period(&m, &b).x1), (131, 124));
+        // The foot of a 2 is higher.
+        digit(&mut m, 124, 131, 74);
+        assert_eq!(without_period(&m, &b).x1, 131);
+    }
+
+    #[test]
     fn number_in_parentheses_goes_on() {
         let one = Blob {
             x0: 172,
@@ -649,5 +693,7 @@ mod tests {
         };
         assert_eq!([read(60, 3.7, false), read(4, 2.0, true)], [1, 1]);
         assert_eq!([read(60, 4.0, false), read(4, 2.0, false)], [0, 0]);
+        // Down to the staff
+        assert_eq!([read(106, 4.7, false), read(100, 4.7, false)], [1, 0]);
     }
 }
