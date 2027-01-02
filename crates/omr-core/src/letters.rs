@@ -1719,6 +1719,8 @@ fn has_hook(line: &Line, font: &Font, hit: &Hit) -> bool {
     /// Ink on the left side of its foot at least, and share of it on the right at most, in pixels and widths of a stroke
     const MIN_LEFT: f32 = 6.0;
     const MAX_RIGHT: f32 = 0.2;
+    /// Ink in a column of a gap at most, in pixels of a stroke
+    const GAP: f32 = 0.5;
     const REACH: usize = 5;
     let base = line.baseline + line.dy;
     let ink = |up: Range<i32>, x: usize| -> f32 {
@@ -1734,9 +1736,11 @@ fn has_hook(line: &Line, font: &Font, hit: &Hit) -> bool {
     let left = (0..=center).rev().take_while(wide).last().unwrap_or(center);
     let right = (center..line.width).take_while(wide).last().unwrap_or(center);
     let foot = |columns: Range<usize>| columns.map(|x| ink(-1..4, x)).sum::<f32>();
+    // Behind a gap, the next letter begins.
+    let end = (right + 1..(right + 1 + REACH).min(line.width)).take_while(|x| ink(-1..4, *x) > GAP * stroke(center));
     let sides = (
         foot(left.saturating_sub(REACH)..left),
-        foot(right + 1..(right + 1 + REACH).min(line.width)),
+        foot(right + 1..right + 1 + end.count()),
     );
     sides.0 > MIN_LEFT * stroke(center) && sides.1 < MAX_RIGHT * sides.0
 }
@@ -2460,6 +2464,8 @@ mod tests {
         let hook = |more: &[(Range<usize>, Range<i32>)]| has_hook(&with(more), &font, &hit);
         assert!(hook(&[(5..10, 0..3)]));
         assert!(!hook(&[(5..10, 0..3), (12..17, 0..3)]) && !hook(&[(12..17, 0..3)]) && !hook(&[]));
+        // The next letter is near.
+        assert!(hook(&[(5..10, 0..3), (14..17, 0..12)]));
         let tail = |more: &[(Range<usize>, Range<i32>)]| has_tail(&with(more), &font, &hit);
         assert!(tail(&[(10..12, -5..0)]) && !tail(&[]));
         // The letters of the line below
