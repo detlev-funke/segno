@@ -635,17 +635,29 @@ pub(crate) fn rests_in_empty_measures(
     out
 }
 
-/// Two doubtful half rests at the same place in two staves of a system confirm each other, and a clear rest confirms a pale
-/// one of the same kind.
+/// Two doubtful half rests at the same place in two staves of a system confirm each other.
 pub(crate) fn confirm_together(rests: &mut [Rest], systems: &[System], staves: &[Staff]) {
     const REACH: f32 = 0.5;
     let system = |r: &Rest| systems.iter().position(|s| s.staves.contains(&r.staff));
-    let others: Vec<Rest> = rests.iter().filter(|r| r.value == 2 || !r.doubtful).copied().collect();
-    for r in rests.iter_mut().filter(|r| r.doubtful && r.value >= 2 && !r.cue) {
+    let half: Vec<Rest> = rests.iter().filter(|r| r.value == 2).copied().collect();
+    for r in rests.iter_mut().filter(|r| r.doubtful && r.value == 2) {
+        let reach = REACH * staves[r.staff].spacing_at(r.x);
+        let same =
+            |o: &Rest| o.staff != r.staff && o.step == r.step && system(o) == system(r) && (o.x - r.x).abs() < reach;
+        r.doubtful = !half.iter().any(same);
+    }
+}
+
+/// The same for smaller rests, but there one of them has to be clear, and no head may stand at the place of the other.
+pub(crate) fn confirm_small(rests: &mut [Rest], heads: &[NoteHead], systems: &[System], staves: &[Staff]) {
+    const REACH: f32 = 0.5;
+    let system = |r: &Rest| systems.iter().position(|s| s.staves.contains(&r.staff));
+    let clear: Vec<Rest> = rests.iter().filter(|r| !r.doubtful && !r.cue).copied().collect();
+    for r in rests.iter_mut().filter(|r| r.doubtful && r.value > 2 && !r.cue) {
         let reach = REACH * staves[r.staff].spacing_at(r.x);
         let near = |o: &Rest| o.step == r.step && system(o) == system(r) && (o.x - r.x).abs() < reach;
-        let same = |o: &Rest| o.staff != r.staff && o.value == r.value && !o.cue && near(o);
-        r.doubtful = !others.iter().any(same);
+        let same = |o: &Rest| o.staff != r.staff && o.value == r.value && near(o);
+        r.doubtful = !clear.iter().any(same) || heads.iter().any(|h| r.contains(h.x, h.y));
     }
 }
 
@@ -1243,7 +1255,12 @@ mod tests {
         let views = page.views();
         let own = detect_rests(&views, &[], false)[0];
         let staves: Vec<Staff> = (0..2).map(|_| views[0].staff.clone()).collect();
-        let doubtful = |value: u32, dx: f32, pale: bool| {
+        let mut note = Drawing::staff();
+        note.head(700.0, 1, 1.0);
+        note.stem(700.0, 1, 1.0, note.y(8));
+        let heads = detect_heads(&note.views(), &Known::default());
+        assert_eq!(heads.len(), 1);
+        let at_note = |heads: &[NoteHead], value: u32, dx: f32, pale: bool| {
             let other = Rest {
                 staff: 1,
                 value,
@@ -1252,10 +1269,12 @@ mod tests {
                 ..own
             };
             let mut rests = vec![Rest { doubtful: true, ..own }, other];
-            confirm_together(&mut rests, &System::from_joints(&[Joint::System]), &staves);
+            confirm_small(&mut rests, heads, &System::from_joints(&[Joint::System]), &staves);
             rests[0].doubtful
         };
+        let doubtful = |value: u32, dx: f32, pale: bool| at_note(&[], value, dx, pale);
         assert!(!doubtful(8, 4.0, false));
+        assert!(at_note(&heads, 8, 4.0, false));
         assert!(doubtful(8, 4.0, true));
         assert!(doubtful(8, 40.0, false));
         assert!(doubtful(4, 4.0, false));

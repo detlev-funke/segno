@@ -49,8 +49,8 @@ use crate::pedals::{PedalLine, hooks_before_simile, is_pedal, pedals_in_words};
 use crate::prose::{TextLine, places, read_prose};
 use crate::repeats::Repeats;
 use crate::rests::{
-    Rest, add_first, confirm_above_small_notes, confirm_below_notes, confirm_together, detect_rests, free_doubtful,
-    rests_in_empty_measures, torn_eighths, without_dashes, without_key_signs, without_signs,
+    Rest, add_first, confirm_above_small_notes, confirm_below_notes, confirm_small, confirm_together, detect_rests,
+    free_doubtful, rests_in_empty_measures, torn_eighths, without_dashes, without_key_signs, without_signs,
 };
 use crate::rhythm::{LocalLength, Printed, Rhythm, check_rhythm};
 use crate::sharpen::sharpened;
@@ -617,6 +617,12 @@ impl Recognizer {
         // What is left of the heads on a pale mark is better than it, see `heads_on_staff`.
         let mark_on = |d: &Dynamic| heads.iter().any(|h| d.contains(h.x, h.y));
         known.dynamics.retain(|d| !d.can_be_notes() || !mark_on(d));
+        // Those that were removed or changed by hand stay away.
+        doubtful.retain(|r| {
+            let changed = known.rests.iter().any(|m| m.manual && m.contains(r.x, r.y));
+            !changed && !corrections::is_removed(&by_hand.rests, (r.x, r.y), staves[r.staff].spacing_at(r.x))
+        });
+        known.rests.append(&mut doubtful);
         if !self.first_rests.is_empty() {
             let mut first = self.first_rests.clone();
             // Their staff can have another number since a correction.
@@ -624,11 +630,12 @@ impl Recognizer {
                 !heads.iter().any(|h| r.contains(h.x, h.y))
                     && !corrections::is_removed(&by_hand.rests, (r.x, r.y), r.half_height)
             });
-            known.rests.append(&mut doubtful);
             add_first(&first, &known.barlines, views, &mut known.rests);
-            confirm_together(&mut known.rests, &systems, staves);
-            doubtful = known.rests.extract_if(.., |r| r.doubtful).collect();
         }
+        if !old {
+            confirm_small(&mut known.rests, &heads, &systems, staves);
+        }
+        doubtful = known.rests.extract_if(.., |r| r.doubtful).collect();
         // Where the music of each staff begins
         let mut starts: Vec<f32> = clefs.iter().map(|c| c.end).collect();
         for sign in &key_signs {
